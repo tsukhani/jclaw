@@ -94,14 +94,20 @@ final class SkillKeyFinder {
     /**
      * An XML element's start tag, as Maven's {@code <password>} is: the redactor masks a value only after a name and a
      * colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name. XML allows a
-     * {@code >} in a quoted attribute's value, as a generated password may hold one, so the tag runs past it; a quote
-     * no {@code =} opens, as an unquoted {@code realm=Bob's} has, is a character of the tag.
+     * {@code >} in a quoted attribute's value, as a generated password may hold one, so the tag runs past it, in the
+     * escaped quotes {@link #ATTRIBUTE} reads too; a quote no {@code =} opens, as an unquoted {@code realm=Bob's} has,
+     * is a character of the tag.
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
-            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+')|[=\"'])*+)?+>");
-    /** An attribute, its value in quotes or in the escaped quotes of a script's string, as Java's {@code \"} are. */
+            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+'|\\\\\"[^\"\\\\<]*+\\\\\"|\\\\'[^'\\\\<]*+\\\\'"
+            + "|`\"[^\"`<]*+`\")|[=\"'])*+)?+>");
+    /**
+     * An attribute, its value in quotes or in the escaped quotes of a script's string, as Java's {@code \"} and
+     * PowerShell's {@code `"} are. A quote written twice, as a C# verbatim string escapes one, is not read
+     * (JF-1334): XML's {@code key=""} is an empty value.
+     */
     private static final Pattern ATTRIBUTE = Pattern.compile("([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+"
-            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"([^\"\\\\]*+)\\\\\"|\\\\'([^'\\\\]*+)\\\\')");
+            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"([^\"\\\\]*+)\\\\\"|\\\\'([^'\\\\]*+)\\\\'|`\"([^\"`]*+)`\")");
     private static final String KEY = "key";
     private static final String NAME = "name";
     private static final String VALUE = "value";
@@ -408,12 +414,12 @@ final class SkillKeyFinder {
      * The value the start tag {@code tag} names for a credential; null when it names none or the value is empty. An
      * element named for one, as {@code <password>} and {@code <db.password>} are, holds its text, or with none its
      * {@code value} attribute's, as log4net's {@code <password value="…"/>} does. Otherwise a {@code key} or
-     * {@code name} attribute names the {@code value} attribute's text, as Spring's
-     * {@code <property name="password" value="…"/>} and .NET's {@code <add key="ApiKey" value="…"/>} do; with no
-     * {@code value} attribute a {@code key} names its element's text, as a Properties file's
-     * {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s, as Hibernate's does, or
-     * Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name names a resource whose
-     * text is mostly a label, as Android's
+     * {@code name} attribute names the {@code value} attribute's text, a {@code name} when the {@code key} beside it
+     * names no credential, as Spring's {@code <property name="password" value="…"/>} and .NET's
+     * {@code <add key="ApiKey" value="…"/>} do; with no {@code value} attribute a {@code key} names its element's
+     * text, as a Properties file's {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s,
+     * as Hibernate's does, or Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name
+     * names a resource whose text is mostly a label, as Android's
      * {@code <string name="prompt_password">Password</string>} is, though it may hold a key, as
      * {@code <string name="maps_api_key">} can.
      */
@@ -426,17 +432,22 @@ final class SkillKeyFinder {
             if (run != null) return new Named(local, run, false, false);
             return value == null ? null : attributeValue(text, value, local, false);
         }
-        var by = attributes.containsKey(KEY) ? KEY : NAME;
-        var naming = attributes.get(by);
-        if (naming == null) return null;
-        var name = text.substring(naming.start(), naming.end()).strip();
-        if (!isCredential(name, credential)) return null;
+        var byKey = credentialName(text, attributes.get(KEY), credential);
+        var name = byKey != null ? byKey : credentialName(text, attributes.get(NAME), credential);
+        if (name == null) return null;
         if (value != null) {
             return attributeValue(text, value, name, FORM_CONTROLS.contains(local.toLowerCase(Locale.ROOT)));
         }
         var run = elementText(text, tag.end(), tag.group(1), ends);
         if (run == null) return null;
-        return new Named(name, run, false, by.equals(NAME) && !VALUE_ELEMENTS.contains(local.toLowerCase(Locale.ROOT)));
+        return new Named(name, run, false, byKey == null && !VALUE_ELEMENTS.contains(local.toLowerCase(Locale.ROOT)));
+    }
+
+    private static @Nullable String credentialName(String text, @Nullable Span naming,
+                                                   Map<String, Boolean> credential) {
+        if (naming == null) return null;
+        var name = text.substring(naming.start(), naming.end()).strip();
+        return isCredential(name, credential) ? name : null;
     }
 
     private static @Nullable Named attributeValue(String text, Span value, String name, boolean label) {

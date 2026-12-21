@@ -2037,9 +2037,9 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * The text an {@code <entry key>}, a {@code <prop key>} or a {@code <property name>} names for a credential, and
-     * the {@code value} attribute beside such a name, is a value whatever its words, as an element's own name makes
-     * its text one in an XML file: a passphrase of plain words is replaced, and a bare word, which no key is, gets a
-     * check. A Java message bundle of Properties entries in a translations folder, named for its locale, reads as a
+     * the {@code value} attribute beside such a name on any element, as Spring's {@code <constructor-arg>} and Log4j's
+     * {@code <param>} hold one, is a value whatever its words, as an element's own name makes its text one in an XML
+     * file: a passphrase of plain words is replaced, and a bare word, which no key is, gets a check. A Java message bundle of Properties entries in a translations folder, named for its locale, reads as a
      * translation, so its label stays and a check names it.
      */
     @Test
@@ -2050,15 +2050,20 @@ class SkillVaultConverterTest extends UnitTest {
         var hibernate = "<session-factory>\n  <property name=\"hibernate.connection.password\">%s</property>\n"
                 + "</session-factory>\n";
         var props = "<props>\n  <prop key=\"mail.smtp.password\">%s</prop>\n</props>\n";
+        var constructor = "<beans>\n  <bean id=\"keystore\">\n"
+                + "    <constructor-arg name=\"keystorePassword\" value=\"%s\"/>\n  </bean>\n</beans>\n";
+        var log4j = "<appender name=\"jdbc\">\n  <param name=\"jdbcPassword\" value=\"%s\"/>\n</appender>\n";
         var bundle = "<properties>\n<entry key=\"error.password\">Mot de passe incorrect</entry>\n</properties>\n";
         var legacy = "<properties>\n<entry key=\"smtp.password\">correcthorsebatterystaple</entry>\n</properties>\n";
         var dir = skill("SKILL.md", HEAD,
                 "tools/app.config", config.formatted("correct-horse-battery-config"),
                 "tools/app.xml", properties.formatted("correct horse battery entry"),
                 "tools/beans.xml", beans.formatted("correct horse battery spring"),
+                "tools/ctor.xml", constructor.formatted("correct horse battery staple"),
                 "tools/hibernate.cfg.xml", hibernate.formatted("correct horse battery hibernate"),
                 "tools/i18n/messages_fr.xml", bundle,
                 "tools/legacy.xml", legacy,
+                "tools/log4j.xml", log4j.formatted("correct horse battery param"),
                 "tools/mail.xml", props.formatted("correct-horse-battery-prop"));
 
         var converted = SkillVaultConverter.convert(dir);
@@ -2067,7 +2072,9 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/app.config (line 2)"),
                 new Declared("DB_PASSWORD", SECRET, "tools/app.xml (line 2)"),
                 new Declared("PASSWORD", SECRET, "tools/beans.xml (line 2)"),
+                new Declared("KEYSTORE_PASSWORD", SECRET, "tools/ctor.xml (line 3)"),
                 new Declared("HIBERNATE_CONNECTION_PASSWORD", SECRET, "tools/hibernate.cfg.xml (line 2)"),
+                new Declared("JDBC_PASSWORD", SECRET, "tools/log4j.xml (line 2)"),
                 new Declared("MAIL_SMTP_PASSWORD", SECRET, "tools/mail.xml (line 2)")), c.declared());
         assertEquals(List.of(
                 Check.warning("tools/i18n/messages_fr.xml looks like it holds a value JClaw did not replace: check it."),
@@ -2077,14 +2084,18 @@ class SkillVaultConverterTest extends UnitTest {
                 + "API_KEY=   # From tools/app.config (line 2)\n"
                 + "DB_PASSWORD=   # From tools/app.xml (line 2)\n"
                 + "PASSWORD=   # From tools/beans.xml (line 2)\n"
+                + "KEYSTORE_PASSWORD=   # From tools/ctor.xml (line 3)\n"
                 + "HIBERNATE_CONNECTION_PASSWORD=   # From tools/hibernate.cfg.xml (line 2)\n"
+                + "JDBC_PASSWORD=   # From tools/log4j.xml (line 2)\n"
                 + "MAIL_SMTP_PASSWORD=   # From tools/mail.xml (line 2)\n```\n",
                 "tools/app.config", config.formatted("$API_KEY"),
                 "tools/app.xml", properties.formatted("$DB_PASSWORD"),
                 "tools/beans.xml", beans.formatted("$PASSWORD"),
+                "tools/ctor.xml", constructor.formatted("$KEYSTORE_PASSWORD"),
                 "tools/hibernate.cfg.xml", hibernate.formatted("$HIBERNATE_CONNECTION_PASSWORD"),
                 "tools/i18n/messages_fr.xml", bundle,
                 "tools/legacy.xml", legacy,
+                "tools/log4j.xml", log4j.formatted("$JDBC_PASSWORD"),
                 "tools/mail.xml", props.formatted("$MAIL_SMTP_PASSWORD")), written(converted));
     }
 
@@ -2121,30 +2132,69 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
-     * A script's string that holds XML escapes the attributes' quotes, as Java's and JavaScript's do: such an
-     * attribute names a value as a plain one does, so a literal value is replaced, and code between two literals
-     * stays.
+     * A script's string that holds XML escapes the attributes' quotes, with a backslash as Java's and JavaScript's do,
+     * or a backtick as PowerShell's does: such an attribute names a value as a plain one does, a {@code >} in it
+     * included, so a literal value is replaced, and code between two literals stays.
      */
     @Test
     void anAttributeInEscapedQuotesNamesAValueAsAPlainOneDoes() throws Exception {
-        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n\n"
+        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n"
+                + "    static final String CLIENT = \"<add key=\\\"ClientSecret\\\" value=\\\"%s\\\"/>\";\n\n"
                 + "    static String body(String key) {\n"
                 + "        return \"<add key=\\\"ApiKey\\\" value=\\\"\" + key + \"\\\"/>\";\n    }\n}\n";
-        var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n";
-        var dir = skill("SKILL.md", HEAD, "tools/Client.java", java.formatted("Tr0ub4dor3java"),
-                "tools/beans.js", js.formatted("Tr0ub4dor3js"));
+        var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n"
+                + "const DB = '<property name=\\'dbPassword\\' value=\\'%s\\'/>';\n";
+        var powershell = "$config = \"<add key=`\"ApiToken`\" value=`\"%s`\"/>\"\n"
+                + "$signing = \"<add key=`\"SigningSecret`\" value=`\"%s`\"/>\"\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Client.java", java.formatted("Tr0ub4dor3java", "Tr0ub>4dor3j"),
+                "tools/beans.js", js.formatted("Tr0ub4dor3js", "Tr0ub>4dor3db"),
+                "tools/setup.ps1", powershell.formatted("Tr0ub4dor3ps", "Tr0ub>4dor3sg"));
 
         var converted = SkillVaultConverter.convert(dir);
 
         var c = converted.conversion();
         assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/Client.java (line 2)"),
-                new Declared("PASSWORD", SECRET, "tools/beans.js (line 1)")), c.declared());
-        assertEquals(List.of(Check.keysReplaced("tools/beans.js", List.of("PASSWORD"))), c.checks());
+                new Declared("CLIENT_SECRET", SECRET, "tools/Client.java (line 3)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.js (line 1)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/beans.js (line 2)"),
+                new Declared("API_TOKEN", SECRET, "tools/setup.ps1 (line 1)"),
+                new Declared("SIGNING_SECRET", SECRET, "tools/setup.ps1 (line 2)")), c.declared());
+        assertEquals(List.of(Check.keysReplaced("tools/beans.js", List.of("PASSWORD", "DB_PASSWORD")),
+                Check.keysReplaced("tools/setup.ps1", List.of("API_TOKEN", "SIGNING_SECRET"))), c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
                 + "API_KEY=   # From tools/Client.java (line 2)\n"
-                + "PASSWORD=   # From tools/beans.js (line 1)\n```\n",
-                "tools/Client.java", java.formatted("$API_KEY"),
-                "tools/beans.js", js.formatted("$PASSWORD")), written(converted));
+                + "CLIENT_SECRET=   # From tools/Client.java (line 3)\n"
+                + "PASSWORD=   # From tools/beans.js (line 1)\n"
+                + "DB_PASSWORD=   # From tools/beans.js (line 2)\n"
+                + "API_TOKEN=   # From tools/setup.ps1 (line 1)\n"
+                + "SIGNING_SECRET=   # From tools/setup.ps1 (line 2)\n```\n",
+                "tools/Client.java", java.formatted("$API_KEY", "$CLIENT_SECRET"),
+                "tools/beans.js", js.formatted("$PASSWORD", "$DB_PASSWORD"),
+                "tools/setup.ps1", powershell.formatted("$API_TOKEN", "$SIGNING_SECRET")), written(converted));
+    }
+
+    /**
+     * A {@code key} attribute that names no credential leaves the {@code name} beside it to name one, as
+     * {@code <add key="Label" name="password" value="…"/>} does, and a {@code key} that names one still does so
+     * whatever the {@code name} says; with neither naming one, the value stays.
+     */
+    @Test
+    void aNameAttributeNamesAValueWhenTheKeyBesideItNamesNone() throws Exception {
+        var config = "<appSettings>\n  <add key=\"Label\" name=\"password\" value=\"%s\"/>\n"
+                + "  <add key=\"ApiKey\" name=\"Label\" value=\"%s\"/>\n"
+                + "  <add key=\"Title\" name=\"caption\" value=\"Tr0ub4dor3cap\"/>\n</appSettings>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/mixed.xml", config.formatted("Tr0ub4dor3mix", "Tr0ub4dor3key"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/mixed.xml (line 2)"),
+                new Declared("API_KEY", SECRET, "tools/mixed.xml (line 3)")), c.declared());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/mixed.xml (line 2)\n"
+                + "API_KEY=   # From tools/mixed.xml (line 3)\n```\n",
+                "tools/mixed.xml", config.formatted("$PASSWORD", "$API_KEY")), written(converted));
     }
 
     /**
