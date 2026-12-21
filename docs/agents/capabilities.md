@@ -131,10 +131,11 @@ a test whose client drops sees the server notice within a few intervals rather t
 the stream opens on the request's thread). `McpConnectionManager.failTurnOffWritesForTest` makes each save of an MCP
 server JClaw turns off fail in the database, so a test sees what such a turn-off logs (JF-1198; a process-global setter,
 listed since no hook in `app/` calls it). `SlackChannel.installForTest` and `WhatsAppChannel.installForTest` send
-every Web API call made with a bot token, and every Graph call for a phone number id, to a stand-in on loopback from
-any thread until `clearForTest`, as `TelegramChannel.installForTest` does for the Bot API, so a test sees a sync turn's
-reply and a stop's notice on Slack and WhatsApp (JF-763; process-global setters, listed since no hook in `app/` calls
-them). `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a
+every Web API call `SlackChannel` makes with a bot token, and every Graph call `WhatsAppChannel` makes for a phone
+number id, to a stand-in on loopback from any thread until `clearForTest`, as `TelegramChannel.installForTest` does for
+the Bot API, so a test sees a sync turn's reply and a stop's notice on Slack and WhatsApp (JF-763; process-global
+setters, listed since no hook in `app/` calls them). `SlackWebApi`, `SlackFileUploader`, `WhatsAppMediaDownloader`
+and `WhatsAppCloudApiProbe` still call slack.com and graph.facebook.com under them. `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a
 workspace write reaches fail with an I/O error, so a test sees a create whose own write fails after its folder exists
 (JF-1216; a process-global setter, listed since no hook in `app/` calls it).
 `SubagentSpawnTool.failChildSetupStepForTest` makes the next n children to reach the named setup

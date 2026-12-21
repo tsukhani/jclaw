@@ -130,9 +130,10 @@ public class WhatsAppChannel implements Channel {
     }
 
     /**
-     * Test-only: every Graph call for {@code phoneNumberId} goes to {@code apiBase}, as {@code http://127.0.0.1:<port>/},
-     * in place of graph.facebook.com, from any thread, as {@code TelegramChannel.installForTest} does for the Bot API.
-     * {@link #clearForTest} undoes it.
+     * Test-only: every Graph call this class makes for {@code phoneNumberId} goes to {@code apiBase}, as
+     * {@code http://127.0.0.1:<port>/}, in place of graph.facebook.com, from any thread, as
+     * {@code TelegramChannel.installForTest} does for the Bot API. {@link #clearForTest} undoes it.
+     * {@link WhatsAppMediaDownloader} and {@link WhatsAppCloudApiProbe} still call graph.facebook.com.
      */
     public static void installForTest(String phoneNumberId, String apiBase) {
         API_BASES_FOR_TEST.put(phoneNumberId, apiBase);

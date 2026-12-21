@@ -64,9 +64,9 @@ import java.util.function.Supplier;
  * JF-225: a stop that lands while a turn's request row is written but not yet committed reads the conversation without
  * it, as the live database's READ COMMITTED does, so it cannot write that request's marker itself. The marker goes
  * under the request once the row commits, before anything the next message adds. The test database's pooled
- * connections read committed rows only, as the live database's do; each stop here also reads through one set to READ
- * COMMITTED, so no test rests on the pool's default, and the {@code withEveryConnection...} tests hold every pooled
- * connection at that level for a whole run.
+ * connections read committed rows only, as the live database's do; so that no test rests on the pool's default, each
+ * stop here either reads through a connection set to READ COMMITTED or, in the {@code withEveryConnection...} tests,
+ * runs with every pooled connection held at that level for the whole run.
  */
 class StopBeforeTheRequestCommitsTest extends UnitTest {
 
@@ -511,7 +511,8 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
 
     /**
      * {@link #onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheNoticeStillSendingAfterTheMarker} on
-     * {@code api}'s channel: the notice's send is held until the marker has committed.
+     * {@code api}'s channel: the notice's send is held until the marker has committed. That test runs this body over
+     * {@code MockTelegramServer}, so a change to what the hand-over guarantees goes into both.
      */
     private void assertTheQueuedMessageWaitsForTheNoticeStillSendingAfterTheMarker(ChannelApi api) throws Exception {
         var convo = seedConversation(api.channelType, PEER);
@@ -550,7 +551,8 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
 
     /**
      * {@link #onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheMarkerOwedOnceTheNoticeIsSent} on
-     * {@code api}'s channel: the notice goes out while the request is still uncommitted.
+     * {@code api}'s channel: the notice goes out while the request is still uncommitted. That test runs this body over
+     * {@code MockTelegramServer}, so a change to what the hand-over guarantees goes into both.
      */
     private void assertTheQueuedMessageWaitsForTheMarkerOwedOnceTheNoticeIsSent(ChannelApi api) throws Exception {
         var convo = seedConversation(api.channelType, PEER);
@@ -809,7 +811,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             var during = setEveryConnection(session -> levels.getOrDefault(session, Connection.TRANSACTION_READ_COMMITTED));
             assertEquals(levels.keySet(), during.keySet(), "the pool opened no other connection meanwhile");
             assertEquals(Set.of(Connection.TRANSACTION_READ_COMMITTED), Set.copyOf(during.values()),
-                    "every connection read committed rows only throughout");
+                    "every connection was still at READ COMMITTED at the end");
         };
     }
 

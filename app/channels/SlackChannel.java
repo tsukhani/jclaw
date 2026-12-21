@@ -76,9 +76,10 @@ public class SlackChannel implements Channel {
     }
 
     /**
-     * Test-only: every Web API call made with {@code botToken} goes to {@code methodsUrlPrefix}, as
+     * Test-only: every Web API call this class makes with {@code botToken} goes to {@code methodsUrlPrefix}, as
      * {@code http://127.0.0.1:<port>/api/}, in place of Slack, from any thread, as
-     * {@code TelegramChannel.installForTest} does for the Bot API. {@link #clearForTest} undoes it.
+     * {@code TelegramChannel.installForTest} does for the Bot API. {@link #clearForTest} undoes it. The calls
+     * {@link SlackWebApi} and {@link SlackFileUploader} make with the token still go to slack.com.
      */
     public static void installForTest(String botToken, String methodsUrlPrefix) {
         var config = new SlackConfig();
