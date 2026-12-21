@@ -105,11 +105,10 @@ class BackgroundCompletionTest extends UnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -248,7 +247,7 @@ class BackgroundCompletionTest extends UnitTest {
 
         var answer = yieldIn(chat, "{\"runId\":\"" + run.id() + "\"}");
         release(chat, held);
-        awaitIdle(chat);
+        AwaitFixture.awaitIdle(chat.conversationId());
 
         assertEquals("{\"action\":\"already_terminal\",\"runId\":\"" + run.id() + "\",\"status\":\"COMPLETED\","
                 + "\"reply\":\"" + CHILD_REPLY + "\",\"conversation_id\":\"" + run.childConversationId() + "\"}", answer);
@@ -267,11 +266,12 @@ class BackgroundCompletionTest extends UnitTest {
                 () -> new SubagentSpawnTool().execute("{\"task\":\"" + CHILD_TASK + "\",\"async\":true,"
                         + "\"label\":\"alpha\"}", agent(chat)))).getAsJsonObject();
         var runId = spawned.get("run_id").getAsString();
-        await(() -> ConversationQueue.getQueueSize(chat.conversationId()) == 1, "the run's wake waits behind the turn");
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(1,
+                ConversationQueue.getQueueSize(chat.conversationId()), "the run's wake waits behind the turn"));
 
         var answer = yieldIn(chat, "{\"all\":true}");
         release(chat, held);
-        awaitIdle(chat);
+        AwaitFixture.awaitIdle(chat.conversationId());
 
         assertEquals("{\"results\":[{\"run_id\":\"" + runId + "\",\"reply\":\"" + CHILD_REPLY
                 + "\",\"status\":\"COMPLETED\"}],\"count\":1}", answer);
@@ -293,7 +293,7 @@ class BackgroundCompletionTest extends UnitTest {
 
         var answer = yieldIn(chat, "{\"runId\":\"" + run.id() + "\"}");
         complete(chat, run, "alpha");
-        awaitIdle(chat);
+        AwaitFixture.awaitIdle(chat.conversationId());
 
         assertEquals("{\"action\":\"already_terminal\",\"runId\":\"" + run.id() + "\",\"status\":\"COMPLETED\","
                 + "\"reply\":\"" + CHILD_REPLY + "\",\"conversation_id\":\"" + run.childConversationId() + "\"}", answer);
@@ -417,7 +417,8 @@ class BackgroundCompletionTest extends UnitTest {
             var announcer = Thread.ofVirtual().start(() -> SubagentSpawnTool.runAsyncAndAnnounce(run.id(),
                     run.childAgentId(), run.childConversationId(), chat.conversationId(), chat.agentName(),
                     "session", "fresh", "alpha", 30, "read the logs"));
-            await(() -> requests.size() == 1, "the child calls its model");
+            AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(1, requests.size(),
+                    "the child calls its model"));
             assertTrue(SubagentRegistry.kill(run.id(), "operator stop").killed());
             announcer.join(WAIT.toMillis());
             assertFalse(announcer.isAlive(), "the run's thread ends after the kill");
@@ -1038,10 +1039,6 @@ class BackgroundCompletionTest extends UnitTest {
                 null, null, null));
     }
 
-    private static void awaitIdle(Chat chat) {
-        await(() -> !ConversationQueue.isBusy(chat.conversationId()), "the conversation is free");
-    }
-
     private void awaitTurns(Chat chat, int turns) {
         await(() -> requests.size() >= turns && !ConversationQueue.isBusy(chat.conversationId())
                 && replyCount(chat) >= turns, turns + " turns end");
@@ -1095,15 +1092,6 @@ class BackgroundCompletionTest extends UnitTest {
     }
 
     private static void await(BooleanSupplier condition, String what) {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out waiting until " + what);
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
-        }
+        AwaitFixture.await().atMost(WAIT).alias(what).until(condition::getAsBoolean);
     }
 }
