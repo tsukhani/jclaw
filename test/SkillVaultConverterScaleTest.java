@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.IntFunction;
+import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -37,9 +38,10 @@ class SkillVaultConverterScaleTest extends UnitTest {
     private static final int MAX_DECLARED = 32;
     /**
      * Twice the eightfold growth a time proportional to the values gives. On a developer's Mac, going from 3,750 values
-     * to 30,000 took 7.7 to 8.4 times as long, 8.6 to 10.8 with every core busy, and 28 to 64 times with any one of these
-     * reverted to rereading the file for each value: numbering a name, relining, a value's line, a URL password's
-     * {@code ://} lookback, an element's overlap check (elements only). A ratio, unlike a time limit, does not let a
+     * to 30,000 took 7.7 to 8.6 times as long (one value a line: 8.6 to 10.8 with every core busy), and 24 to 64
+     * times with any one of these reverted to rereading the file for each value: numbering a name, relining, a value's
+     * line, a URL password's {@code ://} lookback, an element's overlap check (elements only), the name beside a
+     * value's lookback to its line's start (pairs on one line only). A ratio, unlike a time limit, does not let a
      * regression pass on a faster host.
      */
     private static final double MAX_GROWTH = 16;
@@ -96,12 +98,12 @@ class SkillVaultConverterScaleTest extends UnitTest {
         return "Xk9pQ" + i + "vLm2";
     }
 
-    private static String lines(IntFunction<String> line) {
-        return lines(VALUES, line);
+    private static String joined(IntFunction<String> each) {
+        return joined(VALUES, each);
     }
 
-    private static String lines(int count, IntFunction<String> line) {
-        return IntStream.rangeClosed(1, count).mapToObj(line).collect(Collectors.joining());
+    private static String joined(int count, IntFunction<String> each) {
+        return IntStream.rangeClosed(1, count).mapToObj(each).collect(Collectors.joining());
     }
 
     private record Timed(SkillVaultConverter.Converted converted, long nanos) {}
@@ -142,15 +144,16 @@ class SkillVaultConverterScaleTest extends UnitTest {
     }
 
     /**
-     * What converting {@code path}, whose {@code i}th value stands on line {@code i + 2}, must give: every value
+     * What converting {@code path}, whose {@code i}th value stands on line {@code lineOf(i)}, must give: every value
      * replaced by its numbered name, the first 32 declared on their lines and the rest named in a warning.
      */
     private static void assertConvertedWithEveryValueNumbered(SkillVaultConverter.Converted converted, String path,
-                                                             String replaced) throws Exception {
+                                                             IntUnaryOperator lineOf, String replaced)
+            throws Exception {
         var c = converted.conversion();
         var names = IntStream.rangeClosed(1, VALUES).mapToObj(SkillVaultConverterScaleTest::password).toList();
-        var declared = IntStream.rangeClosed(1, MAX_DECLARED)
-                .mapToObj(i -> new Declared(password(i), SECRET, "%s (line %d)".formatted(path, i + 2))).toList();
+        var declared = IntStream.rangeClosed(1, MAX_DECLARED).mapToObj(
+                i -> new Declared(password(i), SECRET, "%s (line %d)".formatted(path, lineOf.applyAsInt(i)))).toList();
         assertEquals(declared, c.declared());
         assertEquals(List.of(new ValueFile(path, "keys-replaced", names, null)), c.valueFiles());
         assertEquals(List.of(Check.warning(("SKILL.md's secrets section declares at most 32 values, so %d more were not"
@@ -166,19 +169,47 @@ class SkillVaultConverterScaleTest extends UnitTest {
         var xml = "<?xml version=\"1.0\"?>\n<config>\n%s</config>\n";
 
         var converted = convertedInTimeProportionalToItsValues("tools/data.xml",
-                count -> xml.formatted(lines(count, i -> "  <password>" + value(i) + "</password>\n")));
+                count -> xml.formatted(joined(count, i -> "  <password>" + value(i) + "</password>\n")));
 
-        assertConvertedWithEveryValueNumbered(converted, "tools/data.xml",
-                xml.formatted(lines(i -> "  <password>$" + password(i) + "</password>\n")));
+        assertConvertedWithEveryValueNumbered(converted, "tools/data.xml", i -> i + 2,
+                xml.formatted(joined(i -> "  <password>$" + password(i) + "</password>\n")));
+    }
+
+    /** Elements on one line, as a minified file holds them: a step reading a value's whole line reads the file. */
+    @Test
+    void passwordElementsOnOneLineConvertInTimeProportionalToTheirCountEachUnderItsOwnNumber() throws Exception {
+        var xml = "<?xml version=\"1.0\"?>\n<config>\n%s\n</config>\n";
+
+        var converted = convertedInTimeProportionalToItsValues("tools/data.xml",
+                count -> xml.formatted(joined(count, i -> "<password>" + value(i) + "</password>")));
+
+        assertConvertedWithEveryValueNumbered(converted, "tools/data.xml", i -> 3,
+                xml.formatted(joined(i -> "<password>$" + password(i) + "</password>")));
     }
 
     @Test
     void passwordLinesInOneDocumentConvertInTimeProportionalToTheirCountEachUnderItsOwnNumber() throws Exception {
         var converted = convertedInTimeProportionalToItsValues("references/notes.md",
-                count -> "# Notes\n\n" + lines(count, i -> "password=" + value(i) + "\n"));
+                count -> "# Notes\n\n" + joined(count, i -> "password=" + value(i) + "\n"));
 
-        assertConvertedWithEveryValueNumbered(converted, "references/notes.md",
-                "# Notes\n\n" + lines(i -> "password=$" + password(i) + "\n"));
+        assertConvertedWithEveryValueNumbered(converted, "references/notes.md", i -> i + 2,
+                "# Notes\n\n" + joined(i -> "password=$" + password(i) + "\n"));
+    }
+
+    /**
+     * On one line, a value's lookback to its line's start reads back to the file's start. The words between pairs
+     * lengthen it against the work done for each value: with one space between them, {@code besideName}'s old lookback
+     * grew 17.9 times, just over the ceiling; with these words, 24.7.
+     */
+    @Test
+    void passwordPairsOnOneLineConvertInTimeProportionalToTheirCountEachUnderItsOwnNumber() throws Exception {
+        var words = " and so on".repeat(4) + " ";
+
+        var converted = convertedInTimeProportionalToItsValues("references/notes.md",
+                count -> "# Notes\n\n" + joined(count, i -> "password=" + value(i) + words) + "\n");
+
+        assertConvertedWithEveryValueNumbered(converted, "references/notes.md", i -> 3,
+                "# Notes\n\n" + joined(i -> "password=$" + password(i) + words) + "\n");
     }
 
     /**
