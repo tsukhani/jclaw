@@ -283,7 +283,8 @@ final class SkillValueFiles {
         var name = path.substring(slash + 1);
         var named = cut(name, BACKUP_SUFFIX);
         var numbered = cut(name, NUMBERED_BACKUP_SUFFIX);
-        // The judges call original() again, which finds nothing left to cut from numbered and so recurses no further.
+        // isNamedValuesFile, isNamedXmlValuesFile and isKeyFileName call original() on numbered, which has nothing
+        // left to cut, so this recurses once.
         if (numbered.length() < named.length() && namesValuesOrKeys(path.substring(0, slash + 1) + numbered)) {
             return numbered;
         }

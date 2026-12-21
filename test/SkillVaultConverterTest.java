@@ -1485,13 +1485,15 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A copy numbered as logrotate numbers its copies reads as the file it copies when that file's name counts on its
-     * own or is in a format a file of values or keys comes in: password.txt.1 and .2, a key file's, a config.ini.3 and
-     * an app.ini.1 holding a password of plain words and a settings.xml.1 go to the vault as their originals would,
-     * and a key store's binary copy is dropped with its check line.
+     * own or is in a format a file of values or keys comes in: password.txt.1 and .2, api_token.txt.14 (the last copy
+     * {@code rotate 14} keeps), a key file's, a config.ini.3 and an app.ini.1 holding a password of plain words and a
+     * settings.xml.1 go to the vault as their originals would, and a key store's binary copy is dropped with its check
+     * line.
      */
     @Test
     void aNumberedCopyOfACredentialsFileGoesToTheVaultAsItsOriginalWould() throws Exception {
         var dir = skill("SKILL.md", HEAD,
+                "tools/api_token.txt.14", "Tr0ub4dor3fourteen\n",
                 "tools/app.ini.1", "[cache]\npassword = correct horse battery\n[queue]\npassword = Tr0ub4dor3que\n",
                 "tools/config.ini.3",
                 "; INI's comment\n[db]\npassword = correct horse battery\n[replica]\npassword = Tr0ub4dor3rp\n",
@@ -1505,7 +1507,8 @@ class SkillVaultConverterTest extends UnitTest {
 
         var c = converted.conversion();
         var binary = "a binary file, which JClaw cannot read names from";
-        assertEquals(List.of(new Declared("CACHE_PASSWORD", SECRET, "tools/app.ini.1 (cache.password)"),
+        assertEquals(List.of(new Declared("API_TOKEN", SECRET, "tools/api_token.txt.14 (the whole file)"),
+                new Declared("CACHE_PASSWORD", SECRET, "tools/app.ini.1 (cache.password)"),
                 new Declared("QUEUE_PASSWORD", SECRET, "tools/app.ini.1 (queue.password)"),
                 new Declared("DB_PASSWORD", SECRET, "tools/config.ini.3 (db.password)"),
                 new Declared("REPLICA_PASSWORD", SECRET, "tools/config.ini.3 (replica.password)"),
@@ -1514,6 +1517,7 @@ class SkillVaultConverterTest extends UnitTest {
                 new Declared("PASSWORD_2", SECRET, "tools/password.txt.2 (the whole file)"),
                 new Declared("SETTINGS", SECRET, "tools/settings.xml.1 (the whole file)")), c.declared());
         assertEquals(List.of(
+                new ValueFile("tools/api_token.txt.14", "removed", List.of("API_TOKEN"), null),
                 new ValueFile("tools/app.ini.1", "removed", List.of("CACHE_PASSWORD", "QUEUE_PASSWORD"), null),
                 new ValueFile("tools/client.p12.1", "removed-undeclared", List.of(), binary),
                 new ValueFile("tools/config.ini.3", "removed", List.of("DB_PASSWORD", "REPLICA_PASSWORD"), null),
@@ -1524,6 +1528,7 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(Check.dropped("tools/client.p12.1", "JClaw cannot read names from a binary file")),
                 c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_TOKEN=   # From tools/api_token.txt.14 (the whole file)\n"
                 + "CACHE_PASSWORD=   # From tools/app.ini.1 (cache.password)\n"
                 + "QUEUE_PASSWORD=   # From tools/app.ini.1 (queue.password)\n"
                 + "DB_PASSWORD=   # From tools/config.ini.3 (db.password)\n"
