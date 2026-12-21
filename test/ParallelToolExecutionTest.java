@@ -1811,7 +1811,79 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         assertEquals(1, warnings.size(), events.toString());
         assertEquals("tool", warnings.getFirst().category());
         assertEquals(agent.name, warnings.getFirst().agentId());
-        assertEquals("Tool call c1: a progress frame could not be built: com.google.gson.JsonSyntaxException: "
+        assertEquals("Tool call c1: a progress frame was not sent: com.google.gson.JsonSyntaxException: "
                 + "java.io.EOFException: End of input at line 1 column 12 path $.results", warnings.getFirst().message());
+    }
+
+    @Test
+    void aParallelCallWhoseEndCannotBeSentStillHasItsResultSavedInDeclaredOrder() {
+        var agentName = "end-not-sent-" + ThreadLocalRandom.current().nextLong(Long.MAX_VALUE);
+        long[] ids = seedAgentAndConversation(agentName);
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var messages = new ArrayList<ChatMessage>();
+        var frames = Collections.synchronizedList(new ArrayList<AgentRunner.ToolCallEvent>());
+        Consumer<String> onStatus = status -> {
+            if (status.startsWith("{\"toolEnd\":{\"id\":\"c2\"")) throw new Error("the page went away");
+        };
+
+        var warnings = EventLogger.captureMatchingForTest(
+                e -> agentName.equals(e.agentId()) && "WARN".equals(e.level()),
+                _ -> ParallelToolExecutor.executeToolsParallel(List.of(
+                                new ToolCall("c1", "function", new FunctionCall("safe_x", "{}")),
+                                new ToolCall("c2", "function", new FunctionCall("safe_y", "{}"))),
+                        agent, ids[1], messages, onStatus, frames::add, null, new AtomicBoolean(false),
+                        new ConversationSink(conversation), null));
+
+        assertEquals(List.of("c1", "c2"), messages.stream().map(ChatMessage::toolCallId).toList());
+        assertEquals(List.of("ok-from-safe_x", "ok-from-safe_y"), contents(messages));
+        assertEquals(List.of("c1", "c2"), frames.stream().map(AgentRunner.ToolCallEvent::id).toList());
+        assertEquals(List.of("Tool call c2: a progress frame was not sent: java.lang.Error: the page went away"),
+                warnings.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void aCallWhoseEndCannotBeSentStillHasItsResultSaved() {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var messages = new ArrayList<ChatMessage>();
+        Consumer<String> onStatus = status -> {
+            if (status.startsWith("{\"toolEnd\"")) throw new IllegalStateException("the stream is closed");
+        };
+
+        var events = EventLogger.captureForTest(() -> ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("c1", "function", new FunctionCall("safe_x", "{}"))), agent, ids[1], messages,
+                onStatus, null, null, new AtomicBoolean(false), new ConversationSink(conversation), null));
+
+        assertEquals(List.of("ok-from-safe_x"), contents(messages));
+        assertEquals(List.of("Tool call c1: a progress frame was not sent: java.lang.IllegalStateException: "
+                        + "the stream is closed"),
+                events.stream().filter(e -> e.level().equals("WARN")).map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void aCallWhoseStartCannotBeSentStillRunsAndSaysItEnded() {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var messages = new ArrayList<ChatMessage>();
+        var statuses = new ArrayList<String>();
+        Consumer<String> onStatus = status -> {
+            statuses.add(status);
+            if (status.startsWith("{\"toolStart\"")) throw new IllegalStateException("the stream is closed");
+        };
+
+        var events = EventLogger.captureForTest(() -> ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("c1", "function", new FunctionCall("safe_x", "{}"))), agent, ids[1], messages,
+                onStatus, null, null, new AtomicBoolean(false), new ConversationSink(conversation), null));
+
+        assertEquals(List.of("ok-from-safe_x"), contents(messages));
+        assertEquals(List.of("Using tool: safe_x",
+                "{\"toolStart\":{\"id\":\"c1\",\"name\":\"safe_x\",\"icon\":\"wrench\",\"arguments\":\"{}\"}}",
+                "{\"toolEnd\":{\"id\":\"c1\",\"resultText\":\"ok-from-safe_x\"}}"), statuses);
+        assertEquals(List.of("Tool call c1: a progress frame was not sent: java.lang.IllegalStateException: "
+                        + "the stream is closed"),
+                events.stream().filter(e -> e.level().equals("WARN")).map(EventLogger.Captured::message).toList());
     }
 }

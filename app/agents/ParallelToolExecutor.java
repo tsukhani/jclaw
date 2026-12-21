@@ -489,17 +489,18 @@ public final class ParallelToolExecutor {
         return id == null || id.isBlank() ? null : id;
     }
 
-    /** Sends a call's start or end; a frame that cannot be built is logged, and never costs the call its result. */
+    /**
+     * Sends a call's start or end; one that cannot be built or sent is logged, and never costs the call its result: a
+     * call's end goes out after {@link #runToolCallCaught}, so an Error escaping here would end a parallel call's
+     * virtual thread with no result, and the commit would skip the call as canceled (JF-189).
+     */
     private static void announce(Consumer<String> onStatus, Agent agent, String callId, Supplier<String> frame) {
-        String content;
         try {
-            content = frame.get();
-        } catch (RuntimeException e) {
+            onStatus.accept(frame.get());
+        } catch (@SuppressWarnings("java:S1181") Throwable t) {
             EventLogger.warn("tool", agent.name, null,
-                    "Tool call %s: a progress frame could not be built: %s".formatted(callId, e));
-            return;
+                    "Tool call %s: a progress frame was not sent: %s".formatted(callId, t));
         }
-        onStatus.accept(content);
     }
 
     /**
