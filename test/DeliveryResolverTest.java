@@ -6,6 +6,11 @@ import play.test.Fixtures;
 import play.test.UnitTest;
 import services.Tx;
 import tools.DeliveryResolver;
+import utils.AppClock;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 
 /**
  * JCLAW-726: pins the shared "most-recently-updated conversation ->
@@ -72,13 +77,12 @@ class DeliveryResolverTest extends UnitTest {
             older.agent = agent;
             older.channelType = "slack";
             older.peerId = "C-OLD";
-            older.save();
-            try { Thread.sleep(5); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+            AppClock.runWith(at(T0), older::save);
             var newer = new Conversation();
             newer.agent = agent;
             newer.channelType = "telegram";
             newer.peerId = "999";
-            newer.save();
+            AppClock.runWith(at(T0.plusSeconds(1)), newer::save);
         });
         assertEquals("telegram:999", DeliveryResolver.inferSpec(agent).orElse(null),
                 "inference must pick the most-recently-updated conversation");
@@ -88,10 +92,9 @@ class DeliveryResolverTest extends UnitTest {
     }
 
     @Test
-    void theCallingConversationWinsOverAMoreRecentOne() throws Exception {
-        var calling = persistConversation("web", "admin");
-        Thread.sleep(10);
-        persistConversation("telegram", "999");
+    void theCallingConversationWinsOverAMoreRecentOne() {
+        var calling = AppClock.callWith(at(T0), () -> persistConversation("web", "admin"));
+        AppClock.runWith(at(T0.plusSeconds(1)), () -> persistConversation("telegram", "999"));
 
         assertEquals("web:" + calling.id,
                 agents.ToolContext.withConversation(calling.id, () -> DeliveryResolver.inferSpec(agent).orElse(null)),
@@ -148,6 +151,12 @@ class DeliveryResolverTest extends UnitTest {
     }
 
     // === Helpers ===
+
+    private static final Instant T0 = Instant.parse("2026-01-01T00:00:00Z");
+
+    private static Clock at(Instant instant) {
+        return Clock.fixed(instant, ZoneOffset.UTC);
+    }
 
     private Agent persistAgent(String name) {
         return Tx.run(() -> {
