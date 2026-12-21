@@ -328,6 +328,30 @@ describe('DataTable — the keyboard\'s row', () => {
     expect(focused()).toBe('row Alpha')
   })
 
+  it('keeps focus on a row\'s control when a refresh moves its row', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+    tab()
+
+    await table.setProps({ data: [gamma, delta, beta, alpha] })
+    await nextTick()
+
+    expect(focused()).toBe('button Star Beta')
+    expect(shaded(table)).toEqual(['Beta'])
+  })
+
+  it('moves focus to the row now at its place when a refresh drops the row whose control had focus', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+    tab()
+
+    await table.setProps({ data: [alpha, gamma] })
+    await nextTick()
+
+    expect(focused()).toBe('row Gamma')
+    expect(shaded(table)).toEqual(['Gamma'])
+  })
+
   it('follows the reached record through a refresh while focus is elsewhere, without taking focus', async () => {
     const table = await mountKeyed()
     await reachRow(table, 2)
