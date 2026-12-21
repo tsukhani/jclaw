@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -46,6 +47,8 @@ public class WhatsAppChannel implements Channel {
 
     private static final Gson gson = GsonHolder.GSON;
     private static final String API_BASE = "https://graph.facebook.com/v21.0/";
+    /** phone number id → the stand-in Graph API {@link #installForTest} put in its place; empty outside a test. */
+    private static final Map<String, String> API_BASES_FOR_TEST = new ConcurrentHashMap<>();
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);
 
     private static final String WHATSAPP = "whatsapp";
@@ -124,6 +127,20 @@ public class WhatsAppChannel implements Channel {
         this.bindingId = bindingId;
         this.templateName = templateName;
         this.templateLanguage = templateLanguage;
+    }
+
+    /**
+     * Test-only: every Graph call for {@code phoneNumberId} goes to {@code apiBase}, as {@code http://127.0.0.1:<port>/},
+     * in place of graph.facebook.com, from any thread, as {@code TelegramChannel.installForTest} does for the Bot API.
+     * {@link #clearForTest} undoes it.
+     */
+    public static void installForTest(String phoneNumberId, String apiBase) {
+        API_BASES_FOR_TEST.put(phoneNumberId, apiBase);
+    }
+
+    /** Test-only: undo {@link #installForTest}. */
+    public static void clearForTest(String phoneNumberId) {
+        API_BASES_FOR_TEST.remove(phoneNumberId);
     }
 
     /** Per-binding instance carrying this binding's Cloud-API credentials and 24h-window
@@ -367,7 +384,8 @@ public class WhatsAppChannel implements Channel {
 
     /** {@code /{phoneNumberId}/{edge}} on the Graph API, or null, logged, when the id is not all digits. */
     private static @Nullable HttpUrl phoneNumberEdge(WhatsAppConfig config, String edge) {
-        var number = WhatsAppGraphIds.nodeUrl(API_BASE, config.phoneNumberId());
+        var number = WhatsAppGraphIds.nodeUrl(API_BASES_FOR_TEST.getOrDefault(config.phoneNumberId(), API_BASE),
+                config.phoneNumberId());
         if (number == null) {
             EventLogger.warn(CHANNEL, null, WHATSAPP, "Graph request refused: " + WhatsAppGraphIds.PHONE_NUMBER_ID_REFUSED);
             return null;

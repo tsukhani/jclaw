@@ -11,7 +11,9 @@ import services.EventLogger;
 import utils.AppClock;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -35,6 +37,9 @@ import java.util.function.Supplier;
  * <p>A broadcast with a {@link Tab} builds each frame once for the tab and the watchers both (JF-209).
  */
 public final class TurnBroadcast {
+
+    /** What {@link #observeStopMarkerCommitsForTest} registered; empty outside a test. */
+    private static final List<Consumer<Long>> STOP_MARKER_COMMIT_OBSERVERS = new CopyOnWriteArrayList<>();
 
     private final boolean owns;
     private final @Nullable AtomicBoolean cancelled;
@@ -297,6 +302,7 @@ public final class TurnBroadcast {
     private void commitStopMarker(ConversationTurnStream.Turn open) {
         var id = conversationId;
         if (id == null) return;
+        STOP_MARKER_COMMIT_OBSERVERS.forEach(observer -> observer.accept(id));
         try {
             ConversationQueue.commitIfOwner(id, generation, null, () -> {
                 // Under the queue's lock: the turn ends before it releases, and a drained next turn keeps the generation.
@@ -305,6 +311,17 @@ public final class TurnBroadcast {
         } catch (RuntimeException e) {
             EventLogger.warn("queue", "Stop marker not written for conversation %d: %s".formatted(id, e.getMessage()));
         }
+    }
+
+    /**
+     * Test-only: call {@code observer} with the conversation's id on a frame's thread each time the frame found its turn
+     * open and its cancel flag set, before it takes the queue's lock to commit the turn's stop marker, so a test can end
+     * the turn and hand its conversation on in between (JF-763). Process-global: it hears every turn, so it must keep to
+     * the caller's own. Returns the handle that removes it.
+     */
+    public static Runnable observeStopMarkerCommitsForTest(Consumer<Long> observer) {
+        STOP_MARKER_COMMIT_OBSERVERS.add(observer);
+        return () -> STOP_MARKER_COMMIT_OBSERVERS.remove(observer);
     }
 
     /**

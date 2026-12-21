@@ -120,6 +120,9 @@ conversation in between (JF-952; listener-based, since the turn runs on a thread
 settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one
 each time a turn that did not save its request has settled that request's files, before it releases the conversation,
 so a test stops the turn in between (JF-951), a drain whose read of its conversation failed included (JF-1017).
+`TurnBroadcast.observeStopMarkerCommitsForTest` runs a hook on a frame's thread each time the frame found its canceled
+turn open and is about to take the queue's lock to commit the turn's stop marker, so a test stops the turn and hands
+its conversation on in between (JF-763; listener-based, since the frame arrives on the model stream's thread).
 `QueueDrainOrchestrator.observeConversationReadsForTest` runs a hook on a drain thread each time it is about to read
 the conversation it was handed, so a test stops the request in between or fails the read by throwing (JF-1017;
 listener-based, since the drain runs on a thread of its own). `ApiChatController.heartbeatChatStreamsEveryForTest`
@@ -127,7 +130,11 @@ heartbeats each chat stream opened after it at the test's interval in place of 1
 a test whose client drops sees the server notice within a few intervals rather than 30 s (JF-1046; process-global, since
 the stream opens on the request's thread). `McpConnectionManager.failTurnOffWritesForTest` makes each save of an MCP
 server JClaw turns off fail in the database, so a test sees what such a turn-off logs (JF-1198; a process-global setter,
-listed since no hook in `app/` calls it). `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a
+listed since no hook in `app/` calls it). `SlackChannel.installForTest` and `WhatsAppChannel.installForTest` send
+every Web API call made with a bot token, and every Graph call for a phone number id, to a stand-in on loopback from
+any thread until `clearForTest`, as `TelegramChannel.installForTest` does for the Bot API, so a test sees a sync turn's
+reply and a stop's notice on Slack and WhatsApp (JF-763; process-global setters, listed since no hook in `app/` calls
+them). `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a
 workspace write reaches fail with an I/O error, so a test sees a create whose own write fails after its folder exists
 (JF-1216; a process-global setter, listed since no hook in `app/` calls it).
 `SubagentSpawnTool.failChildSetupStepForTest` makes the next n children to reach the named setup

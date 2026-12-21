@@ -1,4 +1,6 @@
 import agents.AgentRunner;
+import agents.TurnBroadcast;
+import agents.TurnCancellation;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -274,6 +276,79 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
         awaitIdle(convo.id);
 
         assertEquals(List.of(new Terminal("stopped", List.of("user: Say hello", MARKER_ROW))), heard.get(convo.id));
+    }
+
+    /**
+     * The race the open check under the queue's lock guards (JF-677): a frame's thread finds the canceled turn open and
+     * goes to commit its marker, and before it takes the lock the runner stops the turn, writes the marker itself and
+     * hands the conversation, at the same generation, to the message queued behind it, whose request is then the newest
+     * row and unanswered.
+     */
+    @Test
+    void aFrameThatFoundTheCanceledTurnOpenWritesNoMarkerUnderTheMessageTheConversationWentToMeanwhile()
+            throws Exception {
+        var rest = new CountDownLatch(1);
+        var nextAsked = new CountDownLatch(1);
+        var nextAnswer = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        // Ends at once after its second chunk: the server answers one call at a time, and the next message's is next.
+        var firstReply = holdAfterFirstToken(rest, chunk("content", "lo"), new CountDownLatch(0));
+        responder = exchange -> {
+            if (calls.getAndIncrement() == 0) {
+                firstReply.respond(exchange);
+                return;
+            }
+            nextAsked.countDown();
+            nextAnswer.await(30, TimeUnit.SECONDS);
+            LlmReplyFixture.send(exchange, reply("Still now."));
+        };
+        var convo = seedConversation("web");
+        var streamed = new Tab();
+        var queued = new Tab();
+        var canceled = new AtomicBoolean();
+        var frame = new AtomicReference<Thread>();
+        var held = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var stopHolding = TurnBroadcast.observeStopMarkerCommitsForTest(conversationId -> {
+            if (!convo.id.equals(conversationId) || !frame.compareAndSet(null, Thread.currentThread())) return;
+            held.countDown();
+            await(go);
+        });
+        try {
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "Say hello", canceled,
+                    streamed.callbacks(), null);
+            assertTrue(streamed.firstToken.await(30, TimeUnit.SECONDS), "test precondition: the reply started streaming");
+            AgentRunner.runStreaming(convo.agent, convo.id, "web", convo.peerId, "And now?",
+                    new AtomicBoolean(), queued.callbacks(), null);
+            assertTrue(queued.ended.await(30, TimeUnit.SECONDS));
+            assertEquals("complete: " + QUEUED, queued.outcome.get(),
+                    "test precondition: the second message queued behind the turn");
+            // TurnCancellation.cancel sets the flag and then runs its actions off its thread: a frame lands in between.
+            canceled.set(true);
+            rest.countDown();
+            assertTrue(held.await(30, TimeUnit.SECONDS), "test precondition: the next chunk's frame found the turn open");
+            TurnCancellation.cancel(canceled);
+            assertTrue(streamed.ended.await(30, TimeUnit.SECONDS), "the canceled turn must still end");
+            assertTrue(nextAsked.await(30, TimeUnit.SECONDS),
+                    "test precondition: the conversation went to the queued message, which saved its request");
+            assertEquals(List.of("user: Say hello", MARKER_ROW, "user: And now?"), committedRows(convo.id),
+                    "test precondition: the queued message's request is the newest row");
+            go.countDown();
+            frame.get().join(30_000);
+            assertFalse(frame.get().isAlive(), "the frame's thread never ended");
+        } finally {
+            go.countDown();
+            rest.countDown();
+            nextAnswer.countDown();
+            stopHolding.run();
+        }
+        awaitIdle(convo.id);
+
+        assertEquals("cancel", streamed.outcome.get());
+        var answered = List.of("user: Say hello", MARKER_ROW, "user: And now?", "assistant: Still now.");
+        assertEquals(answered, committedRows(convo.id));
+        assertEquals(List.of(new Terminal("stopped", List.of("user: Say hello", MARKER_ROW)),
+                new Terminal("complete", answered)), heard.get(convo.id));
     }
 
     // --- helpers ---

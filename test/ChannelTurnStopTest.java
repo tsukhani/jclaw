@@ -541,6 +541,36 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStopOfTheTurnAnUtteranceStartedFlushesPlaybackAndEndsTheOverlaysTurn() throws Exception {
+        var convo = seedConversation("voice");
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldAfterFirstToken(reached, release);
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        var speech = Speech.on(convo, current, overlay);
+        speech.starts();
+        var turn = speech.endsAsAnUtterance();
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn asked the model");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            overlay.awaitFrames(5);
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        awaitIdle(convo.id);
+
+        assertFalse(overlay.heardMoreThan(5, 500), "the overlay got " + overlay.frames());
+        assertEquals(wireOf(List.of(CAPTURING, THINKING, heard(ASK), FLUSH, turnComplete(VOICE_TURN))),
+                overlay.frames(), "the turn runs on the flag the utterance made the overlay's current one");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertNull(current.get(), "the stopped turn is no longer the overlay's");
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
     void aVoiceTurnNobodyStopsSpeaksItsReplyAndEndsItselfOnce() throws Exception {
         var convo = seedConversation("voice");
         var cancel = new AtomicBoolean();

@@ -1,15 +1,22 @@
 import agents.AgentRunner;
 import agents.ConversationSink;
 import channels.ChannelTransport;
+import channels.SlackChannel;
 import channels.TelegramChannel;
+import channels.WhatsAppChannel;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
+import com.zaxxer.hikari.HikariDataSource;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
 import models.MessageRole;
+import models.SlackBinding;
 import models.TelegramBinding;
+import models.WhatsAppBinding;
+import models.WhatsAppConversationWindow;
+import models.WhatsAppTransport;
 import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,26 +32,41 @@ import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /**
  * JF-225: a stop that lands while a turn's request row is written but not yet committed reads the conversation without
  * it, as the live database's READ COMMITTED does, so it cannot write that request's marker itself. The marker goes
- * under the request once the row commits, before anything the next message adds. The test database reads uncommitted
- * rows, so each stop here reads through a connection that sees committed rows only.
+ * under the request once the row commits, before anything the next message adds. The test database's pooled
+ * connections read committed rows only, as the live database's do; each stop here also reads through one set to READ
+ * COMMITTED, so no test rests on the pool's default, and the {@code withEveryConnection...} tests hold every pooled
+ * connection at that level for a whole run.
  */
 class StopBeforeTheRequestCommitsTest extends UnitTest {
 
@@ -57,6 +79,13 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     private static final String PEER = "5151";
     private static final String MARKER = "assistant (stop_marker): " + ConversationService.STOP_MARKER_CONTENT;
     private static final List<String> EARLIER_ROWS = List.of("user: " + EARLIER, "assistant: " + EARLIER_REPLY);
+    private static final Map<Integer, String> ISOLATION_LEVELS = Map.of(
+            Connection.TRANSACTION_READ_UNCOMMITTED, "READ UNCOMMITTED",
+            Connection.TRANSACTION_READ_COMMITTED, "READ COMMITTED",
+            Connection.TRANSACTION_REPEATABLE_READ, "REPEATABLE READ",
+            Connection.TRANSACTION_SERIALIZABLE, "SERIALIZABLE");
+    /** The channels whose messages reach an agent through a binding, which a turn's reply and a stop's notice go to. */
+    private static final Set<String> BOUND_CHANNELS = Set.of("telegram", "slack", "whatsapp");
 
     private final CountDownLatch modelCalled = new CountDownLatch(1);
     private HttpServer llmServer;
@@ -237,6 +266,37 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     @Test
+    void onSlackTheMessageQueuedBehindTheStoppedRequestWaitsForTheNoticeStillSendingAfterTheMarker()
+            throws Exception {
+        try (var slack = new SlackApi()) {
+            assertTheQueuedMessageWaitsForTheNoticeStillSendingAfterTheMarker(slack);
+        }
+    }
+
+    @Test
+    void onWhatsAppTheMessageQueuedBehindTheStoppedRequestWaitsForTheNoticeStillSendingAfterTheMarker()
+            throws Exception {
+        try (var whatsApp = new WhatsAppApi()) {
+            assertTheQueuedMessageWaitsForTheNoticeStillSendingAfterTheMarker(whatsApp);
+        }
+    }
+
+    @Test
+    void onSlackTheMessageQueuedBehindTheStoppedRequestWaitsForTheMarkerOwedOnceTheNoticeIsSent() throws Exception {
+        try (var slack = new SlackApi()) {
+            assertTheQueuedMessageWaitsForTheMarkerOwedOnceTheNoticeIsSent(slack);
+        }
+    }
+
+    @Test
+    void onWhatsAppTheMessageQueuedBehindTheStoppedRequestWaitsForTheMarkerOwedOnceTheNoticeIsSent()
+            throws Exception {
+        try (var whatsApp = new WhatsAppApi()) {
+            assertTheQueuedMessageWaitsForTheMarkerOwedOnceTheNoticeIsSent(whatsApp);
+        }
+    }
+
+    @Test
     void aVoiceStopWhileTheRequestIsUncommittedDropsTheQueuedUtteranceAndLeavesTheMarkerUnderTheRequest()
             throws Exception {
         var convo = seedConversation("voice", "voice-" + UUID.randomUUID());
@@ -254,6 +314,53 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"),
                 "the dropped utterance never ran");
         assertEquals(1, modelCalled.getCount(), "nothing reached the model");
+    }
+
+    @Test
+    void withEveryConnectionReadingCommittedRowsOnlyTheStoppedRequestGetsItsMarkerAndTheQueuedMessageRunsAfterIt()
+            throws Exception {
+        var convo = seedConversation("web", "web-" + UUID.randomUUID());
+
+        try (var _ = everyConnectionReadingCommittedRowsOnly()) {
+            whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
+                assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                        "test precondition: the next message queues behind the running turn");
+                assertEquals(OperatorStop.STOPPED, Tx.run(() -> ConversationQueue.stopOperatorTurn(convo.id, "web")));
+            });
+            assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
+            awaitIdle(convo.id);
+        }
+
+        var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+        assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+        assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+    }
+
+    @Test
+    void withEveryConnectionReadingCommittedRowsOnlyAChannelStopTellsThePersonOnceAndTheQueuedMessageRunsAfterTheMarker()
+            throws Exception {
+        try (var telegram = new MockTelegramServer()) {
+            var convo = seedConversation("telegram", PEER);
+            var token = bindTelegram(telegram, convo.agent);
+            try (var _ = everyConnectionReadingCommittedRowsOnly()) {
+                whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
+                    assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                            "test precondition: the next message queues behind the running turn");
+                    assertEquals(OperatorStop.STOPPED,
+                            Tx.run(() -> ConversationQueue.stopOperatorTurn(convo.id, "telegram")));
+                });
+                assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
+                awaitIdle(convo.id);
+                awaitSentTexts(telegram, 2);
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+
+            assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), sentTexts(telegram));
+            var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+            assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+            assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+        }
     }
 
     @Test
@@ -403,6 +510,226 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /**
+     * {@link #onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheNoticeStillSendingAfterTheMarker} on
+     * {@code api}'s channel: the notice's send is held until the marker has committed.
+     */
+    private void assertTheQueuedMessageWaitsForTheNoticeStillSendingAfterTheMarker(ChannelApi api) throws Exception {
+        var convo = seedConversation(api.channelType, PEER);
+        api.bind(convo.agent);
+        var noticeSent = new CountDownLatch(1);
+        api.holdNext(noticeSent);
+        try {
+            whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
+                assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                        "test precondition: the next message queues behind the running turn");
+                assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
+                        () -> ConversationQueue.stopOperatorTurn(convo.id, api.channelType)));
+            });
+            awaitCommitted(convo.id, MARKER);
+            api.awaitSent(1);
+            // The marker's thread hands the conversation on as soon as the marker commits: 500 ms lets that show.
+            Thread.sleep(500);
+
+            assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent(),
+                    "no reply goes out while the notice is still being sent");
+            assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
+            assertEquals(1, modelCalled.getCount(), "the next message has not run");
+            noticeSent.countDown();
+            assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the notice was sent");
+            awaitIdle(convo.id);
+            api.awaitSent(2);
+
+            assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), api.sent());
+            var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+            assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+            assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+        } finally {
+            noticeSent.countDown();
+        }
+    }
+
+    /**
+     * {@link #onTelegramTheMessageQueuedBehindTheStoppedRequestWaitsForTheMarkerOwedOnceTheNoticeIsSent} on
+     * {@code api}'s channel: the notice goes out while the request is still uncommitted.
+     */
+    private void assertTheQueuedMessageWaitsForTheMarkerOwedOnceTheNoticeIsSent(ChannelApi api) throws Exception {
+        var convo = seedConversation(api.channelType, PEER);
+        api.bind(convo.agent);
+        whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {
+            assertFalse(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)),
+                    "test precondition: the next message queues behind the running turn");
+            assertEquals(OperatorStop.STOPPED, readingCommittedRowsOnly(
+                    () -> ConversationQueue.stopOperatorTurn(convo.id, api.channelType)));
+            api.awaitSent(1);
+            // The notice's thread hands the conversation on as soon as the send returns: 500 ms lets that show.
+            Thread.sleep(500);
+
+            assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent());
+            assertEquals(1, ConversationQueue.getQueueSize(convo.id),
+                    "the next message waits for the marker of the request still being written");
+            assertEquals(1, modelCalled.getCount(), "the next message has not run");
+        });
+        assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the marker was written");
+        awaitIdle(convo.id);
+        api.awaitSent(2);
+
+        assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), api.sent());
+        var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
+        assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
+        assertEquals(expected, committedRows(convo.id, "created_at, id"), "as the model is shown them");
+    }
+
+    /**
+     * A channel's send API on 127.0.0.1, where its channel class is pointed for the binding the test makes: it records
+     * the text of each message sent, before it answers, and holds the send of the next one when asked.
+     */
+    private abstract static class ChannelApi implements AutoCloseable {
+        final String channelType;
+        private final HttpServer server;
+        private final ExecutorService threads = Executors.newCachedThreadPool();
+        private final List<String> sent = new CopyOnWriteArrayList<>();
+        private final Queue<CountDownLatch> holds = new ConcurrentLinkedQueue<>();
+
+        ChannelApi(String channelType, String answer) throws IOException {
+            this.channelType = channelType;
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setExecutor(threads);
+            server.createContext("/", exchange -> {
+                try {
+                    var text = messageText(exchange.getRequestURI().getPath(),
+                            new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                    if (text != null) {
+                        sent.add(text);
+                        var hold = holds.poll();
+                        if (hold != null) awaitQuietly(hold, 30);
+                    }
+                    var body = answer.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } finally {
+                    exchange.close();
+                }
+            });
+            server.start();
+        }
+
+        /** The text of the message a request to {@code path} sends, or null for a call that sends none. */
+        abstract String messageText(String path, String body);
+
+        /** Binds {@code agent} to this channel and points the binding's sends here. */
+        abstract void bind(Agent agent);
+
+        String baseUrl() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        }
+
+        /** Hold the next message's send, already recorded, until {@code release} opens, for up to 30 s. */
+        void holdNext(CountDownLatch release) {
+            holds.add(release);
+        }
+
+        List<String> sent() {
+            return List.copyOf(sent);
+        }
+
+        /** Waits, up to 10 s, until {@code count} messages were sent. */
+        void awaitSent(int count) throws InterruptedException {
+            for (int i = 0; i < 200 && sent.size() < count; i++) Thread.sleep(50);
+        }
+
+        @Override
+        public void close() throws Exception {
+            holds.forEach(CountDownLatch::countDown);
+            server.stop(0);
+            threads.shutdownNow();
+        }
+    }
+
+    /** Slack's Web API, whose {@code chat.postMessage} takes a form. */
+    private static final class SlackApi extends ChannelApi {
+        private final String token = "uncommitted-stop-slack-" + System.nanoTime();
+
+        SlackApi() throws IOException {
+            super("slack", "{\"ok\":true,\"channel\":\"" + PEER + "\",\"ts\":\"1765000000.000100\"}");
+        }
+
+        @Override
+        String messageText(String path, String body) {
+            if (!path.endsWith("/chat.postMessage")) return null;
+            for (var field : body.split("&")) {
+                if (field.startsWith("text=")) return URLDecoder.decode(field.substring(5), StandardCharsets.UTF_8);
+            }
+            return null;
+        }
+
+        @Override
+        void bind(Agent agent) {
+            Tx.run(() -> {
+                var binding = new SlackBinding();
+                binding.agent = Agent.findById(agent.id);
+                binding.botToken = token;
+                binding.signingSecret = "uncommitted-stop-signing-secret";
+                binding.transport = ChannelTransport.HTTP;
+                binding.webhookBaseUrl = "https://example.com";
+                binding.enabled = true;
+                binding.save();
+            });
+            SlackChannel.installForTest(token, baseUrl() + "api/");
+        }
+
+        @Override
+        public void close() throws Exception {
+            try {
+                SlackChannel.clearForTest(token);
+            } finally {
+                super.close();
+            }
+        }
+    }
+
+    /** WhatsApp's Cloud API, whose messages edge takes JSON; a typing cue or read receipt sends no text. */
+    private static final class WhatsAppApi extends ChannelApi {
+        private final String phoneNumberId = String.valueOf(System.nanoTime());
+
+        WhatsAppApi() throws IOException {
+            super("whatsapp", "{\"messaging_product\":\"whatsapp\",\"messages\":[{\"id\":\"wamid.stop\"}]}");
+        }
+
+        @Override
+        String messageText(String path, String body) {
+            if (!path.endsWith("/messages")) return null;
+            var message = JsonParser.parseString(body).getAsJsonObject();
+            return message.has("text") ? message.getAsJsonObject("text").get("body").getAsString() : null;
+        }
+
+        @Override
+        void bind(Agent agent) {
+            Tx.run(() -> {
+                var binding = new WhatsAppBinding();
+                binding.agent = Agent.findById(agent.id);
+                binding.transport = WhatsAppTransport.CLOUD_API;
+                binding.phoneNumberId = phoneNumberId;
+                binding.accessToken = "uncommitted-stop-access-token";
+                binding.enabled = true;
+                binding.save();
+                // The person wrote within the last 24 hours, so a reply goes out as free text.
+                WhatsAppConversationWindow.recordInbound(binding.id, PEER, AppClock.now());
+            });
+            WhatsAppChannel.installForTest(phoneNumberId, baseUrl());
+        }
+
+        @Override
+        public void close() throws Exception {
+            try {
+                WhatsAppChannel.clearForTest(phoneNumberId);
+            } finally {
+                super.close();
+            }
+        }
+    }
+
+    /**
      * Locks the conversation's row from a transaction of its own until {@code until} opens, up to 30 s, so a write to
      * it, the stop marker's, waits out the database's lock timeout and fails. Returns once the row is locked.
      */
@@ -431,8 +758,9 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /**
-     * Runs {@code text} as a sync turn on {@code convo}, on a thread of its own: on Telegram as a message to a binding
-     * that does not stream, its reply and a stop's notice sent to the chat, and on any other channel as a chat send.
+     * Runs {@code text} as a sync turn on {@code convo}, on a thread of its own: on Telegram, Slack or WhatsApp as a
+     * message to a binding that does not stream, its reply and a stop's notice sent to the chat, and on any other
+     * channel as a chat send.
      * Its prologue transaction writes the request and goes on to assemble the prompt before it commits; a streamed
      * turn, a drained one included, writes its request in a commit no stop can land inside. {@code body} runs while
      * that transaction holds the written request uncommitted; the prologue then goes on.
@@ -451,7 +779,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             }
             return false;
         }, _ -> {
-            Thread.ofPlatform().start("telegram".equals(convo.channelType)
+            Thread.ofPlatform().start(BOUND_CHANNELS.contains(convo.channelType)
                     ? () -> AgentRunner.processInboundForAgent(convo.agent, convo.channelType, convo.peerId, text,
                             (peer, reply) -> AgentRunner.dispatchToChannel(convo.agent, convo.channelType, peer, reply))
                     : () -> AgentRunner.run(convo.agent, convo, text));
@@ -466,6 +794,53 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         });
         if (failure.get() instanceof AssertionError e) throw e;
         if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    /**
+     * Every pooled connection at READ COMMITTED, as on the live database, until closed, when each goes back to the level
+     * it had. Each step takes the pool's whole size at once, so it reaches every connection, and sets the level by a
+     * statement, which Hikari does not undo when it takes a connection back, as it undoes a
+     * {@code setTransactionIsolation}. Closing fails unless every connection was still at READ COMMITTED and the pool
+     * opened no other meanwhile.
+     */
+    private static AutoCloseable everyConnectionReadingCommittedRowsOnly() throws SQLException {
+        var levels = setEveryConnection(_ -> Connection.TRANSACTION_READ_COMMITTED);
+        return () -> {
+            var during = setEveryConnection(session -> levels.getOrDefault(session, Connection.TRANSACTION_READ_COMMITTED));
+            assertEquals(levels.keySet(), during.keySet(), "the pool opened no other connection meanwhile");
+            assertEquals(Set.of(Connection.TRANSACTION_READ_COMMITTED), Set.copyOf(during.values()),
+                    "every connection read committed rows only throughout");
+        };
+    }
+
+    /**
+     * Takes every connection the pool may hold at once and sets each to the level {@code levelFor} gives its database
+     * session, returning each session's level before.
+     */
+    private static Map<Long, Integer> setEveryConnection(LongFunction<Integer> levelFor) throws SQLException {
+        var pool = DB.getDataSource().unwrap(HikariDataSource.class);
+        var taken = new ArrayList<Connection>();
+        try {
+            for (int i = 0; i < pool.getMaximumPoolSize(); i++) taken.add(pool.getConnection());
+            var before = new HashMap<Long, Integer>();
+            for (var connection : taken) {
+                long session;
+                try (var statement = connection.createStatement();
+                     var result = statement.executeQuery("SELECT SESSION_ID()")) {
+                    result.next();
+                    session = result.getLong(1);
+                }
+                before.put(session, connection.getTransactionIsolation());
+                try (var statement = connection.createStatement()) {
+                    statement.execute("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL "
+                            + ISOLATION_LEVELS.get(levelFor.apply(session)));
+                }
+                connection.commit();
+            }
+            return before;
+        } finally {
+            for (var connection : taken) connection.close();
+        }
     }
 
     /**

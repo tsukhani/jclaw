@@ -4,7 +4,9 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.slack.api.Slack;
+import com.slack.api.SlackConfig;
 import com.slack.api.app_backend.SlackSignature;
+import com.slack.api.methods.MethodsClient;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.request.chat.ChatPostMessageRequest;
 import com.slack.api.model.event.MessageEvent;
@@ -17,6 +19,8 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -37,6 +41,8 @@ public class SlackChannel implements Channel {
 
     /** Shared SDK entry point; {@code methods(token)} yields a per-token client. */
     private static final Slack slack = Slack.getInstance();
+    /** bot token → the SDK instance {@link #installForTest} pointed at a stand-in Web API; empty outside a test. */
+    private static final Map<String, Slack> STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
     /** Slack's snake_case Gson for deserializing inbound event POJOs. */
     private static final Gson SLACK_GSON = GsonFactory.createSnakeCase();
 
@@ -67,6 +73,27 @@ public class SlackChannel implements Channel {
      *  no caching is needed (unlike Telegram's {@code forToken}). */
     public static SlackChannel forToken(String botToken) {
         return new SlackChannel(botToken, null);
+    }
+
+    /**
+     * Test-only: every Web API call made with {@code botToken} goes to {@code methodsUrlPrefix}, as
+     * {@code http://127.0.0.1:<port>/api/}, in place of Slack, from any thread, as
+     * {@code TelegramChannel.installForTest} does for the Bot API. {@link #clearForTest} undoes it.
+     */
+    public static void installForTest(String botToken, String methodsUrlPrefix) {
+        var config = new SlackConfig();
+        config.setMethodsEndpointUrlPrefix(methodsUrlPrefix);
+        STAND_INS_FOR_TEST.put(botToken, Slack.getInstance(config));
+    }
+
+    /** Test-only: undo {@link #installForTest}. */
+    public static void clearForTest(String botToken) throws Exception {
+        var standIn = STAND_INS_FOR_TEST.remove(botToken);
+        if (standIn != null) standIn.close();
+    }
+
+    private static MethodsClient methods(String botToken) {
+        return STAND_INS_FOR_TEST.getOrDefault(botToken, slack).methods(botToken);
     }
 
     @Override
@@ -143,7 +170,7 @@ public class SlackChannel implements Channel {
     private static PostAttempt postOnce(String botToken, String channelId, String text,
                                         @Nullable String threadTs) {
         try {
-            var resp = slack.methods(botToken)
+            var resp = methods(botToken)
                     .chatPostMessage(postRequest(channelId, text, threadTs));
             if (resp.isOk()) {
                 EventLogger.info(CHANNEL, null, CHANNEL_NAME,
@@ -256,7 +283,7 @@ public class SlackChannel implements Channel {
         if (botToken == null || botToken.isBlank()) return null;
         try {
             // A channel thread refuses the stream without the team: missing_recipient_team_id.
-            var resp = slack.methods(botToken).chatStartStream(r -> r
+            var resp = methods(botToken).chatStartStream(r -> r
                     .channel(channelId).threadTs(threadTs).recipientUserId(recipientUserId)
                     .recipientTeamId(recipientTeamId).markdownText(initialMarkdown));
             if (resp.isOk()) return resp.getTs();
@@ -272,7 +299,7 @@ public class SlackChannel implements Channel {
     public static boolean appendStream(String channelId, String ts, String markdownDelta, String botToken) {
         if (botToken == null || botToken.isBlank()) return false;
         try {
-            return slack.methods(botToken)
+            return methods(botToken)
                     .chatAppendStream(r -> r.channel(channelId).ts(ts).markdownText(markdownDelta))
                     .isOk();
         } catch (SlackApiException | IOException _) {
@@ -284,7 +311,7 @@ public class SlackChannel implements Channel {
     public static boolean stopStream(String channelId, String ts, String botToken) {
         if (botToken == null || botToken.isBlank()) return false;
         try {
-            var resp = slack.methods(botToken).chatStopStream(r -> r.channel(channelId).ts(ts));
+            var resp = methods(botToken).chatStopStream(r -> r.channel(channelId).ts(ts));
             if (!resp.isOk()) {
                 EventLogger.warn(CHANNEL, null, CHANNEL_NAME, "stopStream not ok: %s".formatted(resp.getError()));
             }
@@ -303,7 +330,7 @@ public class SlackChannel implements Channel {
                                           String botToken) {
         if (botToken == null || botToken.isBlank()) return;
         try {
-            var resp = slack.methods(botToken).assistantThreadsSetStatus(r -> r
+            var resp = methods(botToken).assistantThreadsSetStatus(r -> r
                     .channelId(channelId).threadTs(threadTs).status(status));
             if (!resp.isOk()) {
                 EventLogger.warn(CHANNEL, null, CHANNEL_NAME,
@@ -324,7 +351,7 @@ public class SlackChannel implements Channel {
                                             String botToken) {
         if (botToken == null || botToken.isBlank()) return null;
         try {
-            var resp = slack.methods(botToken).chatPostMessage(postRequest(channelId, text, threadTs));
+            var resp = methods(botToken).chatPostMessage(postRequest(channelId, text, threadTs));
             if (!resp.isOk()) {
                 EventLogger.warn(CHANNEL, null, CHANNEL_NAME, "postText not ok: %s".formatted(resp.getError()));
                 return null;
@@ -345,7 +372,7 @@ public class SlackChannel implements Channel {
     public static boolean editMessage(String channelId, String ts, String text, String botToken) {
         if (botToken == null || botToken.isBlank()) return false;
         try {
-            return slack.methods(botToken)
+            return methods(botToken)
                     .chatUpdate(r -> r.channel(channelId).ts(ts).text(text))
                     .isOk();
         } catch (SlackApiException | IOException _) {
