@@ -333,6 +333,22 @@ onEvent('conversation.background_work', scheduleLiveRefresh)
 onOpen(scheduleLiveRefresh)
 onUnmounted(() => clearTimeout(liveRefresh))
 
+// Rows keyed by conversation, so a refresh that moves rows leaves the keyboard on the same conversation.
+const conversationRowId = (c: Conversation) => String(c.id)
+
+// Running is v-if'd on its rows, so a refresh that empties it while focus is inside unmounts the focused element and
+// drops focus to the body: the next table takes it. Read before the render, which removes what held focus.
+const runningSection = ref<HTMLElement | null>(null)
+const pinnedTable = ref<{ focus: () => void } | null>(null)
+const listTable = ref<{ focus: () => void } | null>(null)
+watch(() => runningConversations.value.length, (count) => {
+  if (count > 0 || !runningSection.value?.contains(document.activeElement)) return
+  void nextTick(() => {
+    if (document.activeElement !== document.body && document.activeElement !== null) return
+    ;(pinnedTable.value ?? listTable.value)?.focus()
+  })
+}, { flush: 'pre' })
+
 watch(view, () => {
   page.value = 1
   selectedIds.value = new Set()
@@ -1053,6 +1069,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
       <!-- Running section, as the Pinned one below: its own request, outside the paginated set. -->
       <section
         v-if="runningConversations.length"
+        ref="runningSection"
         class="mb-4 bg-surface-elevated border border-border"
       >
         <div class="flex items-center justify-between px-4 py-2 border-b border-border">
@@ -1072,6 +1089,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           data-testid="running-conversations"
           :columns="pinnedColumns"
           :data="runningConversations"
+          :get-row-id="conversationRowId"
           @row-click="(c: Conversation) => navigateTo(`/chat?conversation=${c.id}`)"
         />
       </section>
@@ -1090,9 +1108,11 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           <span class="text-xs text-fg-muted">{{ pinnedConversations.length }} of {{ MAX_PINNED }}</span>
         </div>
         <DataTable
+          ref="pinnedTable"
           data-testid="pinned-conversations"
           :columns="pinnedColumns"
           :data="pinnedConversations"
+          :get-row-id="conversationRowId"
           @row-click="(c: Conversation) => navigateTo(`/chat?conversation=${c.id}`)"
         />
       </section>
@@ -1138,6 +1158,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
             v-if="!collapsedGroups.has(groupKey(group))"
             :columns="pinnedColumns"
             :data="group.conversations"
+            :get-row-id="conversationRowId"
             @row-click="(c: Conversation) => navigateTo(`/chat?conversation=${c.id}`)"
           />
         </section>
@@ -1161,9 +1182,11 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           </h2>
         </div>
         <DataTable
+          ref="listTable"
           data-testid="conversation-list"
           :columns="columns"
           :data="conversations"
+          :get-row-id="conversationRowId"
           :loading="loading"
           manual-sorting
           empty-message="No matching conversations"

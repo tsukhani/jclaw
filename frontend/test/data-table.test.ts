@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { h, nextTick } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { RowData } from '@tanstack/vue-table'
 import type { DataTableColumn } from '~/utils/data-table'
@@ -115,6 +116,264 @@ describe('DataTable', () => {
     // The wrapper's own row navigation is unchanged.
     await wrapper.trigger('keydown', { key: 'Enter' })
     expect(component.emitted('row-click')![0]![0]).toEqual(testData[0])
+  })
+})
+
+// ── The keyboard's row (JF-1330) ──────────────────────────────────────────
+
+/**
+ * A table as a page drives it: rows keyed by record, each row holding two controls, attached to the document so focus
+ * is real. jsdom has no sequential focus navigation, so `tab` models the browser's: the next element in tree order whose
+ * tabIndex is 0 or more, after the focused one (its own descendants included) or before it.
+ */
+describe('DataTable — the keyboard\'s row', () => {
+  const keyedColumns: DataTableColumn<TestRow>[] = [
+    { accessorKey: 'name', header: 'Name' },
+    {
+      id: 'actions',
+      header: 'Actions',
+      enableSorting: false,
+      cell: ({ row }) => h('span', [
+        h('button', { 'type': 'button', 'aria-label': `Star ${row.original.name}`, 'onClick': (e: Event) => e.stopPropagation() }),
+        h('button', { 'type': 'button', 'aria-label': `Rename ${row.original.name}`, 'onClick': (e: Event) => e.stopPropagation() }),
+      ]),
+    },
+  ]
+  const alpha = testData[0]!
+  const beta = testData[1]!
+  const gamma = testData[2]!
+  const delta: TestRow = { id: 4, name: 'Delta', status: 'active' }
+
+  async function mountKeyed(data: TestRow[] = testData) {
+    return mountSuspended(DataTable, {
+      props: {
+        columns: keyedColumns as DataTableColumn<RowData>[],
+        data,
+        getRowId: (r: RowData) => String((r as TestRow).id),
+      },
+      attachTo: document.body,
+    })
+  }
+
+  type Table = Awaited<ReturnType<typeof mountKeyed>>
+
+  /** What holds focus, as a screen reader would name it. */
+  function focused(): string {
+    const el = document.activeElement as HTMLElement | null
+    if (!el || el === document.body) return 'body'
+    if (el.tagName === 'TR') return `row ${el.querySelector('td')?.textContent?.trim()}`
+    if (el.tagName === 'BUTTON') return `button ${el.getAttribute('aria-label') ?? el.textContent?.trim()}`
+    return el.tabIndex === 0 ? 'wrapper' : el.tagName
+  }
+
+  /** The names of the rows shaded as the keyboard's row. */
+  function shaded(table: Table): string[] {
+    return table.findAll('tbody tr').filter(tr => tr.classes().includes('bg-muted')).map(tr => tr.find('td').text())
+  }
+
+  async function press(key: string) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    await nextTick()
+  }
+
+  function tab(backwards = false) {
+    const from = document.activeElement!
+    const stops = [...document.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled)
+    const next = backwards
+      ? stops.filter(el => (el.compareDocumentPosition(from) & Node.DOCUMENT_POSITION_FOLLOWING) && !el.contains(from)).at(-1)
+      : stops.find(el => from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+    next?.focus()
+    return focused()
+  }
+
+  /** The table's own focus target, around the semantic table. */
+  function wrapperOf(table: Table): HTMLElement {
+    return table.find('[tabindex="0"]').element as HTMLElement
+  }
+
+  async function reachRow(table: Table, downs: number) {
+    wrapperOf(table).focus()
+    for (let i = 0; i < downs; i++) await press('ArrowDown')
+  }
+
+  it('puts focus on the row ArrowDown reaches, with its ring and its shading, and Enter opens that row', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+
+    expect(focused()).toBe('row Beta')
+    const row = document.activeElement as HTMLElement
+    expect(row.getAttribute('tabindex')).toBe('-1')
+    expect(row.className).toContain('focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring')
+    expect(shaded(table)).toEqual(['Beta'])
+
+    await press('Enter')
+    expect(table.emitted('row-click')).toEqual([[beta]])
+  })
+
+  it('moves focus back up with ArrowUp, and holds it at the first and the last row', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 1)
+    expect(focused()).toBe('row Alpha')
+    await press('ArrowUp')
+    expect(focused()).toBe('row Alpha')
+
+    await press('ArrowDown')
+    await press('ArrowDown')
+    expect(focused()).toBe('row Gamma')
+    await press('ArrowDown')
+    expect(focused()).toBe('row Gamma')
+    await press('ArrowUp')
+    expect(focused()).toBe('row Beta')
+    expect(shaded(table)).toEqual(['Beta'])
+  })
+
+  it('reaches the first row with ArrowUp when no row is reached yet', async () => {
+    const table = await mountKeyed()
+    wrapperOf(table).focus()
+    await press('ArrowUp')
+    expect(focused()).toBe('row Alpha')
+  })
+
+  it('opens nothing on Enter from the wrapper before a row is reached', async () => {
+    const table = await mountKeyed()
+    wrapperOf(table).focus()
+    await press('Enter')
+    expect(table.emitted('row-click')).toBeUndefined()
+    expect(focused()).toBe('wrapper')
+  })
+
+  it('leaves the arrow keys and Enter on a row\'s control to that control', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+    expect(tab()).toBe('button Star Beta')
+
+    await press('ArrowDown')
+    await press('Enter')
+    expect(focused()).toBe('button Star Beta')
+    expect(shaded(table)).toEqual(['Beta'])
+    expect(table.emitted('row-click')).toBeUndefined()
+  })
+
+  it('keeps focus on the same record when a refresh reorders the rows, and Enter opens it', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+
+    await table.setProps({ data: [gamma, delta, beta, alpha] })
+    await nextTick()
+
+    expect(focused()).toBe('row Beta')
+    expect(shaded(table)).toEqual(['Beta'])
+    await press('Enter')
+    expect(table.emitted('row-click')).toEqual([[beta]])
+    await press('ArrowDown')
+    expect(focused()).toBe('row Alpha')
+  })
+
+  it('keeps focus on the same record when a refresh removes a row above it', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+
+    await table.setProps({ data: [beta, gamma] })
+    await nextTick()
+
+    expect(focused()).toBe('row Beta')
+    await press('ArrowUp')
+    expect(focused()).toBe('row Beta')
+    await press('ArrowDown')
+    expect(focused()).toBe('row Gamma')
+  })
+
+  it('moves focus to the row now at its place when a refresh drops the focused record', async () => {
+    const table = await mountKeyed([alpha, beta, gamma, delta])
+    await reachRow(table, 2)
+
+    await table.setProps({ data: [alpha, gamma, delta] })
+    await nextTick()
+
+    expect(focused()).toBe('row Gamma')
+    expect(shaded(table)).toEqual(['Gamma'])
+    await press('Enter')
+    expect(table.emitted('row-click')).toEqual([[gamma]])
+  })
+
+  it('moves focus to the last row when the dropped record was past the end of the shorter table', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 3)
+
+    await table.setProps({ data: [alpha] })
+    await nextTick()
+
+    expect(focused()).toBe('row Alpha')
+    expect(shaded(table)).toEqual(['Alpha'])
+  })
+
+  it('gives the wrapper focus with no row reached when a refresh leaves no row', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+
+    await table.setProps({ data: [] })
+    await nextTick()
+
+    expect(focused()).toBe('wrapper')
+    await press('Enter')
+    expect(table.emitted('row-click')).toBeUndefined()
+
+    // Rows that come back start with none reached.
+    await table.setProps({ data: testData })
+    await nextTick()
+    expect(shaded(table)).toEqual([])
+    expect(focused()).toBe('wrapper')
+    await press('ArrowDown')
+    expect(focused()).toBe('row Alpha')
+  })
+
+  it('follows the reached record through a refresh while focus is elsewhere, without taking focus', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    await table.setProps({ data: [beta, gamma] })
+    await nextTick()
+
+    expect(document.activeElement).toBe(outside)
+    expect(shaded(table)).toEqual(['Beta'])
+    outside.remove()
+  })
+
+  it('tabs from the focused row into its own controls, then the next row\'s, and Shift+Tab back to the previous row\'s last', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+
+    expect(tab()).toBe('button Star Beta')
+    expect(tab()).toBe('button Rename Beta')
+    expect(tab()).toBe('button Star Gamma')
+
+    ;(table.findAll('tbody tr')[1]!.element as HTMLElement).focus()
+    expect(focused()).toBe('row Beta')
+    expect(tab(true)).toBe('button Rename Alpha')
+  })
+
+  it('keeps the rows out of the Tab order: from the wrapper, Tab goes through the headers and the rows\' controls', async () => {
+    const table = await mountKeyed()
+    wrapperOf(table).focus()
+
+    const order = Array.from({ length: 4 }, () => tab())
+    expect(order).toEqual(['button Name', 'button Star Alpha', 'button Rename Alpha', 'button Star Beta'])
+  })
+
+  it('takes a row clicked into focus as the keyboard\'s row, so the arrows go on from it', async () => {
+    const table = await mountKeyed()
+    const rows = table.findAll('tbody tr')
+    ;(rows[1]!.element as HTMLElement).focus()
+    await rows[1]!.trigger('click')
+
+    expect(shaded(table)).toEqual(['Beta'])
+    await press('ArrowDown')
+    expect(focused()).toBe('row Gamma')
+    expect(table.emitted('row-click')).toEqual([[beta]])
   })
 })
 

@@ -31,12 +31,18 @@ const props = withDefaults(defineProps<{
    * show the arrow. Off by default → the table sorts its own rows client-side.
    */
   manualSorting?: boolean
+  /**
+   * A stable key per row, such as a record's id. Without one TanStack keys rows by index, so a refresh that moves
+   * rows moves the keyboard's row onto another record.
+   */
+  getRowId?: (row: TData) => string
 }>(), {
   loading: false,
   emptyMessage: 'No data',
   emptyAction: '',
   selectable: false,
   manualSorting: false,
+  getRowId: undefined,
 })
 
 const emit = defineEmits<{
@@ -48,7 +54,7 @@ const emit = defineEmits<{
 // ── Table state ─────────────────────────────────────────────────────────────
 const sorting = ref<SortingState>([])
 const rowSelection = ref<RowSelectionState>({})
-const focusedRowIndex = ref(-1)
+const focusedRowId = ref<string | null>(null)
 
 const table = useTable({
   features: dataTableFeatures,
@@ -58,6 +64,7 @@ const table = useTable({
   // server), so the sorted row model becomes a passthrough — the sort state is
   // still tracked for the header arrow, and the change is emitted upward.
   get manualSorting() { return props.manualSorting },
+  getRowId: (original: TData, index: number) => props.getRowId?.(original) ?? String(index),
   state: {
     get sorting() { return sorting.value },
     get rowSelection() { return rowSelection.value },
@@ -72,34 +79,80 @@ const table = useTable({
   enableRowSelection: props.selectable,
 })
 
+// ── Keyboard navigation ────────────────────────────────────────────────────
+const tableRef = ref<HTMLElement | null>(null)
+
 // Expose selection state for parent components
 defineExpose({
   getSelectedRows: () => table.getSelectedRowModel().rows.map(r => r.original),
   clearSelection: () => { rowSelection.value = {} },
   toggleAllRowsSelected: (selected: boolean) => table.toggleAllRowsSelected(selected),
+  /** Focus the table itself, with no row moved to. */
+  focus: () => tableRef.value?.focus(),
 })
 
-// ── Keyboard navigation ────────────────────────────────────────────────────
-const tableRef = ref<HTMLElement | null>(null)
+function rowElement(id: string): HTMLElement | undefined {
+  return [...(tableRef.value?.querySelectorAll<HTMLElement>('tr[data-row-id]') ?? [])].find(tr => tr.dataset.rowId === id)
+}
+
+function focusRow(id: string) {
+  focusedRowId.value = id
+  rowElement(id)?.focus()
+}
+
+/**
+ * Where a row goes when the rows change: itself while it is listed, else the row now at its place (the last one when
+ * the table got shorter), else nowhere.
+ */
+function successor(id: string | null, ids: string[], before: string[]): string | null {
+  if (id === null || ids.includes(id)) return id
+  if (!ids.length) return null
+  return ids[Math.min(Math.max(before.indexOf(id), 0), ids.length - 1)]!
+}
+
+// Read before the rows re-render: moving or removing the focused element drops focus to the body, after which nothing
+// says it was in this table.
+watch(() => table.getRowModel().rows.map(r => r.id), (ids, before) => {
+  focusedRowId.value = successor(focusedRowId.value, ids, before)
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || active === tableRef.value || !tableRef.value?.contains(active)) return
+  const activeRowId = active.closest<HTMLElement>('tr[data-row-id]')?.dataset.rowId
+  void nextTick(() => {
+    if (document.activeElement !== document.body && document.activeElement !== null) return
+    if (tableRef.value?.contains(active)) {
+      active.focus()
+      return
+    }
+    if (activeRowId === undefined) return
+    const next = successor(activeRowId, ids, before)
+    if (next === null) tableRef.value?.focus()
+    else focusRow(next)
+  })
+}, { flush: 'pre' })
+
+function onFocusIn(e: FocusEvent) {
+  const rowId = (e.target as HTMLElement).dataset.rowId
+  if (rowId !== undefined) focusedRowId.value = rowId
+}
 
 function handleKeydown(e: KeyboardEvent) {
-  // Keys bubbling from a control inside the table (a sort button, a checkbox) belong to that control.
-  if (e.target !== e.currentTarget) return
+  // Keys bubbling from a control inside the table (a sort button, a checkbox, a row's star) belong to that control.
+  if (e.target !== e.currentTarget && (e.target as HTMLElement).dataset.rowId === undefined) return
   const rows = table.getRowModel().rows
   if (!rows.length) return
+  const current = rows.findIndex(r => r.id === focusedRowId.value)
 
   if (e.key === 'ArrowDown') {
     e.preventDefault()
-    focusedRowIndex.value = Math.min(focusedRowIndex.value + 1, rows.length - 1)
+    focusRow(rows[Math.min(current + 1, rows.length - 1)]!.id)
   }
   else if (e.key === 'ArrowUp') {
     e.preventDefault()
-    focusedRowIndex.value = Math.max(focusedRowIndex.value - 1, 0)
+    focusRow(rows[Math.max(current - 1, 0)]!.id)
   }
-  else if (e.key === 'Enter' && focusedRowIndex.value >= 0) {
+  else if (e.key === 'Enter' && current >= 0) {
     e.preventDefault()
-    const row = rows[focusedRowIndex.value]
-    if (row) emit('row-click', row.original)
+    emit('row-click', rows[current]!.original)
   }
 }
 
@@ -125,6 +178,7 @@ function ariaSort(sorted: false | 'asc' | 'desc') {
     tabindex="0"
     class="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
     @keydown="handleKeydown"
+    @focusin="onFocusIn"
   >
     <Table>
       <TableHeader class="sticky top-0 z-10 bg-surface-elevated">
@@ -212,12 +266,16 @@ function ariaSort(sorted: false | 'asc' | 'desc') {
 
         <!-- Data rows -->
         <template v-else>
+          <!-- tabindex -1: the arrow keys focus the row, so its ring is drawn and a screen reader reads it, while Tab
+               still goes through the rows' own controls. -->
           <TableRow
-            v-for="(row, index) in table.getRowModel().rows"
+            v-for="row in table.getRowModel().rows"
             :key="row.id"
-            class="border-b border-border text-sm cursor-pointer transition-colors"
+            tabindex="-1"
+            :data-row-id="row.id"
+            class="border-b border-border text-sm cursor-pointer transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             :class="[
-              index === focusedRowIndex ? 'bg-muted' : 'hover:bg-muted',
+              row.id === focusedRowId ? 'bg-muted' : 'hover:bg-muted',
               row.getIsSelected() ? 'bg-emerald-500/5' : '',
             ]"
             @click="emit('row-click', row.original)"
