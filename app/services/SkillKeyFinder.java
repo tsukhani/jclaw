@@ -16,8 +16,8 @@ import java.util.regex.Pattern;
 
 /**
  * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
- * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, and the text of an XML element named for
- * a credential, less those that hold no value (a
+ * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, an armored PGP private key, which it
+ * misses, and the text of an XML element named for a credential, less those that hold no value (a
  * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
  * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
  * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
@@ -132,6 +132,19 @@ final class SkillKeyFinder {
     private static final Pattern HEADER_NAME = Pattern.compile("(?i)x(?:-[a-z]++)++");
     private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
     private static final int MIN_TOKEN_RUN = 8;
+    private static final String PGP_PRIVATE_KEY_BEGIN = "-----BEGIN PGP PRIVATE KEY BLOCK-----";
+    private static final String ARMOR_LINE_END = "[ \\t]*+(?:\\r?\\n|\\z)";
+    /**
+     * GnuPG's armored private key (RFC 4880 6.2), which the redactor's private-key shape misses, as it needs
+     * {@code PRIVATE KEY-----}: armor headers, a blank line, radix-64 lines and a checksum, each line maybe indented, as
+     * in a YAML block. The END line is optional, as the redactor's is for a PEM key, so a block cut short still counts.
+     */
+    private static final Pattern PGP_PRIVATE_KEY = Pattern.compile(PGP_PRIVATE_KEY_BEGIN + ARMOR_LINE_END
+            + "(?:[ \\t]*+[A-Za-z][A-Za-z0-9-]*+:[^\\r\\n]*+" + ARMOR_LINE_END + ")*+(?:[ \\t]*+\\r?\\n)?+"
+            + "(?<body>(?:[ \\t]*+[A-Za-z0-9+/]++={0,2}+" + ARMOR_LINE_END + ")++)"
+            + "(?:[ \\t]*+=[A-Za-z0-9+/]{4}" + ARMOR_LINE_END + ")?+(?:[ \\t]*+-----END PGP PRIVATE KEY BLOCK-----)?+");
+    /** One of GnuPG's armor lines: a body shorter, as {@code xxxx} is, is a placeholder, as is one character repeated. */
+    private static final int MIN_ARMOR_BODY = 64;
 
     private static final List<Shape> SHAPES = List.of(
             new Shape(Pattern.compile("sk-ant-[A-Za-z0-9_-]{20,}+"), "ANTHROPIC_API_KEY"),
@@ -141,24 +154,53 @@ final class SkillKeyFinder {
             new Shape(Pattern.compile("AKIA[0-9A-Z]{16}"), "AWS_ACCESS_KEY_ID"),
             new Shape(Pattern.compile("eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+"), "JWT"),
             new Shape(Pattern.compile("\\d{8,10}:[A-Za-z0-9_-]{35}"), "TELEGRAM_BOT_TOKEN"),
+            new Shape(Pattern.compile(Pattern.quote(PGP_PRIVATE_KEY_BEGIN) + "[\\s\\S]*"), "PGP_PRIVATE_KEY"),
             new Shape(Pattern.compile("-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\\s\\S]*"), "PRIVATE_KEY"));
 
     private record Shape(Pattern pattern, String name) {}
 
     /** The keys in {@code text}, in order; empty when it holds none. Positions in {@code ignore} are never reported. */
     static List<Found> find(String text, @Nullable Span ignore, Source source) {
-        var spans = withWebhooks(text, maskedSpans(text, source));
+        var armored = pgpPrivateKeys(text);
+        var spans = withArmoredKeys(withWebhooks(text, maskedSpans(text, source)), armored);
         if (spans.isEmpty()) return List.of();
         var out = new ArrayList<Found>();
         for (var span : spans) {
             if (span.phrase() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var value = valueOf(text, span);
             var beside = beside(text, span);
-            if (span.exact() && !isAValue(value, beside, span.bounded())) continue;
+            // An armored body is radix-64, so a placeholder word isAValue looks for, as "your", can be a run in the key.
+            if (span.exact() && !armored.contains(span) && !isAValue(value, beside, span.bounded())) continue;
             var raw = text.substring(span.start(), span.end());
             out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), raw),
                     lineOf(text, span.start())));
         }
+        return out;
+    }
+
+    /** Each armored PGP private key block in {@code text} whose body is no placeholder, less the space after it. */
+    private static List<Span> pgpPrivateKeys(String text) {
+        if (!text.contains(PGP_PRIVATE_KEY_BEGIN)) return List.of();
+        var out = new ArrayList<Span>();
+        var m = PGP_PRIVATE_KEY.matcher(text);
+        while (m.find()) {
+            var body = m.group("body").chars().filter(c -> c != '=' && !Character.isWhitespace(c)).toArray();
+            if (body.length < MIN_ARMOR_BODY || Arrays.stream(body).distinct().count() <= 2) continue;
+            int end = m.end();
+            while (Character.isWhitespace(text.charAt(end - 1))) end--;
+            out.add(new Span(m.start(), end));
+        }
+        return out;
+    }
+
+    /** {@code spans} with each armored key taking its whole block, in place of any run the redactor masked in it. */
+    private static List<Span> withArmoredKeys(List<Span> spans, List<Span> armored) {
+        if (armored.isEmpty()) return spans;
+        var out = new ArrayList<>(armored);
+        for (var s : spans) {
+            if (armored.stream().noneMatch(k -> s.start() < k.end() && s.end() > k.start())) out.add(s);
+        }
+        out.sort(Comparator.comparingInt(Span::start));
         return out;
     }
 

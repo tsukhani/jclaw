@@ -2562,6 +2562,130 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
+    /**
+     * A made-up armored body: GnuPG's --armor wraps its radix-64 at 64 characters a line, and its last line holds
+     * {@code Your}, as a key's radix-64 can, which must not read as a placeholder's word.
+     */
+    private static final List<String> PGP_BODY = List.of(
+            "vGjbULNpOVRQnCmzuWQB9b8c6aCoQa0tOxn2QnSP9CDnwfQnZStB+ReZYzO7ztIi",
+            "01rPTsZpZurcZZu6YiwVRwEFDiPQ9/reAHwgXv7F1LLldf34xnzSeOysWMfkhzEj",
+            "eJB/ms0aA5N8zaBf5lFMmr6qal8RH16bPxL62zgIHEq5bXT6BCxf6I0CUzJlYt8n",
+            "EVBGQFwp7dyeM1uKYourFYPTjB+HSGBxpxr3");
+    private static final String PGP_PRIVATE = "PRIVATE " + "KEY BLOCK";
+
+    /** An armored PGP block of {@code kind} as GnuPG writes one: an armor header, a blank line, the body, a checksum. */
+    private static String pgpBlock(String kind) {
+        return "-----BEGIN PGP " + kind + "-----\nVersion: GnuPG v2\n\n" + String.join("\n", PGP_BODY)
+                + "\n=+6na\n-----END PGP " + kind + "-----\n";
+    }
+
+    /**
+     * An armored PGP private key block is a key and nothing else, as a PEM private key is, so a .asc holding one goes
+     * to the vault whole, in tools/ or at the root, and one saved with Windows line ends too.
+     */
+    @Test
+    void anAscFileHoldingAnArmoredPgpPrivateKeyGoesToTheVaultWhole() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/release.asc", pgpBlock(PGP_PRIVATE),
+                "deploy.asc", pgpBlock(PGP_PRIVATE).replace("\n", "\r\n"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("DEPLOY", SECRET, "deploy.asc (the whole file)"),
+                new Declared("RELEASE", SECRET, "tools/release.asc (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("deploy.asc", "removed", List.of("DEPLOY"), null),
+                new ValueFile("tools/release.asc", "removed", List.of("RELEASE"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains(PGP_BODY.getFirst()), allText(converted));
+    }
+
+    /** A .gpg JClaw reads as text, as GnuPG's --armor writes one, goes to the vault whole when it holds a private key. */
+    @Test
+    void aTextGpgFileHoldingAnArmoredPgpPrivateKeyGoesToTheVaultWhole() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/signing.gpg", pgpBlock(PGP_PRIVATE));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("SIGNING", SECRET, "tools/signing.gpg (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/signing.gpg", "removed", List.of("SIGNING"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
+        assertFalse(allText(converted).contains(PGP_BODY.getFirst()), allText(converted));
+    }
+
+    /**
+     * A private key block inside a note is replaced in place by its name, as a PEM private key is, the note keeping the
+     * rest of its text; one cut short before its END line is still the key it holds.
+     */
+    @Test
+    void anArmoredPgpPrivateKeyInsideANoteIsReplacedInPlace() throws Exception {
+        var cut = "-----BEGIN PGP " + PGP_PRIVATE + "-----\n\n" + PGP_BODY.get(0) + "\n" + PGP_BODY.get(1);
+        var dir = skill("SKILL.md", HEAD,
+                "references/signing.md", "# Signing\n\nImport it first:\n\n```\n" + pgpBlock(PGP_PRIVATE) + "```\n\nThen sign.\n",
+                "references/truncated.md", "# Cut\n\n" + cut);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PGP_PRIVATE_KEY", SECRET, "references/signing.md (line 6)"),
+                new Declared("PGP_PRIVATE_KEY_2", SECRET, "references/truncated.md (line 3)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/signing.md", "keys-replaced", List.of("PGP_PRIVATE_KEY"), null),
+                new ValueFile("references/truncated.md", "keys-replaced", List.of("PGP_PRIVATE_KEY_2"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        var written = written(converted);
+        assertEquals("# Signing\n\nImport it first:\n\n```\n$PGP_PRIVATE_KEY\n```\n\nThen sign.\n",
+                written.get("references/signing.md"));
+        assertEquals("# Cut\n\n$PGP_PRIVATE_KEY_2", written.get("references/truncated.md"));
+        assertFalse(allText(converted).contains(PGP_BODY.get(1)), allText(converted));
+    }
+
+    /**
+     * A PGP public key block and a signature hold no secret, so each stays as it is, in a .asc or in a note, and so
+     * does a private key's BEGIN line named in prose.
+     */
+    @Test
+    void aPgpPublicKeyBlockOrSignatureStaysAsItIs() throws Exception {
+        var publicKey = pgpBlock("PUBLIC KEY BLOCK");
+        var signature = pgpBlock("SIGNATURE");
+        var note = "# Verify\n\nA key file starts with `-----BEGIN PGP " + PGP_PRIVATE + "-----`. Ours:\n\n```\n"
+                + publicKey + "```\n";
+        var dir = skill("SKILL.md", HEAD, "tools/release-key.asc", publicKey, "tools/release.tar.gz.asc", signature,
+                "references/verify.md", note);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "references/verify.md", note, "tools/release-key.asc", publicKey,
+                "tools/release.tar.gz.asc", signature), written(converted));
+    }
+
+    /**
+     * A private key block whose body is a placeholder stays: one not in radix-64, as {@code ...} or
+     * {@code <your private key>} is, a body shorter than one of GnuPG's 64-character lines, or one character repeated.
+     * A body of one full line is a key.
+     */
+    @Test
+    void aPrivateKeyBlockHoldingAPlaceholderStaysAndOneFullLineIsAKey() throws Exception {
+        var line = PGP_BODY.getFirst();
+        var begin = "```\n-----BEGIN PGP " + PGP_PRIVATE + "-----\n\n";
+        var end = "\n-----END PGP " + PGP_PRIVATE + "-----\n```\n";
+        var placeholders = begin + "..." + end + begin + "<your private key>" + end + begin + "x".repeat(64) + end
+                + begin + line.substring(0, 63) + end;
+        var dir = skill("SKILL.md", HEAD, "references/format.md", placeholders + begin + line + end);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PGP_PRIVATE_KEY", SECRET, "references/format.md (line 26)")), c.declared());
+        assertEquals(placeholders + "```\n$PGP_PRIVATE_KEY\n```\n", written(converted).get("references/format.md"));
+    }
+
     /** A token used as the name of another key names nothing: each value is named by its shape, never the token. */
     @Test
     void aTokenWrittenWhereAKeysNameGoesNamesNothing() throws Exception {
