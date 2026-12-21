@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type DOMWrapper } from '@vue/test-utils'
-import { getQuery, type H3Event } from 'h3'
+import { getQuery, setResponseStatus, type H3Event } from 'h3'
 import Conversations from '~/pages/conversations/index.vue'
 import type { Conversation, ConversationGroup } from '~/types/api'
 import { clock } from './self-edit-fixtures'
@@ -46,7 +46,8 @@ const waiting = (count: number, until: string | null = UNTIL): Partial<Conversat
 
 /**
  * What the server holds. `running` answers active=true, `unlinkedActive` active=true&linked=false, and `pages` the paged
- * list by offset, its total in x-total-count.
+ * list by offset, its total in x-total-count. `groupsDown` answers the groups route with a 500, and while `holding` each
+ * list request waits in `held` until the test releases it.
  */
 let server: {
   running: Conversation[]
@@ -55,6 +56,9 @@ let server: {
   pages: Record<string, Conversation[]>
   total: number
   groups: ConversationGroup[]
+  groupsDown: boolean
+  holding: boolean
+  held: Array<{ query: Record<string, unknown>, release: () => void }>
 }
 let queries: Array<Record<string, unknown>>
 
@@ -64,14 +68,20 @@ registerEndpoint('/api/agents', () => [
 // The auth middleware reads a 200 here as signed in; without it a route option lands on /login.
 registerEndpoint('/api/config', () => ({ entries: [] }))
 registerEndpoint('/api/conversations/tags', () => [])
-registerEndpoint('/api/conversations/groups', () => server.groups)
+registerEndpoint('/api/conversations/groups', (event: H3Event) => {
+  if (!server.groupsDown) return server.groups
+  setResponseStatus(event, 500)
+  return { code: 'internal_error', message: 'Database unavailable', template: null }
+})
 registerEndpoint('/api/conversations', {
   method: 'GET',
-  handler: (event: H3Event) => {
+  handler: async (event: H3Event) => {
     const query = { ...getQuery(event) }
     queries.push(query)
-    // A name filter the rows do not match, as the server narrows each section by it.
-    const narrowed = (rows: Conversation[]) => rows.filter(c => !query.name || c.preview?.includes(String(query.name)))
+    if (server.holding) await new Promise<void>(release => server.held.push({ query, release }))
+    // The name and starred filters, as the server narrows each section by them.
+    const narrowed = (rows: Conversation[]) => rows.filter(c => (!query.name || c.preview?.includes(String(query.name)))
+      && (query.starred === undefined || String(c.starred ?? false) === query.starred))
     if (query.active === 'true') return narrowed(query.linked === 'false' ? server.unlinkedActive : server.running)
     if (query.pinned === 'true') return narrowed(server.pinned)
     event.node.res.setHeader('x-total-count', String(server.total))
@@ -81,14 +91,24 @@ registerEndpoint('/api/conversations', {
 
 beforeEach(() => {
   bus.handlers.length = 0
-  server = { running: [], unlinkedActive: [], pinned: [], pages: {}, total: 0, groups: [] }
+  server = { running: [], unlinkedActive: [], pinned: [], pages: {}, total: 0, groups: [], groupsDown: false, holding: false, held: [] }
   queries = []
   // Date alone, so the Running badge's elapsed time is exact while the page's timers still run.
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
 })
 afterEach(() => {
+  // A jsdom timer armed on a fake clock and dropped with it never fires again in this file.
+  vi.runOnlyPendingTimers()
   vi.useRealTimers()
 })
+
+/**
+ * From here the page's timers run on the test's clock too, so a test steps past the status's rewrite rather than sleeping
+ * through it; vi.waitFor moves that clock as it polls.
+ */
+function holdTimers() {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: Date.now() })
+}
 
 async function mountPage(route = '/conversations') {
   const page = await mountSuspended(Conversations, { route })
@@ -108,6 +128,11 @@ function rows(page: Page, selector: string): string[] {
     })
 }
 
+/** Each row's name, in every table under `selector`. */
+function titles(page: Page, selector: string): string[] {
+  return page.findAll(`${selector} [data-testid="conversation-title"]`).map((t: DOMWrapper<Element>) => t.text())
+}
+
 function marks(page: Page): string[] {
   return page.findAll('[data-testid="waiting-badge"]').map((b: DOMWrapper<Element>) => b.attributes('title')!)
 }
@@ -120,6 +145,18 @@ function textOf(page: Page, testid: string): string | null {
 /** What the polite status says once its 150 ms rewrite has run. */
 async function heard(page: Page, expected: string) {
   await vi.waitFor(() => expect(textOf(page, 'waiting-status')).toBe(expected))
+}
+
+/** What the polite status says once every timer the page has armed has run: a rewrite it owed has been made. */
+async function statusOnceRewritten(page: Page) {
+  await vi.runOnlyPendingTimersAsync()
+  return textOf(page, 'waiting-status')
+}
+
+async function filterBy(page: Page, text: string) {
+  const input = page.find('input[aria-label="Filter query"]')
+  await input.setValue(text)
+  await input.trigger('keydown', { key: 'Enter' })
 }
 
 /** A live refresh that reads every list section, settled. */
@@ -186,12 +223,12 @@ describe('Conversations — the mark on a waiting row', () => {
 
   it('draws the mark from the server\'s rows on a fresh load, as after a reload, and says nothing', async () => {
     server.running = [runningRow(302, 'Telegram poller retry', waiting(1))]
+    holdTimers()
 
     const page = await mountPage()
-    await new Promise(resolve => setTimeout(resolve, 200))
 
     expect(rows(page, '[data-testid="running-conversations"]')).toEqual(['Telegram poller retry | Waiting for you | Running 1:05'])
-    expect(textOf(page, 'waiting-status')).toBe('')
+    expect(await statusOnceRewritten(page)).toBe('')
     expect(page.find('[data-testid="waiting-status"]').attributes('role')).toBe('status')
   })
 })
@@ -244,26 +281,121 @@ describe('Conversations — following questions as they are asked and closed', (
     await refreshedBy('mcp.elicitation', { conversationId: 303 })
     await heard(page, '“Telegram poller retry” no longer waits for you. A question waits for you in “Book the dentist”. '
     + 'A question waits for you in “Untitled”.')
+    holdTimers()
 
     await refreshedBy('conversation.busy', { conversationId: 301, busy: true })
-    await new Promise(resolve => setTimeout(resolve, 200))
 
-    expect(textOf(page, 'waiting-status')).toBe('“Telegram poller retry” no longer waits for you. A question waits for you in '
+    expect(await statusOnceRewritten(page)).toBe('“Telegram poller retry” no longer waits for you. A question waits for you in '
       + '“Book the dentist”. A question waits for you in “Untitled”.')
   })
 
   it('says nothing when a filter hides a waiting row, nor at the next refresh, which finds it still waiting', async () => {
     server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist')]
     const page = await mountPage()
+    holdTimers()
 
-    const input = page.find('input[aria-label="Filter query"]')
-    await input.setValue('name:dentist')
-    await input.trigger('keydown', { key: 'Enter' })
-    await vi.waitFor(() => expect(rows(page, '[data-testid="running-conversations"]')).toEqual(['Book the dentist | Running 1:05']))
+    await filterBy(page, 'name:dentist')
+    await vi.waitFor(() => expect(titles(page, '[data-testid="running-conversations"]')).toEqual(['Book the dentist']))
+    expect(await statusOnceRewritten(page)).toBe('')
     await refreshedBy('conversation.busy', { conversationId: 303, busy: true })
-    await new Promise(resolve => setTimeout(resolve, 200))
 
-    expect(textOf(page, 'waiting-status')).toBe('')
+    expect(await statusOnceRewritten(page)).toBe('')
+  })
+
+  it('says nothing when a filter is applied as a live refresh is about to read, the filter\'s reads landing first', async () => {
+    server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist')]
+    const page = await mountPage()
+    server.holding = true
+
+    emitBus('conversation.busy', { conversationId: 303, busy: true })
+    await filterBy(page, 'name:dentist')
+    await vi.waitFor(() => expect(server.held).toHaveLength(3))
+    // The refresh reads after its 300 ms wait, overtaking the filter's three reads.
+    await vi.waitFor(() => expect(server.held).toHaveLength(6))
+    holdTimers()
+    for (const read of server.held.splice(0, 3)) read.release()
+    await flushPromises()
+    // Each of the refresh's reads answers a row of its own, so the page shows when all three have landed.
+    server.pinned = [row(306, 'Pinned dentist note', { pinned: true })]
+    server.pages = { 0: [row(307, 'Old dentist invoices')] }
+    for (const read of server.held.splice(0)) read.release()
+    await vi.waitFor(() => expect([
+      titles(page, '[data-testid="running-conversations"]'),
+      titles(page, '[data-testid="pinned-conversations"]'),
+      titles(page, '[data-testid="conversation-list"]'),
+    ]).toEqual([['Book the dentist'], ['Pinned dentist note'], ['Old dentist invoices']]))
+    server.holding = false
+
+    expect(await statusOnceRewritten(page)).toBe('')
+    await refreshedBy('conversation.busy', { conversationId: 303, busy: false })
+    expect(await statusOnceRewritten(page)).toBe('')
+  })
+
+  it('says nothing when the operator turns the page while a live refresh reads, and speaks at the next', async () => {
+    server.pages = { 0: [row(302, 'Telegram poller retry', waiting(1)), row(401, 'Invoices')], 20: [row(380, 'Older chat')] }
+    server.total = 41
+    const page = await mountPage()
+    server.holding = true
+    const release = (which: (query: Record<string, unknown>) => boolean) => {
+      const read = server.held.find(r => which(r.query))!
+      server.held.splice(server.held.indexOf(read), 1)
+      read.release()
+    }
+
+    // The refresh's page read lands before the page turns; its other reads land after the turned page's.
+    server.pages[0] = [row(302, 'Telegram poller retry', waiting(1)), row(402, 'Fresh chat'), row(401, 'Invoices')]
+    emitBus('conversation.busy', { conversationId: 303, busy: true })
+    await vi.waitFor(() => expect(server.held).toHaveLength(3))
+    holdTimers()
+    release(q => q.offset === '0')
+    await vi.waitFor(() => expect(titles(page, '[data-testid="conversation-list"]')).toContain('Fresh chat'))
+    await page.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
+    await vi.waitFor(() => expect(server.held.map(r => r.query.offset)).toContain('20'))
+    release(q => q.offset === '20')
+    await vi.waitFor(() => expect(titles(page, '[data-testid="conversation-list"]')).toEqual(['Older chat']))
+    server.pinned = [row(305, 'Pinned note', { pinned: true })]
+    server.running = [runningRow(304, 'Sonar findings')]
+    for (const read of server.held.splice(0)) read.release()
+    await vi.waitFor(() => expect([titles(page, '[data-testid="pinned-conversations"]'), titles(page, '[data-testid="running-conversations"]')])
+      .toEqual([['Pinned note'], ['Sonar findings']]))
+    server.holding = false
+
+    expect(await statusOnceRewritten(page)).toBe('')
+    server.running = [runningRow(303, 'Book the dentist', waiting(1))]
+    await refreshedBy('mcp.elicitation', { conversationId: 303 })
+    expect(await statusOnceRewritten(page)).toBe('A question waits for you in “Book the dentist”.')
+  })
+
+  it('says a question asked while a star\'s reload reads the lists', async () => {
+    server.running = [runningRow(302, 'Telegram poller retry'), runningRow(303, 'Book the dentist')]
+    registerEndpoint('/api/conversations/303/star', { method: 'PUT', handler: () => ({ starred: true }) })
+    const page = await mountPage()
+
+    server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', { starred: true })]
+    await page.findAll('[data-testid="running-conversations"] [data-testid="star-toggle"]')[1]!.trigger('click')
+
+    await heard(page, 'A question waits for you in “Telegram poller retry”.')
+  })
+
+  it('says nothing when unstarring a waiting row takes it out of a starred filter, nor of a later refresh', async () => {
+    server.running = [
+      runningRow(302, 'Telegram poller retry', { ...waiting(1), starred: true }),
+      runningRow(303, 'Book the dentist', { starred: true }),
+    ]
+    registerEndpoint('/api/conversations/302/star', { method: 'DELETE', handler: () => ({ starred: false }) })
+    const page = await mountPage()
+    holdTimers()
+    await filterBy(page, 'starred:true')
+    await vi.waitFor(() => expect(queries.some(q => q.starred === 'true')).toBe(true))
+    await flushPromises()
+
+    server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', { starred: true })]
+    await page.findAll('[data-testid="running-conversations"] [data-testid="star-toggle"]')[0]!.trigger('click')
+    await vi.waitFor(() => expect(titles(page, '[data-testid="running-conversations"]')).toEqual(['Book the dentist']))
+
+    expect(await statusOnceRewritten(page)).toBe('')
+    await refreshedBy('conversation.busy', { conversationId: 303, busy: true })
+    expect(await statusOnceRewritten(page)).toBe('')
   })
 })
 
@@ -347,14 +479,52 @@ describe('Conversations — the Linked groups view', () => {
     server.total = 41
     const page = await mountPage('/conversations?view=groups')
     expect(textOf(page, 'unlinked-waiting')).toBe('1 waiting for you')
+    holdTimers()
 
     await page.findAll('button').find(b => b.text() === 'Next')!.trigger('click')
     await vi.waitFor(() => expect(rows(page, '[data-testid="conversation-list"]')).toEqual(['Older chat']))
+    expect(await statusOnceRewritten(page)).toBe('')
     await refreshedBy('conversation.busy', { conversationId: 409, busy: true }, ['undefined/true', 'undefined/undefined'])
-    await new Promise(resolve => setTimeout(resolve, 200))
 
     expect(textOf(page, 'unlinked-waiting')).toBe('1 waiting for you, not on this page')
-    expect(textOf(page, 'waiting-status')).toBe('')
+    expect(await statusOnceRewritten(page)).toBe('')
+  })
+
+  it('says nothing while the groups cannot be read, nor once they can and the member still waits', async () => {
+    server.groups = [poller()]
+    server.pages = { 0: [row(401, 'Invoices')] }
+    server.total = 1
+    const page = await mountPage('/conversations?view=groups')
+    holdTimers()
+
+    server.groupsDown = true
+    await refreshedBy('conversation.busy', { conversationId: 409, busy: true }, ['undefined/true', 'undefined/undefined'])
+    await vi.waitFor(() => expect(page.text()).toContain('Database unavailable'))
+
+    expect(await statusOnceRewritten(page)).toBe('')
+
+    server.groupsDown = false
+    await refreshedBy('conversation.busy', { conversationId: 409, busy: false }, ['undefined/true', 'undefined/undefined'])
+    await vi.waitFor(() => expect(groupHeadings(page)).toEqual(['Telegram poller drops updates | 1 waiting for you | true']))
+
+    expect(await statusOnceRewritten(page)).toBe('')
+  })
+
+  it('says a question that closed while the groups could not be read once they can be read again', async () => {
+    server.groups = [poller()]
+    server.pages = { 0: [row(401, 'Invoices')] }
+    server.total = 1
+    const page = await mountPage('/conversations?view=groups')
+
+    server.groupsDown = true
+    await refreshedBy('conversation.busy', { conversationId: 409, busy: true }, ['undefined/true', 'undefined/undefined'])
+    await vi.waitFor(() => expect(page.text()).toContain('Database unavailable'))
+
+    server.groupsDown = false
+    server.groups = [poller({})]
+    await refreshedBy('codingrun.jclawedit.closed', { conversationId: 412 }, ['undefined/true', 'undefined/undefined'])
+
+    await heard(page, '“Telegram poller retry” no longer waits for you.')
   })
 
   it('says when a waiting row on another Not linked page, or in a collapsed group, stops waiting', async () => {

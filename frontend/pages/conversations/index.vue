@@ -167,16 +167,18 @@ function filterParams(): URLSearchParams {
   return params
 }
 
+// Each section's load resolves true when the rows it leaves are this read's answer: false when it failed or a later
+// read overtook it, so the rows are an older read's (see settle).
 const listLoads = useLatestRequest()
 /** `silent` keeps the rows on screen while they are read again, rather than the loading skeleton. */
-async function load({ silent = false } = {}) {
+async function load({ silent = false } = {}): Promise<boolean> {
   const request = listLoads.begin()
   if (filterAgentId.value === null) {
     conversations.value = []
     total.value = 0
     listError.value = null
     loading.value = false
-    return
+    return true
   }
   if (!silent) loading.value = true
   try {
@@ -193,14 +195,16 @@ async function load({ silent = false } = {}) {
       params.set('active', 'false')
     }
     const res = await $fetch.raw<Conversation[]>(`/api/conversations?${params.toString()}`)
-    if (!listLoads.isCurrent(request)) return
+    if (!listLoads.isCurrent(request)) return false
     conversations.value = res._data ?? []
     const headerTotal = res.headers.get('x-total-count')
     total.value = headerTotal ? Number.parseInt(headerTotal, 10) : conversations.value.length
     listError.value = null
+    return true
   }
   catch (e) {
     if (listLoads.isCurrent(request)) listError.value = apiErrorDetails(e)
+    return false
   }
   finally {
     if (listLoads.isCurrent(request)) loading.value = false
@@ -213,11 +217,11 @@ async function load({ silent = false } = {}) {
  * the filter — hence the shared {@link filterParams}.
  */
 const pinnedLoads = useLatestRequest()
-async function loadPinned() {
+async function loadPinned(): Promise<boolean> {
   const request = pinnedLoads.begin()
   if (filterAgentId.value === null || view.value === 'groups') {
     pinnedConversations.value = []
-    return
+    return true
   }
   const params = filterParams()
   params.set('pinned', 'true')
@@ -225,11 +229,14 @@ async function loadPinned() {
   params.set('limit', String(MAX_PINNED))
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
-    if (pinnedLoads.isCurrent(request)) pinnedConversations.value = rows
+    if (!pinnedLoads.isCurrent(request)) return false
+    pinnedConversations.value = rows
+    return true
   }
   catch {
     // A failed pinned fetch must not blank the page the operator came for.
     if (pinnedLoads.isCurrent(request)) pinnedConversations.value = []
+    return false
   }
 }
 
@@ -238,50 +245,54 @@ async function loadPinned() {
  * pinned or not. In the groups view, the unlinked ones alone, into {@link unlinkedActive}.
  */
 const runningLoads = useLatestRequest()
-async function loadRunning() {
+async function loadRunning(): Promise<boolean> {
   const request = runningLoads.begin()
   const groupsView = view.value === 'groups'
   if (groupsView || filterAgentId.value === null) runningConversations.value = []
   if (!groupsView || filterAgentId.value === null) unlinkedActive.value = []
-  if (filterAgentId.value === null) return
+  if (filterAgentId.value === null) return true
   const params = filterParams()
   params.set('active', 'true')
   params.set('limit', String(RUNNING_LIMIT))
   if (groupsView) params.set('linked', 'false')
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
-    if (!runningLoads.isCurrent(request)) return
+    if (!runningLoads.isCurrent(request)) return false
     if (groupsView) unlinkedActive.value = rows
     else runningConversations.value = rows
+    return true
   }
   catch {
     // The rows last read stay: the other sections leave running conversations out, so clearing them would hide them
     // from the page.
+    return false
   }
 }
 
 /** The linked groups the filters reach; a group is answered whole when any member matches. */
 const groupLoads = useLatestRequest()
-async function loadGroups({ silent = false } = {}) {
+async function loadGroups({ silent = false } = {}): Promise<boolean> {
   const request = groupLoads.begin()
   if (view.value !== 'groups' || filterAgentId.value === null) {
     groups.value = []
     groupsError.value = null
     groupsLoading.value = false
-    return
+    return true
   }
   if (!silent) groupsLoading.value = true
   try {
     const rows = await $fetch<ConversationGroup[]>(`/api/conversations/groups?${filterParams().toString()}`)
-    if (!groupLoads.isCurrent(request)) return
+    if (!groupLoads.isCurrent(request)) return false
     groups.value = rows ?? []
     groupsError.value = null
+    return true
   }
   catch (e) {
     if (groupLoads.isCurrent(request)) {
       groups.value = []
       groupsError.value = apiErrorDetails(e)
     }
+    return false
   }
   finally {
     if (groupLoads.isCurrent(request)) groupsLoading.value = false
@@ -300,10 +311,13 @@ function toggleGroup(group: ConversationGroup) {
   collapsedGroups.value = next
 }
 
-/** Refetch every section — every mutation can move a row between them. */
-async function reload() {
-  await Promise.all([load(), loadPinned(), loadRunning(), loadGroups()])
-  noteWaiting(false)
+/**
+ * Refetch every section — every mutation can move a row between them. A filter, sort or view change passes `newScope`;
+ * a mutation passes the conversation it changed as `moved`, which the change may have taken out of the filter's reach.
+ */
+async function reload({ newScope = false, moved }: { newScope?: boolean, moved?: number } = {}) {
+  if (newScope) readScope++
+  await settle([load(), loadPinned(), loadRunning(), loadGroups()], moved)
 }
 
 const isWaiting = (c: Conversation) => (c.questionsWaiting ?? 0) > 0
@@ -322,23 +336,42 @@ const unlinkedWaitingText = computed(() => {
     : `${waiting.size} waiting for you, ${elsewhere} not on this page`
 })
 
-// The page's polite status says when a conversation gains or loses the mark while the page is open. Only a live refresh
-// speaks: a load for a filter, sort, page or view changes what the page shows, not what waits, so it compares every row
-// the page has read, drawn or not, and sets the comparison again in silence.
+// The page's polite status says when a conversation gains or loses the mark while the page is open. It compares every
+// row the page has read, drawn or not, before and after a refresh. A filter, sort, page or view change starts a new
+// scope, since it changes what the page reads, not what waits (D7): the first set read in a scope is taken in silence.
 const waitingAnnouncement = ref('')
 const ANNOUNCE_REWRITE_MS = 150
+let readScope = 0
+let seenScope = -1
 let waitingSeen = new Map<number, string>()
 let unspoken: string[] = []
 let announceTimer: ReturnType<typeof setTimeout> | undefined
-function noteWaiting(speak: boolean) {
+
+/** Waits for a refresh's reads, then compares the waiting set if every one of them landed in the scope it began in. */
+async function settle(reads: Array<Promise<boolean>>, moved?: number) {
+  const scope = readScope
+  const landed = (await Promise.all(reads)).every(Boolean)
+  // A failed or overtaken read leaves an older read's rows, or none, and a refresh begun before a scope change read the
+  // old scope: compared, either would say a question that still waits no longer does. The next refresh that lands
+  // compares against the last set taken.
+  if (landed && scope === readScope) noteWaiting(scope, moved)
+}
+
+function noteWaiting(scope: number, moved?: number) {
   const rows = [...runningConversations.value, ...pinnedConversations.value, ...conversations.value,
     ...groups.value.flatMap(g => g.conversations), ...unlinkedActive.value]
   const now = new Map(rows.filter(isWaiting).map(c => [c.id, c.preview || 'Untitled'] as const))
   const before = waitingSeen
   waitingSeen = now
-  if (!speak) return
+  if (scope !== seenScope) {
+    seenScope = scope
+    return
+  }
+  // A star, rename or tag edit that took its row out of the filter's reach says nothing of whether it waits.
+  const outOfReach = moved !== undefined && !rows.some(c => c.id === moved)
   const lines = [
-    ...[...before].filter(([id]) => !now.has(id)).map(([, title]) => `“${title}” no longer waits for you.`),
+    ...[...before].filter(([id]) => !now.has(id) && !(outOfReach && id === moved))
+      .map(([, title]) => `“${title}” no longer waits for you.`),
     ...[...now].filter(([id]) => !before.has(id)).map(([, title]) => `A question waits for you in “${title}”.`),
   ]
   if (!lines.length) return
@@ -371,8 +404,7 @@ async function refreshLive() {
     return
   }
   liveRefreshOwed = false
-  await Promise.all([load({ silent: true }), loadPinned(), loadRunning(), loadGroups({ silent: true })])
-  noteWaiting(true)
+  await settle([load({ silent: true }), loadPinned(), loadRunning(), loadGroups({ silent: true })])
   // A selected row that moved to Running is out of sight, so Delete must not take it.
   const shown = new Set(conversations.value.map(c => c.id))
   if ([...selectedIds.value].some(id => !shown.has(id))) {
@@ -425,7 +457,7 @@ watch(view, () => {
   page.value = 1
   selectedIds.value = new Set()
   taggingId.value = null
-  void reload()
+  void reload({ newScope: true })
 })
 
 await reload()
@@ -434,7 +466,7 @@ function onFiltersChanged(filters: Filter[]) {
   activeFilters.value = filters
   page.value = 1
   selectedIds.value = new Set()
-  reload()
+  void reload({ newScope: true })
 }
 
 // A header click emits the new sort state; refetch from page 1 with the
@@ -443,7 +475,7 @@ function onSortChange(s: SortingState) {
   sortState.value = s
   page.value = 1
   selectedIds.value = new Set()
-  reload()
+  void reload({ newScope: true })
 }
 
 function exportAllConversations() {
@@ -469,7 +501,8 @@ function goto(p: number) {
   if (p < 1 || p > totalPages.value || p === page.value) return
   page.value = p
   selectedIds.value = new Set()
-  load()
+  readScope++
+  void settle([load()])
 }
 
 const selectedConvo = ref<Conversation | null>(null)
@@ -612,7 +645,7 @@ async function toggleStar(convo: Conversation) {
     actionNotice.value = 'Could not update the star on that conversation.'
     return
   }
-  await reload()
+  await reload({ moved: convo.id })
 }
 
 const { mutate: mutatePin, errorDetails: pinError } = useApiMutation()
@@ -625,7 +658,7 @@ async function togglePin(convo: Conversation) {
     return
   }
   selectedIds.value = new Set()
-  await reload()
+  await reload({ moved: convo.id })
 }
 
 function startRename(convo: Conversation) {
@@ -652,7 +685,7 @@ async function commitRename(convo: Conversation, value: string) {
     actionNotice.value = 'Could not rename that conversation.'
     return
   }
-  await reload()
+  await reload({ moved: convo.id })
 }
 
 function toggleTagging(convo: Conversation) {
@@ -672,7 +705,7 @@ function onTagsSaved(id: number, tags: string[]) {
   void loadTagsInUse()
   if (!filteredTags().every(t => tags.includes(t))) {
     taggingId.value = null
-    void reload()
+    void reload({ moved: id })
   }
 }
 
