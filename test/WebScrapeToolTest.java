@@ -31,6 +31,7 @@ import tools.scrape.WebScrapeSettings;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -502,14 +503,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
             assertTrue(result.text().startsWith("Started background scrape job"), result.text());
             var id = JsonParser.parseString(Objects.requireNonNull(result.structuredJson())).getAsJsonObject()
                     .getAsJsonObject("scrapeJob").get("id").getAsLong();
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-            ScrapeJob.State state;
-            do {
-                Thread.sleep(25);
-                state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
-            } while (!state.terminal() && System.nanoTime() < deadline);
-
-            assertEquals(ScrapeJob.State.SUCCEEDED, state);
+            assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(id));
             assertEquals(2, (int) SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).pagesFetched));
             var folder = AgentService.workspacePath(name).resolve("scrapes/" + id);
             assertTrue(Files.readString(folder.resolve("0002.md")).contains("# A"));
@@ -659,14 +653,17 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         return jobId(result);
     }
 
-    private static ScrapeJob.State awaitJob(Long id, ScrapeJob.State wanted) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        ScrapeJob.State state;
-        do {
-            Thread.sleep(25);
-            state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
-        } while (state != wanted && !state.terminal() && System.nanoTime() < deadline);
-        return state;
+    private static ScrapeJob.State awaitJob(Long id, ScrapeJob.State wanted) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(20))
+                .until(() -> jobState(id), state -> state == wanted || state.terminal());
+    }
+
+    private static ScrapeJob.State awaitTerminal(Long id) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(20)).until(() -> jobState(id), ScrapeJob.State::terminal);
+    }
+
+    private static ScrapeJob.State jobState(Long id) {
+        return SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
     }
 
     /** Every page of the site recorded once and requested once, across both runs. */
@@ -796,14 +793,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
                     .getAsJsonObject("scrapeJob").get("id").getAsLong();
             assertEquals("mobile", ScrapeJobRequest.fromJson(
                     SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).options)).proxyPlan());
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-            ScrapeJob.State state;
-            do {
-                Thread.sleep(25);
-                state = SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state);
-            } while (!state.terminal() && System.nanoTime() < deadline);
-
-            assertEquals(ScrapeJob.State.SUCCEEDED, state);
+            assertEquals(ScrapeJob.State.SUCCEEDED, awaitTerminal(id));
             assertEquals(List.of(DataImpulsePlans.DEFAULT_GATEWAY + "#mobile"),
                     SeparateTx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).egressRoutes()));
             assertEquals("false", ConfigService.get(WebScrapeSettings.PROXY_ENABLED, ""));
