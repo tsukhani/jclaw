@@ -281,8 +281,16 @@ public final class InterruptedRequests {
         return inputs == null ? List.of() : inputs;
     }
 
+    /** Its row is deleted already: a failure here must not cost the rows after it their files, or the caller its kind. */
     private static void discardStaged(InterruptedRequest row) {
-        discardUploads(uploadsOf(row));
+        Uploads uploads;
+        try {
+            uploads = uploadsOf(row);
+        } catch (RuntimeException e) {
+            warnStagedNotDeleted(row.agent.name, row.channelType, e);
+            return;
+        }
+        discardUploads(uploads);
     }
 
     private static void discardUploads(Uploads uploads) {
@@ -290,9 +298,13 @@ public final class InterruptedRequests {
         try {
             AttachmentService.discardStaged(uploads.agentName(), uploads.files());
         } catch (IOException | RuntimeException e) {
-            EventLogger.warn(QUEUE, uploads.agentName(), uploads.channelType(),
-                    "Could not delete the staged files of a dismissed request: " + e.getMessage());
+            warnStagedNotDeleted(uploads.agentName(), uploads.channelType(), e);
         }
+    }
+
+    private static void warnStagedNotDeleted(String agentName, String channelType, Exception e) {
+        EventLogger.warn(QUEUE, agentName, channelType,
+                "Could not delete the staged files of a dismissed request: " + e.getMessage());
     }
 
     /** A refused Queue again leaves no copy behind: only the files {@link AttachmentService#restage} made anew. */

@@ -12,7 +12,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -650,43 +650,84 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertEquals(expected.subList(0, 20), interrupted(convo), "R1 went when R21 came");
     }
 
-    @ParameterizedTest(name = "dropping R1 fails: {0}")
-    @ValueSource(booleans = {false, true})
-    void aStopPastTwentyCancelsItsTurnAndRunsTheNextRequestWhetherOrNotDroppingTheOldestFails(boolean dropFails)
-            throws InterruptedException {
-        var convo = seed("jf1019-hand-on", "web");
-        InterruptedRequestsFixture.fillToTheLimit(convo, dropFails ? InterruptedRequestsFixture.UNREADABLE_FILES : null);
-        var running = busyWith(convo, "A", "B");
-
-        var stop = stopPastTwenty(convo, running);
-
-        assertTrue(stop.cancelled(), "the stop ran the action that ends its turn's model call");
-        assertEquals(dropFailures(convo, dropFails), stop.dropFailures());
-        awaitIdle(convo.id);
-        assertEquals(List.of("B"), userRows(convo.id), "B ran in A's place");
-        assertEquals(aAndR20ToR2(), interrupted(convo));
+    /** How a stop's drop of R1, the oldest of the twenty listed, goes. */
+    enum R1Drop {
+        /** R1 goes, with its staged files. */
+        SUCCEEDS,
+        /** R1 goes, but which staged files it was sent with cannot be read. */
+        FILES_UNREADABLE,
+        /** The database refuses R1's delete, so it stays listed. */
+        DELETE_REFUSED
     }
 
-    @ParameterizedTest(name = "dropping R1 fails: {0}")
-    @ValueSource(booleans = {false, true})
-    void aStopPastTwentyWithNothingQueuedCancelsItsTurnAndAnnouncesTheConversationIdleWhetherOrNotDroppingTheOldestFails(
-            boolean dropFails) {
+    @ParameterizedTest(name = "handsOnTheNextRequest[r1Drop={0}]")
+    @EnumSource(R1Drop.class)
+    void aStopPastTwentyCancelsItsTurnAndRunsTheNextRequestHoweverDroppingTheOldestGoes(R1Drop drop)
+            throws InterruptedException {
+        var convo = seed("jf1019-hand-on", "web");
+        long r1 = fillToTheLimit(convo, drop);
+        var running = busyWith(convo, "A", "B");
+
+        var stop = stopPastTwenty(convo, running, r1, drop);
+
+        assertTrue(stop.cancelled(), "the stop ran the action that ends its turn's model call");
+        assertEquals(warnings(convo, drop), stop.warnings());
+        awaitIdle(convo.id);
+        assertEquals(List.of("B"), userRows(convo.id), "B ran in A's place");
+        assertEquals(listedAfter(drop), interrupted(convo));
+    }
+
+    @ParameterizedTest(name = "announcesIdle[r1Drop={0}]")
+    @EnumSource(R1Drop.class)
+    void aStopPastTwentyWithNothingQueuedCancelsItsTurnAndAnnouncesTheConversationIdleHoweverDroppingTheOldestGoes(
+            R1Drop drop) {
         var convo = seed("jf1019-idle", "web");
-        InterruptedRequestsFixture.fillToTheLimit(convo, dropFails ? InterruptedRequestsFixture.UNREADABLE_FILES : null);
+        long r1 = fillToTheLimit(convo, drop);
         var running = busyWith(convo, "A");
         var stop = new AtomicReference<StopPastTwenty>();
 
-        var heard = BusyAnnouncements.heardWhile(convo.id, () -> stop.set(stopPastTwenty(convo, running)));
+        var heard = BusyAnnouncements.heardWhile(convo.id, () -> stop.set(stopPastTwenty(convo, running, r1, drop)));
 
         assertTrue(stop.get().cancelled(), "the stop ran the action that ends its turn's model call");
-        assertEquals(dropFailures(convo, dropFails), stop.get().dropFailures());
+        assertEquals(warnings(convo, drop), stop.get().warnings());
         assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), heard, "every open tab reads it idle");
         assertFalse(ConversationQueue.isBusy(convo.id));
-        assertEquals(aAndR20ToR2(), interrupted(convo));
+        assertEquals(listedAfter(drop), interrupted(convo));
     }
 
-    /** Whether the stopped turn's cancel action ran, and the stop's failures to drop the oldest, as level and prefix. */
-    private record StopPastTwenty(boolean cancelled, List<String> dropFailures) {}
+    @Test
+    void dismissingARequestWhoseFilesCannotBeReadTakesItOffAndLogsItsFilesNotDeleted() {
+        var convo = seed("jf1019-dismiss", "web");
+        long r1 = InterruptedRequestsFixture.fillToTheLimit(convo, InterruptedRequestsFixture.UNREADABLE_FILES);
+
+        var log = EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()),
+                _ -> assertBody("{\"result\":\"done\"}", DELETE(queuePath(convo) + "/interrupted/" + r1)));
+
+        assertEquals(List.of("WARN queue " + convo.agent.name + " " + STAGED_NOT_DELETED), warningsIn(log, convo));
+        assertEquals(listedAfter(R1Drop.SUCCEEDS).subList(1, 20), interrupted(convo), "R1 went, and only R1");
+    }
+
+    private static final String STAGED_NOT_DELETED = "Could not delete the staged files of a dismissed request: ";
+
+    /** Whether the stopped turn's cancel action ran, and the warnings of the drop as {@link #warningsIn} reads them. */
+    private record StopPastTwenty(boolean cancelled, List<String> warnings) {}
+
+    /** {@link InterruptedRequestsFixture#fillToTheLimit}, R1 seeded for {@code drop}; returns R1's id. */
+    private static long fillToTheLimit(Conversation convo, R1Drop drop) {
+        return InterruptedRequestsFixture.fillToTheLimit(convo,
+                drop == R1Drop.FILES_UNREADABLE ? InterruptedRequestsFixture.UNREADABLE_FILES : null);
+    }
+
+    private static StopPastTwenty stopPastTwenty(Conversation convo, AtomicBoolean flag, long r1, R1Drop drop) {
+        var stop = new AtomicReference<StopPastTwenty>();
+        Runnable run = () -> stop.set(stopPastTwenty(convo, flag));
+        if (drop == R1Drop.DELETE_REFUSED) {
+            InterruptedRequestsFixture.refusingTheDeleteOf(r1, run);
+        } else {
+            run.run();
+        }
+        return stop.get();
+    }
 
     /**
      * The operator's Stop of the turn running on {@code flag}, which waits on its model call: that wait registers the
@@ -697,30 +738,38 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         try (var _ = TurnCancellation.register(flag, cancelled::countDown)) {
             var log = EventLogger.captureForTest(() -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
                     ConversationQueue.stopOperatorTurn(convo.id, "web", true)));
-            var prefix = dropFailedPrefix(convo);
-            return new StopPastTwenty(cancelled.await(1, TimeUnit.SECONDS), log.stream()
-                    .filter(e -> e.message().startsWith(prefix))
-                    .map(e -> String.join(" ", e.level(), e.category(), e.message().substring(0, prefix.length())))
-                    .toList());
+            return new StopPastTwenty(cancelled.await(1, TimeUnit.SECONDS), warningsIn(log, convo));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
         }
     }
 
+    /** Each warning that a drop of R1 failed, or its staged files were not deleted, as level, category, agent and prefix. */
+    private static List<String> warningsIn(List<EventLogger.Captured> log, Conversation convo) {
+        var prefixes = List.of(dropFailedPrefix(convo), STAGED_NOT_DELETED);
+        return log.stream().flatMap(e -> prefixes.stream().filter(e.message()::startsWith)
+                .map(prefix -> String.join(" ", e.level(), e.category(), e.agentId(), prefix))).toList();
+    }
+
     private static String dropFailedPrefix(Conversation convo) {
-        return "Dropping the interrupted requests of conversation %d past the last 20 failed: ".formatted(convo.id);
+        return "Dropping the interrupted requests of conversation %d past the last 20 failed, so they stay listed: "
+                .formatted(convo.id);
     }
 
-    private static List<String> dropFailures(Conversation convo, boolean dropFails) {
-        return dropFails ? List.of("WARN queue " + dropFailedPrefix(convo)) : List.of();
+    private static List<String> warnings(Conversation convo, R1Drop drop) {
+        return switch (drop) {
+            case SUCCEEDS -> List.of();
+            case FILES_UNREADABLE -> List.of("WARN queue " + convo.agent.name + " " + STAGED_NOT_DELETED);
+            case DELETE_REFUSED -> List.of("WARN queue null " + dropFailedPrefix(convo));
+        };
     }
 
-    /** The list once A's stop took R1 off it, newest first. */
-    private static List<String> aAndR20ToR2() {
+    /** The list once A's stop listed A and dropped R1, or failed to, newest first. */
+    private static List<String> listedAfter(R1Drop drop) {
         var expected = new ArrayList<String>();
         expected.add("A, stopped");
-        for (int i = 20; i >= 2; i--) expected.add("R" + i + ", stopped");
+        for (int i = 20; i >= (drop == R1Drop.DELETE_REFUSED ? 1 : 2); i--) expected.add("R" + i + ", stopped");
         return expected;
     }
 

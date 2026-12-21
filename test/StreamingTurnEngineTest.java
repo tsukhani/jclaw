@@ -1734,28 +1734,64 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
-    void aStopWhoseDropOfTheInterruptedRequestsPastTwentyFailsStillEndsAReadTurnsWaitWithinASecond() {
+    void aStopEndsAReadTurnsWaitWithinASecondWhileItsDropOfTheInterruptedRequestsPastTwentyWaitsAndLogsTheDropsFailure() {
         var held = new HeldCall();
         script.add(held);
         var convo = seedConversation("web");
         withFallback(convo.agent);
-        InterruptedRequestsFixture.fillToTheLimit(convo, InterruptedRequestsFixture.UNREADABLE_FILES);
+        long r1 = InterruptedRequestsFixture.fillToTheLimit(convo, null);
         var tab = new Tab();
+        var stop = new AtomicReference<Thread>();
+        var stopResult = new AtomicReference<Object>();
         var stopLog = new AtomicReference<List<EventLogger.Captured>>();
 
-        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab,
-                () -> stopLog.set(EventLogger.captureForTest(() -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
-                        ConversationQueue.stopOperatorTurn(convo.id, "web")))));
+        InterruptedRequestsFixture.holdingThenRefusingTheDeleteOf(r1, delete -> {
+            try {
+                var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab, () -> {
+                    stop.set(Thread.ofVirtual().start(() -> stopLog.set(EventLogger.captureForTest(() -> {
+                        try {
+                            stopResult.set(ConversationQueue.stopOperatorTurn(convo.id, "web"));
+                        } catch (RuntimeException e) {
+                            stopResult.set(e);
+                        }
+                    }))));
+                    assertTrue(awaitOrFail(delete::awaitReached), "test precondition: the stop's drop waits");
+                });
 
-        assertEndedOnItsStop(convo, stopped, tab);
+                assertTrue(stop.get().isAlive(), "the turn's wait ended while its stop's drop still waited");
+                assertEndedOnItsStop(convo, stopped, tab);
+            } finally {
+                delete.refuse();
+                if (stop.get() != null) {
+                    assertTrue(awaitOrFail(() -> stop.get().join(Duration.ofSeconds(30))), "the stop ends");
+                }
+            }
+        });
+
         assertEquals(List.of(MODEL), models());
-        var dropFailed = "Dropping the interrupted requests of conversation %d past the last 20 failed: "
-                .formatted(convo.id);
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stopResult.get(), "the drop's failure ended no stop");
+        var dropFailed = ("Dropping the interrupted requests of conversation %d past the last 20 failed, so they stay "
+                + "listed: ").formatted(convo.id);
         assertEquals(List.of("WARN queue null " + dropFailed), stopLog.get().stream()
                 .filter(e -> e.message().startsWith(dropFailed))
                 .map(e -> String.join(" ", e.level(), e.category(), e.agentId(), e.message().substring(0,
                         dropFailed.length())))
                 .toList(), "the stop listed the turn's request, and its failure to drop R1 is logged");
+    }
+
+    /** {@code wait}'s answer; an interrupt of the test thread fails the test. */
+    private static boolean awaitOrFail(InterruptibleWait wait) {
+        try {
+            return wait.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface InterruptibleWait {
+        boolean await() throws InterruptedException;
     }
 
     @Test

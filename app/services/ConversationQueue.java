@@ -1112,9 +1112,9 @@ public class ConversationQueue {
             try {
                 takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
             } catch (RuntimeException e) {
-                // Not rethrown, or the request handed on below never runs.
-                EventLogger.warn(QUEUE, "Dropping the interrupted requests of conversation %d past the last %d failed: %s"
-                        .formatted(conversationId, InterruptedRequests.MAX, e.getMessage()));
+                // Not rethrown, or the request handed on below never runs. Only its transaction throws, and rolls back.
+                EventLogger.warn(QUEUE, ("Dropping the interrupted requests of conversation %d past the last %d failed, so "
+                        + "they stay listed: %s").formatted(conversationId, InterruptedRequests.MAX, e.getMessage()));
             }
         }
         dropWaiters(conversationId, release.dropped());
