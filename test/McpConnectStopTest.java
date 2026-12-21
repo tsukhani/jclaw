@@ -4,6 +4,7 @@ import mcp.McpConnectionManager;
 import models.Agent;
 import models.McpServer;
 import models.Message;
+import org.awaitility.Awaitility;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -23,6 +24,7 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +32,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -349,6 +352,73 @@ class McpConnectStopTest extends UnitTest {
         assertEquals("1", ConfigService.get(key));
     }
 
+    @Test
+    void anUnsetLimitTurnsAServerOffAtItsTwentiethFailedConnectInARow() {
+        // The MCP Servers page, the user guide and application.conf all say 20 when the key is unset.
+        ConfigService.delete(McpConnectionManager.STOP_AFTER_KEY);
+        McpConnectionManager.setBackoff(new McpConnectionManager.Backoff(1, 1, List.of(1L)));
+        var server = seed(FAILS);
+
+        // Twenty-one lines: the twenty attempts and the turn-off, or, at any other limit, a line in their place.
+        var lines = connectLines(server.name, live -> {
+            McpConnectionManager.connect(server);
+            Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> live.size() >= 21);
+        });
+
+        var attempt = "MCP server '" + server.name + "' connect attempt %d failed: " + LOGGED_ERROR;
+        assertEquals(Stream.concat(IntStream.rangeClosed(1, 20).mapToObj(i -> attempt.formatted(i)),
+                        Stream.of("MCP server '" + server.name + "' failed 20 connects in a row, so JClaw turned it off"))
+                .toList(), lines);
+        var row = reload(server);
+        assertFalse(row.enabled);
+        assertEquals("JClaw turned this server off after it failed 20 connects in a row. The last one failed:\n"
+                + ERROR, row.lastError);
+        assertFalse(McpConnectionManager.connectedServerNames().contains(server.name), "no entry is left to retry");
+    }
+
+    @Test
+    void aConfiguredEnvValueTheServerPrintsIsMaskedInItsLastErrorEventAndAlert() {
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "1");
+        var env = new JsonObject();
+        env.addProperty("SERVER_SECRET", "s3cr3t-value-123");
+        var server = seed("echo \"refused $SERVER_SECRET\" >&2; exit 1", env);
+        var alerts = new ArrayList<String>();
+
+        var lines = connectLines(server.name, live -> alerts.addAll(alertsNaming(server.name, () -> {
+            McpConnectionManager.connect(server);
+            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> turnedOffLogged(live));
+        })));
+
+        var masked = "stdio EOF (exit 1)\nrefused [redacted]";
+        assertEquals(List.of(
+                "MCP server '" + server.name + "' connect attempt 1 failed: stdio EOF (exit 1)\\nrefused [redacted]",
+                "MCP server '" + server.name + "' failed 1 connect, so JClaw turned it off"), lines);
+        assertEquals(List.of("JClaw alert: MCP server '" + server.name + "' failed 1 connect (last error: " + masked
+                + "), so it is turned off until it is turned back on on the MCP Servers page."), alerts);
+        assertEquals("JClaw turned this server off after it failed 1 connect. The last one failed:\n" + masked,
+                reload(server).lastError);
+    }
+
+    @Test
+    void aServerTurnedOffAtItsFirstAttemptResolvesItsAwaiter() throws Exception {
+        // At a limit of 1 the turn-off meets the first attempt's future still pending.
+        ConfigService.set(McpConnectionManager.STOP_AFTER_KEY, "1");
+        var server = seed(FAILS);
+
+        var future = McpConnectionManager.connectAndAwait(server);
+
+        // A cancelled future would end boot's wait for the other servers early.
+        assertNull(future.get(10, TimeUnit.SECONDS), "resolved by the failure, not cancelled by the turn-off");
+        assertTrue(McpConnectionManager.awaitFirstConnects(List.of(future), Duration.ofSeconds(1)));
+        Awaitility.await().atMost(Duration.ofSeconds(20))
+                .untilAsserted(() -> assertFalse(enabled(server), "control: JClaw turned the server off"));
+    }
+
+    /** Whether the turn-off line, which is logged once its row write commits, is among {@code live}. */
+    private static boolean turnedOffLogged(List<EventLogger.Captured> live) {
+        return live.stream().anyMatch(e -> e.message().endsWith(", so JClaw turned it off"));
+    }
+
     private static final String FIXTURE_SCRIPT = """
             const readline = require('readline');
             const rl = readline.createInterface({ input: process.stdin, terminal: false });
@@ -372,6 +442,11 @@ class McpConnectStopTest extends UnitTest {
             """;
 
     private McpServer seed(String script) {
+        return seed(script, new JsonObject());
+    }
+
+    /** A server running {@code script}, with {@code env} as its configured environment. */
+    private McpServer seed(String script, JsonObject env) {
         var name = "stop-" + UUID.randomUUID().toString().substring(0, 8);
         servers.add(name);
         var args = new JsonArray();
@@ -380,6 +455,7 @@ class McpConnectStopTest extends UnitTest {
         var cfg = new JsonObject();
         cfg.addProperty("command", "/bin/sh");
         cfg.add("args", args);
+        if (!env.isEmpty()) cfg.add("env", env);
         return Tx.run(() -> {
             var srv = new McpServer();
             srv.name = name;

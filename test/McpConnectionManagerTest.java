@@ -66,6 +66,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end test for {@link McpConnectionManager} with a real Node-based
@@ -898,16 +902,17 @@ class McpConnectionManagerTest extends UnitTest {
             McpConnectionManager.connect(server);
             awaitState("fixture", McpServer.Status.CONNECTED, 10);
         });
-        assertFalse(connectEvents.isEmpty(),
-                "MCP_CONNECT event must be logged on successful connection");
-        assertTrue(connectEvents.getLast().message().contains("fixture"),
-                "MCP_CONNECT event must mention server name: " + connectEvents.getLast().message());
+        // The version and tool count are what the fixture's initialize and tools/list answer.
+        assertEquals(List.of("MCP server 'fixture' connected over 2025-06-18 (1 tools)"),
+                connectEvents.stream().map(EventLogger.Captured::message).toList());
     }
 
     // ==================== unhappy paths ====================
 
     @Test
-    void unreachableHttpServerSurfacesErrorAndRetriesWithBackoff() {
+    void anUnreachableHttpServerReportsWhyItsConnectFailed() {
+        // No retry inside the test, so one attempt is logged.
+        McpConnectionManager.setBackoff(60_000, 60_000);
         // Point at a port that is almost certainly not listening.
         var cfg = new JsonObject();
         cfg.addProperty("url", "http://127.0.0.1:1/mcp");
@@ -915,17 +920,15 @@ class McpConnectionManagerTest extends UnitTest {
 
         var attemptLogs = captureServerEvents("MCP_CONNECT", "dead-http", 5, () -> {
             McpConnectionManager.connect(server);
-            // Wait until at least one connect attempt has failed and status is ERROR.
             awaitState("dead-http", McpServer.Status.ERROR, 5);
         });
-        assertNotNull(McpConnectionManager.lastError("dead-http"),
-                "lastError must be set after connect failure");
-        assertFalse(attemptLogs.isEmpty(),
-                "Failed connect attempts must be logged under MCP_CONNECT");
+        assertEquals("Failed to connect to /127.0.0.1:1", McpConnectionManager.lastError("dead-http"));
+        assertEquals(List.of("MCP server 'dead-http' connect attempt 1 failed: Failed to connect to /127.0.0.1:1"),
+                attemptLogs.stream().map(EventLogger.Captured::message).toList());
     }
 
     @Test
-    void stopRemovesToolsAndCancelsRetry() throws Exception {
+    void stopUnpublishesTheServersTools() throws Exception {
         var server = seedStdioServer("fixture", FIXTURE_SCRIPT);
         McpConnectionManager.connect(server);
         awaitState("fixture", McpServer.Status.CONNECTED, 10);
@@ -1208,18 +1211,16 @@ class McpConnectionManagerTest extends UnitTest {
         var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
         var result = ToolRegistry.execute(
                 "mcp_fixture_echo", "{\"text\":\"world\"}", agent);
-        assertTrue(result.contains("not on the allowlist"),
-                "denied invoke must return allowlist error: " + result);
+        // The model reads which grant to ask for, so the server, tool and agent must each be the right one.
+        assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.mcpNotAllowed("fixture", "echo", "alpha")), result);
 
         Tx.run(() -> {
             // McpToolAdapter saves this audit row directly, bypassing EventLogger, so only the table holds it.
             var denied = EventLog.find(
                     "category = ?1 AND level = ?2 AND agentId = ?3", "MCP_TOOL_INVOKE", "WARN",
                     String.valueOf(agentId))
-                    .<EventLog>fetch();
-            assertFalse(denied.isEmpty(),
-                    "denied invoke must log MCP_TOOL_INVOKE at WARN");
-            assertTrue(denied.get(denied.size() - 1).message.contains("denied"));
+                    .<EventLog>fetch().stream().map(e -> e.message).toList();
+            assertEquals(List.of("fixture/echo by 'alpha' [denied]"), denied);
         });
     }
 
@@ -1337,13 +1338,12 @@ class McpConnectionManagerTest extends UnitTest {
     }
 
     @Test
-    void connectAndAwaitTakesLongerThanDefaultTimeoutWhenInitializeIsSlow() throws Exception {
-        // The McpClient steady-state timeout is 30 s; the first-attempt knob
-        // is what JCLAW-288 extends. Pin the knob to a small value here so
-        // we exercise the long-timeout branch without waiting 120 s, and
-        // give the fixture enough delay (1.5 s) to prove the test isn't
-        // accidentally passing at the default.
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(5));
+    void theFirstConnectAttemptsHandshakeTimesOutAtTheFirstAttemptTimeout() throws Exception {
+        // A 1.5 s handshake fails only under this 0.5 s knob: the steady-state 30 s timeout would let it connect.
+        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMillis(500));
+        // No retry inside the test: the second attempt runs under the steady-state timeout.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+        var name = "slow-first-" + UUID.randomUUID().toString().substring(0, 8);
         var path = writeFixture("slow-handshake", SLOW_HANDSHAKE_FIXTURE);
         var cfg = new JsonObject();
         cfg.addProperty("command", "node");
@@ -1353,13 +1353,12 @@ class McpConnectionManagerTest extends UnitTest {
         var env = new JsonObject();
         env.addProperty("SLOW_HANDSHAKE_MS", "1500");
         cfg.add("env", env);
-        var server = seedServer("await-slow", McpServer.Transport.STDIO, cfg.toString());
+        var server = seedServer(name, McpServer.Transport.STDIO, cfg.toString());
 
-        var future = McpConnectionManager.connectAndAwait(server);
-        future.get(8, TimeUnit.SECONDS);
-        assertEquals(McpServer.Status.CONNECTED,
-                McpConnectionManager.status("await-slow"),
-                "1.5 s handshake must succeed under a 5 s first-attempt timeout");
+        McpConnectionManager.connectAndAwait(server).get(10, TimeUnit.SECONDS);
+
+        assertEquals(McpServer.Status.ERROR, McpConnectionManager.status(name));
+        assertEquals("Request initialize timed out after PT0.5S", McpConnectionManager.lastError(name));
     }
 
     @Test
@@ -1439,19 +1438,29 @@ class McpConnectionManagerTest extends UnitTest {
 
     @Test
     void plainConnectStaysFireAndForget() throws Exception {
-        // The bootless connect() path (used by startAll on JVM boot) does
-        // NOT populate firstAttemptFuture; the entry's volatile field stays
-        // null and signalFirstAttemptResolved is a no-op. We can only assert
-        // this indirectly: connect() returns without blocking, then we wait
-        // for CONNECTED the same way the older tests do.
-        var server = seedStdioServer("await-none", FIXTURE_SCRIPT);
-        McpConnectionManager.connect(server);
-        awaitState("await-none", McpServer.Status.CONNECTED, 5);
+        // The server answers its handshake only once the test, after connect() returns, lets it. A connect() that
+        // waited for the first attempt would return only once that attempt timed out, and log the failure.
+        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(10));
+        var name = "fire-" + UUID.randomUUID().toString().substring(0, 8);
+        var held = seedHeldServer(name);
+        var connected = "MCP server '" + name + "' connected over 2025-06-18 (1 tools)";
+
+        var events = EventLogger.captureMatchingForTest(
+                e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
+                logged -> {
+                    McpConnectionManager.connect(held.server());
+                    letAnswer(held);
+                    await().atMost(Duration.ofSeconds(20)).until(() -> loggedConnected(logged, name));
+                });
+
+        assertEquals(List.of(connected), events.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(1, held.started().size(), "the first attempt connected");
     }
 
     // ==================== JCLAW-1445: tool-list freshness over HTTP ====================
 
-    private record Arrival(String method) {}
+    /** A request the server took, at {@link System#nanoTime()} {@code nanos}. */
+    private record Arrival(String method, long nanos) {}
 
     @FunctionalInterface
     private interface Answer {
@@ -1468,7 +1477,7 @@ class McpConnectionManagerTest extends UnitTest {
             public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
                 var msg = JsonRpc.decode(request.getBody().utf8());
                 if (!(msg instanceof JsonRpc.Request r)) return new MockResponse.Builder().code(202).build();
-                seen.add(new Arrival(r.method()));
+                seen.add(new Arrival(r.method(), System.nanoTime()));
                 var n = counts.computeIfAbsent(r.method(), _ -> new AtomicInteger()).incrementAndGet();
                 return switch (r.method()) {
                     case "server/discover" -> rpc(200, r.id(), "{\"supportedVersions\":[\"2026-07-28\"],"
@@ -1512,6 +1521,14 @@ class McpConnectionManagerTest extends UnitTest {
 
     private static long count(List<Arrival> seen, String method) {
         return seen.stream().filter(a -> a.method().equals(method)).count();
+    }
+
+    /** The milliseconds between each subscriptions/listen the server took and the one before it. */
+    private static List<Long> listenGapsMillis(List<Arrival> seen) {
+        var listens = seen.stream().filter(a -> a.method().equals("subscriptions/listen")).map(Arrival::nanos).toList();
+        return IntStream.range(1, listens.size())
+                .mapToObj(i -> TimeUnit.NANOSECONDS.toMillis(listens.get(i) - listens.get(i - 1)))
+                .toList();
     }
 
     private String connectHttp(String prefix, MockWebServer http) {
@@ -1586,8 +1603,11 @@ class McpConnectionManagerTest extends UnitTest {
         try (var http = modernHttp(true, seen, (id, _) -> toolsListing(id, null, "a"), (id, _) -> sse(ackEvent(id)).build())) {
             name = connectHttp("reopen", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
-            awaitTrue("a reopened listen", 5000, () -> count(seen, "subscriptions/listen") >= 2);
-            assertEquals(400, McpConnectionManager.listenReopenDelayMillis(name), "the reopen waited the backoff");
+            await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 2);
+            // A lower bound only: load can lengthen the wait, never shorten it.
+            var gap = listenGapsMillis(seen).getFirst();
+            assertTrue(gap >= 400, "the reopen came " + gap + " ms after the first listen, inside the 400 ms backoff");
+            assertEquals(400, McpConnectionManager.listenReopenDelayMillis(name), "the backoff the reopen was given");
             assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name), "a dropped stream is not a dropped connection");
             assertFalse(McpConnectionManager.callTool(name, "a", new JsonObject()).isError());
         } finally {
@@ -1608,9 +1628,12 @@ class McpConnectionManagerTest extends UnitTest {
                 .throttleBody(ackEvent(id).length(), 50, TimeUnit.MILLISECONDS).build())) {
             name = connectHttp("hangup", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
-            awaitTrue("a fourth listen", 5000, () -> count(seen, "subscriptions/listen") >= 4);
-            var delay = McpConnectionManager.listenReopenDelayMillis(name);
-            assertTrue(delay >= 600, "the third reopen waited " + delay + " ms, not the initial 150");
+            await().atMost(Duration.ofSeconds(5)).until(() -> count(seen, "subscriptions/listen") >= 4);
+            // Lower bounds only: load can lengthen a wait, never shorten it.
+            var gaps = listenGapsMillis(seen).subList(0, 3);
+            var backoffs = List.of(150L, 300L, 600L);
+            IntStream.range(0, 3).forEach(i -> assertTrue(gaps.get(i) >= backoffs.get(i),
+                    "the reopens came " + gaps + " ms after the listen before each, under the backoffs " + backoffs));
         } finally {
             if (name != null) {
                 McpConnectionManager.stop(name);
@@ -2598,6 +2621,163 @@ class McpConnectionManagerTest extends UnitTest {
         } finally {
             stopHttp(capable);
             stopHttp(plain);
+        }
+    }
+
+    // ==================== boot, a replaced connect, the probe stamp and a disconnect's line ====================
+
+    @Test
+    void startAllConnectsEveryEnabledServerAndNoDisabledOne() throws Exception {
+        var prefix = "boot-" + UUID.randomUUID().toString().substring(0, 8);
+        var on = prefix + "-on";
+        var held = seedHeldServer(on);
+        var offByHand = seedStdioServer(prefix + "-off-by-hand", FIXTURE_SCRIPT);
+        var offByJClaw = seedStdioServer(prefix + "-off-by-jclaw", FIXTURE_SCRIPT);
+        Tx.run(() -> {
+            McpServer byHand = McpServer.findById(offByHand.id);
+            byHand.enabled = false;
+            byHand.save();
+            McpServer byJClaw = McpServer.findById(offByJClaw.id);
+            byJClaw.enabled = false;
+            byJClaw.turnedOffAt = AppClock.now();
+            byJClaw.save();
+        });
+
+        keepingTheBootsFirstConnects(() -> {
+            McpConnectionManager.startAll();
+            assertFalse(McpConnectionManager.startupConnectsSettled(), "the boot connect is held at its handshake");
+            letAnswer(held);
+
+            assertTrue(McpConnectionManager.awaitStartupConnected(), "the boot connects resolved within the budget");
+            assertTrue(McpConnectionManager.startupConnectsSettled());
+            assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(on));
+            assertEquals(Set.of(on), McpConnectionManager.connectedServerNames().stream()
+                    .filter(n -> n.startsWith(prefix)).collect(Collectors.toSet()));
+        });
+    }
+
+    @Test
+    void aConnectReplacedMidHandshakeClosesItsOwnProcessAndLogsNothing() throws Exception {
+        var name = "replaced-" + UUID.randomUUID().toString().substring(0, 8);
+        var held = seedHeldServer(name);
+        var connected = "MCP server '" + name + "' connected over 2025-06-18 (1 tools)";
+        McpConnectionManager.connect(held.server());
+        awaitStarted(held, 1);
+        // An operator's edit, while the first connect's handshake is held.
+        McpConnectionManager.connect(held.server());
+        awaitStarted(held, 2);
+
+        var events = EventLogger.captureMatchingForTest(
+                e -> e.category().equals("MCP_CONNECT") && e.message().contains("'" + name + "'"),
+                logged -> {
+                    letAnswer(held);
+                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                        assertEquals(List.of(false, true), alive(held), "the first connect's process, then the edit's");
+                        assertTrue(loggedConnected(logged, name), "the edit's connect logged it connected");
+                    });
+                });
+
+        assertEquals(List.of(connected), events.stream().map(EventLogger.Captured::message).toList());
+        var args = new JsonObject();
+        args.addProperty("text", "hi");
+        assertEquals("echo:hi", McpConnectionManager.callTool(name, "echo", args).content());
+    }
+
+    @Test
+    void aServerThatIgnoresTheProbeIsStampedSoItsNextConnectSkipsIt() throws Exception {
+        var name = "silent-probe-" + UUID.randomUUID().toString().substring(0, 8);
+        var methods = Files.createTempFile("mcp-cm-methods-", ".txt");
+        methods.toFile().deleteOnExit();
+        var logging = FIXTURE_SCRIPT.replace("try { m = JSON.parse(line); } catch (e) { return; }",
+                "try { m = JSON.parse(line); } catch (e) { return; }\n              fs.appendFileSync("
+                        + new JsonPrimitive(methods.toString()) + ", process.pid + ' ' + m.method + '\\n');");
+        assertNotEquals(FIXTURE_SCRIPT, logging, "the fixture's parse, which the logging goes after");
+        var silent = logging.replace("} else if (m.id !== undefined) {",
+                "} else if (m.id !== undefined && m.method !== 'server/discover') {");
+        assertNotEquals(logging, silent, "the fixture's catch-all answer, which the probe is kept out of");
+        // The probe waits out the first attempt's handshake timeout before the connect falls back to initialize.
+        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(1));
+        var server = seedStdioServer(name, "const fs = require('fs');\n" + silent);
+
+        var before = AppClock.now();
+        McpConnectionManager.connectAndAwait(server).get(10, TimeUnit.SECONDS);
+        var after = AppClock.now();
+        assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+        var stamped = Tx.run(() -> ((McpServer) McpServer.findById(server.id)).probeTimedOutAt);
+        assertTrue(stamped != null && !stamped.isBefore(before) && !stamped.isAfter(after),
+                "probeTimedOutAt " + stamped + ", the connect ran from " + before + " to " + after);
+
+        McpConnectionManager.stop(name);
+        McpConnectionManager.connectAndAwait(Tx.run(() -> (McpServer) McpServer.findById(server.id)))
+                .get(10, TimeUnit.SECONDS);
+        assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+        assertEquals(List.of("server/discover", "initialize"), firstMethodOfEachProcess(methods),
+                "the first connect probed, and the one after it opened with initialize");
+    }
+
+    @Test
+    void aServerThatDiesWhileConnectedLogsItsReasonOnOneLine() throws Exception {
+        var name = "dies-loud-" + UUID.randomUUID().toString().substring(0, 8);
+        // No reconnect inside the test.
+        McpConnectionManager.setBackoff(60_000, 60_000);
+        // Exits from the write's callback, so the exit cannot cut off a write still pending.
+        var script = DIES_ON_TOOL_CALL_SCRIPT.replace("{ process.exit(0); }",
+                "{ process.stderr.write('boom\\nINFO forged\\n', () => process.exit(1)); }");
+        assertNotEquals(DIES_ON_TOOL_CALL_SCRIPT, script, "the die branch, which the stderr goes in");
+        McpConnectionManager.connect(seedStdioServer(name, script));
+        awaitState(name, McpServer.Status.CONNECTED, 10);
+        var reason = "stdio EOF (exit 1)\nboom\nINFO forged";
+
+        var events = EventLogger.captureMatchingForTest(
+                e -> e.category().equals("MCP_DISCONNECT") && e.message().contains("'" + name + "'"),
+                _ -> {
+                    assertThrows(Exception.class, () -> McpConnectionManager.callTool(name, "die", new JsonObject()));
+                    // The teardown logs the line, then sets lastError.
+                    await().atMost(Duration.ofSeconds(10))
+                            .untilAsserted(() -> assertEquals(reason, McpConnectionManager.lastError(name)));
+                });
+
+        // Its stderr cannot start a log line that passes for one JClaw wrote.
+        assertEquals(List.of("MCP server '" + name + "' disconnected: stdio EOF (exit 1)\\nboom\\nINFO forged"),
+                events.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    /** Whether {@code logged} holds a connected line for server {@code name}, whatever its version and tool count. */
+    private static boolean loggedConnected(List<EventLogger.Captured> logged, String name) {
+        return logged.stream().anyMatch(e -> e.message().startsWith("MCP server '" + name + "' connected over "));
+    }
+
+    /** Lets {@code held}'s processes answer initialize. */
+    private static void letAnswer(HeldServer held) {
+        try {
+            Files.createFile(held.release());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Whether each of {@code held}'s processes is still running, in the order they started. */
+    private static List<Boolean> alive(HeldServer held) throws IOException {
+        return held.started().stream().map(pid -> ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent())
+                .toList();
+    }
+
+    /** The first method each process logged to {@code methods}, its lines {@code <pid> <method>}, in start order. */
+    private static List<String> firstMethodOfEachProcess(Path methods) throws IOException {
+        return List.copyOf(Files.readAllLines(methods).stream().map(line -> line.split(" ", 2))
+                .collect(Collectors.toMap(p -> p[0], p -> p[1], (first, _) -> first, LinkedHashMap::new))
+                .values());
+    }
+
+    /** Runs {@code body}, then puts back the boot's first-connect futures, a process-global {@code startAll} replaces. */
+    private static void keepingTheBootsFirstConnects(ThrowingAction body) throws Exception {
+        var field = McpConnectionManager.class.getDeclaredField("startupConnectFutures");
+        field.setAccessible(true);
+        var boots = field.get(null);
+        try {
+            body.run();
+        } finally {
+            field.set(null, boots);
         }
     }
 

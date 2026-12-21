@@ -210,7 +210,8 @@ class McpCircuitBreakerTest extends UnitTest {
 
         var isolated = assertThrows(McpException.ManuallyIsolated.class,
                 () -> McpConnectionManager.guardedCall(breaker, "github", () -> OK));
-        assertTrue(isolated.getMessage().contains("isolated by the operator"), isolated.getMessage());
+        assertEquals("MCP server 'github' was isolated by the operator: not calling it until it is restored",
+                isolated.getMessage());
 
         // The distinction lasts as long as the trip does: opened on evidence, it says so.
         breaker.reset();
@@ -218,7 +219,7 @@ class McpCircuitBreakerTest extends UnitTest {
         var tripped = assertThrows(McpException.class,
                 () -> McpConnectionManager.guardedCall(breaker, "github", () -> OK));
         assertFalse(tripped instanceof McpException.ManuallyIsolated);
-        assertTrue(tripped.getMessage().contains("failing fast"), tripped.getMessage());
+        assertEquals("MCP server 'github' is failing fast: too many recent tool-call failures", tripped.getMessage());
     }
 
     @Test
