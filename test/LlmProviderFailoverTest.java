@@ -367,7 +367,7 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertEquals("From the fallback.", answer);
             assertEquals(1, attempts.get(), "a timeout is not retried on a provider a fallback covers");
-            assertEquals(List.of(wire.path), paths(primaryServer));
+            assertPaths(List.of(wire.path), primaryServer);
             assertEquals(1, secondaryServer.getRequestCount());
         } finally {
             forgetBreakers(primaryName, secondaryName);
@@ -389,7 +389,7 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertEquals("Answered on the fourth attempt.", answer);
             assertEquals(4, attempts.get(), "with nowhere to fail over to, a timeout is retried as a 5xx is");
-            assertEquals(Collections.nCopies(4, wire.path), paths(primaryServer));
+            assertPaths(Collections.nCopies(4, wire.path), primaryServer);
         } finally {
             forgetBreakers(name);
         }
@@ -410,7 +410,7 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertEquals("Transport: All retries exhausted for " + name, answer);
             assertEquals(4, attempts.get());
-            assertEquals(Collections.nCopies(4, wire.path), paths(primaryServer));
+            assertPaths(Collections.nCopies(4, wire.path), primaryServer);
         } finally {
             forgetBreakers(name);
         }
@@ -433,7 +433,7 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertEquals("Answered on the fourth attempt.", answer);
             assertEquals(4, attempts.get(), "a fallback that is the primary cannot take the call, so the retries stay");
-            assertEquals(Collections.nCopies(4, wire.path), paths(primaryServer));
+            assertPaths(Collections.nCopies(4, wire.path), primaryServer);
         } finally {
             forgetBreakers(name);
         }
@@ -739,11 +739,20 @@ class LlmProviderFailoverTest extends UnitTest {
         return server;
     }
 
-    /** The path of each request {@code server} took, in order. */
-    private static List<String> paths(MockWebServer server) throws InterruptedException {
+    /**
+     * Asserts that {@code server} took exactly the requests {@code expected} lists, on those paths in order. It waits
+     * for each: the server records a request on its own thread, which under load can reach a timed-out attempt only
+     * after the client has given up on it and the call has returned.
+     */
+    private static void assertPaths(List<String> expected, MockWebServer server) throws InterruptedException {
         var paths = new ArrayList<String>();
-        for (var i = server.getRequestCount(); i > 0; i--) paths.add(server.takeRequest().getUrl().encodedPath());
-        return paths;
+        for (var i = 0; i < expected.size(); i++) {
+            var request = server.takeRequest(5, TimeUnit.SECONDS);
+            if (request == null) break;
+            paths.add(request.getUrl().encodedPath());
+        }
+        assertEquals(expected, paths);
+        assertEquals(expected.size(), server.getRequestCount(), "no request beyond the expected ones");
     }
 
     /** The text of each message in the one request {@code server} took. */
