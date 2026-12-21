@@ -5,6 +5,7 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.Usage;
 import org.jspecify.annotations.Nullable;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -352,6 +353,13 @@ interface LlmStreamCarriers {
          * nothing beyond the OpenAI usage schema.
          */
         ProviderMetrics providerMetrics = ProviderMetrics.EMPTY;
+        /**
+         * The providers the turn's calls name as having served them ({@link Usage#servingProvider}), in first-seen
+         * order, and whether a call that reported usage named none (JF-1297): a turn's summed costs cannot tell two
+         * hosts that charge alike apart, so these say whether the turn ran on one provider.
+         */
+        private final LinkedHashSet<String> servingProviders = new LinkedHashSet<>();
+        private boolean someCallUnnamed;
         /** Sum of streamed reasoning-text chars, used as a token fallback when the provider returns 0 reasoning_tokens. */
         int reasoningChars;
         /** True once any round has detected reasoning, used to gate the fallback estimate. */
@@ -461,6 +469,8 @@ interface LlmStreamCarriers {
                 cacheCreationTokens += u.cacheCreationTokens();
                 costUsd += u.costUsd();
                 providerMetrics = providerMetrics.plus(u.providerMetrics());
+                if (u.servingProvider() != null) servingProviders.add(u.servingProvider());
+                else someCallUnnamed = true;
             }
             addJtokkitRound(acc);
             if (acc.reasoningDetected) reasoningDetected = true;
@@ -553,6 +563,8 @@ interface LlmStreamCarriers {
         public int cacheCreationTokens() { return cacheCreationTokens; }
         public double costUsd() { return costUsd; }
         public ProviderMetrics providerMetrics() { return providerMetrics; }
+        public synchronized List<String> servingProviders() { return List.copyOf(servingProviders); }
+        public synchronized boolean someCallUnnamed() { return someCallUnnamed; }
         public int reasoningChars() { return reasoningChars; }
         public boolean reasoningDetected() { return reasoningDetected; }
         public boolean hasProviderUsage() { return hasProviderUsage; }

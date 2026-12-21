@@ -137,7 +137,7 @@ public final class UsageMetricsBuilder {
                 ModelResolver.effectiveModelId(agent, conversation));
         if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
         addResolvedModelIdentity(usageMap, agent, conversation);
-        addServingHost(usageMap);
+        addServingHost(usageMap, turnUsage);
         addDiscardedCall(usageMap, turnUsage.discarded());
         return gson.toJson(usageMap);
     }
@@ -155,7 +155,7 @@ public final class UsageMetricsBuilder {
         var usageMap = tokenUsage(turnUsage, modelInfo, elapsed.toMillis(), reasoningMs, 0L);
         usageMap.addProperty("modelProvider", provider);
         usageMap.addProperty("modelId", modelId);
-        addServingHost(usageMap);
+        addServingHost(usageMap, turnUsage);
         return gson.toJson(usageMap);
     }
 
@@ -288,8 +288,19 @@ public final class UsageMetricsBuilder {
      * JF-1269: the OpenRouter hosts whose prices reproduce the turn's upstream costs ({@code servedBy}), and the matched
      * host's prices ({@code hostPrices}), which the estimate uses over the listed ones. A model whose host list is not
      * cached yet starts its fetch, and this turn keeps the listed price.
+     *
+     * <p>JF-1297: summed costs can fit one host when the calls ran on two that charge alike, so the providers the
+     * responses named ({@code upstreamProviders}) decide first. Calls naming two, or one beside a call that named
+     * none, record no host; calls naming one are matched among that provider's hosts. A name no listed host carries
+     * is matched against the whole list, as a turn naming none is, since the response's spelling is OpenRouter's.
      */
-    private static void addServingHost(JsonObject usageMap) {
+    private static void addServingHost(JsonObject usageMap, LlmProvider.TurnUsage turnUsage) {
+        var named = turnUsage.servingProviders();
+        if (!named.isEmpty()) {
+            var names = new JsonArray();
+            named.forEach(names::add);
+            usageMap.add("upstreamProviders", names);
+        }
         if (!(usageMap.get("modelProvider") instanceof JsonPrimitive providerValue)
                 || !(usageMap.get("modelId") instanceof JsonPrimitive modelValue)
                 || !(usageMap.get("providerMetrics") instanceof JsonObject metrics)
@@ -303,6 +314,11 @@ public final class UsageMetricsBuilder {
         if (hosts == null) {
             if (OpenRouterHosts.listsHosts(provider)) OpenRouterHosts.warm(provider, modelId);
             return;
+        }
+        if (!named.isEmpty() && (named.size() > 1 || turnUsage.someCallUnnamed())) return;
+        if (named.size() == 1) {
+            var theirs = hosts.stream().filter(host -> host.name().equalsIgnoreCase(named.getFirst())).toList();
+            if (!theirs.isEmpty()) hosts = theirs;
         }
         long prompt = usageMap.get("prompt").getAsLong();
         long cached = usageMap.get("cached").getAsLong();

@@ -458,11 +458,13 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             // Provider metrics live only in the raw tree — Gson's field mapping has no
             // component to bind them to — so this pass is their only way in on a stream.
             var metrics = extractProviderMetrics(usageObj);
+            var servedBy = servingProvider(root);
             if (reasoning == chunk.usage().reasoningTokens()
                     && cached == chunk.usage().cachedTokens()
                     && cacheCreation == chunk.usage().cacheCreationTokens()
                     && cost == chunk.usage().costUsd()
-                    && metrics.isEmpty()) {
+                    && metrics.isEmpty()
+                    && servedBy == null) {
                 return chunk;
             }
             var augmented = new Usage(
@@ -473,7 +475,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     cached,
                     cacheCreation,
                     cost,
-                    metrics);
+                    metrics,
+                    servedBy);
             return new ChatCompletionChunk(chunk.id(), chunk.model(), chunk.choices(), augmented);
         } catch (Exception _) {
             return chunk;
@@ -1752,10 +1755,24 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
         Usage usage = null;
         if (obj.has(JSON_USAGE) && !obj.get(JSON_USAGE).isJsonNull()) {
-            usage = parseUsage(obj.getAsJsonObject(JSON_USAGE));
+            var parsed = parseUsage(obj.getAsJsonObject(JSON_USAGE));
+            usage = new Usage(parsed.promptTokens(), parsed.completionTokens(), parsed.totalTokens(),
+                    parsed.reasoningTokens(), parsed.cachedTokens(), parsed.cacheCreationTokens(), parsed.costUsd(),
+                    parsed.providerMetrics(), servingProvider(obj));
         }
 
         return new ChatResponse(id, model, choices, usage);
+    }
+
+    /**
+     * The provider a router names as having served the call: OpenRouter's top-level {@code provider}, on a full
+     * response and on each stream frame (JF-1297). Null when the response carries no such string.
+     */
+    private static @Nullable String servingProvider(JsonObject root) {
+        var value = root.get("provider");
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) return null;
+        var name = value.getAsString().strip();
+        return name.isEmpty() ? null : name;
     }
 
     private ChatMessage deserializeMessage(JsonObject msgObj) {

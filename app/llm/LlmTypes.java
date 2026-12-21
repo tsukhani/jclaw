@@ -162,6 +162,9 @@ public final class LlmTypes {
      *                             {@code 0} when it reports none (JCLAW-901). Measured
      *                             rather than derived from tokens times a price table,
      *                             so it survives pricing changes and BYOK
+     * @param servingProvider      the provider a router says served the call, as OpenRouter's top-level
+     *                             {@code provider} names it, or null when the response names none. Not a
+     *                             {@link ProviderMetrics} entry, which must add up across a turn's calls.
      */
     public record Usage(
             int promptTokens,
@@ -171,11 +174,19 @@ public final class LlmTypes {
             int cachedTokens,
             int cacheCreationTokens,
             double costUsd,
-            ProviderMetrics providerMetrics
+            ProviderMetrics providerMetrics,
+            @Nullable String servingProvider
     ) {
         /** Normalize null to {@link ProviderMetrics#EMPTY} so readers never null-check. */
         public Usage {
             providerMetrics = providerMetrics == null ? ProviderMetrics.EMPTY : providerMetrics;
+        }
+
+        /** Back-compat for the call sites that predate JF-1297's serving provider. */
+        public Usage(int promptTokens, int completionTokens, int totalTokens, int reasoningTokens, int cachedTokens,
+                     int cacheCreationTokens, double costUsd, ProviderMetrics providerMetrics) {
+            this(promptTokens, completionTokens, totalTokens, reasoningTokens, cachedTokens, cacheCreationTokens, costUsd,
+                    providerMetrics, null);
         }
 
         /** Back-compat for the call sites that predate JCLAW-1147's provider metrics. */
