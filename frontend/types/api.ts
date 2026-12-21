@@ -557,6 +557,8 @@ export interface ToolCall {
   /** Client-only: whether this individual tool call's body (chip grid or
    *  result text) is expanded under the per-call header (JCLAW-170). */
   _expanded?: boolean
+  /** Client-only: the call has started in the open turn and not yet ended. */
+  _running?: boolean
 }
 
 /** Persisted attachment metadata surfaced under user messages on conversation

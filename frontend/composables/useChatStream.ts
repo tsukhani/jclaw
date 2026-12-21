@@ -7,7 +7,7 @@ import type { MergeSavedRowsOptions } from '~/composables/useChatSavedRows'
 import { useConversationStream, type TurnFrame } from '~/composables/useConversationStream'
 import { useEventBus } from '~/composables/useEventBus'
 import { apiErrorDetails } from '~/composables/useApiMutation'
-import type { ChatQuote, ChecklistItem, Message, MessageAttachment, ToolCallResultStructured } from '~/types/api'
+import type { ChatQuote, ChecklistItem, Message, MessageAttachment, ToolCall, ToolCallResultStructured } from '~/types/api'
 import { checklistFromCall, checklistFromCue } from '~/utils/checklist'
 import type { MessageRoute } from '~/utils/usage-cost'
 
@@ -109,8 +109,12 @@ interface OpenTurn {
   turnId: number | null
   /** A tool call came since the bubble's last text, so the next text is a later round's. */
   callSinceText?: boolean
-  /** The bubble's calls whose round has not been saved; a stop drops such a round, so they go when the turn ends. */
-  unsaved: Set<string>
+  /**
+   * The bubble's calls whose round has not been saved, by id, in the order they started: a stop drops such a round, so
+   * they go when the turn ends. A turn's ids need not be unique, as an inline child's call can share its parent's, so a
+   * frame finds its call's row here and never by id in the bubble.
+   */
+  unsaved: Map<string, ToolCall[]>
 }
 
 /**
@@ -214,8 +218,9 @@ export interface UseChatStream {
   streamContent: Ref<string>
   streamStatus: Ref<string>
   /**
-   * The open turn's calls that have started and not ended, by id, in the order they started. A round's tool_call frames
-   * come together once its last call ends, so only each call's own start and end tell which still run (JF-713).
+   * The open turn's calls that have started and not ended, by id, in the order they started, an id as often as calls
+   * sharing it run. A round's tool_call frames come together once its last call ends, so only each call's own start and
+   * end tell which still run (JF-713).
    */
   unfinishedCalls: Ref<readonly string[]>
   /** The compaction card above the composer, or null when none is under way or just done. */
@@ -708,7 +713,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     }
     const bubble: StreamingMessage = { _key: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString(),
       ...(typeof event.messageId === 'number' ? { _answers: event.messageId } : {}) }
-    turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null, unsaved: new Set() }
+    turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null, unsaved: new Map() }
     shownTurnId = turn.turnId
     inits++
     clearStreamBuffers()
@@ -815,7 +820,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     catch {
       return true
     }
-    if (typeof frame?.id !== 'string') return true
+    // A blank id, as Ollama's native API gives every call, would merge a round's calls into one.
+    if (typeof frame?.id !== 'string' || !frame.id) return true
     if (starts) callStarted(m, frame as ToolStart)
     else callEnded(m, frame as ToolEnd)
     return true
@@ -823,14 +829,16 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
 
   // Listed unfinished, with no result, so the bubble shows the round's calls while one of them waits on the operator.
   function callStarted(m: StreamingMessage, call: ToolStart) {
-    if (turn) turn.callSinceText = true
-    if (!unfinishedCalls.value.includes(call.id)) unfinishedCalls.value = [...unfinishedCalls.value, call.id]
-    if (shownOnSavedRow(call.id) || m.toolCalls?.some(tc => tc.id === call.id)) return
+    if (!turn) return
+    turn.callSinceText = true
+    unfinishedCalls.value = [...unfinishedCalls.value, call.id]
+    // A resync replays a saved round's frames, and its saved row shows the call already.
+    if (shownOnSavedRow(call.id)) return
     if (!m.toolCalls) {
       m.toolCalls = []
       m.toolCallsCollapsed = false
     }
-    m.toolCalls.push({
+    const row: ToolCall = {
       id: call.id,
       name: call.name,
       icon: call.icon || 'wrench',
@@ -838,52 +846,73 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       resultText: null,
       resultStructured: null,
       _expanded: false,
-    })
-    turn?.unsaved.add(call.id)
+      // Only the missing chevron shows it unfinished, so a screen reader is told.
+      _running: true,
+    }
+    m.toolCalls.push(row)
+    const rows = turn.unsaved.get(call.id)
+    if (rows) rows.push(row)
+    else turn.unsaved.set(call.id, [row])
     triggerRef(messages)
     followToBottom()
   }
 
-  // As a tool_call frame does: the call that just ended opens and the others close, so its result shows at once.
   function callEnded(m: StreamingMessage, end: ToolEnd) {
     endCall(end.id)
-    const shown = m.toolCalls?.find(tc => tc.id === end.id)
-    if (!shown || typeof end.resultText !== 'string') return
-    for (const tc of m.toolCalls!) tc._expanded = false
-    shown.resultText = end.resultText
-    shown.resultStructured = end.resultStructured ?? null
-    shown._expanded = true
+    const shown = turn?.unsaved.get(end.id)?.findLast(tc => tc._running)
+    if (!shown) return
+    delete shown._running
+    if (typeof end.resultText === 'string') {
+      shown.resultText = end.resultText
+      shown.resultStructured = end.resultStructured ?? null
+      // The last call to end opens and the others close, as the round's tool_call frames did. One ending while another
+      // still runs stays closed (M2), so a result does not push the call that waits on the operator out of view.
+      if (!unfinishedCalls.value.length) {
+        for (const tc of m.toolCalls ?? []) tc._expanded = false
+        shown._expanded = true
+      }
+    }
     triggerRef(messages)
     followToBottom()
   }
 
+  // The latest of the id's unfinished calls, as a call sharing its parent's id ends before its parent does.
   function endCall(id: unknown) {
-    if (typeof id === 'string' && unfinishedCalls.value.includes(id)) {
-      unfinishedCalls.value = unfinishedCalls.value.filter(c => c !== id)
-    }
+    if (typeof id !== 'string' || !id) return
+    const at = unfinishedCalls.value.lastIndexOf(id)
+    if (at >= 0) unfinishedCalls.value = unfinishedCalls.value.toSpliced(at, 1)
   }
 
+  /**
+   * The row a call's start listed, now that its round is saved: the one of its id that has ended, else the latest. Null
+   * when no start listed one, as for a call with no id, whose tool_call frame then lists it.
+   */
+  function takeStartedRow(id: unknown): ToolCall | null {
+    const rows = typeof id === 'string' && id ? turn?.unsaved.get(id) : undefined
+    if (!rows) return null
+    const ended = rows.findIndex(tc => !tc._running)
+    const [row] = rows.splice(ended >= 0 ? ended : rows.length - 1, 1)
+    if (!rows.length) turn!.unsaved.delete(id as string)
+    return row ?? null
+  }
+
+  // A call's tool_call frame comes once its round is saved, the round's frames together (JCLAW-170).
   function handleStreamToolCallEvent(m: StreamingMessage, event: ToolCallEvent) {
     if (turn) turn.callSinceText = true
-    // A coding run's harness steps come as tool_call frames with no id, while the round that started it may still wait.
-    endCall(event.id)
-    // JCLAW-170: a tool invocation completed on the backend. Append the
-    // structured payload to the streaming assistant message's toolCalls
-    // array so the collapsible block surfaces it live. The accordion starts
-    // expanded so users see in-progress activity the instant the first tool
-    // finishes; once content begins to stream they can collapse it
-    // themselves, and it auto-collapses on reload for historical turns.
-    // Per-call: collapse any prior calls and auto-expand the just-arrived
-    // one so its results are visible without an extra click.
+    const started = takeStartedRow(event.id)
+    // A call whose end came has left the unfinished calls already. A coding run's harness steps come as tool_call frames
+    // with no id, while the round that started the run may still wait.
+    if (!started || started._running) endCall(event.id)
     if (shownOnSavedRow(event.id)) return
-    const started = typeof event.id === 'string' ? m.toolCalls?.find(tc => tc.id === event.id) : undefined
     if (started) {
       // Listed since it started, and opened as it ended: the saved result takes its place, and its row stays as it is.
+      delete started._running
       started.resultText = event.resultText ?? null
       started.resultStructured = event.resultStructured ?? null
-      turn?.unsaved.delete(event.id)
     }
     else {
+      // A call no start listed is appended open, its result in view, and the earlier calls close. The block starts
+      // open, so activity shows as the first call ends; the reader can close it, and a reload shows it closed.
       if (!m.toolCalls) {
         m.toolCalls = []
         m.toolCallsCollapsed = false
@@ -983,10 +1012,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
 
   /** The calls of a round the turn ended before saving, which a reload of the turn does not show either. */
   function dropUnsavedCalls(ended: OpenTurn) {
-    const calls = ended.bubble.toolCalls
-    if (!ended.unsaved.size || !calls) return
-    ended.bubble.toolCalls = calls.filter(tc => !ended.unsaved.has(tc.id))
+    const unsaved = new Set([...ended.unsaved.values()].flat())
     ended.unsaved.clear()
+    const calls = ended.bubble.toolCalls
+    if (unsaved.size && calls) ended.bubble.toolCalls = calls.filter(tc => !unsaved.has(tc))
   }
 
   /** The open turn ended where this page could not see it: what its bubble holds is unknown, so its saved rows replace it. */

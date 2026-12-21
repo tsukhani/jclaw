@@ -162,7 +162,10 @@ function onFaviconError(ev: Event) {
           />
           <span class="truncate">
             <span class="text-fg-subtle">Used tool:</span>
-            {{ toolCallPreview(tc) }}
+            {{ toolCallPreview(tc) }}<span
+              v-if="tc._running"
+              class="sr-only"
+            >, still running</span>
           </span>
           <ChevronDownIcon
             v-if="toolCallHasExpandableBody(tc)"

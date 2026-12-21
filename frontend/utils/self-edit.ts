@@ -258,7 +258,8 @@ export interface GroupedSelfEditRecords<T> {
  * Each record taken into the row holding its tool call, drawn there between the calls and the reply: a record is
  * written when its request is raised, so it sorts ahead of the assistant row that holds the call, and a reload hangs
  * the calls on the turn's reply row. A record whose call no row holds stays a row of its own, after `live`, the turn
- * still streaming, when it came after that turn's message: a round's calls reach no row until each has ended.
+ * still streaming, when it came after that turn's message: a call reaches the streaming bubble as it starts only when
+ * it has an id.
  */
 export function groupSelfEditRecords<T extends Pick<Message, 'role' | 'messageKind' | 'metadata' | 'toolCalls'>>(
   rows: readonly T[], live: T | null = null): GroupedSelfEditRecords<T> {

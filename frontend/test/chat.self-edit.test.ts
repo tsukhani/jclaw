@@ -191,6 +191,9 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     stream.send({ type: 'status', content: JSON.stringify({ toolEnd: { id, resultText } }) })
   }
   const progress = (c: VueWrapper) => c.find('[data-testid="stream-progress"] .animate-pulse').text()
+  // An async spawn's result, as SubagentAsyncRunner acknowledges the run it started.
+  const ACK_417 = '{"run_id":"417","conversation_id":"9130","status":"RUNNING"}'
+  const ACK_418 = '{"run_id":"418","conversation_id":"9131","status":"RUNNING"}'
 
   async function openTurn(rows: unknown[] = [USER]) {
     const c = await openConversation(rows)
@@ -213,8 +216,8 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     await vi.waitFor(() => expect(progress(c), 'that call ended, whatever it was').toBe('Waiting for your approval…'))
     emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'approve' })
     await vi.waitFor(() => expect(progress(c), 'approved, the spawn starts its run').toBe('Generating…'))
-    callEnds(stream, 'call-1', 'Coding run #418 started in Claude Code.')
-    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: 'Coding run #418 started in Claude Code.' })
+    callEnds(stream, 'call-1', ACK_418)
+    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: ACK_418 })
     stream.send({ type: 'tool_call', id: 'call-2', name: 'jclaw_api', arguments: '{}', resultText: 'HTTP 200' })
     callStarts(stream, 'call-3', 'subagent_spawn')
     await flushPromises()
@@ -228,8 +231,33 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-2' }))
     await vi.waitFor(() => expect(c.find('[data-testid="chat-question-dock"]').exists()).toBe(true))
     expect(progress(c), 'the FAQ run\'s spawn is still starting it').toBe('Generating…')
-    callEnds(stream, 'call-faq', 'Coding run #417 started in Claude Code (label bookings-faq-draft).')
+    callEnds(stream, 'call-faq', ACK_417)
     await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+  })
+
+  it('reads "Waiting for your approval…" on a page opened while the request waits, from the turn\'s replayed frames', async () => {
+    waiting = [editRequest({ id: 'req-2', recordId: 4, toolCallId: 'call-2', ordinal: 2 })]
+    const { c, stream } = await openTurn([USER,
+      editRecord(2, { state: 'approved', runId: 418, answeredAt: '2026-12-05T06:23:00Z' }),
+      editRecord(4, { requestId: 'req-2', toolCallId: 'call-2', ordinal: 2 })])
+    callStarts(stream, 'call-1', 'subagent_spawn')
+    callStarts(stream, 'call-2', 'subagent_spawn')
+    callEnds(stream, 'call-1', '{"run_id":"418","conversation_id":"9131","status":"RUNNING"}')
+
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+    expect(c.find('[data-testid="chat-question-dock"]').exists()).toBe(true)
+  })
+
+  it('reads "Generating…" on a page opened while the request waits and the round\'s other spawn has not returned', async () => {
+    waiting = [editRequest({ id: 'req-2', recordId: 4, toolCallId: 'call-2', ordinal: 2 })]
+    const { c, stream } = await openTurn([USER,
+      editRecord(2, { state: 'approved', runId: 418, answeredAt: '2026-12-05T06:23:00Z' }),
+      editRecord(4, { requestId: 'req-2', toolCallId: 'call-2', ordinal: 2 })])
+    callStarts(stream, 'call-1', 'subagent_spawn')
+    callStarts(stream, 'call-2', 'subagent_spawn')
+
+    await vi.waitFor(() => expect(c.find('[data-testid="chat-question-dock"]').exists()).toBe(true))
+    expect(progress(c)).toBe('Generating…')
   })
 
   it('reads "Waiting for your answer…" while an MCP call waits on its form and a request waits behind it', async () => {
@@ -250,7 +278,7 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     callStarts(stream, 'call-faq', 'subagent_spawn', '{"label":"bookings-faq-draft"}')
     callStarts(stream, 'call-1', 'subagent_spawn', '{"label":"telegram-name-wrap"}')
     emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1' }))
-    callEnds(stream, 'call-faq', 'Coding run #417 started in Claude Code (label bookings-faq-draft).')
+    callEnds(stream, 'call-faq', ACK_417)
     await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
 
     const block = c.findAll('button[title$=" tool calls"]').at(-1)!
@@ -258,10 +286,21 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     const rows = block.element.parentElement!.querySelectorAll('button[type="button"]:not([title$=" tool calls"])')
     expect([...rows].map(r => [r.textContent!.replace(/\s+/g, ' ').trim(), (r as HTMLButtonElement).disabled])).toEqual([
       ['Used tool: subagent_spawn · bookings-faq-draft', false],
-      ['Used tool: subagent_spawn · telegram-name-wrap', true],
+      ['Used tool: subagent_spawn · telegram-name-wrap, still running', true],
     ])
-    expect(block.element.parentElement!.querySelector('pre')!.textContent)
-      .toBe('Coding run #417 started in Claude Code (label bookings-faq-draft).')
+    expect(rows[1]!.querySelector('.sr-only')!.textContent, 'only a screen reader hears it').toBe(', still running')
+    expect(block.element.parentElement!.querySelector('pre'), 'a call that ended while another waits stays closed').toBeNull()
+
+    emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'approve' })
+    callEnds(stream, 'call-1', ACK_418)
+    await vi.waitFor(() => expect(progress(c)).toBe('Generating…'))
+    const after = block.element.parentElement!.querySelectorAll('button[type="button"]:not([title$=" tool calls"])')
+    expect([...after].map(r => [r.textContent!.replace(/\s+/g, ' ').trim(), (r as HTMLButtonElement).disabled])).toEqual([
+      ['Used tool: subagent_spawn · bookings-faq-draft', false],
+      ['Used tool: subagent_spawn · telegram-name-wrap', false],
+    ])
+    // The last call of the round to end opens, its JSON result indented.
+    expect(block.element.parentElement!.querySelector('pre')!.textContent).toBe(JSON.stringify(JSON.parse(ACK_418), null, 2))
   })
 
   it('fetches no rows on a reconnect while no record is drawn pending', async () => {

@@ -100,8 +100,8 @@ public final class ParallelToolExecutor {
         var displayArgs = display.args();
         if (onStatus != null) {
             onStatus.accept("Using tool: " + displayName);
-            var callId = toolCall.id();
-            if (callId != null) announce(onStatus, () -> TurnFrames.toolStarted(callId, toolCall));
+            var callId = progressId(toolCall);
+            if (callId != null) announce(onStatus, agent, callId, () -> TurnFrames.toolStarted(callId, toolCall));
         }
         EventLogger.info("tool", agent.name, null,
                 "Executing tool '%s' (id: %s, args: %s)"
@@ -473,18 +473,30 @@ public final class ParallelToolExecutor {
                                                              @Nullable Boolean readOutsideBefore) {
         var result = runToolCallCaught(tc, agent, conversationId, requestId, taskRunId, cancelled, turnCancel, onStatus,
                 offeredTools, readOutsideBefore);
-        var callId = tc.id();
-        if (onStatus != null && callId != null) announce(onStatus, () -> TurnFrames.toolEnded(callId, result));
+        var callId = progressId(tc);
+        if (onStatus != null && callId != null) {
+            announce(onStatus, agent, callId, () -> TurnFrames.toolEnded(callId, result));
+        }
         return result;
     }
 
+    /**
+     * The id a call's start and end name, or null to send neither: a page matches the two to its call by id, and a
+     * blank one, which Ollama's native API gives every call when the daemon sends none, would merge a round's calls.
+     */
+    private static @Nullable String progressId(ToolCall call) {
+        var id = call.id();
+        return id == null || id.isBlank() ? null : id;
+    }
+
     /** Sends a call's start or end; a frame that cannot be built is logged, and never costs the call its result. */
-    private static void announce(Consumer<String> onStatus, Supplier<String> frame) {
+    private static void announce(Consumer<String> onStatus, Agent agent, String callId, Supplier<String> frame) {
         String content;
         try {
             content = frame.get();
         } catch (RuntimeException e) {
-            EventLogger.warn("tool", "A tool call's progress frame could not be built: %s".formatted(e));
+            EventLogger.warn("tool", agent.name, null,
+                    "Tool call %s: a progress frame could not be built: %s".formatted(callId, e));
             return;
         }
         onStatus.accept(content);

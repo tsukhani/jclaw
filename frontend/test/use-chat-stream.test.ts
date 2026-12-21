@@ -1745,8 +1745,8 @@ describe('useChatStream', () => {
       await turn(streamOn(42), 42, started('c1', 'subagent_spawn', SPAWN_ARGS, 'users'), started('c2', 'jclaw_api'))
 
       expect(deps.messages.value[0]!.toolCalls).toEqual([
-        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false },
-        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: null, resultStructured: null, _expanded: false },
+        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false, _running: true },
+        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: null, resultStructured: null, _expanded: false, _running: true },
       ])
       expect(deps.messages.value[0]!.toolCallsCollapsed).toBe(false)
       expect(api.unfinishedCalls.value).toEqual(['c1', 'c2'])
@@ -1755,15 +1755,21 @@ describe('useChatStream', () => {
       streamOn(42).send(ended('c2', 'HTTP 200'))
       await flushPromises()
       expect(deps.messages.value[0]!.toolCalls).toEqual([
-        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false },
-        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: 'HTTP 200', resultStructured: null, _expanded: true },
+        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false, _running: true },
+        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: 'HTTP 200', resultStructured: null, _expanded: false },
       ])
+      expect(deps.messages.value[0]!.toolCalls![1], 'closed while c1 runs').not.toHaveProperty('_running')
       expect(api.unfinishedCalls.value).toEqual(['c1'])
+
+      streamOn(42).send(ended('c1', 'started'))
+      await flushPromises()
+      expect(deps.messages.value[0]!.toolCalls!.map(tc => [tc.id, tc.resultText, tc._expanded]), 'the last call to end opens')
+        .toEqual([['c1', 'started', true], ['c2', 'HTTP 200', false]])
     })
 
     it('carries a structured result the end brings, and leaves a row as it was for an end frame with no result', async () => {
       const deps = onConversation(42)
-      await mountStream(deps)
+      const { api } = await mountStream(deps)
       const results = { results: [{ title: 'A', url: 'https://a.example' }] }
       await turn(streamOn(42), 42, started('c1', 'web_search'), started('c2', 'exec'),
         { type: 'status', content: JSON.stringify({ toolEnd: { id: 'c1', resultText: 'found 1', resultStructured: results } }) },
@@ -1771,8 +1777,11 @@ describe('useChatStream', () => {
 
       const [search, exec] = deps.messages.value[0]!.toolCalls!
       expect(search!.resultStructured).toEqual(results)
-      expect(search!._expanded).toBe(true)
+      expect(search!._expanded, 'it ended while exec ran').toBe(false)
       expect(exec!.resultText).toBeNull()
+      expect(exec!._expanded).toBe(false)
+      expect(exec!._running, 'an end with no result still ends the call').toBeUndefined()
+      expect(api.unfinishedCalls.value).toEqual([])
     })
 
     it('keeps one row per call once the round\'s tool_call frames come, with what they carry', async () => {
@@ -1810,6 +1819,53 @@ describe('useChatStream', () => {
       streamOn(42).send(saved('c2', 'exec', 'ok'))
       await flushPromises()
       expect(api.unfinishedCalls.value).toEqual(['c1'])
+    })
+
+    it('gives each call of a round its own row when their ids are blank, as Ollama\'s native API sends them', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('', 'exec'), started('', 'web_fetch'))
+      expect(deps.messages.value[0]!.toolCalls, 'a start with no id could be any call of its round').toBeUndefined()
+      expect(api.unfinishedCalls.value).toEqual([])
+
+      streamOn(42).send(ended('', 'one'))
+      streamOn(42).send(saved('', 'exec', 'one'))
+      streamOn(42).send(saved('', 'web_fetch', 'two'))
+      await flushPromises()
+      expect(deps.messages.value[0]!.toolCalls!.map(tc => [tc.name, tc.resultText, tc._expanded]))
+        .toEqual([['exec', 'one', false], ['web_fetch', 'two', true]])
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+
+    it('keeps two calls of a turn apart when they share an id, as an inline child\'s and its parent\'s can', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('call_0', 'subagent_spawn'), started('call_0', 'exec'))
+      expect(api.unfinishedCalls.value).toEqual(['call_0', 'call_0'])
+
+      streamOn(42).send(ended('call_0', 'child done'))
+      streamOn(42).send(saved('call_0', 'exec', 'child done, saved'))
+      await flushPromises()
+      const rows = () => deps.messages.value[0]!.toolCalls!.map(tc => [tc.name, tc.resultText])
+      expect(rows()).toEqual([['subagent_spawn', null], ['exec', 'child done, saved']])
+      expect(api.unfinishedCalls.value, 'the parent\'s call still runs').toEqual(['call_0'])
+
+      streamOn(42).send(ended('call_0', 'spawn done'))
+      streamOn(42).send(saved('call_0', 'subagent_spawn', 'spawn done, saved'))
+      await flushPromises()
+      expect(rows()).toEqual([['subagent_spawn', 'spawn done, saved'], ['exec', 'child done, saved']])
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+
+    it('gives a later round\'s call its own row when its id repeats a saved round\'s', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c1', 'exec'), ended('c1', 'one'), saved('c1', 'exec', 'one'),
+        started('c1', 'web_fetch'), ended('c1', 'two'))
+
+      expect(deps.messages.value[0]!.toolCalls!.map(tc => [tc.name, tc.resultText, tc._expanded]))
+        .toEqual([['exec', 'one', false], ['web_fetch', 'two', true]])
+      expect(api.unfinishedCalls.value).toEqual([])
     })
 
     it('counts no call between turns', async () => {

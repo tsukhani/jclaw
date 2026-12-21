@@ -1742,4 +1742,76 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
 
         assertEquals(List.of("Using tool: safe_x"), statuses, "a page can match no start or end frame to a call with no id");
     }
+
+    @Test
+    void callsWithABlankIdOnlySayWhichToolsTheyUse() throws Exception {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var statuses = Collections.synchronizedList(new ArrayList<String>());
+        var messages = new ArrayList<ChatMessage>();
+
+        ParallelToolExecutor.executeToolsParallel(List.of(
+                        new ToolCall("", "function", new FunctionCall("safe_x", "{}")),
+                        new ToolCall("", "function", new FunctionCall("safe_y", "{}"))),
+                agent, ids[1], messages, statuses::add, null, null, new AtomicBoolean(false),
+                new ConversationSink(conversation), null);
+
+        assertEquals(List.of("Using tool: safe_x", "Using tool: safe_y"), statuses.stream().sorted().toList(),
+                "two calls sharing the id \"\" would merge into one on the page");
+        assertEquals(List.of("ok-from-safe_x", "ok-from-safe_y"), contents(messages));
+    }
+
+    @Test
+    void anEndWhoseStructuredResultIsNotJsonIsLoggedAndTheRoundStillSavesTheResult() throws Exception {
+        var notJson = "{\"results\":";
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
+            @Override public String name() { return "broken_rich"; }
+            @Override public String description() { return "Returns a structured result that is not JSON."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) { return "unused"; }
+            @Override public ToolRegistry.ToolResult executeRich(String argsJson, Agent agent) {
+                return new ToolRegistry.ToolResult("found 1", notJson);
+            }
+        }));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var statuses = new ArrayList<String>();
+        var messages = new ArrayList<ChatMessage>();
+        var frames = new ArrayList<AgentRunner.ToolCallEvent>();
+        var saved = new ArrayList<List<String>>();
+        var sink = new ConversationSink(conversation) {
+            @Override
+            public void appendToolResult(String toolCallId, String result, String structuredJson) {
+                saved.add(List.of(toolCallId, result, structuredJson));
+                super.appendToolResult(toolCallId, result, structuredJson);
+            }
+        };
+
+        var events = EventLogger.captureForTest(() -> {
+            try {
+                ParallelToolExecutor.executeToolsParallel(
+                        List.of(new ToolCall("c1", "function", new FunctionCall("broken_rich", "{}"))), agent, ids[1],
+                        messages, statuses::add, frames::add, null, new AtomicBoolean(false), sink, null);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(List.of("Using tool: broken_rich",
+                "{\"toolStart\":{\"id\":\"c1\",\"name\":\"broken_rich\",\"icon\":\"wrench\",\"arguments\":\"{}\"}}"),
+                statuses, "the end no frame could carry is left out");
+        assertEquals(List.of("found 1"), contents(messages));
+        assertEquals(List.of(List.of("c1", "found 1", notJson)), saved);
+        assertEquals(List.of("found 1"), frames.stream().map(AgentRunner.ToolCallEvent::resultText).toList());
+        var warnings = events.stream().filter(e -> e.level().equals("WARN")).toList();
+        assertEquals(1, warnings.size(), events.toString());
+        assertEquals("tool", warnings.getFirst().category());
+        assertEquals(agent.name, warnings.getFirst().agentId());
+        assertEquals("Tool call c1: a progress frame could not be built: com.google.gson.JsonSyntaxException: "
+                + "java.io.EOFException: End of input at line 1 column 12 path $.results", warnings.getFirst().message());
+    }
 }
