@@ -81,7 +81,7 @@ const conversation = (id: number, rows: Row[]) => ({
 const QUESTION = 'Which Loki data source holds the nginx access logs?'
 // ApiMcpServersController.elicitations: the one question waiting in a conversation, far from expiring.
 const question = (conversationId: number) => ({
-  id: `el-uat27-${conversationId}`, conversationId, server: 'grafana', message: QUESTION,
+  id: `el-uat27-${conversationId}`, conversationId, toolCallId: 'call_grafana', server: 'grafana', message: QUESTION,
   requestedSchema: {
     type: 'object',
     properties: {

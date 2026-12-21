@@ -2702,10 +2702,14 @@ class ApiChatControllerTest extends FunctionalTest {
                 .map(f -> f.get("content").getAsString()).toList();
     }
 
-    /** The contents of the status frames among {@code frames} that name {@code nonce}, in order. */
+    /**
+     * The contents of the status frames among {@code frames} that name {@code nonce}, in order, but for the spawn's own
+     * end, whose result quotes the run's reply (JF-713).
+     */
     private static List<String> statusesOf(List<String> frames, String nonce) {
         return frames.stream().map(f -> JsonParser.parseString(f).getAsJsonObject())
-                .filter(f -> "status".equals(f.get("type").getAsString()) && f.get("content").getAsString().contains(nonce))
+                .filter(f -> "status".equals(f.get("type").getAsString()) && f.get("content").getAsString().contains(nonce)
+                        && !f.get("content").getAsString().startsWith("{\"toolEnd\""))
                 .map(f -> f.get("content").getAsString()).toList();
     }
 

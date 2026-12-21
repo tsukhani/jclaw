@@ -953,7 +953,7 @@ const {
 const {
   streamContent,
   streamStatus,
-  runningCalls,
+  unfinishedCalls,
   compaction,
   summarizedSinceReply,
   compactedTick,
@@ -1140,17 +1140,7 @@ const questionDock = useQuestionDock({
     .filter(m => m.id != null)
     .map(m => ({ id: m.id!, meta: recordMeta(m) }))),
   liveRecords: liveSelfEditRecords,
-  runningCalls: computed(() => (streaming.value ? runningCalls.value : null)),
-  // A record listed after the turn's message is one whose call no row holds yet, so it belongs to the open round.
-  endedSpawns: computed(() => {
-    if (!streaming.value) return 0
-    const rows = displayMessages.value
-    let ended = 0
-    for (let i = rows.length - 1; i >= 0 && rows[i]!.role !== 'user'; i--) {
-      if (rows[i]!.messageKind === SELF_EDIT_KIND && recordMeta(rows[i]!).state !== 'pending') ended++
-    }
-    return ended
-  }),
+  unfinishedCalls: computed(() => (streaming.value ? unfinishedCalls.value : null)),
 })
 const dockQuestion = questionDock.current
 const dockPrompt = computed(() => (dockQuestion.value?.kind === 'self-edit' ? dockQuestion.value.request : null))

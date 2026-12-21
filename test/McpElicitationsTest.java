@@ -88,13 +88,19 @@ class McpElicitationsTest extends UnitTest {
         });
     }
 
-    /** {@code body} on a virtual thread scoped to {@code conversationId}'s turn, whose cancel flag is {@code stop}. */
+    /** The id of the tool call each turn's form is asked from. */
+    private static final String CALL_ID = "call-7";
+
+    /**
+     * {@code body} on a virtual thread scoped to the call {@link #CALL_ID} of {@code conversationId}'s turn, whose cancel
+     * flag is {@code stop}.
+     */
     private static <T> CompletableFuture<T> onTurn(long conversationId, AtomicBoolean stop, Supplier<T> body) {
         var out = new CompletableFuture<T>();
         Thread.ofVirtual().start(() -> {
             try {
                 out.complete(AppClock.callWith(Clock.fixed(T0, ZoneOffset.UTC),
-                        () -> ToolContext.withScope(conversationId, null, null, stop, body)));
+                        () -> ToolContext.withScope(conversationId, null, null, stop, CALL_ID, body)));
             } catch (Throwable t) {
                 out.completeExceptionally(t);
             }
@@ -140,6 +146,7 @@ class McpElicitationsTest extends UnitTest {
         assertEquals("Which plan?", question.message());
         assertEquals(JsonParser.parseString(FORM), question.requestedSchema());
         assertEquals("2026-10-25T12:05:00Z", question.expiresAt());
+        assertEquals(CALL_ID, question.toolCallId(), "the page knows which of the turn's calls waits on the form");
         assertFalse(answer.isDone(), "the call waits while the form is open");
 
         assertEquals(new McpElicitations.Outcome.Answered("accept"),
@@ -197,7 +204,8 @@ class McpElicitationsTest extends UnitTest {
             var asked = event(events.get(0));
             var id = asked.getAsJsonObject("data").get("id").getAsString();
             assertEquals(JsonParser.parseString("{\"type\":\"mcp.elicitation\",\"data\":{\"id\":\"" + id
-                    + "\",\"conversationId\":" + conversation + ",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":"
+                    + "\",\"conversationId\":" + conversation + ",\"toolCallId\":\"" + CALL_ID
+                    + "\",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":"
                     + FORM + ",\"expiresAt\":\"2026-10-25T12:00:00.200Z\"}}"), asked);
             assertEquals(JsonParser.parseString("{\"type\":\"mcp.elicitation.closed\",\"data\":{\"id\":\"" + id
                     + "\",\"conversationId\":" + conversation + ",\"action\":\"cancel\"}}"), event(events.get(1)));
@@ -241,7 +249,7 @@ class McpElicitationsTest extends UnitTest {
         var id = event(events.get(0)).getAsJsonObject("data").get("id").getAsString();
         assertEquals(List.of(
                 JsonParser.parseString("{\"type\":\"mcp.elicitation\",\"data\":{\"id\":\"" + id + "\",\"conversationId\":"
-                        + conversation + ",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":" + FORM
+                        + conversation + ",\"toolCallId\":\"" + CALL_ID + "\",\"server\":\"srv\",\"message\":\"Quick?\",\"requestedSchema\":" + FORM
                         + ",\"expiresAt\":\"2026-10-25T12:00:00.200Z\"}}"),
                 JsonParser.parseString("{\"type\":\"mcp.elicitation.closed\",\"data\":{\"id\":\"" + id
                         + "\",\"conversationId\":" + conversation + ",\"action\":\"cancel\"}}")),

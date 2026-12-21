@@ -20,8 +20,7 @@ async function mountDock() {
     elicitations: ref<McpElicitation[]>([]),
     records: ref<ShownSelfEditRecord[]>([]),
     live: shallowRef<ReadonlyMap<number, LiveSelfEditRecord>>(new Map()),
-    running: ref<string[] | null>(null),
-    ended: ref(0),
+    unfinished: ref<string[] | null>(null),
   }
   let api!: ReturnType<typeof useQuestionDock>
   mounted.push(await mountSuspended(defineComponent({
@@ -32,8 +31,7 @@ async function mountDock() {
         elicitations: computed(() => state.elicitations.value),
         records: computed(() => state.records.value),
         liveRecords: state.live,
-        runningCalls: computed(() => state.running.value),
-        endedSpawns: computed(() => state.ended.value),
+        unfinishedCalls: computed(() => state.unfinished.value),
       })
       return () => h('div')
     },
@@ -185,51 +183,48 @@ describe('useQuestionDock — what the status region says', () => {
 })
 
 describe('useQuestionDock — the progress line while the turn waits on the operator', () => {
-  it('says the turn waits for approval once each call of the round is a spawn a request waits on', async () => {
+  it('says the turn waits for approval once every unfinished call is one a request waits on', async () => {
     const d = await mountDock()
-    d.running.value = ['subagent_spawn']
+    d.unfinished.value = ['call-1']
     expect(d.api().waitingLabel.value, 'a spawn no request waits on may be starting a run').toBeNull()
-    d.requests.value = [editRequest({ id: 'a' })]
+    d.requests.value = [editRequest({ id: 'a', toolCallId: 'call-1' })]
     expect(d.api().waitingLabel.value).toBe('Waiting for your approval…')
-    d.running.value = ['subagent_spawn', 'jclaw_api']
-    expect(d.api().waitingLabel.value, 'another call may still run').toBeNull()
-    d.running.value = ['subagent_spawn', 'subagent_spawn']
-    expect(d.api().waitingLabel.value, 'one spawn more than the requests').toBeNull()
-    d.requests.value = [editRequest({ id: 'a' }), editRequest({ id: 'b', ordinal: 2 })]
-    expect(d.api().waitingLabel.value).toBe('Waiting for your approval…')
+    d.unfinished.value = ['call-1', 'call-2']
+    expect(d.api().waitingLabel.value, 'another call of the round may still run').toBeNull()
+    d.requests.value = [editRequest({ id: 'a', toolCallId: 'call-1' }), editRequest({ id: 'b', toolCallId: 'call-2', ordinal: 2 })]
+    expect(d.api().waitingLabel.value, 'both spawns wait, one docked and one queued').toBe('Waiting for your approval…')
   })
 
-  it('counts a spawn whose request has closed as ended, though the round has not sent its result yet', async () => {
+  it('reads the waiting call by its id, whatever the round\'s other calls were once they ended', async () => {
     const d = await mountDock()
-    d.running.value = ['subagent_spawn', 'subagent_spawn']
-    d.requests.value = [editRequest({ id: 'b', ordinal: 2 })]
-    expect(d.api().waitingLabel.value).toBeNull()
-    d.ended.value = 1
-    expect(d.api().waitingLabel.value).toBe('Waiting for your approval…')
-    d.requests.value = []
-    d.ended.value = 2
-    expect(d.api().waitingLabel.value, 'nothing waits on the operator any more').toBeNull()
+    d.requests.value = [editRequest({ id: 'b', toolCallId: 'call-2', ordinal: 2 })]
+    d.unfinished.value = ['call-1', 'call-2']
+    expect(d.api().waitingLabel.value, 'the other spawn still runs').toBeNull()
+    d.unfinished.value = ['call-2']
+    expect(d.api().waitingLabel.value, 'it ended, though the round has not sent its result yet').toBe('Waiting for your approval…')
+    d.unfinished.value = ['call-3']
+    expect(d.api().waitingLabel.value, 'a request whose call is not unfinished holds no call of the round').toBeNull()
   })
 
-  it('says the turn waits for an answer when what is left is as many MCP calls as forms wait, or fewer', async () => {
+  it('says the turn waits for an answer once an MCP call waiting on its form is among the waiting calls', async () => {
     const d = await mountDock()
-    d.running.value = ['subagent_spawn', 'mcp_jira_create_issue']
-    d.requests.value = [editRequest({ id: 'a' })]
-    expect(d.api().waitingLabel.value).toBeNull()
-    d.elicitations.value = [elicitation('f')]
+    d.unfinished.value = ['call-1', 'call-jira']
+    d.requests.value = [editRequest({ id: 'a', toolCallId: 'call-1' })]
+    expect(d.api().waitingLabel.value, 'the MCP call has asked nothing yet').toBeNull()
+    d.elicitations.value = [elicitation('f', { toolCallId: 'call-jira' })]
     expect(d.api().waitingLabel.value).toBe('Waiting for your answer…')
-    d.running.value = ['mcp_jira_create_issue', 'mcp_jira_comment']
+    d.unfinished.value = ['call-jira']
     d.requests.value = []
-    expect(d.api().waitingLabel.value, 'two MCP calls, one form').toBeNull()
-    d.running.value = ['mcp_jira_create_issue']
     expect(d.api().waitingLabel.value, 'an MCP question alone').toBe('Waiting for your answer…')
+    d.unfinished.value = ['call-jira', 'call-confluence']
+    expect(d.api().waitingLabel.value, 'a second MCP call with no form of its own still runs').toBeNull()
   })
 
   it('says nothing between turns or before the round\'s first call', async () => {
     const d = await mountDock()
-    d.requests.value = [editRequest({ id: 'a' })]
+    d.requests.value = [editRequest({ id: 'a', toolCallId: 'call-1' })]
     expect(d.api().waitingLabel.value).toBeNull()
-    d.running.value = []
+    d.unfinished.value = []
     expect(d.api().waitingLabel.value).toBeNull()
   })
 })

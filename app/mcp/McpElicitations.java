@@ -86,8 +86,11 @@ public final class McpElicitations {
 
     private McpElicitations() {}
 
-    /** A form waiting for the operator, as the chat page shows it. */
-    public record Question(String id, long conversationId, String server, String message,
+    /**
+     * A form waiting for the operator, as the chat page shows it. {@code toolCallId} is the id of the tool call that
+     * waits on it, by which the page tells that call from the turn's calls still running (JF-713).
+     */
+    public record Question(String id, long conversationId, @Nullable String toolCallId, String server, String message,
                            @Schema(type = "object", description = "The server's requestedSchema: a flat object of fields")
                            JsonObject requestedSchema,
                            String expiresAt) {
@@ -96,6 +99,7 @@ public final class McpElicitations {
             var out = new LinkedHashMap<String, Object>();
             out.put("id", id);
             out.put("conversationId", conversationId);
+            out.put("toolCallId", toolCallId);
             out.put("server", server);
             out.put("message", message);
             out.put("requestedSchema", requestedSchema);
@@ -260,7 +264,8 @@ public final class McpElicitations {
         var left = wait.left();
         if (left.isZero()) return cancelledUnshown(server, message, unanswered, "the time to answer had run out");
         var id = UUID.randomUUID().toString();
-        var question = new Question(id, conversationId, server, message, schema.deepCopy(), wait.endsAt().toString());
+        var question = new Question(id, conversationId, ToolContext.toolCallId(), server, message, schema.deepCopy(),
+                wait.endsAt().toString());
         var waiting = new Waiting(question, ORDER.incrementAndGet(), new CompletableFuture<>());
         // Logged before the form can be answered, so the question always precedes its action.
         EventLogger.info(CATEGORY, "MCP server '%s' asked %s (fields: %s): waiting for the operator"

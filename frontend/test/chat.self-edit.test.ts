@@ -182,38 +182,86 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     expect(asked.filter(q => q.after === '1'), 'one read from just before the oldest record drawn pending').toHaveLength(1)
   })
 
-  it('reads "Waiting for your approval…" while the round\'s only call waits on a request, and goes back once the round ends', async () => {
-    const c = await openConversation([USER])
+  // As ParallelToolExecutor sends them: the "Using tool" status, then a status whose content is the call's start or end.
+  function callStarts(stream: ReturnType<typeof streamOn>, id: string, name: string, args = '{}') {
+    stream.send({ type: 'status', content: `Using tool: ${name}` })
+    stream.send({ type: 'status', content: JSON.stringify({ toolStart: { id, name, icon: 'wrench', arguments: args } }) })
+  }
+  function callEnds(stream: ReturnType<typeof streamOn>, id: string, resultText: string) {
+    stream.send({ type: 'status', content: JSON.stringify({ toolEnd: { id, resultText } }) })
+  }
+  const progress = (c: VueWrapper) => c.find('[data-testid="stream-progress"] .animate-pulse').text()
+
+  async function openTurn(rows: unknown[] = [USER]) {
+    const c = await openConversation(rows)
     const stream = streamOn(5)
     stream.open()
     stream.send({ type: 'init', conversationId: 5, turn: 1 })
-    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    return { c, stream }
+  }
+
+  it('reads "Waiting for your approval…" while the round\'s only unfinished call waits on a request, and goes back once it ends', async () => {
+    const { c, stream } = await openTurn()
+    callStarts(stream, 'call-1', 'subagent_spawn')
     await flushPromises()
-    const progress = () => c.find('[data-testid="stream-progress"] .animate-pulse').text()
-    expect(progress()).toBe('Generating…')
+    expect(progress(c)).toBe('Generating…')
     emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1' }))
-    await vi.waitFor(() => expect(progress()).toBe('Waiting for your approval…'))
-    stream.send({ type: 'status', content: 'Using tool: jclaw_api' })
-    await vi.waitFor(() => expect(progress(), 'another call of the round may be working').toBe('Generating…'))
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+    callStarts(stream, 'call-2', 'jclaw_api')
+    await vi.waitFor(() => expect(progress(c), 'another call of the round is working').toBe('Generating…'))
+    callEnds(stream, 'call-2', 'HTTP 200')
+    await vi.waitFor(() => expect(progress(c), 'that call ended, whatever it was').toBe('Waiting for your approval…'))
     emitBus('codingrun.jclawedit.closed', { id: 'req-1', conversationId: 5, recordId: 2, action: 'approve' })
-    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: 'started' })
-    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
+    await vi.waitFor(() => expect(progress(c), 'approved, the spawn starts its run').toBe('Generating…'))
+    callEnds(stream, 'call-1', 'Coding run #418 started in Claude Code.')
+    stream.send({ type: 'tool_call', id: 'call-1', name: 'subagent_spawn', arguments: '{}', resultText: 'Coding run #418 started in Claude Code.' })
+    stream.send({ type: 'tool_call', id: 'call-2', name: 'jclaw_api', arguments: '{}', resultText: 'HTTP 200' })
+    callStarts(stream, 'call-3', 'subagent_spawn')
     await flushPromises()
-    expect(progress(), 'a spawn in the next round with no request').toBe('Generating…')
+    expect(progress(c), 'a spawn in the next round with no request').toBe('Generating…')
   })
 
-  it('reads "Waiting for your approval…" once the round\'s other spawn was approved and only the second request waits', async () => {
-    waiting = [editRequest({ id: 'req-2', recordId: 4, toolCallId: 'call-2', ordinal: 2 })]
-    const c = await openConversation([USER,
-      editRecord(2, { state: 'approved', runId: 418, answeredAt: '2026-12-05T06:23:00Z' }),
-      editRecord(4, { requestId: 'req-2', toolCallId: 'call-2', ordinal: 2 })])
-    const stream = streamOn(5)
-    stream.open()
-    stream.send({ type: 'init', conversationId: 5, turn: 1 })
-    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
-    stream.send({ type: 'status', content: 'Using tool: subagent_spawn' })
-    const progress = () => c.find('[data-testid="stream-progress"] .animate-pulse').text()
-    await vi.waitFor(() => expect(progress()).toBe('Waiting for your approval…'))
+  it('reads "Waiting for your approval…" once the round\'s other spawn has returned and only the request waits', async () => {
+    const { c, stream } = await openTurn()
+    callStarts(stream, 'call-faq', 'subagent_spawn')
+    callStarts(stream, 'call-2', 'subagent_spawn')
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-2' }))
+    await vi.waitFor(() => expect(c.find('[data-testid="chat-question-dock"]').exists()).toBe(true))
+    expect(progress(c), 'the FAQ run\'s spawn is still starting it').toBe('Generating…')
+    callEnds(stream, 'call-faq', 'Coding run #417 started in Claude Code (label bookings-faq-draft).')
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+  })
+
+  it('reads "Waiting for your answer…" while an MCP call waits on its form and a request waits behind it', async () => {
+    const { c, stream } = await openTurn()
+    callStarts(stream, 'call-jira', 'mcp_jira', '{"tool":"create_issue","args":{"summary":"Name clips"}}')
+    callStarts(stream, 'call-1', 'subagent_spawn')
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1', raisedAt: '2026-12-05T06:22:30Z' }))
+    await flushPromises()
+    expect(progress(c), 'the MCP call has asked nothing yet').toBe('Generating…')
+    emitBus('mcp.elicitation', elicitation('f1', { toolCallId: 'call-jira', expiresAt: '2026-12-05T06:26:00Z' }))
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your answer…'))
+    emitBus('mcp.elicitation.closed', { id: 'f1', conversationId: 5, action: 'accept' })
+    await vi.waitFor(() => expect(progress(c), 'the answered MCP call works on').toBe('Generating…'))
+  })
+
+  it('lists the round\'s calls in the streaming bubble as they start, the waiting one unfinished', async () => {
+    const { c, stream } = await openTurn()
+    callStarts(stream, 'call-faq', 'subagent_spawn', '{"label":"bookings-faq-draft"}')
+    callStarts(stream, 'call-1', 'subagent_spawn', '{"label":"telegram-name-wrap"}')
+    emitBus('codingrun.jclawedit', editRequest({ recordId: 2, toolCallId: 'call-1' }))
+    callEnds(stream, 'call-faq', 'Coding run #417 started in Claude Code (label bookings-faq-draft).')
+    await vi.waitFor(() => expect(progress(c)).toBe('Waiting for your approval…'))
+
+    const block = c.findAll('button[title$=" tool calls"]').at(-1)!
+    expect(block.text()).toBe('2 tool calls')
+    const rows = block.element.parentElement!.querySelectorAll('button[type="button"]:not([title$=" tool calls"])')
+    expect([...rows].map(r => [r.textContent!.replace(/\s+/g, ' ').trim(), (r as HTMLButtonElement).disabled])).toEqual([
+      ['Used tool: subagent_spawn · bookings-faq-draft', false],
+      ['Used tool: subagent_spawn · telegram-name-wrap', true],
+    ])
+    expect(block.element.parentElement!.querySelector('pre')!.textContent)
+      .toBe('Coding run #417 started in Claude Code (label bookings-faq-draft).')
   })
 
   it('fetches no rows on a reconnect while no record is drawn pending', async () => {

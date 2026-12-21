@@ -71,6 +71,7 @@ export function elicitation(id: string, overrides: Partial<McpElicitation> = {})
   return {
     id,
     conversationId: 5,
+    toolCallId: 'call-jira',
     server: 'jira',
     message: 'Which project should the issue go in?',
     requestedSchema: { type: 'object', properties: { project: { type: 'string', title: 'Project' } }, required: ['project'] },

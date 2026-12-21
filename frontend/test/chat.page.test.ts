@@ -426,7 +426,7 @@ describe('Chat page — an MCP server\'s question', () => {
     const asked: string[] = []
     registerEndpoint('/api/mcp-servers/elicitations', (event) => {
       asked.push(new URL(String(event.node?.req?.url ?? event.path ?? ''), 'http://localhost').search)
-      return [{ id: 'waiting-1', conversationId: 77, server: 'crm', message: 'Which contact?',
+      return [{ id: 'waiting-1', conversationId: 77, toolCallId: 'call-crm', server: 'crm', message: 'Which contact?',
         requestedSchema: { type: 'object', properties: { email: { type: 'string', format: 'email' } } },
         expiresAt: '2026-10-25T12:05:00Z' }]
     })

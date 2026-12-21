@@ -83,8 +83,20 @@ type CompactionFrame = Record<string, number | string>
 const COMPACT_COMMAND = /^\/compact(\s|$)/i
 /** How long the finished card stays before it clears itself. */
 const COMPACTION_DONE_MS = 10_000
-// ParallelToolExecutor's status just before each call runs, named as the event log names it (an MCP call as mcp_<server>_<action>).
-const USING_TOOL = 'Using tool: '
+/** A call of the open round as it starts, which ParallelToolExecutor sends as a status's content (JF-713). */
+interface ToolStart {
+  id: string
+  name: string
+  icon?: string
+  arguments?: string
+}
+
+/** A call as it ends, before its round is saved: what it returned, or nothing when it threw. */
+interface ToolEnd {
+  id: string
+  resultText?: string
+  resultStructured?: ToolCallResultStructured
+}
 
 /**
  * The turn the stream has open: its bubble, the SSE id of its `init`, which a replay of the same turn repeats, and the
@@ -97,6 +109,8 @@ interface OpenTurn {
   turnId: number | null
   /** A tool call came since the bubble's last text, so the next text is a later round's. */
   callSinceText?: boolean
+  /** The bubble's calls whose round has not been saved; a stop drops such a round, so they go when the turn ends. */
+  unsaved: Set<string>
 }
 
 /**
@@ -200,10 +214,10 @@ export interface UseChatStream {
   streamContent: Ref<string>
   streamStatus: Ref<string>
   /**
-   * The open round's tool calls, by the name each one's "Using tool:" status gives. The server sends a round's
-   * tool_call frames together once its last call ends, so a call that ended while another still runs stays here.
+   * The open turn's calls that have started and not ended, by id, in the order they started. A round's tool_call frames
+   * come together once its last call ends, so only each call's own start and end tell which still run (JF-713).
    */
-  runningCalls: Ref<readonly string[]>
+  unfinishedCalls: Ref<readonly string[]>
   /** The compaction card above the composer, or null when none is under way or just done. */
   compaction: Ref<CompactionCard | null>
   /** True once a summary stored after the latest reply lands, until the next reply, which is the first to read it. */
@@ -306,7 +320,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   } = deps
 
   const streamStatus = ref('')
-  const runningCalls = ref<readonly string[]>([])
+  const unfinishedCalls = ref<readonly string[]>([])
   const compaction = ref<CompactionCard | null>(null)
   let compactionTimer: ReturnType<typeof setTimeout> | null = null
   function setCompaction(card: CompactionCard | null) {
@@ -400,7 +414,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     streamStatus.value = ''
     streamContentHtml.value = ''
     streamReasoningHtml.value = ''
-    runningCalls.value = []
+    unfinishedCalls.value = []
   }
 
   /** Forget the open turn on this page; the server's turn is untouched. */
@@ -410,7 +424,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     streamingMessageKey.value = null
     streamStartedAt.value = null
     streamStatus.value = ''
-    runningCalls.value = []
+    unfinishedCalls.value = []
   }
 
   function closeView() {
@@ -694,7 +708,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     }
     const bubble: StreamingMessage = { _key: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString(),
       ...(typeof event.messageId === 'number' ? { _answers: event.messageId } : {}) }
-    turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null }
+    turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null, unsaved: new Set() }
     shownTurnId = turn.turnId
     inits++
     clearStreamBuffers()
@@ -726,15 +740,14 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
 
   function handleStreamStatusEvent(m: StreamingMessage, event: { content?: string }) {
     const content = event.content
-    if (content && (tryApplyUsageFromStatusContent(m, content) || tryApplyRouteFromStatusContent(m, content)
-      || tryApplyContextFromStatusContent(m, content))) return
+    if (content && (tryApplyToolProgress(m, content) || tryApplyUsageFromStatusContent(m, content)
+      || tryApplyRouteFromStatusContent(m, content) || tryApplyContextFromStatusContent(m, content))) return
     // Sent just before the call runs, whereas its tool_call frame arrives only once it has finished —
     // too late to show a first-use download while it happens. Scoped to this turn, like the image bar.
     if (content === 'Using tool: browser') {
       browserSetupTurnKey.value = m._key ?? null
       startBrowserSetupPolling()
     }
-    if (content?.startsWith(USING_TOOL)) runningCalls.value = [...runningCalls.value, content.slice(USING_TOOL.length)]
     streamStatus.value = content ?? ''
   }
 
@@ -790,9 +803,70 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     return messages.value.some(r => typeof r.id === 'number' && r.toolCalls?.some(tc => tc.id === callId))
   }
 
+  /** A `{"toolStart":…}` or `{"toolEnd":…}` status: one call of the open round started or ended. True if consumed. */
+  function tryApplyToolProgress(m: StreamingMessage, content: string): boolean {
+    const starts = content.startsWith('{"toolStart"')
+    if (!starts && !content.startsWith('{"toolEnd"')) return false
+    let frame: ToolStart | ToolEnd | undefined
+    try {
+      const parsed = JSON.parse(content) as { toolStart?: ToolStart, toolEnd?: ToolEnd }
+      frame = starts ? parsed.toolStart : parsed.toolEnd
+    }
+    catch {
+      return true
+    }
+    if (typeof frame?.id !== 'string') return true
+    if (starts) callStarted(m, frame as ToolStart)
+    else callEnded(m, frame as ToolEnd)
+    return true
+  }
+
+  // Listed unfinished, with no result, so the bubble shows the round's calls while one of them waits on the operator.
+  function callStarted(m: StreamingMessage, call: ToolStart) {
+    if (turn) turn.callSinceText = true
+    if (!unfinishedCalls.value.includes(call.id)) unfinishedCalls.value = [...unfinishedCalls.value, call.id]
+    if (shownOnSavedRow(call.id) || m.toolCalls?.some(tc => tc.id === call.id)) return
+    if (!m.toolCalls) {
+      m.toolCalls = []
+      m.toolCallsCollapsed = false
+    }
+    m.toolCalls.push({
+      id: call.id,
+      name: call.name,
+      icon: call.icon || 'wrench',
+      arguments: call.arguments ?? '',
+      resultText: null,
+      resultStructured: null,
+      _expanded: false,
+    })
+    turn?.unsaved.add(call.id)
+    triggerRef(messages)
+    followToBottom()
+  }
+
+  // As a tool_call frame does: the call that just ended opens and the others close, so its result shows at once.
+  function callEnded(m: StreamingMessage, end: ToolEnd) {
+    endCall(end.id)
+    const shown = m.toolCalls?.find(tc => tc.id === end.id)
+    if (!shown || typeof end.resultText !== 'string') return
+    for (const tc of m.toolCalls!) tc._expanded = false
+    shown.resultText = end.resultText
+    shown.resultStructured = end.resultStructured ?? null
+    shown._expanded = true
+    triggerRef(messages)
+    followToBottom()
+  }
+
+  function endCall(id: unknown) {
+    if (typeof id === 'string' && unfinishedCalls.value.includes(id)) {
+      unfinishedCalls.value = unfinishedCalls.value.filter(c => c !== id)
+    }
+  }
+
   function handleStreamToolCallEvent(m: StreamingMessage, event: ToolCallEvent) {
     if (turn) turn.callSinceText = true
-    if (runningCalls.value.length) runningCalls.value = []
+    // A coding run's harness steps come as tool_call frames with no id, while the round that started it may still wait.
+    endCall(event.id)
     // JCLAW-170: a tool invocation completed on the backend. Append the
     // structured payload to the streaming assistant message's toolCalls
     // array so the collapsible block surfaces it live. The accordion starts
@@ -802,20 +876,29 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // Per-call: collapse any prior calls and auto-expand the just-arrived
     // one so its results are visible without an extra click.
     if (shownOnSavedRow(event.id)) return
-    if (!m.toolCalls) {
-      m.toolCalls = []
-      m.toolCallsCollapsed = false
+    const started = typeof event.id === 'string' ? m.toolCalls?.find(tc => tc.id === event.id) : undefined
+    if (started) {
+      // Listed since it started, and opened as it ended: the saved result takes its place, and its row stays as it is.
+      started.resultText = event.resultText ?? null
+      started.resultStructured = event.resultStructured ?? null
+      turn?.unsaved.delete(event.id)
     }
-    for (const prev of m.toolCalls) prev._expanded = false
-    m.toolCalls.push({
-      id: event.id,
-      name: event.name,
-      icon: event.icon || 'wrench',
-      arguments: event.arguments ?? '',
-      resultText: event.resultText ?? null,
-      resultStructured: event.resultStructured ?? null,
-      _expanded: true,
-    })
+    else {
+      if (!m.toolCalls) {
+        m.toolCalls = []
+        m.toolCallsCollapsed = false
+      }
+      for (const prev of m.toolCalls) prev._expanded = false
+      m.toolCalls.push({
+        id: event.id,
+        name: event.name,
+        icon: event.icon || 'wrench',
+        arguments: event.arguments ?? '',
+        resultText: event.resultText ?? null,
+        resultStructured: event.resultStructured ?? null,
+        _expanded: true,
+      })
+    }
     // JCLAW-683: scope the local image-gen progress bar to THIS turn. A
     // generate_image call is the only thing that runs the local sidecar's
     // step loop, so start polling now — keyed to the invoking assistant
@@ -864,6 +947,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     if (!turn) return
     summarizedSinceReply.value = false
     finalizeThinkingOnTransition(turn.bubble)
+    dropUnsavedCalls(turn)
     dropTurn()
     flushStreamRender()
     triggerRef(messages) // re-render with final content + markdown
@@ -897,6 +981,14 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     await mergeRows()
   }
 
+  /** The calls of a round the turn ended before saving, which a reload of the turn does not show either. */
+  function dropUnsavedCalls(ended: OpenTurn) {
+    const calls = ended.bubble.toolCalls
+    if (!ended.unsaved.size || !calls) return
+    ended.bubble.toolCalls = calls.filter(tc => !ended.unsaved.has(tc.id))
+    ended.unsaved.clear()
+  }
+
   /** The open turn ended where this page could not see it: what its bubble holds is unknown, so its saved rows replace it. */
   function dropUnseenTurn() {
     const ended = turn
@@ -919,6 +1011,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     const open = turn
     if (open) {
       clearBubble(open.bubble)
+      open.unsaved.clear()
       clearStreamBuffers()
       triggerRef(messages)
     }
@@ -1303,7 +1396,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   return {
     streamContent,
     streamStatus,
-    runningCalls,
+    unfinishedCalls,
     compaction,
     summarizedSinceReply,
     compactedTick,

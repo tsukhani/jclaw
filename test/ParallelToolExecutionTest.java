@@ -45,10 +45,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -1595,5 +1598,148 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         }
 
         assertEquals(List.of(runId), bound);
+    }
+
+    // ─── JF-713: each call says when it starts and when it ends ──────────────
+
+    /** An unsafe tool of its own group that returns what {@code body} gives, once it is through. */
+    private static ToolRegistry.Tool scriptedTool(String toolName, Supplier<String> body) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return toolName; }
+            @Override public String description() { return "Runs a script for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) { return body.get(); }
+        };
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("the latch was never released");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void aCallThatEndsWhileAnotherRunsSaysSoAtOnceAndTheRoundStillCommitsInDeclaredOrder() throws Exception {
+        var firstStarted = new CountDownLatch(1);
+        var secondEnded = new CountDownLatch(1);
+        ToolRegistry.publish(List.of(
+                scriptedTool("gate_first", () -> {
+                    firstStarted.countDown();
+                    await(secondEnded);
+                    return "first-done";
+                }),
+                scriptedTool("quick_second", () -> {
+                    await(firstStarted);
+                    return "second-done";
+                })));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var secondsEnd = "{\"toolEnd\":{\"id\":\"c2\",\"resultText\":\"second-done\"}}";
+        var statuses = Collections.synchronizedList(new ArrayList<String>());
+        var frames = Collections.synchronizedList(new ArrayList<AgentRunner.ToolCallEvent>());
+        var heardBySecondsEnd = new AtomicReference<List<String>>();
+        var framesBySecondsEnd = new AtomicInteger(-1);
+        Consumer<String> onStatus = status -> {
+            statuses.add(status);
+            if (status.equals(secondsEnd)) {
+                heardBySecondsEnd.set(List.copyOf(statuses));
+                framesBySecondsEnd.set(frames.size());
+                secondEnded.countDown();
+            }
+        };
+        var messages = new ArrayList<ChatMessage>();
+
+        ParallelToolExecutor.executeToolsParallel(List.of(
+                        new ToolCall("c1", "function", new FunctionCall("gate_first", "{\"why\":\"wait\"}")),
+                        new ToolCall("c2", "function", new FunctionCall("quick_second", "{}"))),
+                agent, ids[1], messages, onStatus, frames::add, null, new AtomicBoolean(false),
+                new ConversationSink(conversation), null);
+
+        var firstsStart = "{\"toolStart\":{\"id\":\"c1\",\"name\":\"gate_first\",\"icon\":\"wrench\","
+                + "\"arguments\":\"{\\\"why\\\":\\\"wait\\\"}\"}}";
+        var secondsStart = "{\"toolStart\":{\"id\":\"c2\",\"name\":\"quick_second\",\"icon\":\"wrench\","
+                + "\"arguments\":\"{}\"}}";
+        var heard = heardBySecondsEnd.get();
+        assertNotNull(heard, "the second call never said it had ended: " + statuses);
+        assertEquals(Set.of("Using tool: gate_first", firstsStart, "Using tool: quick_second", secondsStart),
+                Set.copyOf(heard.subList(0, heard.size() - 1)), "both calls had started: " + heard);
+        assertEquals(5, heard.size(), "and only the second had ended: " + heard);
+        assertEquals(0, framesBySecondsEnd.get(), "no tool_call frame before the round's last call ends");
+        assertEquals(List.of(heard.get(0), heard.get(1), heard.get(2), heard.get(3), secondsEnd,
+                "{\"toolEnd\":{\"id\":\"c1\",\"resultText\":\"first-done\"}}"), statuses);
+        assertEquals(List.of("c1", "c2"), frames.stream().map(AgentRunner.ToolCallEvent::id).toList(),
+                "the round's results are still sent in the order the model declared the calls");
+        assertEquals(List.of("c1", "c2"), messages.stream().map(ChatMessage::toolCallId).toList());
+        assertEquals(List.of("first-done", "second-done"), contents(messages));
+    }
+
+    @Test
+    void aCallsEndCarriesItsResultTextAndItsStructuredPayload() throws Exception {
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
+            @Override public String name() { return "rich_x"; }
+            @Override public String description() { return "Returns a structured result for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String icon() { return "globe"; }
+            @Override public String execute(String argsJson, Agent agent) { return "unused"; }
+            @Override public ToolRegistry.ToolResult executeRich(String argsJson, Agent agent) {
+                return new ToolRegistry.ToolResult("found 1", "{\"results\":[{\"title\":\"A\"}]}");
+            }
+        }));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var statuses = new ArrayList<String>();
+
+        ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("c1", "function", new FunctionCall("rich_x", "{}"))), agent, ids[1],
+                new ArrayList<>(), statuses::add, null, null, new AtomicBoolean(false), new ConversationSink(conversation),
+                null);
+
+        assertEquals(List.of("Using tool: rich_x",
+                "{\"toolStart\":{\"id\":\"c1\",\"name\":\"rich_x\",\"icon\":\"globe\",\"arguments\":\"{}\"}}",
+                "{\"toolEnd\":{\"id\":\"c1\",\"resultText\":\"found 1\",\"resultStructured\":{\"results\":[{\"title\":\"A\"}]}}}"),
+                statuses);
+    }
+
+    @Test
+    void aCallThatThrowsAloneInItsRoundStillSaysItEndedWithNoResult() {
+        ToolRegistry.publish(List.of(outsideCheckThrows("check_throws", false)));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var statuses = new ArrayList<String>();
+
+        var thrown = assertThrows(IllegalStateException.class, () -> ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("c1", "function", new FunctionCall("check_throws", "{}"))), agent, ids[1],
+                new ArrayList<>(), statuses::add, null, null, new AtomicBoolean(false), new ConversationSink(conversation),
+                null));
+
+        assertEquals("bad args", thrown.getMessage());
+        assertEquals(List.of("Using tool: check_throws",
+                "{\"toolStart\":{\"id\":\"c1\",\"name\":\"check_throws\",\"icon\":\"wrench\",\"arguments\":\"{}\"}}",
+                "{\"toolEnd\":{\"id\":\"c1\"}}"), statuses);
+    }
+
+    @Test
+    void aCallWithNoIdOnlySaysWhichToolItUses() throws Exception {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conversation = (Conversation) ConversationService.findById(ids[1]);
+        var statuses = new ArrayList<String>();
+
+        ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall(null, "function", new FunctionCall("safe_x", "{}"))), agent, ids[1],
+                new ArrayList<>(), statuses::add, null, null, new AtomicBoolean(false), new ConversationSink(conversation),
+                null);
+
+        assertEquals(List.of("Using tool: safe_x"), statuses, "a page can match no start or end frame to a call with no id");
     }
 }

@@ -135,6 +135,7 @@ afterEach(() => {
 const JIRA: McpElicitation = {
   id: 'elic-7f3a',
   conversationId: 9127,
+  toolCallId: 'call_jira',
   server: 'jira',
   message: 'Which project should the new issue go in?',
   requestedSchema: {

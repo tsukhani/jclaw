@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static utils.GsonHolder.GSON;
 
@@ -95,11 +96,51 @@ public final class ParallelToolExecutor {
         // the events stream — same shape as the pre-281 per-action logs,
         // even though the wire-format tool name is just mcp_<server>.
         var display = expandMcpCallForLogging(rawName, rawArgs);
+        if (onStatus != null) {
+            onStatus.accept("Using tool: " + display.name());
+        }
+        var callId = toolCall.id();
+        if (onStatus == null || callId == null) {
+            return dispatch(toolCall, display, agent, conversationId, requestId, taskRunId, cancelled, turnCancel,
+                    offeredTools, readOutsideBefore);
+        }
+        announce(onStatus, () -> TurnFrames.toolStarted(callId, toolCall));
+        ToolRegistry.@Nullable ToolResult result = null;
+        try {
+            result = dispatch(toolCall, display, agent, conversationId, requestId, taskRunId, cancelled, turnCancel,
+                    offeredTools, readOutsideBefore);
+            return result;
+        } finally {
+            var ended = result;
+            announce(onStatus, () -> TurnFrames.toolEnded(callId, ended));
+        }
+    }
+
+    /** Sends a call's start or end; a frame that cannot be built is logged, and never costs the call its result. */
+    private static void announce(Consumer<String> onStatus, Supplier<String> frame) {
+        String content;
+        try {
+            content = frame.get();
+        } catch (RuntimeException e) {
+            EventLogger.warn("tool", "A tool call's progress frame could not be built: %s".formatted(e));
+            return;
+        }
+        onStatus.accept(content);
+    }
+
+    @SuppressWarnings("java:S107") // runToolCall's call surface, less the status it sends
+    private static ToolRegistry.ToolResult dispatch(ToolCall toolCall, McpCallDisplay display, Agent agent,
+                                                    @Nullable Long conversationId,
+                                                    @Nullable Long requestId,
+                                                    @Nullable Long taskRunId,
+                                                    BooleanSupplier cancelled,
+                                                    @Nullable AtomicBoolean turnCancel,
+                                                    @Nullable Set<String> offeredTools,
+                                                    @Nullable Boolean readOutsideBefore) {
+        var rawName = toolCall.function().name();
+        var rawArgs = toolCall.function().arguments();
         var displayName = display.name();
         var displayArgs = display.args();
-        if (onStatus != null) {
-            onStatus.accept("Using tool: " + displayName);
-        }
         EventLogger.info("tool", agent.name, null,
                 "Executing tool '%s' (id: %s, args: %s)"
                         .formatted(displayName, toolCall.id(),

@@ -2,6 +2,7 @@ package agents;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.ToolCall;
 import llm.ProviderRegistry;
 import models.Agent;
 import models.Conversation;
@@ -104,6 +105,36 @@ public final class TurnFrames {
     /** {@code status}: content may itself be a JSON string carrying {@code usage}, {@code contextTokens} or {@code route}. */
     public static Map<String, Object> status(String content) {
         return Map.of(TYPE, "status", CONTENT, content);
+    }
+
+    /**
+     * The {@code status} content a tool call sends as it starts, {@code {"toolStart":{id, name, icon, arguments}}}. A
+     * round's {@code tool_call} frames come only once its last call has ended, so this and {@link #toolEnded} tell a
+     * page which calls are still unfinished, and which of them waits on the operator (JF-713).
+     */
+    public static String toolStarted(String id, ToolCall call) {
+        var started = new LinkedHashMap<String, Object>();
+        started.put("id", id);
+        started.put("name", call.function().name());
+        started.put("icon", ToolRegistry.iconFor(call.function().name()));
+        started.put("arguments", call.function().arguments());
+        return GSON.toJson(Map.of("toolStart", started));
+    }
+
+    /**
+     * The {@code status} content a tool call sends as it ends, before its round's results are saved:
+     * {@code {"toolEnd":{id, resultText, resultStructured}}}, with no result when the call threw. A result the round
+     * then drops, as on a stop, is never saved, so a page keeps it only once the call's {@code tool_call} frame comes.
+     */
+    public static String toolEnded(String id, ToolRegistry.@Nullable ToolResult result) {
+        var ended = new LinkedHashMap<String, Object>();
+        ended.put("id", id);
+        if (result != null) {
+            ended.put("resultText", result.text());
+            var structured = result.structuredJson();
+            if (structured != null) ended.put("resultStructured", JsonParser.parseString(structured));
+        }
+        return GSON.toJson(Map.of("toolEnd", ended));
     }
 
     /**

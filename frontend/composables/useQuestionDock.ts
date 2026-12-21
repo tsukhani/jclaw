@@ -15,10 +15,8 @@ export interface UseQuestionDockDeps {
   /** The self-edit records the transcript shows, with their latest fields. */
   records: ComputedRef<ShownSelfEditRecord[]>
   liveRecords: Readonly<Ref<ReadonlyMap<number, LiveSelfEditRecord>>>
-  /** The open round's calls by name, or null between turns. */
-  runningCalls: ComputedRef<readonly string[] | null>
-  /** The open round's spawns whose requests have closed: each returned, though the round has not sent it yet. */
-  endedSpawns: ComputedRef<number>
+  /** The open turn's calls that have started and not ended, by id, or null between turns. */
+  unfinishedCalls: ComputedRef<readonly string[] | null>
 }
 
 export interface UseQuestionDock {
@@ -184,21 +182,19 @@ export function useQuestionDock(deps: UseQuestionDockDeps): UseQuestionDock {
     clearTimeout(flushTimer)
   })
 
-  // A round's calls are known by name only, so each waiting request accounts for one subagent_spawn and each waiting
-  // form for one MCP call; a call left over may be doing work, and the line then keeps its own label.
+  // A call waits on the operator while a question names it; any other unfinished call may be doing work, and the line
+  // then keeps its own label.
   const waitingLabel = computed(() => {
-    const running = deps.runningCalls.value
-    if (!running?.length) return null
-    let spawns = deps.requests.value.length + deps.endedSpawns.value
-    const rest: string[] = []
-    for (const name of running) {
-      if (name === 'subagent_spawn' && spawns > 0) spawns--
-      else rest.push(name)
+    const unfinished = deps.unfinishedCalls.value
+    if (!unfinished?.length) return null
+    const approvals = new Set(deps.requests.value.map(r => r.toolCallId))
+    const forms = new Set(deps.elicitations.value.map(e => e.toolCallId))
+    let answer = false
+    for (const id of unfinished) {
+      if (forms.has(id)) answer = true
+      else if (!approvals.has(id)) return null
     }
-    if (!rest.length) return deps.requests.value.length ? 'Waiting for your approval…' : null
-    const forms = deps.elicitations.value.length
-    if (rest.length <= forms && rest.every(name => name.startsWith('mcp_'))) return 'Waiting for your answer…'
-    return null
+    return answer ? 'Waiting for your answer…' : 'Waiting for your approval…'
   })
 
   return { queue, current, standing, turnCount, announcement, waitingLabel }

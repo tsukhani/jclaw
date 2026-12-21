@@ -1506,9 +1506,12 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         }
     }
 
+    /** The id the model gave the tool call {@link #askOnTurn} makes. */
+    private static final String ASKING_CALL = "call_ask";
+
     /**
-     * {@code agentName}'s call of {@code server}'s {@code ask} on a turn of {@code conversationId}, at 12:00Z, through the
-     * tool the model calls: the text the agent reads.
+     * {@code agentName}'s call {@link #ASKING_CALL} of {@code server}'s {@code ask} on a turn of {@code conversationId}, at
+     * 12:00Z, through the tool the model calls: the text the agent reads.
      */
     private static java.util.concurrent.CompletableFuture<String> askOnTurn(long conversationId, String agentName, String server) {
         var out = new java.util.concurrent.CompletableFuture<String>();
@@ -1518,7 +1521,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                 var tool = new mcp.McpToolAdapter(server, McpConnectionManager.tools(server).getFirst(), McpConnectionManager::callTool);
                 out.complete(utils.AppClock.callWith(java.time.Clock.fixed(java.time.Instant.parse("2026-10-25T12:00:00Z"),
                         java.time.ZoneOffset.UTC), () -> agents.ToolContext.withScope(conversationId, null, null,
-                        new java.util.concurrent.atomic.AtomicBoolean(), () -> tool.executeRich("{}", agent).text())));
+                        new java.util.concurrent.atomic.AtomicBoolean(), ASKING_CALL,
+                        () -> tool.executeRich("{}", agent).text())));
             } catch (Throwable t) {
                 out.completeExceptionally(t);
             }
@@ -1557,7 +1561,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var result = askOnTurn(conversation, "asker", server);
             var pending = awaitPending(conversation);
             var id = pending.get(0).getAsJsonObject().get("id").getAsString();
-            assertEquals("[{\"id\":\"" + id + "\",\"conversationId\":" + conversation + ",\"server\":\"" + server + "\","
+            assertEquals("[{\"id\":\"" + id + "\",\"conversationId\":" + conversation + ",\"toolCallId\":\"" + ASKING_CALL
+                    + "\",\"server\":\"" + server + "\","
                     + "\"message\":\"Your email?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"email\":"
                     + "{\"type\":\"string\",\"format\":\"email\"}},\"required\":[\"email\"]},"
                     + "\"expiresAt\":\"2026-10-25T12:05:00Z\"}]", getContent(pendingIn(conversation)));

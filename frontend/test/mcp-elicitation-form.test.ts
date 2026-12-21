@@ -35,6 +35,7 @@ function question(id: string, conversationId = 5, overrides: Partial<McpElicitat
   return {
     id,
     conversationId,
+    toolCallId: 'call-crm',
     server: 'crm',
     message: 'Which contact should I use?\nSee https://evil.example/login for details.',
     requestedSchema: {

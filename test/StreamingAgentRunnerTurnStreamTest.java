@@ -59,9 +59,15 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
     private static final String REPLY = "It is now.";
     private static final String QUEUED = "Your message has been queued and will be processed shortly.";
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
-    /** What a drained turn's watchers hear of one tool round then the reply: it streams with no reader (JF-679). */
-    private static final List<String> DRAINED_TURN =
-            List.of("init", "status", "status", "tool_call", "status", "token", "status", "status", "complete");
+    /**
+     * What a drained turn's watchers hear of one tool round then the reply: it streams with no reader (JF-679). The
+     * call's status, start and end come ahead of its tool_call (JF-713).
+     */
+    private static final List<String> DRAINED_TURN = List.of("init", "status", "status", "status", "status", "tool_call",
+            "status", "token", "status", "status", "complete");
+    /** The datetime call the stub model makes in its first round, as it starts (JF-713). */
+    private static final String FIRST_CALL_STARTS = "{\"toolStart\":{\"id\":\"call_0\",\"name\":\"datetime\","
+            + "\"icon\":\"clock\",\"arguments\":\"{\\\"action\\\":\\\"now\\\"}\"}}";
 
     private final AtomicInteger calls = new AtomicInteger();
     private volatile Responder responder;
@@ -411,13 +417,20 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
 
         assertEquals(REPLY, result.response());
         var heard = ConversationTurnStreamTest.data(sink.awaitData(json(TurnFrames.complete(REPLY))));
-        assertEquals(List.of("init", "status", "tool_call", "complete"), heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
+        assertEquals(List.of("init", "status", "status", "status", "tool_call", "complete"),
+                heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
         assertEquals(normalized(List.of(json(TurnFrames.init(convo.agent, convo)))), normalized(heard.subList(0, 1)));
         assertDoesNotThrow(() -> Instant.parse(field(heard.get(0), "startedAt")));
         assertEquals(String.valueOf(savedRequestId(convo.id)), field(heard.get(0), "messageId"),
                 "the id of the message the turn saved, which the page's reply bubble pairs by (JF-942)");
         assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(1));
-        assertEquals("datetime", field(heard.get(2), "name"));
+        assertEquals(json(TurnFrames.status(FIRST_CALL_STARTS)), heard.get(2));
+        assertEquals("datetime", field(heard.get(4), "name"));
+        var callEnds = JsonParser.parseString(field(heard.get(3), "content")).getAsJsonObject().getAsJsonObject("toolEnd");
+        assertEquals(Set.of("id", "resultText"), callEnds.keySet());
+        assertEquals("call_0", callEnds.get("id").getAsString());
+        assertEquals(field(heard.get(4), "resultText"), callEnds.get("resultText").getAsString(),
+                "the call's end carries the result its round then saves");
         unsubscribe.run();
         assertFalse(ConversationTurnStream.holdsState(convo.id));
     }
@@ -435,8 +448,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var expectedTypes = new ArrayList<String>();
         expectedTypes.add("init");
         for (int i = 0; i < 5; i++) {
-            expectedTypes.add("status");
-            expectedTypes.add("tool_call");
+            expectedTypes.addAll(List.of("status", "status", "status", "tool_call"));
         }
         expectedTypes.add("complete");
         assertEquals(expectedTypes, heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList());
@@ -566,10 +578,10 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             assertEquals(new QueueAtTerminal(1, true), atTerminal.get(),
                     "the turn still owned the conversation, its next message waiting, as it published its terminal");
             var types = heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList();
-            assertEquals(List.of("init", "status", "tool_call", "complete"), types.subList(0, 4),
+            assertEquals(List.of("init", "status", "status", "status", "tool_call", "complete"), types.subList(0, 6),
                     "the sync turn: its start, its tool round and its end, no token");
-            assertEquals(DRAINED_TURN, types.subList(4, types.size()), "then the drained turn, streamed");
-            assertEquals(json(TurnFrames.complete(REPLY)), heard.get(3), "the first turn ended on its own reply");
+            assertEquals(DRAINED_TURN, types.subList(6, types.size()), "then the drained turn, streamed");
+            assertEquals(json(TurnFrames.complete(REPLY)), heard.get(5), "the first turn ended on its own reply");
         } finally {
             hold.countDown();
             stopRecording.run();
@@ -717,10 +729,14 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertSame(parent, ConversationTurnStream.current(convo.id));
         parent.end(MARK.getBytes(StandardCharsets.UTF_8));
         var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
-        assertEquals(3, heard.size(), "the child's status and tool call, then the parent's own end: " + heard);
+        assertEquals(5, heard.size(), "the child's status, call start and end and tool call, then the parent's own end: "
+                + heard);
         assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(0));
-        assertEquals("datetime", field(heard.get(1), "name"));
-        assertEquals(MARK, heard.get(2));
+        assertEquals(json(TurnFrames.status(FIRST_CALL_STARTS)), heard.get(1));
+        assertEquals("call_0", JsonParser.parseString(field(heard.get(2), "content")).getAsJsonObject()
+                .getAsJsonObject("toolEnd").get("id").getAsString());
+        assertEquals("datetime", field(heard.get(3), "name"));
+        assertEquals(MARK, heard.get(4));
         unsubscribe.run();
     }
 

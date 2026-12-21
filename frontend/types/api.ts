@@ -372,6 +372,8 @@ export interface McpElicitationField {
 export interface McpElicitation {
   id: string
   conversationId: number
+  /** The tool call that waits on the form, by which the progress line tells it from the turn's calls still running. */
+  toolCallId: string | null
   server: string
   message: string
   requestedSchema: { type?: string, properties?: Record<string, McpElicitationField>, required?: string[] }

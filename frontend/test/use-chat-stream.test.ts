@@ -1729,6 +1729,98 @@ describe('useChatStream', () => {
     expect(deps.streaming.value).toBe(true)
   })
 
+  describe('each call of a round as it starts and ends (JF-713)', () => {
+    const SPAWN_ARGS = '{"runtime":"acp","label":"telegram-name-wrap","edit_jclaw":true}'
+    // As ParallelToolExecutor sends them: a status whose content is the call's start or end.
+    const started = (id: string, name: string, args = '{}', icon = 'wrench') =>
+      ({ type: 'status', content: JSON.stringify({ toolStart: { id, name, icon, arguments: args } }) })
+    const ended = (id: string, resultText?: string) =>
+      ({ type: 'status', content: JSON.stringify({ toolEnd: resultText === undefined ? { id } : { id, resultText } }) })
+    const saved = (id: string, name: string, resultText: string) =>
+      ({ type: 'tool_call', id, name, icon: 'wrench', arguments: '{}', resultText })
+
+    it('lists the round\'s calls as they start, each unfinished until it ends with its result', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c1', 'subagent_spawn', SPAWN_ARGS, 'users'), started('c2', 'jclaw_api'))
+
+      expect(deps.messages.value[0]!.toolCalls).toEqual([
+        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false },
+        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: null, resultStructured: null, _expanded: false },
+      ])
+      expect(deps.messages.value[0]!.toolCallsCollapsed).toBe(false)
+      expect(api.unfinishedCalls.value).toEqual(['c1', 'c2'])
+      expect(api.streamStatus.value, 'a call\'s start is no status text').toBe('')
+
+      streamOn(42).send(ended('c2', 'HTTP 200'))
+      await flushPromises()
+      expect(deps.messages.value[0]!.toolCalls).toEqual([
+        { id: 'c1', name: 'subagent_spawn', icon: 'users', arguments: SPAWN_ARGS, resultText: null, resultStructured: null, _expanded: false },
+        { id: 'c2', name: 'jclaw_api', icon: 'wrench', arguments: '{}', resultText: 'HTTP 200', resultStructured: null, _expanded: true },
+      ])
+      expect(api.unfinishedCalls.value).toEqual(['c1'])
+    })
+
+    it('carries a structured result the end brings, and leaves a call that ended with none unfinished-looking', async () => {
+      const deps = onConversation(42)
+      await mountStream(deps)
+      const results = { results: [{ title: 'A', url: 'https://a.example' }] }
+      await turn(streamOn(42), 42, started('c1', 'web_search'), started('c2', 'exec'),
+        { type: 'status', content: JSON.stringify({ toolEnd: { id: 'c1', resultText: 'found 1', resultStructured: results } }) },
+        ended('c2'))
+
+      const [search, exec] = deps.messages.value[0]!.toolCalls!
+      expect(search!.resultStructured).toEqual(results)
+      expect(search!._expanded).toBe(true)
+      expect(exec!.resultText).toBeNull()
+    })
+
+    it('keeps one row per call once the round\'s tool_call frames come, with what they carry', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c1', 'exec'), started('c2', 'exec'), ended('c2', 'two'), ended('c1', 'one'),
+        saved('c1', 'exec', 'one, saved'), saved('c2', 'exec', 'two, saved'))
+
+      expect(deps.messages.value[0]!.toolCalls!.map(tc => [tc.id, tc.resultText, tc._expanded]))
+        .toEqual([['c1', 'one, saved', true], ['c2', 'two, saved', false]])
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+
+    it('drops the calls of a round the stop left unsaved, as a reload shows the turn, and keeps a saved round\'s', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c0', 'exec'), ended('c0', 'zero'), saved('c0', 'exec', 'zero'),
+        started('c1', 'exec'), started('c2', 'exec'), ended('c2', 'two'), { type: 'stopped' })
+
+      const bubble = deps.messages.value[0]!
+      expect(bubble._stopped).toBe(true)
+      expect(bubble.toolCalls!.map(tc => tc.id)).toEqual(['c0'])
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+
+    it('ends a call only by its own end or tool_call frame, not by another\'s', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c1', 'subagent_spawn'), started('c2', 'exec'),
+        // A coding run's harness reports its own steps as tool_call frames with no id (SubagentAcpRunner).
+        { type: 'tool_call', id: null, name: 'Edit', icon: 'harness', arguments: '{}', resultText: '' },
+        { type: 'status', content: 'Using tool: exec' })
+      expect(api.unfinishedCalls.value).toEqual(['c1', 'c2'])
+
+      streamOn(42).send(saved('c2', 'exec', 'ok'))
+      await flushPromises()
+      expect(api.unfinishedCalls.value).toEqual(['c1'])
+    })
+
+    it('counts no call between turns', async () => {
+      const deps = onConversation(42)
+      const { api } = await mountStream(deps)
+      await turn(streamOn(42), 42, started('c1', 'exec'), { type: 'complete', content: 'done' })
+
+      expect(api.unfinishedCalls.value).toEqual([])
+    })
+  })
+
   it('shows the error frame\'s text in a bubble that keeps its place, since no saved row matches it', async () => {
     const deps = onConversation(42)
     await mountStream(deps)
