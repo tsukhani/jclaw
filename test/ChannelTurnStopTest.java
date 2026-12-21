@@ -21,6 +21,7 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.SubagentRun;
+import org.awaitility.core.ThrowingRunnable;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -180,7 +181,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
         assertEquals(List.of("seal " + QUEUED), queued.events());
@@ -200,7 +201,13 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         };
         var turn = new RecordingSink();
         var stop = new AtomicReference<ConversationQueue.OperatorStop>();
-        var seen = EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()), heard -> {
+        // The thread that calls the model is the turn's own, which commits its reply; the tokens come on the reader's.
+        var turnThread = new AtomicReference<Thread>();
+        var seen = EventLogger.captureMatchingForTest(e -> {
+            if (!convo.agent.name.equals(e.agentId())) return false;
+            if (e.message().startsWith("Streaming: calling ")) turnThread.compareAndSet(null, Thread.currentThread());
+            return true;
+        }, heard -> {
             try {
                 streamOnChannel(convo, ASK, turn);
                 assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn reached the model");
@@ -210,20 +217,19 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                             release.countDown();
                             try {
                                 turn.awaitEvent("update " + REPLY);
-                                Thread.sleep(1000);
                             } catch (InterruptedException _) {
                                 Thread.currentThread().interrupt();
                             }
+                            AwaitFixture.await().untilAsserted(() -> assertTrue(waitsToCommit(turnThread.get()),
+                                    "test precondition: the reply's commit waits on the queue's lock"));
                             stop.set(ConversationQueue.stopOperatorTurn(convo.id, "telegram"));
                         }));
                 holder.join(30_000);
                 turn.awaitEnd();
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 // Logged in the turn's finally, after its sink was stopped.
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (heard.stream().noneMatch(e -> e.message().startsWith(DROPPED)) && System.nanoTime() < deadline) {
-                    Thread.sleep(20);
-                }
+                AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                        .until(() -> heard.stream().anyMatch(e -> e.message().startsWith(DROPPED)));
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             } finally {
@@ -292,7 +298,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal Stopped."), stopReply.events());
         assertEquals(List.of("update Hel", "stop null"), turn.events(), "the /stop's own reply is the only notice");
@@ -361,7 +367,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertFalse(result.get().stopped());
         assertEquals(List.of("user " + ASK, "assistant " + REPLY), rows(convo.id));
         assertEquals(1, calls.get());
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     @Test
@@ -415,7 +421,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 } finally {
                     release.countDown();
                 }
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 awaitSentTexts(telegram, 1);
 
                 assertFalse(drained.get(), "the queued message's run was not told to stop");
@@ -453,7 +459,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 release.countDown();
             }
             turn.awaitEnd();
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
         } finally {
             release.countDown();
             unsubscribe.run();
@@ -496,7 +502,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         turn.awaitEnd();
         overlay.awaitFrames(3);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(QUEUED, queuedAnswer.get());
         assertEquals(wire(heard(ASK), Map.of("type", "flush"), Map.of("type", "turn_complete", "turn", VOICE_TURN)),
@@ -532,7 +538,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), Map.of("type", "reply", "turn", VOICE_TURN, "text", REPLY),
                         Map.of("type", "flush"), Map.of("type", "turn_complete", "turn", VOICE_TURN)),
@@ -559,7 +565,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(5, 500), "the overlay got " + overlay.frames());
         assertEquals(wireOf(List.of(CAPTURING, THINKING, heard(ASK), FLUSH, turnComplete(VOICE_TURN))),
@@ -579,7 +585,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         long turns = voiceSamples(VoiceTurnMetrics.TURN);
 
         startVoiceTurn(convo, cancel, new AtomicReference<>(cancel), overlay).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(replies + 1, voiceSamples(VoiceTurnMetrics.REPLY), "endpoint to first audio is sampled");
         assertEquals(turns + 1, voiceSamples(VoiceTurnMetrics.TURN), "endpoint to turn complete is sampled");
@@ -609,7 +615,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(2, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(heard(ASK), FLUSH), overlay.frames(), "only the barge-in's own flush follows the transcript");
@@ -635,7 +641,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), FLUSH, heard(NEXT_TURN, NEXT), replied(NEXT_TURN), spoke(NEXT_TURN),
                 turnComplete(NEXT_TURN)), overlay.frames());
@@ -659,14 +665,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         });
         try {
             assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the turn is speaking its reply");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             bargeIn(convo, current, overlay);
             startNextUtterance(convo, current, overlay, NEXT).awaitEnd();
         } finally {
             synthRelease.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), replied(VOICE_TURN), FLUSH, heard(NEXT_TURN, NEXT), replied(NEXT_TURN),
                 spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames(),
@@ -699,7 +705,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), FLUSH, heard(NEXT_TURN, THIRD), replied(NEXT_TURN), spoke(NEXT_TURN),
                 turnComplete(NEXT_TURN)), overlay.frames());
@@ -725,7 +731,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var completed = new AtomicReference<String>();
         try {
             assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the turn is speaking its reply");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             // Another turn takes the conversation while the overlay still speaks, as a subagent's completion would.
             first = heldAfterFirstToken(release);
             firstTaken.set(false);
@@ -740,7 +746,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             synthRelease.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(3, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(heard(ASK), replied(VOICE_TURN), FLUSH), overlay.frames());
@@ -766,7 +772,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         } finally {
             release.countDown();
         }
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of(), overlay.frames());
         assertEquals("Hello", completed.get());
@@ -791,7 +797,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), heard(NEXT_TURN, NEXT), replied(NEXT_TURN), spoke(NEXT_TURN),
                 turnComplete(NEXT_TURN)), overlay.frames());
@@ -828,7 +834,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
                 answered(VOICE_TURN)), overlay.frames(), "the completion is spoken first, then the overlay takes up"
@@ -867,7 +873,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         for (var turn : turns) turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK), FLUSH, heard(NEXT_TURN, NEXT)), completionSpoken(NEXT_TURN + 1),
                 List.of(heard(NEXT_TURN, NEXT), THINKING), answered(NEXT_TURN)), overlay.frames());
@@ -899,7 +905,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), overlay.frames(),
                 "the overlay listens again at once");
@@ -940,7 +946,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(8, 500), "the overlay got " + overlay.frames());
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING, FLUSH)),
@@ -972,7 +978,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(1, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(heard(ASK)), overlay.frames());
@@ -1005,7 +1011,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
                 overlay.frames());
@@ -1035,7 +1041,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         var frames = overlay.frames();
         int completion = indexOf(frames, replied(NEXT_TURN, RESUMED));
@@ -1068,7 +1074,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), Map.of("type", "reply", "turn", VOICE_TURN, "text", "Hello"), spoke(VOICE_TURN),
                 turnComplete(VOICE_TURN)), overlay.frames());
@@ -1100,7 +1106,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), beats(heard - 2), List.of(FLUSH), completionSpoken(NEXT_TURN)),
                 overlay.frames(), "the completion, still running at the barge-in, is spoken once it ends");
@@ -1138,7 +1144,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             answer.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(9, 500), "the overlay got " + overlay.frames());
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN),
@@ -1174,7 +1180,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK), turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
                 overlay.frames(), "the deletion drops the utterance, so the overlay listens again at once rather than"
@@ -1219,7 +1225,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
                 overlay.frames());
@@ -1253,7 +1259,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
                 answered(VOICE_TURN)), overlay.frames());
@@ -1296,7 +1302,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         var frames = overlay.frames();
         int completion = indexOf(frames, replied(NEXT_TURN, RESUMED));
@@ -1336,7 +1342,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.get().awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING,
                 replied(VOICE_TURN, "It is noon."),
@@ -1408,7 +1414,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         resume.awaitEnd();
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(cancel, current.get(), "nothing stopped the turn: it ended");
         assertEquals(2, calls.get());
         return overlay.frames();
@@ -1432,7 +1438,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         long turns = voiceSamples(VoiceTurnMetrics.TURN);
 
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(THINKING,
                 replied(VOICE_TURN, "It is noon."),
@@ -1461,7 +1467,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         closeOverlay(current, overlay);
 
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of(), overlay.frames());
         assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
@@ -1483,7 +1489,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         VoiceTurn resume;
         try {
             assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the turn is speaking its reply");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             seedAnnounce(convo);
             first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
             firstTaken.set(false);
@@ -1496,7 +1502,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         turn.awaitEnd();
         resume.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), replied(VOICE_TURN), spoke(VOICE_TURN), turnComplete(VOICE_TURN),
                 THINKING, replied(NEXT_TURN, RESUMED), spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames());
@@ -1515,7 +1521,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var current = new AtomicReference<>(cancel);
         var overlay = new RecordingOverlay();
         var turn = startVoiceTurn(convo, cancel, current, overlay, _ -> {
-            letACompletionTryToSpeak(convo.id, 4);
+            letACompletionTryToSpeak(convo.id, 4, overlay);
             return SPOKEN;
         });
         try {
@@ -1528,7 +1534,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         turn.awaitEnd();
         overlay.awaitFrames(8);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(heard(ASK), replied(VOICE_TURN, "Hello"), spoke(VOICE_TURN), turnComplete(VOICE_TURN),
                 THINKING, replied(NEXT_TURN), spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames());
@@ -1549,14 +1555,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var overlay = new RecordingOverlay();
         var turn = startVoiceTurn(convo, cancel, current, overlay, VOICE_TURN, _ -> {
             transcribing.countDown();
-            letACompletionTryToSpeak(convo.id, 2);
+            letACompletionTryToSpeak(convo.id, 2, overlay);
             return ASK;
         }, _ -> SPOKEN, null, null);
         assertTrue(transcribing.await(30, TimeUnit.SECONDS), "test precondition: the overlay transcribes");
 
         resumeInBackground(convo).awaitEnd();
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
                 answered(VOICE_TURN)), overlay.frames(), "the utterance's transcript lands before the completion's"
@@ -1583,7 +1589,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the first completion asked the model");
             turn = startVoiceTurn(convo, cancel, current, overlay, _ -> {
-                letACompletionTryToSpeak(convo.id, 6);
+                letACompletionTryToSpeak(convo.id, 6, overlay);
                 return SPOKEN;
             });
             awaitQueueSize(convo.id, 1);
@@ -1595,7 +1601,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         completion.awaitEnd();
         turn.awaitEnd();
         overlay.awaitFrames(14);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(heard(ASK)), completionSpoken(NEXT_TURN), List.of(heard(ASK), THINKING),
                 answered(VOICE_TURN), List.of(THINKING), answered(NEXT_TURN + 1)), overlay.frames());
@@ -1631,7 +1637,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         completion.awaitEnd();
         awaitRows(convo.id, 6);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(QUEUED, queued.get().response());
         assertFalse(overlay.heardMoreThan(4, 500), "the overlay got " + overlay.frames());
@@ -1671,7 +1677,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         completion.awaitEnd();
         overlay.awaitFrames(7);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED), FLUSH,
                 THINKING, replied(NEXT_TURN), spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames(),
@@ -1704,7 +1710,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             synthRelease.countDown();
         }
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(4, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED), FLUSH, turnComplete(VOICE_TURN)), overlay.frames(),
@@ -1735,7 +1741,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             synthRelease.countDown();
         }
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(2, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED)), overlay.frames());
@@ -1764,7 +1770,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             synthRelease.countDown();
         }
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(2, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED)), overlay.frames(),
@@ -1786,11 +1792,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         overlay.openOn(convo, current);
 
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertFalse(overlay.heardMoreThan(0, 500), "the overlay got " + overlay.frames());
         seedAnnounce(convo);
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(THINKING, replied(VOICE_TURN), spoke(VOICE_TURN), turnComplete(VOICE_TURN)),
                 overlay.frames(), "only the second completion is spoken, under the turn id the first left unused");
@@ -1808,7 +1814,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var overlay = new RecordingOverlay();
         overlay.openOn(convo, current);
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(wireOf(completionSpoken(VOICE_TURN)), overlay.frames(),
                 "test precondition: the overlay got the whole completion");
 
@@ -1836,7 +1842,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
         }
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(0, 500), "the overlay got " + overlay.frames()
                 + ": a turn_complete for a turn whose reply frame never came leaves it thinking until its watchdog");
@@ -1862,7 +1868,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var turn = speech.endsAsAnUtterance();
         completion.awaitEnd();
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(CAPTURING, THINKING, heard(ASK)), completionSpoken(NEXT_TURN),
                 List.of(heard(ASK), THINKING), answered(VOICE_TURN)), overlay.frames(), "the completion is spoken once"
@@ -1888,7 +1894,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         speech.isDiscarded();
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wireOf(List.of(CAPTURING), completionSpoken(VOICE_TURN)), overlay.frames(),
                 "numbered as the utterance the VAD discarded would have been");
@@ -1912,7 +1918,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         closeOverlay(current, overlay);
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertFalse(overlay.heardMoreThan(1, 500), "the overlay got " + overlay.frames());
         assertEquals(wire(CAPTURING), overlay.frames());
@@ -1936,7 +1942,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         overlay.closesAtNextFrame();
         var thrown = assertThrows(AssertionError.class, speech::endsAsAnUtterance);
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(IllegalStateException.class, thrown.getCause().getClass());
         assertEquals("The outbound channel is closed", thrown.getCause().getMessage());
@@ -1956,7 +1962,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         overlay.onceAskedIfOpenWhileAReplyHoldsTheFloor(speech::starts);
 
         resumeInBackground(convo).awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         speech.isDiscarded();
 
         assertFalse(overlay.heardMoreThan(1, 500), "the completion spoke over the operator: " + overlay.frames());
@@ -1996,7 +2002,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         });
         assertTrue(turn.join(Duration.ofSeconds(30)), "the utterance's turn ends");
         completion.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertInstanceOf(OutOfMemoryError.class, failure.get(),
                 "test precondition: endOnStop threw where the OS refused its action a thread");
@@ -2039,7 +2045,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         speech.isDiscarded();
         overlay.awaitFrames(8);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(wire(THINKING, replied(VOICE_TURN, RESUMED), FLUSH, CAPTURING,
                 THINKING, replied(NEXT_TURN), spoke(NEXT_TURN), turnComplete(NEXT_TURN)), overlay.frames(),
@@ -2079,7 +2085,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         } finally {
             release.countDown();
         }
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of(QUEUED, QUEUED), queuedAnswers);
         assertEquals(List.of("user " + ASK, "assistant Hel\n\n" + ConversationService.STOPPED_REPLY_NOTE, "user " + NEXT,
@@ -2119,7 +2125,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal Stopped."), ownerReply.events());
         assertEquals(List.of("update Hel", "stop null"), turn.events());
@@ -2142,7 +2148,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal Stopped."), stopReply.events());
         assertEquals(List.of("update Hel", "stop null"), turn.events());
@@ -2194,7 +2200,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 } finally {
                     release.countDown();
                 }
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 // A turn the stop missed sends its reply after it lets the conversation go; unawaited, the send
                 // would find the token's client cleared and go to the real Telegram API.
                 if (!List.of("seal Stopped.").equals(reactorReply.events())) awaitSentTexts(telegram, 1);
@@ -2245,7 +2251,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal 2 messages are waiting, in the order they will be answered. Messages one person sent in a row get a single reply:\n1. " + NEXT + "\n2. " + THIRD),
                 listed.events());
@@ -2273,7 +2279,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertFalse(run.isAlive(), "the stopped turn never ended");
 
         assertTrue(result.get().stopped());
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
         assertEquals(1, calls.get(), "the stopped turn made no round after the stop");
     }
 
@@ -2292,9 +2298,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertTrue(started.await(30, TimeUnit.SECONDS), "test precondition: the turn yielded on the run");
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "web"));
         assertTrue(ended.await(30, TimeUnit.SECONDS), "the stopped turn never ended");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
         assertEquals(1, calls.get(), "the stopped turn made no round after the stop");
     }
 
@@ -2307,7 +2313,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var stop = stopWhenTheRoundYields(convo, () -> AgentRunner.run(convo.agent, convo, ASK));
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the turn still held its conversation");
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
     }
 
     @Test
@@ -2325,7 +2331,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         });
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the turn still held its conversation");
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
     }
 
     @Test
@@ -2339,7 +2345,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 () -> AgentRunner.run(convo.agent, convo, ASK));
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the turn still held its conversation");
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
     }
 
     @Test
@@ -2357,7 +2363,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         });
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the turn still held its conversation");
-        assertEquals(KILLED_FOR_THE_STOP, awaitRunState(runId, KILLED_FOR_THE_STOP));
+        awaitRunState(runId, KILLED_FOR_THE_STOP);
     }
 
     // --- decision 6: the stop sends the notice, before the next queued message runs ---
@@ -2393,7 +2399,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                             release.countDown();
                         }
                         awaitLogged(heard, CANCEL_CHECK_LOG);
-                        Thread.sleep(300);
+                        sendsNothingMore(() -> assertEquals(List.of(NOTICE, REPLY), sentTexts(telegram),
+                                "the stopped turn sent nothing more"));
                     } catch (InterruptedException e) {
                         throw new AssertionError(e);
                     }
@@ -2429,7 +2436,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                     release.countDown();
                 }
                 awaitLogged(heard, CANCEL_CHECK_LOG);
-                Thread.sleep(300);
+                sendsNothingMore(() -> assertEquals(List.of(NOTICE), whatsapp.sent(),
+                        "the stopped turn sent nothing more"));
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             }
@@ -2466,7 +2474,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             notice.countDown();
             release.countDown();
         }
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
@@ -2520,7 +2528,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         streamOnChannel(convo, ASK, turn);
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(ConversationQueue.OperatorStop.STOPPED, stop.get(30, TimeUnit.SECONDS));
         assertEquals(List.of("tool noop_a", "stop " + NOTICE), turn.events(),
@@ -2547,7 +2555,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             release.countDown();
         }
         turn.awaitEnd();
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         var events = new java.util.concurrent.CopyOnWriteArrayList<String>();
         var ended = new CountDownLatch(1);
 
@@ -2566,7 +2574,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                             ended.countDown();
                         }), null, null));
         assertTrue(ended.await(30, TimeUnit.SECONDS), "the message never ended its turn");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("complete " + QUEUED), events, "never ended as stopped, so its channel is told nothing");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
@@ -2578,14 +2586,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     private static final RunState KILLED_FOR_THE_STOP =
             new RunState(SubagentRun.Status.KILLED, "Killed because the parent turn was stopped");
 
-    /** The kill is the turn flag's cancel action, which runs off the stopping thread: polls up to 10 s. */
-    private static RunState awaitRunState(Long runId, RunState expected) throws InterruptedException {
-        var state = runState(runId);
-        for (int i = 0; i < 200 && !expected.equals(state); i++) {
-            Thread.sleep(50);
-            state = runState(runId);
-        }
-        return state;
+    /** The kill is the turn flag's cancel action, which runs off the stopping thread: waits up to 10 s. */
+    private static void awaitRunState(Long runId, RunState expected) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(expected, runState(runId)));
     }
 
     /**
@@ -2692,18 +2695,24 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 .toList();
     }
 
-    private static void awaitSentTexts(MockTelegramServer telegram, int count) throws InterruptedException {
-        for (int i = 0; i < 200 && sentTexts(telegram).size() < count; i++) Thread.sleep(50);
+    private static void awaitSentTexts(MockTelegramServer telegram, int count) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> sentTexts(telegram).size() >= count);
     }
 
-    private static void awaitRow(Long conversationId, String row) throws InterruptedException {
-        for (int i = 0; i < 200 && !rows(conversationId).contains(row); i++) Thread.sleep(50);
-        assertTrue(rows(conversationId).contains(row), "never saved: " + row);
+    private static void awaitRow(Long conversationId, String row) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertTrue(rows(conversationId).contains(row), "never saved: " + row));
     }
 
-    private static void awaitLogged(List<EventLogger.Captured> seen, String prefix) throws InterruptedException {
-        for (int i = 0; i < 200 && seen.stream().noneMatch(e -> e.message().startsWith(prefix)); i++) Thread.sleep(50);
-        assertTrue(seen.stream().anyMatch(e -> e.message().startsWith(prefix)), "never logged: " + prefix);
+    private static void awaitLogged(List<EventLogger.Captured> seen, String prefix) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
+                seen.stream().anyMatch(e -> e.message().startsWith(prefix)), "never logged: " + prefix));
+    }
+
+    /** Holds 300 ms past a stopped turn's cancel check, failing if {@code sent} stops holding in that time. */
+    private static void sendsNothingMore(ThrowingRunnable sent) {
+        AwaitFixture.await().pollInterval(Duration.ofMillis(20)).during(Duration.ofMillis(300))
+                .atMost(Duration.ofSeconds(5)).untilAsserted(sent);
     }
 
     /**
@@ -2917,13 +2926,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     /**
      * In a voice turn's ASR or TTS stub: wait until the conversation holds {@code rows} rows, the last a subagent's
-     * completion that queued behind the turn, then give the completion half a second to speak, which it must not while
-     * the turn holds its place on the overlay's floor.
+     * completion that queued behind the turn, then give the completion half a second to speak on {@code overlay},
+     * which it must not while the turn holds its place on the overlay's floor. A frame it sends ends the wait, and
+     * the test's frames then show it.
      */
-    private static void letACompletionTryToSpeak(Long conversationId, int rows) {
+    private static void letACompletionTryToSpeak(Long conversationId, int rows, RecordingOverlay overlay) {
         try {
             awaitRows(conversationId, rows);
-            Thread.sleep(500);
+            overlay.heardMoreThan(overlay.frames().size(), 500);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
@@ -3424,14 +3434,14 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     /** Wait until the conversation holds {@code count} rows, its last write committed. */
-    private static void awaitRows(Long conversationId, int count) throws InterruptedException {
-        for (int i = 0; i < 200 && rows(conversationId).size() < count; i++) Thread.sleep(50);
+    private static void awaitRows(Long conversationId, int count) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> rows(conversationId).size() >= count);
         assertEquals(count, rows(conversationId).size(), "test precondition: the rows written");
     }
 
-    private static void awaitQueueSize(Long conversationId, int size) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.getQueueSize(conversationId) != size; i++) Thread.sleep(50);
-        assertEquals(size, ConversationQueue.getQueueSize(conversationId), "test precondition: the queue's size");
+    private static void awaitQueueSize(Long conversationId, int size) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(size,
+                ConversationQueue.getQueueSize(conversationId), "test precondition: the queue's size"));
     }
 
     /** The end of the overlay's socket, on a {@code bye} or its close: the overlay is closed, then its turn canceled. */
@@ -3497,11 +3507,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             @Override public String execute(String argsJson, Agent agent) {
                 var stopped = new CountDownLatch(1);
                 try (var _ = ToolContext.onCancel(stopped::countDown)) {
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                    while (!Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).yielded)
-                            && System.nanoTime() < deadline) {
-                        Thread.sleep(20);
-                    }
+                    AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                            .until(() -> Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).yielded));
                     started.countDown();
                     stopped.await(10, TimeUnit.SECONDS);
                 } catch (InterruptedException _) {
@@ -3534,9 +3541,17 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     /** Wait until {@code turn}'s thread waits, inside the controller, for the overlay's socket lock the test holds. */
-    private static void awaitBlockedOnTheSocket(VoiceTurn turn) throws InterruptedException {
-        for (int i = 0; i < 600 && !blockedInTheController(turn.thread()); i++) Thread.sleep(50);
-        assertTrue(blockedInTheController(turn.thread()), "test precondition: the completion reached the overlay");
+    private static void awaitBlockedOnTheSocket(VoiceTurn turn) {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(blockedInTheController(turn.thread()),
+                "test precondition: the completion reached the overlay"));
+    }
+
+    /** Whether {@code thread} waits, in the queue's commit, for the conversation's lock the test holds. */
+    private static boolean waitsToCommit(@Nullable Thread thread) {
+        if (thread == null || thread.getState() != Thread.State.BLOCKED) return false;
+        var stack = thread.getStackTrace();
+        return stack.length > 0 && stack[0].getClassName().equals(ConversationQueue.class.getName())
+                && stack[0].getMethodName().equals("commitIfOwner");
     }
 
     private static boolean blockedInTheController(Thread thread) {
@@ -3576,11 +3591,6 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return messages.stream().map(m -> m.role + " " + m.content).toList();
         });
-    }
-
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation's turns never ended");
     }
 
     private Conversation seedConversation(String channelType) {

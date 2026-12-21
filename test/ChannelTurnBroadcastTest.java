@@ -14,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
-import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.Tx;
@@ -95,7 +94,7 @@ class ChannelTurnBroadcastTest extends UnitTest {
             unsubscribeFirst.run();
             unsubscribeSecond.run();
         }
-        awaitIdle(conversation.id);
+        AwaitFixture.awaitTurnEnded(conversation.id);
         assertFalse(ConversationTurnStream.holdsState(conversation.id),
                 "the ended turn and its gone watchers leave nothing");
     }
@@ -128,7 +127,7 @@ class ChannelTurnBroadcastTest extends UnitTest {
                 gates.get(2).countDown();
                 awaitChat(telegram, List.of("sendmessage It", "editmessagetext It is", "editmessagetext It is now.",
                         "editmessagetext It is now."));
-                awaitIdle(conversation.id);
+                AwaitFixture.awaitTurnEnded(conversation.id);
 
                 assertEquals(1, stalled.returned.getCount(),
                         "the turn ended with the watcher's first write still blocked");
@@ -165,7 +164,7 @@ class ChannelTurnBroadcastTest extends UnitTest {
             assertTrue(stalled.stalled.await(30, TimeUnit.SECONDS), "test precondition: the watcher stalls");
             gates.getFirst().countDown();
             turn.awaitEnd();
-            awaitIdle(conversation.id);
+            AwaitFixture.awaitTurnEnded(conversation.id);
 
             assertEquals(1, stalled.returned.getCount(), "the turn ended with the watcher's first write still blocked");
             assertEquals(ChannelTurnStopTest.wire(ChannelTurnStopTest.heard(ASK), reply("It is now."), audio(0),
@@ -232,9 +231,8 @@ class ChannelTurnBroadcastTest extends UnitTest {
     }
 
     /** Waits until the chat's sent and edited texts number as many as {@code expected}, then checks they are those. */
-    private static void awaitChat(MockTelegramServer telegram, List<String> expected) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (chat(telegram).size() < expected.size() && System.nanoTime() < deadline) Thread.sleep(10);
+    private static void awaitChat(MockTelegramServer telegram, List<String> expected) {
+        AwaitFixture.await().until(() -> chat(telegram).size() >= expected.size());
         assertEquals(expected, chat(telegram));
     }
 
@@ -267,12 +265,6 @@ class ChannelTurnBroadcastTest extends UnitTest {
 
     private static String json(Map<String, Object> frame) {
         return new String(TurnFrames.json(frame), StandardCharsets.UTF_8);
-    }
-
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation's turn never ended");
-        for (int i = 0; i < 100 && ConversationTurnStream.current(conversationId) != null; i++) Thread.sleep(20);
     }
 
     private Agent agent() {
