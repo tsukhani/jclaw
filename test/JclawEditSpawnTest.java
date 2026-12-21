@@ -992,6 +992,22 @@ class JclawEditSpawnTest extends UnitTest {
                 "answeredAt", T1.toString())), records(chat.conversationId()));
     }
 
+    @Test
+    void anApprovalAfterTheConversationWasDeletedIsRefusedAndStartsNothing() throws Exception {
+        var chat = chat("web");
+        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        var request = awaitRequest(chat.conversationId());
+        Tx.run(() -> ConversationService.deleteByIds(List.of(chat.conversationId())));
+
+        assertEquals(new JclawEditApprovals.Outcome.Tainted(JclawEditApprovals.TAINTED_ANSWER),
+                answer(request.id(), "approve"));
+        assertEquals("Error: the operator approved the coding run that edits JClaw's own files, but this conversation"
+                + " read outside content while the request waited, which could have written it, so no coding run"
+                + " started.", reply.get(10, TimeUnit.SECONDS));
+        assertNothingStarted(chat);
+        assertEquals(List.of(), records(chat.conversationId()), "the record went with its conversation");
+    }
+
     // ==================== no answer ====================
 
     @Test

@@ -68,35 +68,29 @@ class MessageCountTest extends FunctionalTest {
     }
 
     @Test
-    void deletingOneOfThreeRowsShowsTwoInTheListAndTheDetails() {
-        var chat = seed("test", "user Is the hook fixed?", "assistant Not yet.", "user Fix it.");
-        assertEquals(List.of(3, 3, 3), counts(chat));
+    void deletingARowOrRewindingTheNewestRowsShowsTheRowsLeftInTheListAndTheDetails() {
+        var chat = seed("test", "user List the tables.", "call " + TOOL_CALL, "tool 3 tables", "assistant Three.",
+                "user Drop the empty one.", "assistant Dropped.");
+        assertEquals(List.of(6, 6, 6), counts(chat));
+
+        assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + chat.rows.get(2)));
+        assertEquals(List.of(5, 5, 5), counts(chat), "the tool result deleted");
+
+        // Chat's Regenerate deletes the rows from the request on, newest first.
+        chat.rows.subList(4, 6).reversed()
+                .forEach(row -> assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + row)));
+        assertEquals(List.of(3, 3, 3), counts(chat), "the last request and its reply rewound");
+    }
+
+    @Test
+    void deletingARowWhileARecordIsUncountedLeavesTheCountAtTheRowsLeft() {
+        var chat = seed("test", "user Edit your own files.", "assistant Sure.");
+        assertNotNull(JclawEditRecords.insert(chat.id, new HashMap<>(Map.of("state", "pending", "task", "t"))));
 
         assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + chat.rows.get(1)));
 
+        assertEquals(2, transcript(chat.id).size());
         assertEquals(List.of(2, 2, 2), counts(chat));
-    }
-
-    @Test
-    void deletingAToolResultTakesOneRowOffAndTheCountStaysTheHeadersAllSavedMessages() {
-        var chat = seed("test", "user List the tables.", "call " + TOOL_CALL, "tool 3 tables", "assistant Three.");
-        assertEquals(List.of(4, 4, 4), counts(chat));
-
-        assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + chat.rows.get(2)));
-
-        assertEquals(List.of(3, 3, 3), counts(chat));
-    }
-
-    @Test
-    void rewindingAChatFromItsSecondMessageLeavesTheCountAtTheRowsLeft() {
-        var chat = seed("test", "user Is the hook fixed?", "assistant Not yet.", "user Fix it.", "assistant Done.");
-
-        // Chat's Regenerate deletes the rows from the request on, newest first.
-        for (var row : chat.rows.subList(1, 4).reversed()) {
-            assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + row));
-        }
-
-        assertEquals(List.of(1, 1, 1), counts(chat));
     }
 
     @Test

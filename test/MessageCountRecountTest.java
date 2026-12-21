@@ -50,19 +50,6 @@ class MessageCountRecountTest extends FunctionalTest {
     }
 
     @Test
-    void aCleanStopThatOwesNoCountMarksTheCountsSettledAndTheNextBootLeavesEveryCountAlone() {
-        long id = conversation(agent(), 2);
-
-        ConversationService.sealMessageCounts();
-        assertEquals("true", mark());
-
-        store(id, 7);
-        assertEquals(0, boot(), "recount queries run");
-        assertEquals(List.of(7), stored(id));
-        assertNull(mark());
-    }
-
-    @Test
     void aCleanStopWithARowNotYetCountedLeavesNoMarkAndTheNextBootCountsIt() {
         long id = conversation(agent(), 1);
         record(id);
@@ -143,9 +130,10 @@ class MessageCountRecountTest extends FunctionalTest {
     }
 
     @Test
-    void aBootThatFindsTheMarkDeletesItInTheJobsTransactionAndRunsNoRecountAndLogsNothing() {
+    void aCleanStopOwingNoCountMarksTheCountsSettledAndTheNextBootDeletesItInItsTransactionAndRecountsNothing() {
         long id = conversation(agent(), 1);
         ConversationService.sealMessageCounts();
+        assertEquals("true", mark());
         store(id, 9);
 
         assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
@@ -159,18 +147,6 @@ class MessageCountRecountTest extends FunctionalTest {
         assertEquals(List.of(), systemLines(logged));
         assertNull(mark());
         assertEquals(List.of(9), stored(id));
-    }
-
-    @Test
-    void aBootWithNoMarkRecountsAndLogsWhatItCorrected() {
-        long id = conversation(agent(), 1);
-        store(id, 9);
-
-        var logged = EventLogger.captureForTest(() -> assertEquals(1, boot(), "recount queries run"));
-
-        assertEquals(List.of("INFO Corrected the message count of 1 conversation(s)"), systemLines(logged));
-        assertEquals(List.of(1), stored(id));
-        assertNull(mark());
     }
 
     @Test

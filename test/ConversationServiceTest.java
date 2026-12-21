@@ -31,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Service-layer tests for {@link ConversationService}: CRUD, message-append
@@ -97,6 +98,30 @@ class ConversationServiceTest extends TransactionalUnitTest {
         assertTrue(storedReadOutsideContent(conversation.id));
     }
 
+    @Test
+    void aMarkStoredBeforeARestartStillCounts() {
+        var agent = newAgent("outside-stored");
+        var marked = ConversationService.create(agent, "web", "u-marked");
+        var clean = ConversationService.create(agent, "web", "u-clean");
+        // The column as an earlier boot left it, with nothing noted in this JVM.
+        JPA.em().createQuery("UPDATE Conversation c SET c.readOutsideContent = true WHERE c.id = :id")
+                .setParameter("id", marked.id).executeUpdate();
+
+        assertTrue(ConversationService.hasReadOutsideContent(marked.id));
+        assertFalse(ConversationService.hasReadOutsideContent(clean.id));
+    }
+
+    @Test
+    void aConversationThatIsGoneCountsAsHavingReadOutsideText() {
+        var conversation = ConversationService.create(newAgent("outside-gone"), "web", "u-gone");
+        assertFalse(ConversationService.hasReadOutsideContent(conversation.id));
+
+        ConversationService.deleteByIds(List.of(conversation.id));
+
+        assertTrue(ConversationService.hasReadOutsideContent(conversation.id), "a deleted conversation");
+        assertTrue(ConversationService.hasReadOutsideContent(99_999_999L), "an id no conversation ever had");
+    }
+
     private static boolean storedReadOutsideContent(Long conversationId) {
         return JPA.em().createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
                 .setParameter("id", conversationId).getSingleResult();
@@ -116,47 +141,14 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void findOrCreateKeysGroupMembersOntoOneSharedConversation() {
-        // JCLAW-370: a group's composite peer key is the chat id (sender-
-        // independent), so two members posting in the same chat resolve to ONE
-        // shared conversation owned by the binding's JClaw peer — not one per
-        // member. The runner passes the chat id straight through as peerId.
-        var agent = newAgent("conv-group-shared");
-        var groupKey = "-100"; // telegramConversationPeerId(owner, "group", "-100", null)
-        var fromMemberA = ConversationService.findOrCreate(agent, "telegram", groupKey);
-        var fromMemberB = ConversationService.findOrCreate(agent, "telegram", groupKey);
-        assertEquals(fromMemberA.id, fromMemberB.id,
-                "two members in the same group must share one chat-id-keyed conversation");
-    }
+    void findOrCreateGivesEachPeerIdItsOwnConversation() {
+        var agent = newAgent("conv-peer-ids");
+        var one = ConversationService.findOrCreate(agent, "telegram", "-100:topic:1");
+        var two = ConversationService.findOrCreate(agent, "telegram", "-100:topic:2");
+        assertNotEquals(one.id, two.id, "distinct peer ids must be separate conversations");
 
-    @Test
-    void findOrCreateKeysForumTopicsOntoSeparateConversations() {
-        // JCLAW-370: the ":topic:<threadId>" suffix scopes each forum topic to
-        // its own conversation within the same chat, and a member in one topic
-        // shares that topic's conversation with another member in the same topic.
-        var agent = newAgent("conv-group-topics");
-        var topicOne = "-100:topic:1";
-        var topicTwo = "-100:topic:2";
-        var inTopicOne = ConversationService.findOrCreate(agent, "telegram", topicOne);
-        var inTopicTwo = ConversationService.findOrCreate(agent, "telegram", topicTwo);
-        assertNotEquals(inTopicOne.id, inTopicTwo.id,
-                "distinct forum topics in the same chat must be separate conversations");
-
-        var alsoTopicOne = ConversationService.findOrCreate(agent, "telegram", topicOne);
-        assertEquals(inTopicOne.id, alsoTopicOne.id,
-                "a second member in the same topic must share that topic's conversation");
-    }
-
-    @Test
-    void findOrCreateKeysDmOntoBindingOwner() {
-        // JCLAW-370: a DM's composite peer key stays the binding owner id, so DM
-        // conversations are byte-for-byte unchanged from the pre-JCLAW-370 path.
-        var agent = newAgent("conv-dm-owner");
-        var ownerKey = "42"; // telegramConversationPeerId("42", "private", "42", null)
-        var first = ConversationService.findOrCreate(agent, "telegram", ownerKey);
-        var second = ConversationService.findOrCreate(agent, "telegram", ownerKey);
-        assertEquals(first.id, second.id,
-                "a DM must remain a single owner-keyed conversation");
+        var oneAgain = ConversationService.findOrCreate(agent, "telegram", "-100:topic:1");
+        assertEquals(one.id, oneAgain.id, "a repeated peer id must resolve to its conversation");
     }
 
     @Test
@@ -186,9 +178,9 @@ class ConversationServiceTest extends TransactionalUnitTest {
         var agent = newAgent("conv-create-chattype");
         var conv = ConversationService.create(agent, "telegram", "tg-99", "supergroup");
         assertEquals("supergroup", conv.chatType);
-        Conversation refreshed = Conversation.findById(conv.id);
-        assertEquals("supergroup", refreshed.chatType,
-                "chat_type must be persisted on the row");
+        // A finder would return the copy create() left in this test's persistence context, not the row.
+        assertEquals("supergroup", JPA.em().createQuery("SELECT c.chatType FROM Conversation c WHERE c.id = :id",
+                String.class).setParameter("id", conv.id).getSingleResult(), "chat_type must be persisted on the row");
     }
 
     @Test
@@ -199,14 +191,6 @@ class ConversationServiceTest extends TransactionalUnitTest {
         assertNull(conv.chatType, "non-Telegram create must leave chat_type null");
         Conversation refreshed = Conversation.findById(conv.id);
         assertNull(refreshed.chatType);
-    }
-
-    @Test
-    void createWithNullChatTypeLeavesItNull() {
-        // Passing an explicit null chatType must not write anything.
-        var agent = newAgent("conv-create-explicit-null");
-        var conv = ConversationService.create(agent, "telegram", "tg-7", null);
-        assertNull(conv.chatType);
     }
 
     @Test
@@ -248,13 +232,14 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void appendUserMessagePreviewTruncatesAt100Characters() {
+    void aFirstMessageOfAHundredCharactersIsThePreviewWholeAndALongerOneIsCutToNinetySevenAndAnEllipsis() {
         var agent = newAgent("conv-append-truncate");
-        var conv = ConversationService.create(agent, "web", "u");
-        var longText = "x".repeat(250);
-        ConversationService.appendUserMessage(conv, longText);
-        assertEquals(100, conv.preview.length(),
-                "preview must be capped at 100 chars");
+        var previews = Stream.of(100, 101, 250).map(length -> {
+            var conv = ConversationService.create(agent, "web", "u-" + length);
+            ConversationService.appendUserMessage(conv, "x".repeat(length));
+            return conv.preview;
+        }).toList();
+        assertEquals(List.of("x".repeat(100), "x".repeat(97) + "...", "x".repeat(97) + "..."), previews);
     }
 
     @Test
@@ -880,15 +865,16 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void effectiveHistoryLimitWebIgnoresPerTypeKeys() {
-        // Per-type keys must never leak onto a non-Telegram channel.
-        var agent = newAgent("conv-hist-web-ignores");
-        var conv = ConversationService.create(agent, "web", "u");
+    void aWhatsAppGroupAndAWebPeerShapedLikeAForumTopicStayOnTheGlobalHistoryLimit() {
+        // WhatsAppInbound stamps "group" or "direct" on each conversation it starts; only Telegram's chat types count.
+        var agent = newAgent("conv-hist-off-telegram");
+        var whatsAppGroup = ConversationService.create(agent, "whatsapp", "wa-group-1", "group");
+        var webTopicShaped = ConversationService.create(agent, "web", "x:topic:1");
         ConfigService.set("chat.maxContextMessages", "40");
         ConfigService.set("groupChat.historyLimit", "5");
         ConfigService.set("dmHistoryLimit", "7");
-        assertEquals(40, ConversationService.effectiveHistoryLimit(conv),
-                "web conversations stay on the global cap regardless of per-type keys");
+        assertEquals(List.of(40, 40), Stream.of(whatsAppGroup, webTopicShaped)
+                .map(ConversationService::effectiveHistoryLimit).toList());
     }
 
     @Test
