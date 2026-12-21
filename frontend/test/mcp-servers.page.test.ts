@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
-import { flushPromises } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { createFetchError } from 'ofetch'
 import { defineComponent, h } from 'vue'
@@ -8,6 +8,10 @@ import type { H3Event } from 'h3'
 import { clearNuxtData } from '#app'
 import McpServers from '~/pages/mcp-servers.vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
+
+// A page left mounted keeps its status watcher polling into later tests, so a fake clock one of them installs takes
+// that page's next sleep as a timer of its own (JF-1301).
+enableAutoUnmount(afterEach)
 
 /**
  * The MCP Servers page: listing, the two transports' distinct payload shapes, and the
