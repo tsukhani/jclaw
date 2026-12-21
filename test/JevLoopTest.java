@@ -7,6 +7,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.microsoft.playwright.CDPSession;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.options.CDPEvent;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -696,5 +697,11 @@ class JevLoopTest extends UnitTest {
 
         @Override
         public void off(String eventName, Consumer<JsonObject> handler) {}
+
+        @Override
+        public void onEvent(Consumer<CDPEvent> handler) {}
+
+        @Override
+        public void offEvent(Consumer<CDPEvent> handler) {}
     }
 }
