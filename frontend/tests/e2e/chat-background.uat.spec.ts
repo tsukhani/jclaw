@@ -270,6 +270,8 @@ async function openParent(page: Page, server: Server, size: { width: number, hei
 const section = (page: Page) => page.getByTestId('chat-rail-section-background')
 const rowOf = (page: Page, w: Work) => page.getByTestId(`chat-background-row-${w.kind}#${w.id}`)
 const railDocked = (page: Page) => page.locator('#chat-rail-panel')
+/** An ended row's time, the span after its outcome word, which carries no test id of its own. */
+const endedTime = (row: Locator) => row.locator('[data-testid="chat-background-outcome-word"] + span')
 
 /** "m:ss", as the row shows a time under an hour. */
 const clockText = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
@@ -309,9 +311,6 @@ test.describe('UAT-18 chat Background section', () => {
       await expect(row.getByTestId('chat-background-status')).toHaveText('Running')
       await expect(row.getByRole('button', { name: `Stop ${shownName(w)}`, exact: true })).toBeVisible()
     }
-    // JF-798: the scrape's name is a tab stop, and its tip gives the whole address.
-    await rowOf(page, LISTINGS).getByTestId('chat-background-name').focus()
-    await expect(page.getByTestId('chat-background-address')).toHaveText(LISTINGS.name)
 
     await page.clock.pauseAt(PAUSED_AT)
     const elapsed = (w: Work) => rowOf(page, w).getByTestId('chat-background-elapsed')
@@ -323,6 +322,15 @@ test.describe('UAT-18 chat Background section', () => {
       passed += seconds
       for (const w of ALL_KINDS) await expect(elapsed(w)).toHaveText(clockText(w.elapsedMs / 1000 + passed))
     }
+    await expectNoLeaks(server)
+  })
+
+  test('a scrape\'s name is a tab stop whose tip gives the whole address (JF-798)', async ({ page, request }) => {
+    const server = await serve(page, request, { work: [LISTINGS] })
+    await openParent(page, server, { width: 1440, height: 900 })
+
+    await rowOf(page, LISTINGS).getByTestId('chat-background-name').focus()
+    await expect(page.getByTestId('chat-background-address')).toHaveText(LISTINGS.name)
     await expectNoLeaks(server)
   })
 
@@ -361,7 +369,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(ended.getByTestId('chat-background-name')).toHaveText([`Subagent: ${RESEARCH.name}`])
     await expect(ended.getByTestId('chat-background-outcome-word')).toHaveText(['Stopped'])
     await expect(ended.getByTestId('chat-background-outcome')).toHaveText(['Stopped from the chat'])
-    await expect(ended).toContainText('· 1:15')
+    await expect(endedTime(row)).toHaveText('· 1:15')
     await expect(page.getByTestId('chat-progress-announcer')).toHaveText(`${RESEARCH.name} stopped`)
     expect(server.reads(), 'listing reads for an event naming another conversation, then one naming this one').toBe(read + 1)
     await expectNoLeaks(server, [`POST /api/subagent-runs/${RESEARCH.id}/kill`])
@@ -375,16 +383,20 @@ test.describe('UAT-18 chat Background section', () => {
     const dialog = page.getByRole('dialog', { name: 'Kill coding run' })
 
     await stop.click()
-    await expect(dialog).toContainText(`Stop coding run "${HOOK.name}"? The external harness will be force-terminated.`)
+    await expect(dialog).toHaveAccessibleDescription(`Stop coding run "${HOOK.name}"? The external harness will be force-terminated.`)
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     await expect(row.getByTestId('chat-background-status')).toHaveText('Running')
     await expect(stop).toBeFocused()
     expect(server.writes()).toEqual([])
 
+    const answered = server.reads()
     await stop.click()
     await dialog.getByRole('button', { name: 'Kill run', exact: true }).click()
+    // Stopping… shows from the click, so only a check after the kill's answer shows it stays.
+    await expect.poll(() => server.reads(), 'the listing read once the kill is answered').toBe(answered + 1)
     await expect(row.getByTestId('chat-background-status')).toHaveText('Stopping…')
+    await expect(row.getByTestId('chat-background-stop')).toHaveCount(0)
     await expectNoLeaks(server, [`POST /api/subagent-runs/${HOOK.id}/kill`])
   })
 
@@ -453,7 +465,7 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(hideSteps).toHaveAttribute('aria-expanded', 'true')
     await hideSteps.click()
     await expect(steps).toHaveCount(0)
-    // The toggle's tip opens over the row above and stays while the pointer is on it (WCAG 1.4.13).
+    // The toggle's tip opens over the row above and stays while the pointer is on it, blocking its toggle (JF-1296).
     await page.mouse.move(700, 450)
 
     // The task the subagent was given is the row's name, so its lines start at its first reply.
@@ -468,7 +480,8 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(open).toHaveAttribute('href', `/chat?conversation=${RESEARCH.childConversationId}`)
     await open.click()
     await expect(page).toHaveURL(`/chat?conversation=${RESEARCH.childConversationId}`)
-    await expect(page.getByTestId('subagent-transcript-banner')).toContainText(`Subagent transcript for ${RESEARCH.agentName}`)
+    await expect(page.getByTestId('subagent-transcript-banner').locator('span', { has: page.locator('strong') }))
+      .toHaveText(`Subagent transcript for ${RESEARCH.agentName}`)
     await expect(page.getByText('e2e-uat checked the webhook logs')).toBeVisible()
     await expectNoLeaks(server)
   })
