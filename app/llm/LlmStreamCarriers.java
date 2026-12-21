@@ -358,8 +358,8 @@ interface LlmStreamCarriers {
          * order, and whether a call that reported usage named none (JF-1297): a turn's summed costs cannot tell two
          * hosts that charge alike apart, so these say whether the turn ran on one provider.
          */
-        private final LinkedHashSet<String> servingProviders = new LinkedHashSet<>();
-        private boolean someCallUnnamed;
+        final LinkedHashSet<String> servingProviders = new LinkedHashSet<>();
+        boolean someCallUnnamed;
         /** Sum of streamed reasoning-text chars, used as a token fallback when the provider returns 0 reasoning_tokens. */
         int reasoningChars;
         /** True once any round has detected reasoning, used to gate the fallback estimate. */
@@ -469,8 +469,9 @@ interface LlmStreamCarriers {
                 cacheCreationTokens += u.cacheCreationTokens();
                 costUsd += u.costUsd();
                 providerMetrics = providerMetrics.plus(u.providerMetrics());
-                if (u.servingProvider() != null) servingProviders.add(u.servingProvider());
-                else someCallUnnamed = true;
+                var serving = u.servingProvider();
+                if (serving == null) someCallUnnamed = true;
+                else if (servingProviders.stream().noneMatch(serving::equalsIgnoreCase)) servingProviders.add(serving);
             }
             addJtokkitRound(acc);
             if (acc.reasoningDetected) reasoningDetected = true;
@@ -563,8 +564,8 @@ interface LlmStreamCarriers {
         public int cacheCreationTokens() { return cacheCreationTokens; }
         public double costUsd() { return costUsd; }
         public ProviderMetrics providerMetrics() { return providerMetrics; }
-        public synchronized List<String> servingProviders() { return List.copyOf(servingProviders); }
-        public synchronized boolean someCallUnnamed() { return someCallUnnamed; }
+        public List<String> servingProviders() { return List.copyOf(servingProviders); }
+        public boolean someCallUnnamed() { return someCallUnnamed; }
         public int reasoningChars() { return reasoningChars; }
         public boolean reasoningDetected() { return reasoningDetected; }
         public boolean hasProviderUsage() { return hasProviderUsage; }

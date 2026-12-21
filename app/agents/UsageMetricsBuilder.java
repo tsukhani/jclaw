@@ -290,16 +290,17 @@ public final class UsageMetricsBuilder {
      * cached yet starts its fetch, and this turn keeps the listed price.
      *
      * <p>JF-1297: summed costs can fit one host when the calls ran on two that charge alike, so the providers the
-     * responses named ({@code upstreamProviders}) decide first. Calls naming two, or one beside a call that named
-     * none, record no host; calls naming one are matched among that provider's hosts. A name no listed host carries
-     * is matched against the whole list, as a turn naming none is, since the response's spelling is OpenRouter's.
+     * responses named ({@code servingProviders}) decide first. Calls naming two, or one beside a call that named
+     * none, record no host. Calls naming one are matched among that provider's hosts only, and record none when none
+     * of them fits. A name no listed host carries is matched against the whole list, as a turn naming none is, since
+     * the response's spelling is OpenRouter's.
      */
     private static void addServingHost(JsonObject usageMap, LlmProvider.TurnUsage turnUsage) {
         var named = turnUsage.servingProviders();
         if (!named.isEmpty()) {
             var names = new JsonArray();
             named.forEach(names::add);
-            usageMap.add("upstreamProviders", names);
+            usageMap.add("servingProviders", names);
         }
         if (!(usageMap.get("modelProvider") instanceof JsonPrimitive providerValue)
                 || !(usageMap.get("modelId") instanceof JsonPrimitive modelValue)

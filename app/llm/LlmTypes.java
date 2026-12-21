@@ -182,6 +182,12 @@ public final class LlmTypes {
             providerMetrics = providerMetrics == null ? ProviderMetrics.EMPTY : providerMetrics;
         }
 
+        /** This usage, served by {@code name}. */
+        public Usage withServingProvider(@Nullable String name) {
+            return new Usage(promptTokens, completionTokens, totalTokens, reasoningTokens, cachedTokens,
+                    cacheCreationTokens, costUsd, providerMetrics, name);
+        }
+
         /** Back-compat for the call sites that predate JF-1297's serving provider. */
         public Usage(int promptTokens, int completionTokens, int totalTokens, int reasoningTokens, int cachedTokens,
                      int cacheCreationTokens, double costUsd, ProviderMetrics providerMetrics) {

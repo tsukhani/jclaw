@@ -52,7 +52,7 @@ class UsageServingHostTest extends UnitTest {
 
                 assertFalse(usage.has("servedBy"), usage.toString());
                 assertFalse(usage.has("hostPrices"), usage.toString());
-                assertEquals(JsonParser.parseString("[\"Cohere\",\"Relace\"]"), usage.get("upstreamProviders"));
+                assertEquals(JsonParser.parseString("[\"Cohere\",\"Relace\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }
@@ -73,7 +73,7 @@ class UsageServingHostTest extends UnitTest {
                         round(20_000, 2_000, 0.002, 0.0008, null));
 
                 assertEquals(JsonParser.parseString("[\"Relace (relace)\"]"), usage.get("servedBy"));
-                assertFalse(usage.has("upstreamProviders"), usage.toString());
+                assertFalse(usage.has("servingProviders"), usage.toString());
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }
@@ -95,7 +95,7 @@ class UsageServingHostTest extends UnitTest {
 
                 assertEquals(JsonParser.parseString("[\"Together (together)\"]"), usage.get("servedBy"));
                 assertEquals(0.24, usage.getAsJsonObject("hostPrices").get("promptPrice").getAsDouble(), 1e-12);
-                assertEquals(JsonParser.parseString("[\"together\"]"), usage.get("upstreamProviders"));
+                assertEquals(JsonParser.parseString("[\"together\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }
@@ -117,6 +117,7 @@ class UsageServingHostTest extends UnitTest {
 
                 assertFalse(usage.has("servedBy"), usage.toString());
                 assertFalse(usage.has("hostPrices"), usage.toString());
+                assertEquals(JsonParser.parseString("[\"Together\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }
@@ -136,6 +137,70 @@ class UsageServingHostTest extends UnitTest {
 
                 assertEquals(JsonParser.parseString("[\"Together (together)\",\"PrimaLabs (primalabs/mxfp4)\"]"),
                         usage.get("servedBy"));
+                assertEquals(JsonParser.parseString("[\"together-ai\"]"), usage.get("servingProviders"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aNamedProviderNoneOfWhoseHostsFitsTheCostsRecordsNoHost() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, ENDPOINTS));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                // Billed at Together's prices, but named ModelRun, whose one listed host charges less.
+                var usage = usage(provider, round(48_700, 2, 0.011688, 0.00000192, "ModelRun"));
+
+                assertFalse(usage.has("servedBy"), usage.toString());
+                assertFalse(usage.has("hostPrices"), usage.toString());
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void aCallThatReportedNoUsageBesideANamedOneLeavesTheHostToTheNamedCall() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, ENDPOINTS));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                var turn = new LlmProvider.TurnUsage();
+                turn.addRound(LlmProvider.StreamAccumulator.builder().build());
+                turn.addRound(LlmProvider.StreamAccumulator.builder()
+                        .usage(round(48_700, 2, 0.011688, 0.00000192, "Together")).build());
+
+                var usage = JsonParser.parseString(UsageMetricsBuilder.buildCallUsageJson(turn, null,
+                        Duration.ofSeconds(2), provider, "vendor/model")).getAsJsonObject();
+
+                assertEquals(JsonParser.parseString("[\"Together (together)\"]"), usage.get("servedBy"));
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
+    void oneProviderNamedInTwoCasesIsOneProvider() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, ENDPOINTS));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+
+                var usage = usage(provider,
+                        round(24_000, 1, 0.00576, 0.00000096, "Together"),
+                        round(24_700, 1, 0.005928, 0.00000096, "TOGETHER"));
+
+                assertEquals(JsonParser.parseString("[\"Together (together)\"]"), usage.get("servedBy"));
+                assertEquals(JsonParser.parseString("[\"Together\"]"), usage.get("servingProviders"));
             } finally {
                 OpenRouterHostsTest.forget(provider);
             }

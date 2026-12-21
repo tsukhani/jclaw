@@ -44,27 +44,35 @@ class OpenRouterServingProviderTest extends UnitTest {
 
     @Test
     void aStreamedCallsUsageCarriesTheProviderItsFrameNames() throws Exception {
-        var accumulator = stream("\"provider\":\"DeepInfra\",");
+        var usage = stream("\"provider\":\"DeepInfra\",");
 
-        assertEquals("DeepInfra", accumulator.usage().servingProvider());
-        assertEquals(0.000001,
-                accumulator.usage().providerMetrics().values().get("cost_details.upstream_inference_completions_cost"),
+        assertEquals("DeepInfra", usage.servingProvider());
+        assertEquals(0.000001, usage.providerMetrics().values().get("cost_details.upstream_inference_completions_cost"),
                 1e-15);
     }
 
     @Test
     void aStreamedFrameNamingNoProviderLeavesItNull() throws Exception {
-        assertNull(stream("").usage().servingProvider());
+        assertNull(stream("").servingProvider());
     }
 
     @Test
     void aProviderThatIsNotAStringIsNotTakenForAName() throws Exception {
-        assertNull(stream("\"provider\":{\"name\":\"DeepInfra\"},").usage().servingProvider());
+        assertNull(stream("\"provider\":{\"name\":\"DeepInfra\"},").servingProvider());
     }
 
     @Test
     void aBlankProviderIsNotTakenForAName() throws Exception {
-        assertNull(stream("\"provider\":\"  \",").usage().servingProvider());
+        assertNull(stream("\"provider\":\"  \",").servingProvider());
+    }
+
+    @Test
+    void aUsageFrameWithNothingButTokenCountsStillCarriesTheProvider() throws Exception {
+        var usage = stream("\"provider\":\"DeepInfra\",",
+                "{\"prompt_tokens\":17,\"completion_tokens\":1,\"total_tokens\":18}");
+
+        assertEquals("DeepInfra", usage.servingProvider());
+        assertEquals(17, usage.promptTokens());
     }
 
     @Test
@@ -80,27 +88,33 @@ class OpenRouterServingProviderTest extends UnitTest {
         assertEquals(17, reply.usage().promptTokens());
     }
 
-    /** Stream one answer whose final frame carries {@code providerField} before its usage. */
-    private Streamed stream(String providerField) throws Exception {
+    /**
+     * Stream one answer whose every frame carries {@code providerField}, with its usage on a frame of its own, as
+     * OpenRouter sends it.
+     */
+    private Usage stream(String providerField, String usage) throws Exception {
         server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "text/event-stream").body("""
-                data: {"id":"c1","object":"chat.completion.chunk","model":"x",%s"choices":[{"index":0,"delta":{"content":"4"},"finish_reason":null}]}
+                data: {"id":"c1","object":"chat.completion.chunk","model":"x",%1$s"choices":[{"index":0,"delta":{"content":"4"},"finish_reason":null}]}
 
-                data: {"id":"c1","object":"chat.completion.chunk","model":"x",%s"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":%s}
+                data: {"id":"c1","object":"chat.completion.chunk","model":"x",%1$s"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+                data: {"id":"c1","object":"chat.completion.chunk","model":"x",%1$s"choices":[],"usage":%2$s}
 
                 data: [DONE]
 
-                """.formatted(providerField, providerField, USAGE)).build());
+                """.formatted(providerField, usage)).build());
         var accumulator = provider().chatStreamAccumulate("vendor/model", ASK, null, _ -> { }, _ -> { }, null, null,
                 null);
         assertTrue(accumulator.awaitCompletion(10_000), "the stream should settle well inside 10s");
         assertNull(accumulator.error());
         assertEquals("4", accumulator.content());
-        assertNotNull(accumulator.usage(), "the final frame's usage should reach the call");
-        return new Streamed(accumulator.usage());
+        assertNotNull(accumulator.usage(), "the usage frame should reach the call");
+        return accumulator.usage();
     }
 
-    /** The streamed call's usage, since a test outside {@code llm} cannot name the accumulator's type. */
-    private record Streamed(Usage usage) {}
+    private Usage stream(String providerField) throws Exception {
+        return stream(providerField, USAGE);
+    }
 
     private OpenRouterProvider provider() {
         return new OpenRouterProvider(new ProviderConfig(name, server.url("/v1").toString(), "sk-test", List.of()));

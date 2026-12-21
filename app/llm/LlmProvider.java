@@ -458,13 +458,13 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             // Provider metrics live only in the raw tree — Gson's field mapping has no
             // component to bind them to — so this pass is their only way in on a stream.
             var metrics = extractProviderMetrics(usageObj);
-            var servedBy = servingProvider(root);
+            var serving = servingProvider(root);
             if (reasoning == chunk.usage().reasoningTokens()
                     && cached == chunk.usage().cachedTokens()
                     && cacheCreation == chunk.usage().cacheCreationTokens()
                     && cost == chunk.usage().costUsd()
                     && metrics.isEmpty()
-                    && servedBy == null) {
+                    && serving == null) {
                 return chunk;
             }
             var augmented = new Usage(
@@ -476,7 +476,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     cacheCreation,
                     cost,
                     metrics,
-                    servedBy);
+                    serving);
             return new ChatCompletionChunk(chunk.id(), chunk.model(), chunk.choices(), augmented);
         } catch (Exception _) {
             return chunk;
@@ -1755,18 +1755,16 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
         Usage usage = null;
         if (obj.has(JSON_USAGE) && !obj.get(JSON_USAGE).isJsonNull()) {
-            var parsed = parseUsage(obj.getAsJsonObject(JSON_USAGE));
-            usage = new Usage(parsed.promptTokens(), parsed.completionTokens(), parsed.totalTokens(),
-                    parsed.reasoningTokens(), parsed.cachedTokens(), parsed.cacheCreationTokens(), parsed.costUsd(),
-                    parsed.providerMetrics(), servingProvider(obj));
+            usage = parseUsage(obj.getAsJsonObject(JSON_USAGE)).withServingProvider(servingProvider(obj));
         }
 
         return new ChatResponse(id, model, choices, usage);
     }
 
     /**
-     * The provider a router names as having served the call: OpenRouter's top-level {@code provider}, on a full
-     * response and on each stream frame (JF-1297). Null when the response carries no such string.
+     * The provider a router names as having served the call (JF-1297), read from a full response or the stream frame
+     * that carries the usage. OpenRouter documents a top-level {@code provider} on both. Null when there is no such
+     * string.
      */
     private static @Nullable String servingProvider(JsonObject root) {
         var value = root.get("provider");
