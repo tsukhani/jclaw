@@ -1761,7 +1761,7 @@ describe('useChatStream', () => {
       expect(api.unfinishedCalls.value).toEqual(['c1'])
     })
 
-    it('carries a structured result the end brings, and leaves a call that ended with none unfinished-looking', async () => {
+    it('carries a structured result the end brings, and leaves a row as it was for an end frame with no result', async () => {
       const deps = onConversation(42)
       await mountStream(deps)
       const results = { results: [{ title: 'A', url: 'https://a.example' }] }

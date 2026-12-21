@@ -91,10 +91,10 @@ interface ToolStart {
   arguments?: string
 }
 
-/** A call as it ends, before its round is saved: what it returned, or nothing when it threw. */
+/** A call as it ends, before its round is saved: the result the round then saves, an error's included. */
 interface ToolEnd {
   id: string
-  resultText?: string
+  resultText: string
   resultStructured?: ToolCallResultStructured
 }
 

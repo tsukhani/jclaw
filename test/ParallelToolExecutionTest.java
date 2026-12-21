@@ -1710,22 +1710,22 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallThatThrowsAloneInItsRoundStillSaysItEndedWithNoResult() {
+    void aCallThatThrowsSaysItEndedWithTheErrorResultItsRoundSaves() throws Exception {
         ToolRegistry.publish(List.of(outsideCheckThrows("check_throws", false)));
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
         var conversation = (Conversation) ConversationService.findById(ids[1]);
         var statuses = new ArrayList<String>();
+        var messages = new ArrayList<ChatMessage>();
 
-        var thrown = assertThrows(IllegalStateException.class, () -> ParallelToolExecutor.executeToolsParallel(
+        ParallelToolExecutor.executeToolsParallel(
                 List.of(new ToolCall("c1", "function", new FunctionCall("check_throws", "{}"))), agent, ids[1],
-                new ArrayList<>(), statuses::add, null, null, new AtomicBoolean(false), new ConversationSink(conversation),
-                null));
+                messages, statuses::add, null, null, new AtomicBoolean(false), new ConversationSink(conversation), null);
 
-        assertEquals("bad args", thrown.getMessage());
+        assertEquals(List.of("Error executing tool: bad args"), contents(messages));
         assertEquals(List.of("Using tool: check_throws",
                 "{\"toolStart\":{\"id\":\"c1\",\"name\":\"check_throws\",\"icon\":\"wrench\",\"arguments\":\"{}\"}}",
-                "{\"toolEnd\":{\"id\":\"c1\"}}"), statuses);
+                "{\"toolEnd\":{\"id\":\"c1\",\"resultText\":\"Error executing tool: bad args\"}}"), statuses);
     }
 
     @Test
