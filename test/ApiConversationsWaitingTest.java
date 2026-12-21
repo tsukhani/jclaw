@@ -1,5 +1,6 @@
 import agents.ToolContext;
 import agents.TurnCancellation;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mcp.McpElicitations;
@@ -13,6 +14,8 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationQueue;
+import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
 import services.NotificationBus;
 import services.Tx;
@@ -27,6 +30,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -35,6 +39,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 
@@ -59,6 +64,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
     private long a;
     private long b;
     private final List<AtomicBoolean> turns = new ArrayList<>();
+    private final List<Long> held = new ArrayList<>();
     /** Each question event for conversation {@code a}, with the mark {@link WaitingQuestions} gave as it went out. */
     private final List<String> heard = new CopyOnWriteArrayList<>();
     private Runnable unsubscribe = () -> {};
@@ -92,6 +98,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
         unsubscribe.run();
         // A question a failed test left waiting would hold its thread and stay in the registry for five minutes.
         turns.forEach(TurnCancellation::cancel);
+        held.forEach(ConversationQueue::forgetForTest);
         ShellSandboxDefaults.reset();
         ConfigService.delete(SubagentSpawnTool.ACP_COMMAND_KEY);
         ConfigService.delete(SubagentSpawnTool.ACP_HARNESS_KEY);
@@ -198,7 +205,60 @@ class ApiConversationsWaitingTest extends FunctionalTest {
                 Set.of(type(heard.get(2)), type(heard.get(3))));
     }
 
+    @Test
+    void aWaitingRowIsMarkedInItsLinkedGroupAndAmongTheUnlinkedRunningRows() throws Exception {
+        var c = Tx.run(() -> ConversationService.create((Agent) Agent.findById(agentId), "web", "admin").id);
+        assertIsOk(PUT("/api/conversations/" + a + "/links/" + b, "application/json", ""));
+        holdAsATurnDoes(a);
+        holdAsATurnDoes(c);
+        var reply = selfEditIn(a, turn(), null);
+        var answer = formIn(c, turn(), null);
+        awaitMark(a, "1 until 2026-12-21T09:05:00Z");
+        awaitMark(c, "1 until 2026-12-21T09:05:00Z");
+
+        assertEquals(Map.of(a, "1 until 2026-12-21T09:05:00Z", b, NONE), groupMarks());
+        assertEquals(Map.of(c, "1 until 2026-12-21T09:05:00Z"), marks("&active=true&linked=false"));
+        assertEquals(Map.of(a, "1 until 2026-12-21T09:05:00Z", c, "1 until 2026-12-21T09:05:00Z"),
+                marks("&active=true"));
+
+        assertIsOk(POST("/api/subagents/jclaw-edits/" + only(GET("/api/subagents/jclaw-edits?conversationId=" + a)),
+                "application/json", "{\"action\":\"decline\"}"));
+        reply.get(10, TimeUnit.SECONDS);
+        assertIsOk(POST("/api/mcp-servers/elicitations/" + only(GET("/api/mcp-servers/elicitations?conversationId=" + c)),
+                "application/json", "{\"action\":\"decline\"}"));
+        answer.get(10, TimeUnit.SECONDS);
+        assertEquals(Map.of(a, NONE, b, NONE), groupMarks());
+        assertEquals(Map.of(c, NONE), marks("&active=true&linked=false"));
+    }
+
     // ==================== fixtures ====================
+
+    /** Takes {@code conversationId} as a web-chat turn does for its length, so the Running reads list it. */
+    private void holdAsATurnDoes(long conversationId) {
+        held.add(conversationId);
+        var agent = Tx.run(() -> (Agent) Agent.findById(agentId));
+        ConversationQueue.tryAcquireOwnership(conversationId, new QueuedMessage("hi", "web", "admin", agent), null);
+    }
+
+    /** Each row of this agent's list read with {@code filters}, by id, with its mark. */
+    private Map<Long, String> marks(String filters) {
+        var resp = GET("/api/conversations?agentId=" + agentId + "&limit=50" + filters);
+        assertIsOk(resp);
+        return JsonParser.parseString(getContent(resp)).getAsJsonArray().asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .collect(Collectors.toMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
+    }
+
+    /** The members of this agent's one linked group, by id, with their marks. */
+    private Map<Long, String> groupMarks() {
+        var resp = GET("/api/conversations/groups?agentId=" + agentId);
+        assertIsOk(resp);
+        var groups = JsonParser.parseString(getContent(resp)).getAsJsonArray();
+        assertEquals(1, groups.size(), groups.toString());
+        return groups.get(0).getAsJsonObject().getAsJsonArray("conversations").asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .collect(Collectors.toMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
+    }
 
     private AtomicBoolean turn() {
         var flag = new AtomicBoolean();
@@ -249,10 +309,11 @@ class ApiConversationsWaitingTest extends FunctionalTest {
     private JsonObject listed(long conversationId) {
         var resp = GET("/api/conversations?agentId=" + agentId + "&limit=50");
         assertIsOk(resp);
-        for (var row : JsonParser.parseString(getContent(resp)).getAsJsonArray()) {
-            if (row.getAsJsonObject().get("id").getAsLong() == conversationId) return row.getAsJsonObject();
-        }
-        throw new AssertionError("conversation " + conversationId + " is not listed");
+        return JsonParser.parseString(getContent(resp)).getAsJsonArray().asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .filter(row -> row.get("id").getAsLong() == conversationId)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("conversation " + conversationId + " is not listed"));
     }
 
     private JsonObject single(long conversationId) {

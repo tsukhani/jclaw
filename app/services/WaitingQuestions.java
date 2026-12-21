@@ -5,8 +5,8 @@ import org.jspecify.annotations.Nullable;
 import tools.JclawEditApprovals;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
+import java.util.stream.Stream;
 
 /**
  * The questions waiting on the operator in a conversation (JF-715): coding runs asking to edit JClaw's own files
@@ -23,9 +23,11 @@ public final class WaitingQuestions {
 
     /** What waits in {@code conversationId}, or null when nothing does. */
     public static @Nullable Waiting in(long conversationId) {
-        var deadlines = new ArrayList<Instant>();
-        for (var r : JclawEditApprovals.pendingFor(conversationId)) deadlines.add(Instant.parse(r.expiresAt()));
-        for (var q : McpElicitations.pendingFor(conversationId)) deadlines.add(Instant.parse(q.expiresAt()));
+        var deadlines = Stream.concat(
+                        JclawEditApprovals.pendingFor(conversationId).stream().map(JclawEditApprovals.Request::expiresAt),
+                        McpElicitations.pendingFor(conversationId).stream().map(McpElicitations.Question::expiresAt))
+                .map(Instant::parse)
+                .toList();
         return deadlines.isEmpty() ? null : new Waiting(deadlines.size(), Collections.min(deadlines));
     }
 }
