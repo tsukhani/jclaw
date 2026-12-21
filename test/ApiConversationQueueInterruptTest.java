@@ -707,6 +707,18 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertEquals(listedAfter(R1Drop.SUCCEEDS).subList(1, 20), interrupted(convo), "R1 went, and only R1");
     }
 
+    @Test
+    void clearingAListHoldingARequestWhoseFilesCannotBeReadTakesEveryOneOffAndLogsItsFilesNotDeleted() {
+        var convo = seed("jf1313-clear", "web");
+        InterruptedRequestsFixture.fillToTheLimit(convo, InterruptedRequestsFixture.UNREADABLE_FILES);
+
+        var log = EventLogger.captureMatchingForTest(e -> convo.agent.name.equals(e.agentId()),
+                _ -> assertBody("{\"changed\":20}", DELETE(queuePath(convo) + "/interrupted")));
+
+        assertEquals(List.of("WARN queue " + convo.agent.name + " " + STAGED_NOT_DELETED), warningsIn(log, convo));
+        assertEquals(List.of(), interrupted(convo));
+    }
+
     private static final String STAGED_NOT_DELETED = "Could not delete the staged files of a dismissed request: ";
 
     /** Whether the stopped turn's cancel action ran, and the warnings of the drop as {@link #warningsIn} reads them. */

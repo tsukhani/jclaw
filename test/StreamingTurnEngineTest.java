@@ -70,6 +70,8 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * JF-203: the streaming engine's pieces the sync callers move onto. The caller-thread entry runs a turn on the calling
@@ -1777,6 +1779,57 @@ class StreamingTurnEngineTest extends UnitTest {
                 .map(e -> String.join(" ", e.level(), e.category(), e.agentId(), e.message().substring(0,
                         dropFailed.length())))
                 .toList(), "the stop listed the turn's request, and its failure to drop R1 is logged");
+    }
+
+    @Test
+    void aStopEndsAReadTurnsWaitWithinASecondWhenALockHeldPastH2sLockTimeoutFailsItsDropOfTheInterruptedRequestsPastTwenty() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        long r1 = InterruptedRequestsFixture.fillToTheLimit(convo, null);
+        var tab = new Tab();
+        var stop = new AtomicReference<Thread>();
+        var stopResult = new AtomicReference<Object>();
+        var stopLog = new AtomicReference<List<EventLogger.Captured>>();
+
+        InterruptedRequestsFixture.lockingTheRowOf(r1, lock -> {
+            try {
+                var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab, () -> {
+                    stop.set(Thread.ofVirtual().start(() -> stopLog.set(EventLogger.captureForTest(() -> {
+                        try {
+                            stopResult.set(ConversationQueue.stopOperatorTurn(convo.id, "web"));
+                        } catch (RuntimeException e) {
+                            stopResult.set(e);
+                        }
+                    }))));
+                    lock.awaitWaitedOn();
+                });
+
+                assertEndedOnItsStop(convo, stopped, tab);
+            } finally {
+                // Inside the lock: the drop fails on H2's own timeout, not on the lock's release.
+                if (stop.get() != null) {
+                    assertTrue(awaitOrFail(() -> stop.get().join(Duration.ofSeconds(30))), "the stop ends");
+                }
+            }
+        });
+
+        assertEquals(List.of(MODEL), models());
+        assertEquals(ConversationQueue.OperatorStop.STOPPED, stopResult.get(), "the drop's lock timeout ended no stop");
+        var dropFailed = ("Dropping the interrupted requests of conversation %d past the last 20 failed, so they stay "
+                + "listed: ").formatted(convo.id);
+        // Up to H2's statement and build number, which follow the ';'.
+        assertEquals(List.of("WARN queue null " + dropFailed
+                        + "could not execute statement [Timeout trying to lock table \"INTERRUPTED_REQUEST\""),
+                stopLog.get().stream()
+                        .filter(e -> e.message().startsWith(dropFailed))
+                        .map(e -> String.join(" ", e.level(), e.category(), e.agentId(), e.message().split(";", 2)[0]))
+                        .toList(), "the drop's delete timed out on the other connection's lock, and that is logged");
+        assertEquals(Stream.concat(Stream.of("Hi"), IntStream.iterate(InterruptedRequests.MAX, i -> i >= 1, i -> i - 1)
+                        .mapToObj(i -> "R" + i)).toList(),
+                InterruptedRequests.list(convo.id).stream().map(InterruptedRequests.View::text).toList(),
+                "the drop rolled back, so R1 stays listed under the stopped request");
     }
 
     /** {@code wait}'s answer; an interrupt of the test thread fails the test. */

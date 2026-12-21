@@ -2,6 +2,7 @@ import models.Conversation;
 import models.InterruptedRequest;
 import org.h2.api.Trigger;
 import org.jspecify.annotations.Nullable;
+import play.db.DB;
 import play.db.jpa.JPA;
 import services.InterruptedRequests;
 import services.Tx;
@@ -13,6 +14,8 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+
+import static org.awaitility.Awaitility.await;
 
 /** A web conversation's Interrupted list, as earlier stops filled it, and a database that refuses to shorten it. */
 public final class InterruptedRequestsFixture {
@@ -50,6 +53,62 @@ public final class InterruptedRequestsFixture {
             }
             return r1;
         });
+    }
+
+    /** Writes {@link #UNREADABLE_FILES} into the files column of the listed request {@code id}. */
+    public static void damageTheFilesOf(long id) {
+        int updated = Tx.run(() -> JPA.em().createQuery("UPDATE InterruptedRequest r SET r.attachments = :files "
+                + "WHERE r.id = :id").setParameter("files", UNREADABLE_FILES).setParameter("id", id).executeUpdate());
+        if (updated != 1) throw new IllegalStateException("No interrupted request " + id + " to damage");
+    }
+
+    /**
+     * Runs {@code body} while another connection holds the listed request {@code id}'s row by {@code SELECT … FOR
+     * UPDATE}, in a transaction that ends only after {@code body}: a delete of that row waits out H2's lock timeout, then
+     * fails, as when an open transaction holds it.
+     */
+    public static void lockingTheRowOf(long id, Consumer<RowLock> body) {
+        try (var connection = DB.getDataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                try (var lock = connection.prepareStatement(
+                        "SELECT id FROM interrupted_request WHERE id = ? FOR UPDATE")) {
+                    lock.setLong(1, id);
+                    try (var row = lock.executeQuery()) {
+                        if (!row.next()) throw new IllegalStateException("No interrupted request " + id + " to lock");
+                    }
+                }
+                long session;
+                try (var query = connection.createStatement(); var row = query.executeQuery("SELECT SESSION_ID()")) {
+                    row.next();
+                    session = row.getLong(1);
+                }
+                body.accept(new RowLock(connection, session));
+            } finally {
+                connection.rollback();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A row {@link #lockingTheRowOf} holds, on {@code connection}, whose H2 session is {@code session}. */
+    public record RowLock(Connection connection, long session) {
+        /** Waits until a statement of another session waits on this lock, as H2 reports it; fails after 30 s. */
+        public void awaitWaitedOn() {
+            await().atMost(Duration.ofSeconds(30)).until(() -> waiting() > 0);
+        }
+
+        private long waiting() throws SQLException {
+            try (var query = connection.prepareStatement(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = ?")) {
+                query.setLong(1, session);
+                try (var row = query.executeQuery()) {
+                    row.next();
+                    return row.getLong(1);
+                }
+            }
+        }
     }
 
     /** Runs {@code body} while every delete of the listed request {@code id} fails at once. */
@@ -93,9 +152,9 @@ public final class InterruptedRequestsFixture {
 
     /**
      * An H2 trigger that, once {@link #arm armed} on a row of {@code interrupted_request}, holds each delete of that row
-     * until released, then refuses it; the test database runs {@code LOCK_MODE=0}, so no lock would hold it. Its state
-     * lives in the system properties for the reason {@code ApiSideIncludeTest.RowGate} gives: H2 loads the class by
-     * name, into a copy whose static fields are not the test's.
+     * until released, then refuses it: a wait the test ends, where a lock {@link #lockingTheRowOf} holds ends only on
+     * H2's lock timeout. Its state lives in the system properties for the reason {@code ApiSideIncludeTest.RowGate}
+     * gives: H2 loads the class by name, into a copy whose static fields are not the test's.
      */
     public static final class RefusedDelete implements Trigger {
         private static final String GATE = "jf1019.refusedDelete";

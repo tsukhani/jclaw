@@ -61,6 +61,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-692 over HTTP: Include queues a side conversation's latest answer in its parent's line as the operator's request,
@@ -1057,6 +1058,36 @@ class ApiSideIncludeTest extends FunctionalTest {
         assertEquals(Collections.nCopies(InterruptedRequests.MAX, "running"), interruptedTexts(parent),
                 "the oldest went");
         assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void anIncludeTheInterruptedListsLimitDropsWhoseFilesCannotBeReadStillLeavesItsSideAnsweredAndLogsItsFilesNotDeleted() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        stoppedBeforeItsRow(parent, side);
+        long include = interruptedIds(parent).getFirst();
+        IntStream.rangeClosed(2, InterruptedRequests.MAX).forEach(_ -> {
+            busyWith(parent, 0);
+            stop(parent);
+        });
+        assertEquals(include, interruptedIds(parent).getLast(), "test precondition: the oldest of 20 is the Include");
+        assertEquals(List.of("included"), states(parent), "test precondition: the twentieth keeps the Include listed");
+        // Last: the Queue panel's read of the list fails on a row whose files cannot be read.
+        InterruptedRequestsFixture.damageTheFilesOf(include);
+        busyWith(parent, 0);
+
+        var log = EventLogger.captureForTest(() -> stop(parent));
+
+        assertEquals(answered(side), sides(parent), "the dropped Include's kind reached the recheck");
+        assertEquals(Collections.nCopies(InterruptedRequests.MAX, "running"), interruptedTexts(parent),
+                "the oldest went");
+        var notDeleted = "Could not delete the staged files of a dismissed request: ";
+        var prefixes = List.of(notDeleted, ("Dropping the interrupted requests of conversation %d past the last 20 "
+                + "failed, so they stay listed: ").formatted(parent.id));
+        assertEquals(List.of("WARN queue " + parent.agent.name + " " + notDeleted), log.stream()
+                .flatMap(e -> prefixes.stream().filter(e.message()::startsWith)
+                        .map(prefix -> String.join(" ", e.level(), e.category(), e.agentId(), prefix)))
+                .toList(), "only its staged files went undeleted; the drop itself did not fail");
     }
 
     @Test
@@ -2592,8 +2623,8 @@ class ApiSideIncludeTest extends FunctionalTest {
 
     /**
      * An H2 trigger that holds the first update of one conversation's row once {@link #arm armed} until its release
-     * latch counts down, as a turn's open transaction holds its conversation's row; the test database runs
-     * {@code LOCK_MODE=0}, so no row lock would. Any other row's update passes, so another thread's write can neither
+     * latch counts down, as a turn's open transaction holds its conversation's row, for as long as the test needs:
+     * a row lock would end on H2's lock timeout. Any other row's update passes, so another thread's write can neither
      * trip the gate nor use it up. H2 loads the class by name, and its copy's static fields are not this test's (a gate
      * kept in them never fired), so the gate's state lives in the system properties, as JDK objects both copies see.
      */
