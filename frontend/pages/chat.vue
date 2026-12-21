@@ -165,6 +165,9 @@ const { data: conversations, refresh: refreshConversations } = await useFetch<Co
 const convHooks: ChatConversationLoadHooks = {}
 // The conversation whose turn stream useChatStream follows: set once its rows have loaded, cleared before the next load.
 const followedConvoId = ref<number | null>(null)
+// JF-784: the conversation the shown rows are of, which a quote taken from them names. A load leaves the last
+// conversation's rows up until its own land, and a failed one leaves them for good, while a send there still follows it.
+const rowsConvoId = ref<number | null>(null)
 // Whether that stream is up, which useChatStream keeps; the queue read's hold rule needs it.
 const conversationStreamUp = ref(false)
 // Whether that stream is still replaying the running turn's past, which useChatStream also keeps; the checklist reads it.
@@ -235,7 +238,9 @@ const input = ref('')
 // JCLAW-1299: the message the next send replies to, shown above the composer until sent or dismissed.
 const pendingQuote = ref<ChatQuote | null>(null)
 // JF-784: a quote stays in the chat it was taken from, where its text already is; another chat would read it as its own.
-watch([selectedAgentId, selectedConvoId], () => {
+// So the operator's every move drops it: another agent here, a conversation opening in beforeLoad, and New Chat. A new
+// chat's view following the conversation its first send created is no move.
+watch(selectedAgentId, () => {
   pendingQuote.value = null
 })
 // JCLAW-1569: the stream's latest checklist call, or the list a `checklist` cue carries once the turn has ended;
@@ -380,6 +385,8 @@ const {
 convHooks.beforeLoad = () => {
   stopVideoPolling() // don't leak a prior convo's poll loop
   followedConvoId.value = null
+  rowsConvoId.value = null
+  pendingQuote.value = null
 }
 convHooks.afterLoad = (msgs) => {
   initSubagentCollapsedState(msgs)
@@ -388,6 +395,7 @@ convHooks.afterLoad = (msgs) => {
   startVideoPolling() // resume progress polling for any pending video placeholder
   // Opened only on rows of this conversation, so a turn's frames and merges never land on the previous one's.
   followedConvoId.value = selectedConvoId.value
+  rowsConvoId.value = selectedConvoId.value
 }
 convHooks.afterPrepend = older => initSubagentCollapsedState(older)
 
@@ -813,14 +821,14 @@ function focusInput() {
 }
 
 function replyToMessage(msg: Message) {
-  // The conversation whose rows are shown, not selectedConvoId: a load keeps the last conversation's rows up until its
-  // own arrive, and a quote taken from them goes out naming no conversation, which the server marks.
-  pendingQuote.value = { ...quoteFor(msg), conversationId: followedConvoId.value }
+  // Not selectedConvoId or followedConvoId, which can name a conversation whose rows never landed: a quote taken from
+  // the last one's rows still shown goes out naming no conversation, which the server marks.
+  pendingQuote.value = { ...quoteFor(msg), conversationId: rowsConvoId.value }
   focusInput()
 }
 
 // A reminder toast's "Reply in chat" (JCLAW-1299): open a new chat of its agent, where the toast's navigation to a bare
-// /chat lands, with the reminder quoted. The quote goes in once that move has settled, or the move's own drop takes it.
+// /chat lands, with the reminder quoted. The quote goes in once the agent's move has settled, or that move's drop takes it.
 const replyHandoff = useChatReplyHandoff()
 watch(replyHandoff, async (handoff) => {
   if (!handoff) return
@@ -828,7 +836,6 @@ watch(replyHandoff, async (handoff) => {
   selectedAgentId.value = handoff.agentId
   await nextTick()
   if (selectedConvoId.value !== null) newChat()
-  await nextTick()
   pendingQuote.value = handoff.quote
   focusInput()
 }, { immediate: true })
@@ -902,7 +909,6 @@ function newChat() {
   streamReasoning.value = ''
   streamStatus.value = ''
   input.value = ''
-  // A New Chat from one that has no conversation yet moves no conversation, so the drop on a move does not reach it.
   pendingQuote.value = null
   attachedFiles.value = []
   attachError.value = null
@@ -968,6 +974,7 @@ const {
   streaming,
   streamReasoning,
   followedConvoId,
+  rowsConvoId,
   input,
   chatInput,
   attachedFiles,

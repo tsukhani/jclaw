@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
+import { setResponseStatus } from 'h3'
 import Chat from '~/pages/chat.vue'
 import ChatShell from '~/components/chat/shell/ChatShell.vue'
 import ChatChecklistSection from '~/components/chat/panels/ChatChecklistSection.vue'
@@ -607,6 +608,69 @@ describe('Chat page — a quote stays in the chat it was taken from (JF-784)', (
     await vi.waitFor(() => expect(bodies.at(-1)!.message).toBe('about that'))
     expect([bodies.at(-1)!.conversationId, bodies.at(-1)!.quote])
       .toEqual([43, { kind: 'assistant', text: 'planted in 42', conversationId: null }])
+    component.unmount()
+  })
+
+  it('sends a quote taken from the old rows after another conversation failed to load, and a send there was answered, as taken in no conversation', async () => {
+    setupChatApi()
+    const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 43 }))
+    registerEndpoint('/api/conversations/42/messages', () => [
+      { id: 7000, role: 'assistant', content: 'planted in 42', createdAt: '2026-05-15T10:00:00Z' },
+    ])
+    registerEndpoint('/api/conversations/43/messages', (event) => {
+      setResponseStatus(event, 500)
+      return { error: 'history unavailable' }
+    })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const vm = component.vm as unknown as Vm
+    await vm.loadConversation(42)
+    await flushPromises()
+
+    await expect(vm.loadConversation(43)).rejects.toThrow()
+    await flushPromises()
+    await sendOnce(component, 'hi')
+    await vi.waitFor(() => expect(bodies.at(-1)!.message).toBe('hi'))
+    await flushPromises()
+    expect([vm.selectedConvoId, bodies.at(-1)!.conversationId, component.text().includes('planted in 42')])
+      .toEqual([43, 43, true])
+    await component.find('[data-testid="reply-message"]').trigger('click')
+    expect(quotePreview(component)).toEqual(['Replying to the agent', 'planted in 42'])
+
+    await sendOnce(component, 'about that')
+    await vi.waitFor(() => expect(bodies.at(-1)!.message).toBe('about that'))
+    expect([bodies.at(-1)!.conversationId, bodies.at(-1)!.quote])
+      .toEqual([43, { kind: 'assistant', text: 'planted in 42', conversationId: null }])
+    component.unmount()
+  })
+
+  it('keeps a quote placed while a new chat\'s first send is unanswered once the answer names its conversation', async () => {
+    setupChatApi()
+    registerEndpoint('/api/conversations/42/messages', () => [])
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const bodies = serveTurnStart(async () => {
+      await answered
+      return { status: 'started', conversationId: 42 }
+    })
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const vm = component.vm as unknown as Vm
+    await sendOnce(component, 'first message')
+    await component.findAll('[data-testid="reply-message"]').at(-1)!.trigger('click')
+    expect(quotePreview(component)).toEqual(['Replying to your message', 'first message'])
+
+    answer()
+    await vi.waitFor(() => expect(vm.selectedConvoId).toBe(42))
+    await flushPromises()
+
+    expect(quotePreview(component)).toEqual(['Replying to your message', 'first message'])
+    await sendOnce(component, 'about that')
+    await vi.waitFor(() => expect(bodies.at(-1)!.message).toBe('about that'))
+    expect([bodies.at(-1)!.conversationId, bodies.at(-1)!.quote])
+      .toEqual([42, { kind: 'user', text: 'first message', conversationId: null }])
     component.unmount()
   })
 

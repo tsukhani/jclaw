@@ -1141,14 +1141,17 @@ class ApiChatControllerTest extends FunctionalTest {
             "/api/chat/stream, delivered",
             "/api/chat/turn,   delivered"
     })
-    void aReplyQuotingAReminderOrADeliveryMarksTheChatItRunsIn(String endpoint, String kind) throws Exception {
+    void aReplyQuotingAReminderOrADeliveryMarksTheChatItRunsInThoughTheQuoteNamesThatChat(String endpoint, String kind)
+            throws Exception {
         login();
         var markWhenCalled = new MarkWhenModelCalled();
         try (var model = HeldModel.answering(markWhenCalled)) {
             var chat = seedWebChat(model);
             markWhenCalled.watch(chat.agentId());
             try {
-                assertIsOk(POST(endpoint, "application/json", quotingBody(chat, "ok", kind)));
+                // The page stamps every quote with the conversation whose rows it was taken from (JF-784).
+                assertIsOk(POST(endpoint, "application/json",
+                        quotingBody(chat, "ok", kind, Long.toString(chat.conversationId()))));
             } finally {
                 awaitIdle(chat.conversationId());
             }

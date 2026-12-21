@@ -139,6 +139,11 @@ export interface UseChatStreamDeps {
   streamReasoning: Ref<string>
   /** The conversation the stream follows; null closes it. */
   followedConvoId: Ref<number | null>
+  /**
+   * JF-784: the conversation the shown rows are of, which a quote taken from them names. A send's answer can follow a
+   * conversation whose rows never loaded, so this moves with it only when the rows shown are a new chat's own.
+   */
+  rowsConvoId?: Ref<number | null>
   input: Ref<string>
   chatInput: Ref<HTMLTextAreaElement | null>
   attachedFiles: Ref<File[]>
@@ -437,6 +442,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
 
   function leaveView() {
     followedConvoId.value = null
+    if (deps.rowsConvoId) deps.rowsConvoId.value = null
     closeView()
     setCompaction(null)
     contextTrim.value = null
@@ -1004,10 +1010,14 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     }
   }
 
-  /** Follow the conversation a send just named, which the page shows from now on. */
-  function follow(conversationId: number) {
+  /**
+   * Follow the conversation a send just named, which the page shows from now on; `ownRows` when the rows shown are its
+   * own, not the last conversation's left up by a load that has not landed or failed.
+   */
+  function follow(conversationId: number, ownRows: boolean) {
     selectedConvoId.value = conversationId
     followedConvoId.value = conversationId
+    if (ownRows && deps.rowsConvoId) deps.rowsConvoId.value = conversationId
   }
 
   /**
@@ -1021,7 +1031,9 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       await applyCommandAnswer(answer, sent, sentConversationId)
       return
     }
-    if (answer.conversationId != null && followedConvoId.value !== answer.conversationId) follow(answer.conversationId)
+    if (answer.conversationId != null && followedConvoId.value !== answer.conversationId) {
+      follow(answer.conversationId, sentConversationId === null)
+    }
     else stream.reopen()
     if (answer.status === 'queued') {
       messages.value = messages.value.filter(m => m !== sent)
@@ -1060,7 +1072,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
         if (answer.saved) delete reply._local
         messages.value = [sent, reply, failed, ...messages.value.filter(m => m !== sent && !shownBefore.has(m))]
         triggerRef(messages)
-        follow(id)
+        follow(id, true)
         if (answer.saved) await mergeRows()
         return
       }
@@ -1073,7 +1085,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       void nextTick().then(scrollToBottom)
       return
     }
-    if (elsewhere) follow(answer.conversationId!)
+    if (elsewhere) follow(answer.conversationId!, sentConversationId === null)
     if (answer.pick) deps.applyPick?.(answer.pick)
     if (answer.saved) {
       // The reply committed before the answer: the merge puts it where the server did.
