@@ -259,7 +259,7 @@ public final class ParallelToolExecutor {
         try (var _ = forwardKill(subagentRun, isCancelled)) {
             if (n == 1) {
                 if (turnCancel == null || !turnCancel.get()) {
-                    results[0] = runToolCall(toolCalls.getFirst(), agent, conversationId, requestId, taskRunId,
+                    results[0] = runToolCallSafely(toolCalls.getFirst(), agent, conversationId, requestId, taskRunId,
                             cancelled, turnCancel, onStatus, offeredTools, readOutsideBefore);
                 }
             } else {

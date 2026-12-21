@@ -543,10 +543,20 @@ public class ToolRegistry {
         return tool == null || argsJson == null ? null : tool.describeCall(argsJson);
     }
 
-    /** JF-136: {@link Tool#readsOutsideContent} by name; {@code true} for a name no tool has, the safe side. */
+    /**
+     * JF-136: {@link Tool#readsOutsideContent} by name; {@code true} for a name no tool has, the safe side. A check
+     * that throws on arguments {@link #executeRich} refuses answers {@code false}, as no tool runs on them and the
+     * model is to get that refusal (JF-1321); any other throw is the caller's.
+     */
     public static boolean readsOutsideContent(@Nullable String toolName, String argsJson, Agent agent) {
         var tool = tools.get(toolName);
-        return tool == null || tool.readsOutsideContent(argsJson, agent);
+        if (tool == null) return true;
+        try {
+            return tool.readsOutsideContent(argsJson, agent);
+        } catch (RuntimeException e) {
+            if (argumentsRefusal(toolName, argsJson) != null) return false;
+            throw e;
+        }
     }
 
     /** JCLAW-170: resolve a tool's semantic icon key by name. Returns the
@@ -628,6 +638,26 @@ public class ToolRegistry {
         if (unoffered != null) {
             return unoffered;
         }
+        var badArguments = argumentsRefusal(toolName, argsJson);
+        if (badArguments != null) {
+            return badArguments;
+        }
+        // JF-361: every result passes the credential mask on its way to the model, the conversation and the logs.
+        try {
+            return masked(tool.executeRich(argsJson, agent));
+        } catch (Exception e) {
+            return masked(ToolResult.text("Error executing tool '%s': %s".formatted(toolName, e.getMessage())));
+        } catch (@SuppressWarnings("java:S1181") Throwable t) {
+            // An Error fails the call like an exception: no handler above catches one, so it left the call without a
+            // result or the turn without an end (JF-189). jclaw.sh and the image run the JVM with
+            // -XX:+ExitOnOutOfMemoryError, so an OutOfMemoryError never gets this far.
+            EventLogger.error("tool", agent.name, null, "Tool '%s' threw %s".formatted(toolName, t), t);
+            return masked(ToolResult.text("Error executing tool '%s': %s".formatted(toolName, t)));
+        }
+    }
+
+    /** The refusal {@link #executeRich} gives arguments that reach no tool, empty or not JSON; null when they parse. */
+    private static @Nullable ToolResult argumentsRefusal(@Nullable String toolName, @Nullable String argsJson) {
         // Defense-in-depth: validate the args JSON is parseable BEFORE invoking the
         // tool. When the LLM hits its output-token budget mid-tool-call, the
         // streaming accumulator emits a truncated arguments string (e.g. for
@@ -654,18 +684,7 @@ public class ToolRegistry {
                             .formatted(toolName, e.getMessage()),
                     ToolResult.Outcome.INVALID_ARGS);
         }
-        // JF-361: every result passes the credential mask on its way to the model, the conversation and the logs.
-        try {
-            return masked(tool.executeRich(argsJson, agent));
-        } catch (Exception e) {
-            return masked(ToolResult.text("Error executing tool '%s': %s".formatted(toolName, e.getMessage())));
-        } catch (@SuppressWarnings("java:S1181") Throwable t) {
-            // An Error fails the call like an exception: no handler above catches one, so it left the call without a
-            // result or the turn without an end (JF-189). jclaw.sh and the image run the JVM with
-            // -XX:+ExitOnOutOfMemoryError, so an OutOfMemoryError never gets this far.
-            EventLogger.error("tool", agent.name, null, "Tool '%s' threw %s".formatted(toolName, t), t);
-            return masked(ToolResult.text("Error executing tool '%s': %s".formatted(toolName, t)));
-        }
+        return null;
     }
 
     private static ToolResult masked(ToolResult result) {

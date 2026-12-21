@@ -30,6 +30,7 @@ import services.SubagentRegistry;
 import services.Tx;
 import tools.DocumentsTool;
 import tools.FileSystemTools;
+import tools.MemoryTool;
 import tools.ShellExecTool;
 import tools.SkillReadTool;
 
@@ -1032,20 +1033,180 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         var server = new McpServerTool("trunc-" + System.nanoTime());
         ToolRegistry.publish(List.of(server));
         long[] ids = seedAgentAndConversation();
+        var args = "{\"tool\":\"search\",\"args\":{\"q\":\"ab";
+
+        assertEquals(List.of(malformedArgumentsResult(server.name(), args)),
+                runRound(ids, call("t1", server.name(), args)));
+    }
+
+    // ─── JF-1321: a call whose arguments were cut off gets the registry's answer, alone or in a round ───
+
+    private static final String TRUNCATED_FILE_READ = "{\"action\":\"readFile\",\"path\":\"notes/to";
+    private static final String TRUNCATED_RECALL = "{\"action\":\"recall\",\"query\":\"what the operator sa";
+
+    /** What the registry tells the model about a call whose arguments do not parse. */
+    private static String malformedArgumentsResult(String toolName, String args) {
+        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(args)).getMessage();
+        return ("Error: Tool '%s' received malformed arguments (likely truncated by the model's output "
+                + "token limit). Try breaking the task into smaller steps — for example, write large files in "
+                + "multiple smaller operations instead of one big call. Parse error: %s")
+                .formatted(toolName, parseError);
+    }
+
+    private static ToolCall call(String id, String tool, String args) {
+        return new ToolCall(id, "function", new FunctionCall(tool, args));
+    }
+
+    /** Runs {@code calls} as one tool round of conversation {@code ids[1]}; returns the results the model reads. */
+    private static List<String> runRound(long[] ids, ToolCall... calls) {
         var agent = (Agent) Agent.findById(ids[0]);
         var conv = (Conversation) Tx.run(() -> ConversationService.findById(ids[1]));
-        var args = "{\"tool\":\"search\",\"args\":{\"q\":\"ab";
-        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(args)).getMessage();
         var messages = new ArrayList<ChatMessage>();
+        ParallelToolExecutor.executeToolsParallel(List.of(calls), agent, ids[1], messages, null, null, null,
+                new AtomicBoolean(false), new ConversationSink(conv), null);
+        return contents(messages);
+    }
 
-        ParallelToolExecutor.executeToolsParallel(
-                List.of(new ToolCall("t1", "function", new FunctionCall(server.name(), args))),
-                agent, ids[1], messages, null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
+    /** {@code real}, recording its name in {@code ran} each time a call reaches it. */
+    private static ToolRegistry.Tool recordingRuns(ToolRegistry.Tool real, List<String> ran) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return real.name(); }
+            @Override public String description() { return real.description(); }
+            @Override public Map<String, Object> parameters() { return real.parameters(); }
+            @Override public String serializationGroup() { return real.serializationGroup(); }
+            @Override public boolean readsOnly(String argsJson) { return real.readsOnly(argsJson); }
+            @Override public boolean readsOutsideContent(String argsJson, Agent agent) {
+                return real.readsOutsideContent(argsJson, agent);
+            }
+            @Override public String execute(String argsJson, Agent agent) {
+                ran.add(real.name());
+                return real.execute(argsJson, agent);
+            }
+            @Override public ToolRegistry.ToolResult executeRich(String argsJson, Agent agent) {
+                ran.add(real.name());
+                return real.executeRich(argsJson, agent);
+            }
+        };
+    }
 
-        assertEquals(List.of(("Error: Tool '%s' received malformed arguments (likely truncated by the model's output "
-                + "token limit). Try breaking the task into smaller steps — for example, write large files in multiple "
-                + "smaller operations instead of one big call. Parse error: %s").formatted(server.name(), parseError)),
-                contents(messages));
+    @Test
+    void aLoneFilesystemCallWithTruncatedArgumentsGetsTheMalformedArgumentsResult() {
+        ToolRegistry.publish(List.of(new FileSystemTools()));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of(malformedArgumentsResult("filesystem", TRUNCATED_FILE_READ)),
+                runRound(ids, call("f1", "filesystem", TRUNCATED_FILE_READ)));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "a call that never ran read nothing");
+    }
+
+    @Test
+    void aLoneMemoryCallWithTruncatedArgumentsGetsTheMalformedArgumentsResult() {
+        ToolRegistry.publish(List.of(new MemoryTool()));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of(malformedArgumentsResult("memory", TRUNCATED_RECALL)),
+                runRound(ids, call("m1", "memory", TRUNCATED_RECALL)));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "a call that never ran read nothing");
+    }
+
+    @Test
+    void callsWithTruncatedArgumentsInARoundOfTwoGetTheMalformedArgumentsResult() {
+        ToolRegistry.publish(List.of(new FileSystemTools(), new MemoryTool()));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of(malformedArgumentsResult("filesystem", TRUNCATED_FILE_READ),
+                        malformedArgumentsResult("memory", TRUNCATED_RECALL)),
+                runRound(ids, call("f1", "filesystem", TRUNCATED_FILE_READ), call("m1", "memory", TRUNCATED_RECALL)));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "calls that never ran read nothing");
+    }
+
+    @Test
+    void aLoneFilesystemCallWithEmptyArgumentsGetsTheEmptyArgumentsResult() {
+        ToolRegistry.publish(List.of(new FileSystemTools()));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of("Error: Tool 'filesystem' received empty arguments. The model's response was likely "
+                        + "truncated before the tool call completed. Try breaking the task into smaller steps — for "
+                        + "example, write large files in multiple smaller operations instead of one big call."),
+                runRound(ids, call("f1", "filesystem", "")));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "a call that never ran read nothing");
+    }
+
+    @Test
+    void aCallWithTruncatedArgumentsNeverReachesItsTool() {
+        var ran = Collections.synchronizedList(new ArrayList<String>());
+        ToolRegistry.publish(List.of(recordingRuns(new FileSystemTools(), ran), recordingRuns(new MemoryTool(), ran)));
+        long[] ids = seedAgentAndConversation();
+
+        runRound(ids, call("f1", "filesystem", TRUNCATED_FILE_READ));
+        runRound(ids, call("m1", "memory", TRUNCATED_RECALL));
+        runRound(ids, call("f2", "filesystem", TRUNCATED_FILE_READ), call("m2", "memory", TRUNCATED_RECALL));
+        runRound(ids, call("f3", "filesystem", ""));
+
+        assertEquals(List.of(), ran);
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]));
+    }
+
+    @Test
+    void wellFormedFilesystemCallsStillRunAndOnlyTheReadMarksTheConversation() {
+        var ran = Collections.synchronizedList(new ArrayList<String>());
+        ToolRegistry.publish(List.of(recordingRuns(new FileSystemTools(), ran)));
+        try {
+            long[] ids = Tx.run(() -> {
+                var created = AgentService.create(WORKSPACE_AGENT, "test", "test");
+                var conv = ConversationService.create(created, "web", "tester");
+                return new long[]{created.id, conv.id};
+            });
+
+            assertEquals(List.of("File written successfully: note.txt"), runRound(ids,
+                    call("w", "filesystem", "{\"action\":\"writeFile\",\"path\":\"note.txt\",\"content\":\"kept\"}")));
+            assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "a write brings no text in");
+            assertEquals(List.of("kept"),
+                    runRound(ids, call("r", "filesystem", "{\"action\":\"readFile\",\"path\":\"note.txt\"}")));
+            assertTrue(ConversationService.hasReadOutsideContent(ids[1]), "a read of a workspace file does");
+            assertEquals(List.of("filesystem", "filesystem"), ran);
+        } finally {
+            deleteDir(AgentService.workspacePath(WORKSPACE_AGENT));
+        }
+    }
+
+    @Test
+    void wellFormedMemoryCallsStillRunAndOnlyARecallMarksTheConversation() {
+        var ran = Collections.synchronizedList(new ArrayList<String>());
+        ToolRegistry.publish(List.of(recordingRuns(new MemoryTool(), ran)));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of("Error: `text` is required for store."),
+                runRound(ids, call("s", "memory", "{\"action\":\"store\",\"text\":\"\"}")));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]), "a store echoes no memory");
+        assertEquals(List.of("Error: `query` is required for recall."),
+                runRound(ids, call("r", "memory", "{\"action\":\"recall\",\"query\":\"\"}")));
+        assertTrue(ConversationService.hasReadOutsideContent(ids[1]), "a recall can echo what a guest said");
+        assertEquals(List.of("memory", "memory"), ran);
+    }
+
+    @Test
+    void aCallWhoseArgumentsAreNotAnObjectGetsTheSameErrorAloneOrInARoundAndNeverRuns() {
+        var ran = Collections.synchronizedList(new ArrayList<String>());
+        ToolRegistry.publish(List.of(recordingRuns(new FileSystemTools(), ran), recordingRuns(new MemoryTool(), ran)));
+        long[] ids = seedAgentAndConversation();
+        var notAnObject = "Error executing tool: Not a JSON Object: []";
+
+        assertEquals(List.of(notAnObject), runRound(ids, call("f1", "filesystem", "[]")));
+        assertEquals(List.of(notAnObject), runRound(ids, call("m1", "memory", "[]")));
+        assertEquals(List.of(notAnObject, notAnObject),
+                runRound(ids, call("f2", "filesystem", "[]"), call("m2", "memory", "[]")));
+        assertEquals(List.of(), ran);
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]));
+    }
+
+    @Test
+    void aLoneCallThatThrowsBeforeItsToolRunsGetsAnErrorResult() {
+        ToolRegistry.publish(List.of(outsideCheckThrows("check_throws", false)));
+        long[] ids = seedAgentAndConversation();
+
+        assertEquals(List.of("Error executing tool: bad args"), runRound(ids, call("c1", "check_throws", "{}")));
+        assertFalse(ConversationService.hasReadOutsideContent(ids[1]));
     }
 
     @Test
