@@ -3,8 +3,10 @@ package channels;
 import agents.AgentRunner;
 import agents.DangerousActionGate;
 import models.Agent;
+import models.TelegramAnswer;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
+import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 
@@ -54,11 +56,11 @@ public final class TelegramInboundTurn {
             // sink still routes to the chat id.
             final String peerId = AgentRunner.telegramConversationPeerId(
                     ownerTelegramUserId, chatType, chatId, message.messageThreadId());
-            final QuotedReply.Turn turn = turnText(message);
             // JCLAW-377: a forum-topic message runs on its per-topic override agent when one
             // is mapped; peerId and sink are unchanged — only which agent runs the turn.
             final Agent runAgent = resolveTopicAgent(
                     botToken, chatId, message.messageThreadId(), bindingAgent);
+            final QuotedReply.Turn turn = turnText(message, repliesToAnswerHere(bindingId, runAgent, peerId, message));
             // JCLAW-1061: bound HERE, not at the access check — the turn runs on this thread,
             // which the check's thread had already left. Recomputed rather than carried: every
             // coalescing lane keys its bucket per sender, so `message` is one person's and its
@@ -74,7 +76,7 @@ public final class TelegramInboundTurn {
                                     runAgent, CHANNEL_NAME, peerId, turn.text(),
                                     convId -> new TelegramStreamingSink(
                                             botToken, chatId, bindingAgent, convId, chatType,
-                                            message.messageId(), message.messageThreadId()),
+                                            message.messageId(), message.messageThreadId(), bindingId),
                                     inputs, chatType, turn.carriesOutsideText())));
         } catch (Exception e) {
             EventLogger.error(LOG_CATEGORY, Agent.nameOf(bindingAgent), CHANNEL_NAME,
@@ -120,10 +122,31 @@ public final class TelegramInboundTurn {
      * quote, but a forward's words stay: they are the command's arguments, which {@code /prompt} stores in its reply.
      */
     public static QuotedReply.Turn turnText(InboundMessage message) {
+        return turnText(message, false);
+    }
+
+    /** {@link #turnText(InboundMessage)}, whose quote carries no outside text when {@code quotesAnswerHere}. */
+    private static QuotedReply.Turn turnText(InboundMessage message, boolean quotesAnswerHere) {
         var text = AgentRunner.telegramSenderAttributed(
                 message.text(), message.chatType(), message.fromDisplayName(), message.fromId());
-        return new QuotedReply.Turn(QuotedReply.fold(text, message.replyContext()),
-                message.forwardsOutsideText() || message.quotesOutsideText() && !QuotedReply.isCommand(text));
+        return new QuotedReply.Turn(QuotedReply.fold(text, message.replyContext()), message.forwardsOutsideText()
+                || message.quotesOutsideText() && !quotesAnswerHere && !QuotedReply.isCommand(text));
+    }
+
+    /**
+     * Whether {@code message} replies to a message {@code bindingId}'s bot sent as its reply in the conversation the
+     * turn runs in, by the id JClaw recorded then (JF-723). Whatever that reply carried from outside marked the
+     * conversation already. A delivery, a reminder, an alert, a reply in an earlier conversation of the chat, and one
+     * sent before JClaw recorded them are no such message, and their quote marks the conversation.
+     */
+    private static boolean repliesToAnswerHere(Long bindingId, Agent agent, String peerId, InboundMessage message) {
+        var repliedTo = message.botMessageRepliedTo();
+        if (repliedTo == null) return false;
+        return Tx.run(() -> {
+            var conversation = ConversationService.find(agent, CHANNEL_NAME, peerId);
+            return conversation != null
+                    && TelegramAnswer.isAnswerIn(conversation.id, bindingId, message.chatId(), repliedTo);
+        });
     }
 
     /**

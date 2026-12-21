@@ -2,6 +2,7 @@ package channels;
 
 import models.Agent;
 import models.Conversation;
+import models.TelegramAnswer;
 import models.TelegramBinding;
 import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.methods.ParseMode;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Throttled edit-loop sink for streaming an LLM response into a Telegram
@@ -216,6 +218,13 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
     private final @Nullable Long conversationId;
 
     /**
+     * The binding whose bot sends this reply. With {@link #conversationId}, the seal records the messages the reply
+     * went out as ({@link TelegramAnswer}, JF-723); null records nothing, and a reply quoting them then marks the
+     * conversation.
+     */
+    private final @Nullable Long bindingId;
+
+    /**
      * Uuids of the tool-produced generated attachments seen this turn (fed by
      * {@link #collectGeneratedAttachments} from the runner's per-tool-call
      * callback). Delivered at {@link #seal} as native Telegram media, out-of-
@@ -331,10 +340,23 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
                                  @Nullable Long conversationId, @Nullable String chatType,
                                  @Nullable Integer replyToMessageId,
                                  @Nullable Integer messageThreadId) {
+        this(botToken, chatId, agent, conversationId, chatType, replyToMessageId, messageThreadId, null);
+    }
+
+    /**
+     * The inbound turn's sink: {@link #TelegramStreamingSink(String, String, Agent, Long, String, Integer, Integer)}
+     * whose seal records the messages the reply went out as, under {@code bindingId} (JF-723).
+     */
+    @SuppressWarnings("java:S107") // the seven of the constructor above, and the binding the reply is recorded under
+    public TelegramStreamingSink(String botToken, String chatId, Agent agent,
+                                 @Nullable Long conversationId, @Nullable String chatType,
+                                 @Nullable Integer replyToMessageId,
+                                 @Nullable Integer messageThreadId, @Nullable Long bindingId) {
         this.botToken = botToken;
         this.chatId = chatId;
         this.agent = agent;
         this.conversationId = conversationId;
+        this.bindingId = bindingId;
         this.replyToMessageId = replyToMessageId;
         this.messageThreadId = messageThreadId;
         // JCLAW-105: one-time breadcrumb so operators can attribute streaming
@@ -443,18 +465,43 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         // Wait for any in-flight flush to complete so its plain-text edit
         // can't race past our HTML final edit.
         awaitInFlightFlush();
-        if (finalResponse == null) finalResponse = "";
+        final String response = finalResponse == null ? "" : finalResponse;
+        var text = new TelegramSentIds();
         try {
-            sealTextDelivery(finalResponse);
+            text.run(() -> sealTextDelivery(response));
         } finally {
+            var placeholder = messageId;
+            // The placeholder is the reply once the seal's edit lands, and gone once the planner replaced it.
+            recordAnswer(placeholder == null ? text.ids()
+                    : Stream.concat(Stream.of(placeholder), text.ids().stream()).toList());
             // Tool-generated media (image / voice note / finished video) rides
             // out-of-band as native Telegram uploads once the reply text has
             // landed — independent of which text branch ran, and in a finally so
             // a generated image still reaches the user even when the text
             // edit/send failed. No-op when the turn produced no attachments.
-            deliverGeneratedAttachments();
+            var media = new TelegramSentIds();
+            media.run(this::deliverGeneratedAttachments);
+            recordAnswer(media.ids());
             clearStreamCheckpoint();
             ackSuccess();
+        }
+    }
+
+    /**
+     * Record {@code messageIds} as this reply's (JF-723), the text apart from the media that may upload for minutes
+     * after it, so a reply quoting the text meanwhile already finds it. A failure leaves a reply quoting them marking
+     * the conversation, so it is logged and never fails the delivery.
+     */
+    private void recordAnswer(List<Integer> messageIds) {
+        var binding = bindingId;
+        var conversation = conversationId;
+        if (binding == null || conversation == null || messageIds.isEmpty()) return;
+        try {
+            Tx.run(() -> TelegramAnswer.record(conversation, binding, chatId, messageIds));
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName(), LOG_SOURCE,
+                    "Could not record the reply's message ids; a reply quoting it will mark the conversation: "
+                            + e.getMessage());
         }
     }
 

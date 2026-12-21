@@ -72,6 +72,12 @@ import java.util.List;
  *                        else's message. Kept apart from the quote because a
  *                        command drops only the quote: its arguments are the
  *                        forward's words (JF-717).
+ * @param botMessageRepliedTo the id of the bot's message, in this chat, that
+ *                        {@code replyContext} quotes, when it is the bot's
+ *                        message alone that sets {@code quotesOutsideText}: a
+ *                        quote of what JClaw recorded as the bot's reply in the
+ *                        turn's conversation carries no outside text (JF-723).
+ *                        Null otherwise.
  */
 public record InboundMessage(String chatId, @Nullable String chatType, String text,
                              @Nullable String fromId, @Nullable String fromUsername,
@@ -80,11 +86,24 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
                              @Nullable String mediaGroupId,
                              @Nullable Integer messageId, @Nullable Integer messageThreadId,
                              @Nullable String replyContext, boolean quotesOutsideText,
-                             boolean forwardsOutsideText) {
+                             boolean forwardsOutsideText, @Nullable Integer botMessageRepliedTo) {
     public InboundMessage(String chatId, @Nullable String chatType, String text,
                           @Nullable String fromId, @Nullable String fromUsername) {
         this(chatId, chatType, text, fromId, fromUsername, null, false,
                 List.of(), null, null, null, null, false, false);
+    }
+
+    /** A message that replies to no message of the bot's, or whose provenance its quote does not rest on. */
+    public InboundMessage(String chatId, @Nullable String chatType, String text,
+                          @Nullable String fromId, @Nullable String fromUsername,
+                          @Nullable String fromDisplayName, boolean botMentioned,
+                          List<PendingAttachment> attachments,
+                          @Nullable String mediaGroupId,
+                          @Nullable Integer messageId, @Nullable Integer messageThreadId,
+                          @Nullable String replyContext, boolean quotesOutsideText,
+                          boolean forwardsOutsideText) {
+        this(chatId, chatType, text, fromId, fromUsername, fromDisplayName, botMentioned, attachments, mediaGroupId,
+                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText, null);
     }
 
     /**
@@ -156,6 +175,7 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
     public InboundMessage coalesced(String text, List<PendingAttachment> attachments, boolean forwardsOutsideText) {
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, null,
-                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText);
+                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText,
+                botMessageRepliedTo);
     }
 }

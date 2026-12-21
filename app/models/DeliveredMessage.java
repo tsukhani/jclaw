@@ -16,7 +16,9 @@ import java.util.List;
 /**
  * A message JClaw sent to a channel outside any conversation, such as a task result, kept so a
  * reply quoting it can carry its text into the agent's turn (JCLAW-1295). A WhatsApp quote and a
- * Slack thread name only the platform's id for the message they answer.
+ * Slack thread name only the platform's id for the message they answer. A Telegram reply carries
+ * the text itself, so its row only records the delivery: what leaves a reply unmarked is the
+ * message being a {@link TelegramAnswer} of the reply's conversation (JF-723).
  */
 @Entity
 @Table(name = "delivered_message", indexes = @Index(name = "idx_delivered_message_lookup",
@@ -27,18 +29,18 @@ public class DeliveredMessage extends Model {
     public String channelType;
 
     /**
-     * The binding whose bot sent it: a {@code slack_binding} or {@code whatsapp_binding} id, by channel type. A
-     * reply reaches only that binding's agent, since every bot in a Slack channel receives it. Null on a row
-     * recorded before bindings were, which a reply on any binding still matches.
+     * The binding whose bot sent it: a {@code slack_binding}, {@code whatsapp_binding} or {@code telegram_binding}
+     * id, by channel type. A reply reaches only that binding's agent, since every bot in a Slack channel receives it.
+     * Null on a row recorded before bindings were, which a reply on any binding still matches.
      */
     @Column(name = "binding_id")
     public Long bindingId;
 
-    /** Where it was sent: a Slack channel id, a WhatsApp number. */
+    /** Where it was sent: a Slack channel id, a WhatsApp number, a Telegram chat id. */
     @Column(name = "chat_id", nullable = false)
     public String chatId;
 
-    /** The platform's id for the sent message: a Slack {@code ts}, a WhatsApp message id. */
+    /** The platform's id for the sent message: a Slack {@code ts}, a WhatsApp or Telegram message id. */
     @Column(name = "platform_message_id", nullable = false)
     public String platformMessageId;
 
@@ -61,7 +63,7 @@ public class DeliveredMessage extends Model {
         if (createdAt == null) createdAt = AppClock.now();
     }
 
-    /** One row per id: a WhatsApp message chunked into several sends is quotable by any of them. */
+    /** One row per id: a message chunked into several sends is quotable by any of them. */
     public static void record(String channelType, long bindingId, String chatId, List<String> platformMessageIds,
                               String source, String text) {
         for (var id : platformMessageIds) {

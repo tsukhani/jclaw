@@ -224,6 +224,7 @@ public final class TelegramInboundParser {
         String replyContext = buildReplyContext(msg, botUserId);
         var senderId = msg.getFrom() != null ? msg.getFrom().getId() : null;
         boolean quotesOutsideText = quotesOutsideText(msg, replyContext, senderId);
+        Integer botMessageRepliedTo = quotesOutsideText ? botMessageRepliedTo(msg, botUserId) : null;
         boolean forwardsOutsideText = isForwarded(msg) && !originIs(msg.getForwardOrigin(), senderId);
 
         // Fully empty updates (no text, no caption, no attachment, no
@@ -238,7 +239,8 @@ public final class TelegramInboundParser {
 
         return new InboundMessage(chatId, chatType, text, fromId, fromUsername,
                 fromDisplayName, botMentioned, attachments, mediaGroupId,
-                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText);
+                messageId, messageThreadId, replyContext, quotesOutsideText, forwardsOutsideText,
+                botMessageRepliedTo);
     }
 
     /**
@@ -469,13 +471,28 @@ public final class TelegramInboundParser {
      * JF-717: whether {@code replyContext} quotes words {@code msg}'s sender did not write here, failing closed. Only a
      * reply to the sender's own message in this chat quotes their words: a quote of a message in another chat comes
      * with {@code external_reply} and no {@code reply_to_message}, and Telegram does not say whether a message of the
-     * bot's was a reply in this conversation or a task's or another agent's delivery.
+     * bot's was a reply in this conversation or a task's or another agent's delivery, which
+     * {@link TelegramInboundTurn} reads from the ids JClaw recorded (JF-723).
      */
     private static boolean quotesOutsideText(Message msg, @Nullable String replyContext, @Nullable Long senderId) {
         if (replyContext == null) return false;
         var replyTo = msg.getReplyToMessage();
         return replyTo == null || msg.getExternalReplyInfo() != null || !sameChat(replyTo, msg)
                 || !writtenBy(replyTo, senderId);
+    }
+
+    /**
+     * The id of the bot's own message, in this chat, that {@code msg} replies to, or null: only the ids JClaw recorded
+     * on sending can say whether it was a reply in the turn's conversation (JF-723). A forward the bot sent carries
+     * someone else's words, so it is not one.
+     */
+    private static @Nullable Integer botMessageRepliedTo(Message msg, @Nullable Long botUserId) {
+        var replyTo = msg.getReplyToMessage();
+        if (replyTo == null || msg.getExternalReplyInfo() != null || !sameChat(replyTo, msg) || isForwarded(replyTo)
+                || !isReplyToBot(msg, botUserId)) {
+            return null;
+        }
+        return replyTo.getMessageId();
     }
 
     /** Whether {@code message} is {@code userId}'s own words: sent by them and, if a forward, of their own message. */

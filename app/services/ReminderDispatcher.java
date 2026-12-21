@@ -1,6 +1,5 @@
 package services;
 
-import channels.TelegramChannel;
 import models.Notification;
 import models.Task;
 import models.TaskRun;
@@ -118,10 +117,10 @@ public final class ReminderDispatcher {
             return DeliveryDispatcher.DispatchResult.noConfig(TELEGRAM,
                     TelegramBinding.unreadableBotToken(binding.agent.name));
         }
-        return TelegramChannel.forToken(binding.botToken)
-                .sendText(chatId, TELEGRAM_FRAMING + content, task.agent).ok()
-                ? DeliveryDispatcher.DispatchResult.delivered()
-                : DeliveryDispatcher.DispatchResult.failedDelivery(
-                        "Telegram API rejected the reminder (see logs for details).");
+        // A delivery like any other (JF-723): an agent wrote the reminder's text.
+        var framed = TELEGRAM_FRAMING + content;
+        return DeliveryDispatcher.recorded(DeliveryDispatcher.sendTelegram(binding, chatId, framed, task.agent,
+                        "Telegram API rejected the reminder (see logs for details)."),
+                framed, "the reminder '%s'".formatted(task.name));
     }
 }

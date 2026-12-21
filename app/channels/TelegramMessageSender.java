@@ -133,11 +133,14 @@ final class TelegramMessageSender {
      * {@link TelegramOutboundPlanner} uses the agent name to resolve
      * workspace-relative file links into native uploads, so passing the agent is
      * what makes prose, photo, prose sequences arrive as the agent composed them.
+     * A success carries the id of every message the text went out as (JF-723).
      */
     SendResult sendText(String peerId, String text, Agent agent) {
         // A forum topic's conversation key carries its thread id, which Telegram takes as its own field (JCLAW-1605).
         var to = TelegramMessageAddressing.chatAddress(peerId);
-        return sendTurn(to.chatId(), text, agent, null, to.threadId()) ? SendResult.OK : SendResult.FAILED;
+        var sent = new TelegramSentIds();
+        if (!sent.call(() -> sendTurn(to.chatId(), text, agent, null, to.threadId()))) return SendResult.FAILED;
+        return SendResult.sent(sent.ids().stream().map(String::valueOf).toList());
     }
 
     /**
@@ -237,8 +240,8 @@ final class TelegramMessageSender {
                 // shared turn state and would otherwise race with later
                 // foreground segments.
                 boolean ownsFirst = firstChunk.getAndSet(false);
-                backgroundCopies.add(CompletableFuture.runAsync(
-                        () -> backgroundSendFile(chatId, fs, replyToMessageId, threadId, ownsFirst, mode),
+                backgroundCopies.add(CompletableFuture.runAsync(TelegramSentIds.carried(
+                                () -> backgroundSendFile(chatId, fs, replyToMessageId, threadId, ownsFirst, mode)),
                         r -> Thread.ofVirtual().name("telegram-bg-send").start(r)));
                 return true;
             }

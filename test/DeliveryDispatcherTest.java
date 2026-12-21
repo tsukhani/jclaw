@@ -2,6 +2,7 @@ import channels.SlackChannel;
 import channels.SlackChannel.DeliveryOutcome;
 import channels.SlackChannel.DeliverySender;
 import channels.SlackInbound;
+import channels.TelegramChannel;
 import com.google.gson.JsonObject;
 import models.Agent;
 import models.DeliveredMessage;
@@ -610,7 +611,214 @@ class DeliveryDispatcherTest extends UnitTest {
                 "missing-agent error must explain the requirement: " + result.reason());
     }
 
+    // ──────── JF-723: a Telegram delivery is recorded by the id of every message it went out as ────────
+
+    @Test
+    void aTelegramDeliveryRecordsEachChunkItWentOutAsUnderItsBinding() throws Exception {
+        var agent = createAgent("ds-tg-chunks");
+        var token = telegramToken();
+        long bindingId = enableTelegram(agent, token);
+        var text = "word ".repeat(1000);
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMessage", 200, sentMessage(301));
+            mock.enqueueResponse("sendMessage", 200, sentMessage(302));
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatch(agent, "telegram", "12345", text,
+                    "a message agent 'ds-tg-chunks' sent"));
+
+            assertEquals(2, mock.countRequests("sendMessage"), "the text went out in two chunks");
+            assertEquals(new DispatchResult.Receipt("telegram", bindingId, "12345", List.of("301", "302")),
+                    result.receipt());
+            assertEquals(List.of(
+                            new Delivered(bindingId, "12345", "301", "a message agent 'ds-tg-chunks' sent", text),
+                            new Delivered(bindingId, "12345", "302", "a message agent 'ds-tg-chunks' sent", text)),
+                    telegramDeliveries());
+        });
+    }
+
+    @Test
+    void aTelegramDeliveryRecordsItsFileAndTheTextAfterIt() throws Exception {
+        var agent = createAgent("ds-tg-file");
+        AgentService.writeWorkspaceFile(agent.name, "report.pdf", "%PDF");
+        var token = telegramToken();
+        long bindingId = enableTelegram(agent, token);
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendDocument", 200, sentMessage(401));
+            mock.enqueueResponse("sendMessage", 200, sentMessage(402));
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "telegram:12345",
+                    "[report.pdf](<report.pdf>)\n\nThat is all.", "the result of task 'report'"));
+
+            assertEquals(List.of("401", "402"), messageIds(result));
+            assertEquals(List.of("401", "402"), telegramDeliveries().stream().map(Delivered::messageId).toList());
+        });
+    }
+
+    @Test
+    void aTelegramDeliveryRecordsEveryPhotoOfItsAlbumAndEachPhotosDocumentCopy() throws Exception {
+        var agent = createAgent("ds-tg-album");
+        AgentService.writeWorkspaceFile(agent.name, "a.png", "a");
+        AgentService.writeWorkspaceFile(agent.name, "b.png", "b");
+        var token = telegramToken();
+        enableTelegram(agent, token);
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMediaGroup", 200, """
+                    {"ok":true,"result":[{"message_id":501,"chat":{"id":12345,"type":"private"},"date":1},
+                      {"message_id":502,"chat":{"id":12345,"type":"private"},"date":1}]}""");
+            mock.enqueueResponse("sendDocument", 200, sentMessage(503));
+            mock.enqueueResponse("sendDocument", 200, sentMessage(504));
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "telegram:12345",
+                    "[a.png](<a.png>) [b.png](<b.png>)", "the result of task 'charts'"));
+
+            // The two copies upload side by side, so either may be answered first.
+            assertEquals(List.of("501", "502", "503", "504"), messageIds(result).stream().sorted().toList());
+            assertEquals(List.of("501", "502", "503", "504"),
+                    telegramDeliveries().stream().map(Delivered::messageId).sorted().toList());
+        });
+    }
+
+    @Test
+    void aTelegramDeliveryToAForumTopicIsRecordedUnderItsChat() throws Exception {
+        // A reply in the topic names the chat alone: Telegram's chat id, with the topic as a field of its own.
+        var agent = createAgent("ds-tg-topic");
+        var token = telegramToken();
+        long bindingId = enableTelegram(agent, token);
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMessage", 200, sentMessage(601));
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatch(agent, "telegram", "-100777:topic:9", "hi",
+                    "a message agent 'ds-tg-topic' sent"));
+
+            assertEquals(new DispatchResult.Receipt("telegram", bindingId, "-100777", List.of("601")), result.receipt());
+            assertEquals(List.of(new Delivered(bindingId, "-100777", "601", "a message agent 'ds-tg-topic' sent", "hi")),
+                    telegramDeliveries());
+        });
+    }
+
+    @Test
+    void aTelegramDeliveryWithoutASourceRecordsNothing() throws Exception {
+        // An operator alert goes out this way, and a reply quoting it marks the chat for having no record.
+        var agent = createAgent("ds-tg-alert");
+        var token = telegramToken();
+        enableTelegram(agent, token);
+        onTelegram(token, mock -> {
+            var result = Tx.run(() -> DeliveryDispatcher.dispatchSpec(agent, "telegram:12345", "an alert"));
+
+            assertTrue(result.ok(), result.reason());
+            assertEquals(List.of(), telegramDeliveries());
+        });
+    }
+
+    @Test
+    void aTelegramDeliveryTheBotApiRefusesRecordsNothing() throws Exception {
+        var agent = createAgent("ds-tg-refused");
+        var token = telegramToken();
+        enableTelegram(agent, token);
+        onTelegram(token, mock -> {
+            mock.respondWith("sendMessage", 400, "{\"ok\":false,\"error_code\":400,\"description\":\"chat not found\"}");
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatch(agent, "telegram", "12345", "hi",
+                    "a message agent 'ds-tg-refused' sent"));
+
+            assertEquals(DispatchResult.failedDelivery("Telegram API rejected the message (see logs for details)."),
+                    result);
+            assertEquals(List.of(), telegramDeliveries());
+        });
+    }
+
+    @Test
+    void aTelegramReminderIsRecordedAsADeliveryOfItsFramedText() throws Exception {
+        var agent = createAgent("ds-tg-reminder");
+        var token = telegramToken();
+        long bindingId = enableTelegram(agent, token);
+        var task = Tx.run(() -> {
+            var reminder = new Task();
+            reminder.agent = agent;
+            reminder.name = "stretch break";
+            reminder.description = "stretch";
+            reminder.type = Task.Type.SCHEDULED;
+            reminder.status = Task.initialStatusFor(Task.Type.SCHEDULED);
+            reminder.payloadType = "reminder";
+            reminder.delivery = "telegram:12345";
+            reminder.save();
+            return reminder;
+        });
+        var run = Tx.run(() -> {
+            var fired = new TaskRun();
+            fired.task = task;
+            fired.startedAt = AppClock.now();
+            fired.status = TaskRun.Status.COMPLETED;
+            fired.save();
+            return fired;
+        });
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMessage", 200, sentMessage(701));
+
+            var result = Tx.run(() -> ReminderDispatcher.dispatch(task, run, "telegram:12345", "stretch"));
+
+            assertEquals(new DispatchResult.Receipt("telegram", bindingId, "12345", List.of("701")), result.receipt());
+            assertEquals(List.of(new Delivered(bindingId, "12345", "701", "the reminder 'stretch break'",
+                    "🔔 Reminder: stretch")), telegramDeliveries());
+        });
+    }
+
     // ──────── helpers ────────
+
+    @FunctionalInterface
+    private interface OnTelegram {
+        void run(MockTelegramServer mock) throws Exception;
+    }
+
+    /** Runs {@code body} with {@code token}'s bot sending to a mock Bot API. */
+    private static void onTelegram(String token, OnTelegram body) throws Exception {
+        try (var mock = new MockTelegramServer()) {
+            mock.start();
+            TelegramChannel.installForTest(token, mock.telegramUrl());
+            try {
+                body.run(mock);
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    private static String telegramToken() {
+        return "ds-tg-" + System.nanoTime() + ":token";
+    }
+
+    private static long enableTelegram(Agent agent, String token) {
+        return Tx.run(() -> {
+            var binding = new TelegramBinding();
+            binding.agent = agent;
+            binding.botToken = token;
+            binding.telegramUserId = "12345";
+            binding.enabled = true;
+            binding.save();
+            return binding.id;
+        });
+    }
+
+    private static String sentMessage(int messageId) {
+        return """
+                {"ok":true,"result":{"message_id":%d,"chat":{"id":12345,"type":"private"},"date":1,"text":"mock"}}"""
+                .formatted(messageId);
+    }
+
+    private static List<String> messageIds(DispatchResult result) {
+        assertTrue(result.ok(), result.reason());
+        var receipt = result.receipt();
+        assertNotNull(receipt, "a delivery that went out names its messages");
+        return receipt.messageIds();
+    }
+
+    private record Delivered(long bindingId, String chatId, String messageId, String source, String text) {}
+
+    private static List<Delivered> telegramDeliveries() {
+        return Tx.run(() -> DeliveredMessage.find("channelType = ?1 ORDER BY id", "telegram").<DeliveredMessage>fetch())
+                .stream().map(d -> new Delivered(d.bindingId, d.chatId, d.platformMessageId, d.source, d.text))
+                .toList();
+    }
 
     private Agent createAgent(String name) {
         return Tx.run(() -> AgentService.create(name, "openrouter", "gpt-4.1"));

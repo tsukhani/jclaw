@@ -1,5 +1,6 @@
 package services;
 
+import agents.TelegramMessageAddressing;
 import channels.Channel;
 import channels.SlackChannel;
 import channels.TelegramChannel;
@@ -231,7 +232,8 @@ public final class DeliveryDispatcher {
         return recorded(dispatch(agent, channelType, target, text), text, source);
     }
 
-    private static DispatchResult recorded(DispatchResult result, String text, String source) {
+    /** {@code result}, its receipt's messages recorded as deliveries of {@code text} from {@code source}. */
+    static DispatchResult recorded(DispatchResult result, String text, String source) {
         var receipt = result.receipt();
         if (receipt != null) {
             DeliveredMessage.record(receipt.channelType(), receipt.bindingId(), receipt.chatId(), receipt.messageIds(),
@@ -264,6 +266,16 @@ public final class DeliveryDispatcher {
         if (binding.botToken == null) {
             return DispatchResult.noConfig(TELEGRAM, TelegramBinding.unreadableBotToken(binding.agent.name));
         }
+        return sendTelegram(binding, chatId, text, agent, "Telegram API rejected the message (see logs for details).");
+    }
+
+    /**
+     * Send {@code text} to {@code target} through {@code binding}'s bot, whose token the caller has checked, with a
+     * receipt naming every message it went out as: a reply quoting one is told apart from a reply to the bot's answer
+     * by its id alone (JF-723).
+     */
+    static DispatchResult sendTelegram(TelegramBinding binding, String target, String text, Agent agent,
+                                       String rejected) {
         // Use the agent-aware sendText path (not the raw trySend) so agent-emitted
         // markdown like **bold** and # heading is rendered through
         // TelegramMarkdownFormatter.toHtml before reaching the wire. The instance
@@ -271,10 +283,11 @@ public final class DeliveryDispatcher {
         // in the user's chat — Telegram's HTML parser finds no tags and renders the
         // markup as plain text. sendText also chunks safely at 4000 chars with
         // tag-aware splitting, matching the agent-reply flow's behavior.
-        return TelegramChannel.forToken(binding.botToken).sendText(chatId, text, agent).ok()
-                ? DispatchResult.delivered()
-                : DispatchResult.failedDelivery(
-                        "Telegram API rejected the message (see logs for details).");
+        var sent = TelegramChannel.forToken(binding.botToken).sendText(target, text, agent);
+        if (!sent.ok()) return DispatchResult.failedDelivery(rejected);
+        // A reply in a forum topic names the chat alone, so a topic's address is recorded under its chat.
+        return DispatchResult.delivered(TELEGRAM, binding.id, TelegramMessageAddressing.chatAddress(target).chatId(),
+                sent.messageIds());
     }
 
     private static DispatchResult dispatchSlack(Agent agent, String channelId, String text) {
