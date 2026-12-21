@@ -303,14 +303,11 @@ sonar {
         // can't be satisfied without abandoning the framework's idiom; ignore
         // everywhere it could fire (app/ and test/ both invoke model statics).
         //
-        // S2925 (Thread.sleep in tests): the rule wants Awaitility-style
-        // polling. Most of our sleeps are in tests that deliberately exercise
-        // timing-bound behavior (streaming SSE pacing, virtual-thread
-        // scheduling, MCP reconnect backoff, conversation queue eviction,
-        // per-listener notification timeouts). Swapping to Awaitility would
-        // be a 50-site rewrite with no behavioral improvement; the sleeps
-        // are the right primitive for "verify A happens before B happens
-        // before C". Test-tree scope only.
+        // S2925 (Thread.sleep in tests): off only until JF-1300 replaces the
+        // suite's sleeps. A test waits with Awaitility or a latch, never a
+        // sleep (AGENTS.md, Writing tests); lifting the rule first would open
+        // hundreds of issues, and a release candidate needs 0. Test-tree
+        // scope only.
         //
         // S3457 (\n vs %n): JClaw's String.format calls produce text bound
         // for LLM context windows, HTTP response bodies, and tool output —
@@ -470,6 +467,13 @@ dependencies {
     // tests. `implementation` for the same reason as ArchUnit above; no app/ class loads
     // it, and the bundle leaves it out (see playBundle below).
     implementation("org.jetbrains:jetCheck:0.3.0")
+
+    // Awaitility: what a test waits on until a condition holds, in place of Thread.sleep. `implementation`
+    // for the same reason as ArchUnit above; no app/ class loads it, and the bundle leaves it out (see
+    // playBundle below). Hamcrest comes from framework/lib.
+    implementation("org.awaitility:awaitility:4.4.1") {
+        exclude(group = "org.hamcrest")
+    }
 
     // JCLAW-911: printer discovery over mDNS/Bonjour. Pure Java, Apache-2.0, no
     // native deps — which is the whole point of the printer tool: it works on a
@@ -852,7 +856,7 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 // driver-bundle is Node.js for all five Playwright platforms (~218 MB, near half the bundle).
 // A bundle install, and the Docker image built from the bundle, downloads its one platform's
 // official Node on first browser use (services.browser.PlaywrightNode), so the zip needs none.
-// ArchUnit, jetCheck and MockWebServer are `implementation` only because playPrecompile, which
+// ArchUnit, jetCheck, Awaitility and MockWebServer are `implementation` only because playPrecompile, which
 // compiles test/ in test mode, reads the main runtime classpath (see their declarations); no app/
 // class loads one.
 // sherpa-onnx's native-lib jar is the build host's platform only and has eSpeak NG (GPL-3.0-or-later)
@@ -865,7 +869,9 @@ if (providers.gradleProperty("jclaw.stripDebugInfo").orNull == "true") {
 // launcher's .classpath from playClasspath, and framework/lib/ and its .classpath entries from
 // frameworkLib, so filtering each keeps a jar out of both.
 tasks.named<play.gradle.PlayBundleTask>("playBundle") {
-    val excludedJarPrefixes = listOf("driver-bundle-", "archunit-", "jetCheck-", "mockwebserver3-", "sherpa-onnx-native-lib-")
+    val excludedJarPrefixes = listOf(
+        "driver-bundle-", "archunit-", "jetCheck-", "awaitility-", "mockwebserver3-", "sherpa-onnx-native-lib-",
+    )
     val excludedFrameworkJarPrefixes = listOf(
         "junit-jupiter-", "junit-platform-", "hamcrest-", "opentest4j-", "apiguardian-api-", "ivy-",
     )

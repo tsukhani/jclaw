@@ -179,6 +179,7 @@ org.apache.tika:tika-parser-zip-commons:4.3.0=compileClasspath,runtimeClasspath,
 org.apache.tika:tika-parsers-standard-package:4.3.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 org.apache.tika:tika-readability:4.3.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 org.apache.xmlbeans:xmlbeans:5.4.1=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+org.awaitility:awaitility:4.4.1=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 org.brotli:dec:0.1.2=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 org.checkerframework:checker-qual:3.41.0=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 org.checkerframework:checker-qual:4.3.1=annotationProcessor,testAnnotationProcessor

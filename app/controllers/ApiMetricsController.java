@@ -13,7 +13,6 @@ import models.CompressionMetric;
 import models.LatencyMetric;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
-import play.libs.F;
 import play.mvc.Before;
 import play.mvc.Controller;
 import play.mvc.Util;
@@ -23,6 +22,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
+import services.Tx;
 import tools.LoadTestSleepTool;
 import utils.ApiResponses;
 import utils.AppClock;
@@ -1175,17 +1175,11 @@ public class ApiMetricsController extends Controller {
     private static void enableMockProviderIfNeeded(boolean real) {
         if (real) return;
         try {
-            JPA.withTransaction("default", false,
-                    (F.Function0<Void>) () -> {
-                        ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "true");
-                        return null;
-                    });
-        } catch (Throwable t) {
-            // JCLAW-674: Throwable is REQUIRED here, not over-broad — Play's
-            // JPA.withTransaction(...) declares `throws Throwable`, so narrowing
-            // to Exception does not compile. The 500 is the right response for
-            // any failure enabling the mock provider.
-            ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to enable mock provider: " + t.getMessage());
+            Tx.inOwnTransaction(() -> {
+                ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "true");
+            });
+        } catch (RuntimeException e) {
+            ApiResponses.error(500, ApiResponses.INTERNAL_ERROR, "Failed to enable mock provider: " + e.getMessage());
         }
     }
 

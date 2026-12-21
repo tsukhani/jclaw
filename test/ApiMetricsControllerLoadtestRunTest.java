@@ -1,6 +1,7 @@
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.zaxxer.hikari.HikariDataSource;
 import llm.LlmResilience;
 import models.Agent;
 import models.Conversation;
@@ -9,9 +10,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.Play;
+import play.db.DB;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.ConfigService;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.LoadTestHarness;
@@ -22,6 +25,8 @@ import utils.HttpFactories;
 
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -29,6 +34,8 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end success path of POST /api/metrics/loadtest in mock mode: the
@@ -347,6 +354,24 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
             unsubscribe.run();
             turn.end("{\"type\":\"complete\",\"content\":\"done\"}".getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    @Test
+    void aLoadtestRequestGivesBackEveryPooledConnectionItTook() throws SQLException {
+        var pool = DB.getDataSource().unwrap(HikariDataSource.class).getHikariPoolMXBean();
+        int before = pool.getActiveConnections();
+        // A cold cache makes the request read the database before the run starts, so the request holds a connection
+        // of its own while the run opens its transactions.
+        ConfigService.clearCache();
+
+        var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json", """
+                {"concurrency":1,"turns":1,"ttftMs":1,"tokensPerSecond":200,"responseTokens":5}
+                """);
+
+        assertEquals(200, response.status.intValue(), getContent(response));
+        // The run's own requests to the chat routes may still be closing their transactions.
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertEquals(before, pool.getActiveConnections(), "connections still checked out"));
     }
 
     @Test

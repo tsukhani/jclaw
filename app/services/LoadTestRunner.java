@@ -16,7 +16,6 @@ import play.Logger;
 import play.Play;
 import play.db.jpa.JPA;
 import play.libs.Crypto;
-import play.libs.F;
 import play.libs.Time;
 import play.mvc.CookieDataCodec;
 import play.mvc.Scope;
@@ -479,19 +478,14 @@ public final class LoadTestRunner {
     private static long[] createConversations(long agentId, int count) {
         // Committed before the turns, which look them up on request threads; Tx.run would join a transaction the
         // caller's thread held and leave them uncommitted.
-        try {
-            return JPA.withTransaction(DEFAULT_DB, false, (F.Function0<long[]>) () -> {
-                var agent = AgentService.findById(agentId);
-                var ids = new long[count];
-                for (int i = 0; i < count; i++) {
-                    ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
-                }
-                return ids;
-            });
-        } catch (Throwable t) {
-            if (t instanceof RuntimeException re) throw re;
-            throw new IllegalStateException("Loadtest conversations could not be created", t);
-        }
+        return Tx.inOwnTransaction(() -> {
+            var agent = AgentService.findById(agentId);
+            var ids = new long[count];
+            for (int i = 0; i < count; i++) {
+                ids[i] = ConversationService.create(agent, ChannelType.WEB.value, LOADTEST_USERNAME).id;
+            }
+            return ids;
+        });
     }
 
     /** Mean of the entries a successful turn recorded ({@code >= 0}), or 0 when none did. */
@@ -530,29 +524,21 @@ public final class LoadTestRunner {
         var realProviderName = (req.provider() == null || req.provider().isBlank())
                 ? DEFAULT_REAL_PROVIDER : req.provider();
         var agentName = req.toolAgent() ? LOADTEST_TOOLS_AGENT_NAME : LOADTEST_AGENT_NAME;
-        try {
-            return JPA.withTransaction(DEFAULT_DB, false, (F.Function0<AgentSetup>) () -> {
-                // Register loadtest_sleep for a tools run WITHOUT switching the
-                // agent off the real provider: the flag only drives tool
-                // registration (ToolRegistrationJob, re-run as a side effect);
-                // disable() flips it back and unregisters the tool on teardown.
-                if (req.toolAgent()) {
-                    ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "true");
-                }
-                if (req.hasNamedAgent()) return bindNamedAgentInner(req, realProviderName);
-                long id = req.realProvider()
-                        ? ensureLoadtestAgentRealInner(realProviderName, req.model(), agentName)
-                        : ensureLoadtestAgentInner(mockPort);
-                excludeHarnessAgentsFromDashboard();
-                return new AgentSetup(id, null, null, null);
-            });
-        } catch (Throwable t) {
-            // JPA.withTransaction wraps callee throws as Throwable; surface IOException
-            // unwrapped (harness start can throw it) so the caller's narrower throws clause holds.
-            if (t instanceof IOException io) throw io;
-            if (t instanceof RuntimeException re) throw re;
-            throw new IllegalStateException("Loadtest agent setup failed", t);
-        }
+        return Tx.inOwnTransaction(() -> {
+            // Register loadtest_sleep for a tools run WITHOUT switching the
+            // agent off the real provider: the flag only drives tool
+            // registration (ToolRegistrationJob, re-run as a side effect);
+            // disable() flips it back and unregisters the tool on teardown.
+            if (req.toolAgent()) {
+                ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "true");
+            }
+            if (req.hasNamedAgent()) return bindNamedAgentInner(req, realProviderName);
+            long id = req.realProvider()
+                    ? ensureLoadtestAgentRealInner(realProviderName, req.model(), agentName)
+                    : ensureLoadtestAgentInner(mockPort);
+            excludeHarnessAgentsFromDashboard();
+            return new AgentSetup(id, null, null, null);
+        });
     }
 
     /**
@@ -603,13 +589,12 @@ public final class LoadTestRunner {
     private static void restoreNamedAgent(AgentSetup setup) {
         if (setup == null || setup.namedAgent() == null) return;
         try {
-            JPA.withTransaction(DEFAULT_DB, false, (F.Function0<Void>) () -> {
+            Tx.inOwnTransaction(() -> {
                 var agent = Agent.findByName(setup.namedAgent());
                 // Null when the agent was deleted mid-run — nothing to hand back.
                 if (agent != null) applyRestore(agent, setup);
-                return null;
             });
-        } catch (Throwable t) {
+        } catch (RuntimeException t) {
             Logger.error(t, "Failed to restore provider/model on agent %s — it is left on the "
                     + "loadtest override (%s/%s)", setup.namedAgent(),
                     setup.savedProvider(), setup.savedModel());
@@ -1017,8 +1002,8 @@ public final class LoadTestRunner {
      */
     private static TokenStats perRequestTokenStats(long agentId, long sinceMillis) {
         try {
-            return JPA.withTransaction(DEFAULT_DB, true, () -> aggregateTokenStats(agentId, sinceMillis));
-        } catch (Throwable _) {
+            return Tx.inOwnTransaction(() -> aggregateTokenStats(agentId, sinceMillis));
+        } catch (RuntimeException _) {
             return new TokenStats(0L, 0L, 0.0, 0L, 0L, 0.0);
         }
     }
@@ -1215,11 +1200,10 @@ public final class LoadTestRunner {
      */
     public static void disable() {
         try {
-            JPA.withTransaction(DEFAULT_DB, false, (F.Function0<Void>) () -> {
+            Tx.inOwnTransaction(() -> {
                 ConfigService.setWithSideEffects("provider.loadtest-mock.enabled", "false");
-                return null;
             });
-        } catch (Throwable e) {
+        } catch (RuntimeException e) {
             Logger.warn("Loadtest disable failed: %s", e.getMessage());
         }
         forgetMockBreaker();
@@ -1264,7 +1248,7 @@ public final class LoadTestRunner {
      */
     public static void cleanupConversations() {
         try {
-            JPA.withTransaction(DEFAULT_DB, false, (F.Function0<Void>) () -> {
+            Tx.inOwnTransaction(() -> {
                 // Sweep both benchmark agents (no-tool + single-tool twin).
                 var accumulatedIds = new ArrayList<Long>();
                 var conversationIds = new ArrayList<Long>();
@@ -1314,9 +1298,8 @@ public final class LoadTestRunner {
                 }
                 // A client streaming one of them would otherwise keep its stream, heartbeats and all, for 24 h.
                 Tx.afterCommit(() -> conversationIds.forEach(ConversationTurnStream::forget));
-                return null;
             });
-        } catch (Throwable e) {
+        } catch (RuntimeException e) {
             Logger.warn("Loadtest conversation cleanup failed: %s", e.getMessage());
         }
     }
