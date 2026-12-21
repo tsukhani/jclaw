@@ -1283,6 +1283,49 @@ class SkillVaultConverterTest extends UnitTest {
         }
     }
 
+    /**
+     * A key a script holds, found in place under the name a whole file named by a value took, is numbered apart from
+     * it even when that file held only a placeholder: each declaration is filled with its own value.
+     */
+    @Test
+    void aKeyFoundInPlaceUnderTheNameOfAWholeFileNamedByAValueIsNumberedApart() throws Exception {
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/" + uuid + ".txt", "changeme\n",
+                "tools/run.sh", "#!/bin/sh\nexport SECRET=\"Zx8cV2bN5mQw3eRt7yUi\"\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var masked = "credentials/[redacted]";
+        assertEquals(List.of(new Declared("SECRET", SECRET, masked + " (the whole file)"),
+                new Declared("SECRET_2", SECRET, "tools/run.sh (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile(masked, "removed", List.of("SECRET"), null),
+                new ValueFile("tools/run.sh", "keys-replaced", List.of("SECRET_2"), null)), c.valueFiles());
+        assertEquals("#!/bin/sh\nexport SECRET=\"$SECRET_2\"\n", written(converted).get("tools/run.sh"));
+    }
+
+    /**
+     * SKILL.md's own words that name a removed values file whose name is a value show it masked, with or without its
+     * extension, as the declarations' origins do; a file whose name is not a value keeps its name.
+     */
+    @Test
+    void skillMdsOwnWordsNamingAValuesFileNamedByAValueShowItMasked() throws Exception {
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var prose = "Read credentials/%s.txt for the key; the file %s holds it. credentials/db.txt holds the other.\n";
+        var dir = skill("SKILL.md", HEAD + prose.formatted(uuid, uuid),
+                "credentials/" + uuid + ".txt", "Xk9mP2vL7qRt\n",
+                "credentials/db.txt", "Qw3rTy7uIo9p\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var skillMd = HEAD + "Read credentials/[redacted] for the key; the file [redacted] holds it."
+                + " credentials/db.txt holds the other.\n" + SECTION
+                + "SECRET=   # From credentials/[redacted] (the whole file)\n"
+                + "setting DB=   # From credentials/db.txt (the whole file)\n```\n";
+        assertEquals(skillMd, written(converted).get("SKILL.md"));
+    }
+
     /** The conversion of a fresh skill folder holding {@code pathsAndTexts}, for a test that converts two. */
     private SkillVaultConverter.Conversion conversionOf(String... pathsAndTexts) throws Exception {
         SkillPromotionService.deleteRecursive(root.resolve("probe"));

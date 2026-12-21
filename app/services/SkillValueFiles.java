@@ -357,6 +357,19 @@ final class SkillValueFiles {
     }
 
     /**
+     * {@code text} with {@code path}'s file name masked wherever it appears, as {@link #shown} masks it, and its stem
+     * too when the stem alone is a value: SKILL.md's own words can name a values file whose name is a token.
+     */
+    static String withNameMasked(String text, String path) {
+        if (!nameHoldsAValue(path)) return text;
+        var name = path.substring(path.lastIndexOf('/') + 1);
+        var masked = text.replace(name, SecretRedactor.MASK);
+        int dot = name.lastIndexOf('.');
+        var stem = dot > 0 ? name.substring(0, dot) : "";
+        return !stem.isEmpty() && keyHoldsAValue(stem) ? masked.replace(stem, SecretRedactor.MASK) : masked;
+    }
+
+    /**
      * Whether {@code text}, the file at {@code path}, is a file of {@code [section]}s: an INI file, an option file, an
      * inventory or TOML by its extension, or, with none, as Ansible's inventories often are ({@code hosts},
      * {@code production}), one that reads as an INI file setting a variable and opens with a section's header, as

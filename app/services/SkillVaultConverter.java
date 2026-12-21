@@ -1487,6 +1487,7 @@ public final class SkillVaultConverter {
             var text = rewritten.getOrDefault(SKILL_MD, original);
             var named = new HashSet<String>();
             text = SkillMdPaths.rewrite(text, fileMoves(placed), folderMoves(), folderName, named);
+            for (var path : removed.keySet()) text = SkillValueFiles.withNameMasked(text, path);
             for (int i = 0; i < moved.size(); i++) {
                 var m = moved.get(i);
                 if (named.contains(m.from())) moved.set(i, new Moved(m.from(), m.to(), m.files(), true, m.note()));
@@ -1694,7 +1695,8 @@ public final class SkillVaultConverter {
             var proposed = SkillValueFiles.valid(label != null ? label : SkillKeyFinder.UNNAMED, "");
             if (taken(proposed)) {
                 var prior = valueOf.get(proposed);
-                if (prior != null && !prior.equals(v)) proposed = numbered(proposed);
+                // A whole file named by a value keeps its name to itself, as in declare, even when it held a placeholder.
+                if (prior != null ? !prior.equals(v) : unnamedNames.contains(proposed)) proposed = numbered(proposed);
             }
             if (!taken(proposed)) added.put(proposed, new Declared(proposed, SECRET, origin));
             remember(proposed, v);
