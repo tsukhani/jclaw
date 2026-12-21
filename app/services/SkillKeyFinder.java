@@ -143,7 +143,10 @@ final class SkillKeyFinder {
             + "(?:[ \\t]*+[A-Za-z][A-Za-z0-9-]*+:[^\\r\\n]*+" + ARMOR_LINE_END + ")*+(?:[ \\t]*+\\r?\\n)?+"
             + "(?<body>(?:[ \\t]*+[A-Za-z0-9+/]++={0,2}+" + ARMOR_LINE_END + ")++)"
             + "(?:[ \\t]*+=[A-Za-z0-9+/]{4}" + ARMOR_LINE_END + ")?+(?:[ \\t]*+-----END PGP PRIVATE KEY BLOCK-----)?+");
-    /** One of GnuPG's armor lines: a body shorter, as {@code xxxx} is, is a placeholder, as is one character repeated. */
+    /**
+     * One of GnuPG's armor lines: a body shorter, as {@code xxxx} is, is a placeholder, as is one or two characters
+     * repeated.
+     */
     private static final int MIN_ARMOR_BODY = 64;
 
     private static final List<Shape> SHAPES = List.of(
@@ -161,8 +164,9 @@ final class SkillKeyFinder {
 
     /** The keys in {@code text}, in order; empty when it holds none. Positions in {@code ignore} are never reported. */
     static List<Found> find(String text, @Nullable Span ignore, Source source) {
-        var armored = pgpPrivateKeys(text);
-        var spans = withArmoredKeys(withWebhooks(text, maskedSpans(text, source)), armored);
+        var masked = withWebhooks(text, maskedSpans(text, source));
+        var armored = pgpPrivateKeys(text).stream().map(k -> namedByItsElement(k, masked)).toList();
+        var spans = withArmoredKeys(masked, armored);
         if (spans.isEmpty()) return List.of();
         var out = new ArrayList<Found>();
         for (var span : spans) {
@@ -191,6 +195,24 @@ final class SkillKeyFinder {
             out.add(new Span(m.start(), end));
         }
         return out;
+    }
+
+    /** Whether {@code v} holds an armored PGP private key, a value whatever placeholder word its radix-64 spells. */
+    static boolean holdsAnArmoredKey(String v) {
+        return !pgpPrivateKeys(v).isEmpty();
+    }
+
+    /**
+     * The armored key {@code k}, named by the XML element or host variable holding it, as {@code <signingKey>} can:
+     * {@link #withArmoredKeys} drops that element's run, which carried the name.
+     */
+    private static Span namedByItsElement(Span k, List<Span> masked) {
+        for (var s : masked) {
+            if (s.bounded() && s.element() != null && s.start() < k.end() && s.end() > k.start()) {
+                return new Span(k.start(), k.end(), true, true, false, s.element(), null);
+            }
+        }
+        return k;
     }
 
     /** {@code spans} with each armored key taking its whole block, in place of any run the redactor masked in it. */

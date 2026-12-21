@@ -20,6 +20,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static services.SkillVaultConverter.SECRET;
 import static services.SkillVaultConverter.SETTING;
@@ -2573,9 +2574,13 @@ class SkillVaultConverterTest extends UnitTest {
             "EVBGQFwp7dyeM1uKYourFYPTjB+HSGBxpxr3");
     private static final String PGP_PRIVATE = "PRIVATE " + "KEY BLOCK";
 
-    /** An armored PGP block of {@code kind} as GnuPG writes one: an armor header, a blank line, the body, a checksum. */
     private static String pgpBlock(String kind) {
-        return "-----BEGIN PGP " + kind + "-----\nVersion: GnuPG v2\n\n" + String.join("\n", PGP_BODY)
+        return pgpBlock(kind, PGP_BODY);
+    }
+
+    /** An armored PGP block of {@code kind} as GnuPG writes one: an armor header, a blank line, the body, a checksum. */
+    private static String pgpBlock(String kind, List<String> body) {
+        return "-----BEGIN PGP " + kind + "-----\nVersion: GnuPG v2\n\n" + String.join("\n", body)
                 + "\n=+6na\n-----END PGP " + kind + "-----\n";
     }
 
@@ -2684,6 +2689,87 @@ class SkillVaultConverterTest extends UnitTest {
         var c = converted.conversion();
         assertEquals(List.of(new Declared("PGP_PRIVATE_KEY", SECRET, "references/format.md (line 26)")), c.declared());
         assertEquals(placeholders + "```\n$PGP_PRIVATE_KEY\n```\n", written(converted).get("references/format.md"));
+    }
+
+    /** A body of two characters repeated, as {@code xyxy} is, is a placeholder; one of three is a key. */
+    @Test
+    void aPrivateKeyBlockOfTwoRepeatedCharactersStaysAndOfThreeIsAKey() throws Exception {
+        var begin = "```\n-----BEGIN PGP " + PGP_PRIVATE + "-----\n\n";
+        var end = "\n-----END PGP " + PGP_PRIVATE + "-----\n```\n";
+        var twoCharacters = begin + "xy".repeat(32) + end;
+        var dir = skill("SKILL.md", HEAD, "references/format.md", twoCharacters + begin + "xyz".repeat(22) + end);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PGP_PRIVATE_KEY", SECRET, "references/format.md (line 8)")), c.declared());
+        assertEquals(twoCharacters + "```\n$PGP_PRIVATE_KEY\n```\n", written(converted).get("references/format.md"));
+    }
+
+    /** A block indented under a list item, each of its lines indented, is replaced in place, its indent kept. */
+    @Test
+    void anIndentedArmoredPgpPrivateKeyIsReplacedInPlace() throws Exception {
+        var indented = pgpBlock(PGP_PRIVATE).strip().lines().map(l -> l.isEmpty() ? l : "   " + l)
+                .collect(Collectors.joining("\n"));
+        var dir = skill("SKILL.md", HEAD, "references/import.md",
+                "# Import\n\n1. Import the key:\n\n   ```\n" + indented + "\n   ```\n\n2. Sign.\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PGP_PRIVATE_KEY", SECRET, "references/import.md (line 6)")), c.declared());
+        assertEquals(List.of(new ValueFile("references/import.md", "keys-replaced", List.of("PGP_PRIVATE_KEY"), null)),
+                c.valueFiles());
+        assertEquals("# Import\n\n1. Import the key:\n\n   ```\n   $PGP_PRIVATE_KEY\n   ```\n\n2. Sign.\n",
+                written(converted).get("references/import.md"));
+    }
+
+    /** A name written beside a block on its BEGIN line names it, as it names any key. */
+    @Test
+    void aNameWrittenBesideAnArmoredPgpPrivateKeyNamesIt() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "references/env.md",
+                "# Env\n\n```\nexport GPG_KEY=\"" + pgpBlock(PGP_PRIVATE).strip() + "\"\n```\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("GPG_KEY", SECRET, "references/env.md (line 4)")), c.declared());
+        assertEquals("# Env\n\n```\nexport GPG_KEY=\"$GPG_KEY\"\n```\n", written(converted).get("references/env.md"));
+    }
+
+    /** An XML element named for a credential names a block it holds, as it names any value it holds. */
+    @Test
+    void anXmlElementHoldingAnArmoredPgpPrivateKeyNamesIt() throws Exception {
+        var signer = "<signer>\n  <gpgPrivateKey>%s</gpgPrivateKey>\n</signer>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/signer.xml", signer.formatted(pgpBlock(PGP_PRIVATE).strip()));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("GPG_PRIVATE_KEY", SECRET, "tools/signer.xml (line 2)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/signer.xml", "keys-replaced", List.of("GPG_PRIVATE_KEY"), null)),
+                c.valueFiles());
+        assertEquals(signer.formatted("$GPG_PRIVATE_KEY"), written(converted).get("tools/signer.xml"));
+    }
+
+    /**
+     * Two different keys in files of one name each get a name of their own, the first's radix-64 spelling
+     * {@code Your}: the second key is told apart from it, not merged into its name.
+     */
+    @Test
+    void twoArmoredPgpPrivateKeysInFilesOfOneNameEachGetAName() throws Exception {
+        var other = PGP_BODY.stream().map(l -> new StringBuilder(l).reverse().toString()).toList();
+        var dir = skill("SKILL.md", HEAD, "tools/release.asc", pgpBlock(PGP_PRIVATE),
+                "tools/release.gpg", pgpBlock(PGP_PRIVATE, other));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("RELEASE", SECRET, "tools/release.asc (the whole file)"),
+                new Declared("RELEASE_2", SECRET, "tools/release.gpg (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/release.asc", "removed", List.of("RELEASE"), null),
+                new ValueFile("tools/release.gpg", "removed", List.of("RELEASE_2"), null)), c.valueFiles());
+        assertEquals(List.of("SKILL.md"), List.copyOf(converted.files().keySet()));
     }
 
     /** A token used as the name of another key names nothing: each value is named by its shape, never the token. */

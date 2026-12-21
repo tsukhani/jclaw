@@ -1649,7 +1649,7 @@ public final class SkillVaultConverter {
         String declare(String name, String value, String origin) {
             var v = value.strip();
             // In a values file a password of plain words is a value too, so a different key found later gets its own name.
-            boolean real = SkillKeyFinder.holdsAValue(v);
+            boolean real = SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
             if (taken(name)) {
                 var prior = valueOf.get(name);
                 if (prior == null || !real || prior.equals(v)) {
