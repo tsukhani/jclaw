@@ -6,6 +6,7 @@ import channels.ChannelTransport;
 import channels.InboundMessage;
 import channels.PendingAttachment;
 import channels.QuotedReply;
+import channels.TelegramAnswers;
 import channels.TelegramChannel;
 import channels.TelegramClientCache;
 import channels.TelegramForwardCoalesceBuffer;
@@ -19,6 +20,7 @@ import models.Message;
 import models.MessageAttachment;
 import models.Task;
 import models.TaskRun;
+import models.TelegramAnswer;
 import models.TelegramBinding;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +34,7 @@ import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.DeliveryDispatcher;
+import services.EventLogger;
 import services.ReminderDispatcher;
 import services.Tx;
 import utils.AppClock;
@@ -41,6 +44,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -343,6 +347,75 @@ class TelegramInboundTurnTest extends UnitTest {
                 unbindTelegram(bindingId);
             }
         }
+    }
+
+    @Test
+    void anOwnersDmReplyToTheReplyOfATurnResumedAfterItsSubagentEndedLeavesTheConversationUnmarked() throws Exception {
+        // A turn that yielded on a subagent resumes once the subagent ends, and no inbound sink sends that reply.
+        try (var model = HeldModel.answering()) {
+            var agent = answeringAgent(model);
+            long bindingId = bindTelegram(agent);
+            try {
+                mock.enqueueResponse("sendMessage", 200, sentMessage(7001));
+                var conversationId = ownersDmTurn(bindingId, agent, ownersDm("\"text\":\"is the report ready?\""), 1);
+                Conversation chat = Tx.run(() -> {
+                    Conversation found = Conversation.findById(conversationId);
+                    ConversationService.appendUserMessage(found, "[subagent result] the report is ready");
+                    return found;
+                });
+                mock.enqueueResponse("sendMessage", 200, sentMessage(7002));
+
+                CompletableFuture.runAsync(() -> AgentRunner.resumeAndDeliver(agent, chat),
+                        r -> Thread.ofVirtual().start(r)).get(30, TimeUnit.SECONDS);
+                assertEquals(List.of(HeldModel.REPLY, HeldModel.REPLY), sentTexts(), "the resumed turn's reply went out");
+
+                ownersDmTurn(bindingId, agent, replyTo(555, true, 7002, HeldModel.REPLY), 3);
+
+                assertFalse(ConversationService.hasReadOutsideContent(conversationId));
+                assertFalse(storedReadOutsideContent(conversationId));
+            } finally {
+                unbindTelegram(bindingId);
+            }
+        }
+    }
+
+    @Test
+    void anOwnersDmReplyToTheAnswerOfABotWhoseTokenNamesNoBotIdMarksTheConversationAndNothingIsRecorded()
+            throws Exception {
+        // Each bot numbers a private chat's messages afresh, so an answer of a bot with no known id matches nothing.
+        var token = "jf723:token-without-a-bot-id";
+        TelegramClientCache.installForTest(token, TelegramUrl.builder()
+                .schema("http").host("127.0.0.1").port(mock.port()).build());
+        try (var model = HeldModel.answering()) {
+            var agent = answeringAgent(model);
+            mock.enqueueResponse("sendMessage", 200, sentMessage(7001));
+            var conversationId = ownersDmTurn(BINDING_ID, token, agent, parsed(ownersDm("\"text\":\"is it time?\"")),
+                    HeldModel.REPLY, 1);
+
+            ownersDmTurn(BINDING_ID, token, agent, parsed(replyTo(555, true, 7001, HeldModel.REPLY)), HeldModel.REPLY,
+                    2);
+
+            assertEquals(0L, (long) Tx.run(() -> TelegramAnswer.count("conversation.id = ?1", conversationId)));
+            assertTrue(ConversationService.hasReadOutsideContent(conversationId));
+            assertTrue(storedReadOutsideContent(conversationId));
+        } finally {
+            TelegramClientCache.clearForTest(token);
+        }
+    }
+
+    @Test
+    void aReplysRecordThatCannotBeWrittenIsLoggedAndNotThrown() {
+        // The messages are out already; a reply quoting them then marks the conversation. No conversation has this id.
+        var prefix = "Could not record the reply's message ids; a reply quoting it will mark the conversation: ";
+
+        var logged = EventLogger.captureForTest(() -> TelegramAnswers.record(Long.MAX_VALUE, BINDING_ID, TOKEN, "42",
+                List.of(7001), "jf723-agent"));
+
+        assertEquals(List.of(List.of("WARN", "channel", "jf723-agent", "telegram", prefix)), logged.stream()
+                .map(e -> List.of(e.level(), e.category(), String.valueOf(e.agentId()), String.valueOf(e.channel()),
+                        e.message().substring(0, Math.min(prefix.length(), e.message().length()))))
+                .toList());
+        assertEquals(0L, (long) Tx.run(() -> TelegramAnswer.count("conversation.id = ?1", Long.MAX_VALUE)));
     }
 
     @Test

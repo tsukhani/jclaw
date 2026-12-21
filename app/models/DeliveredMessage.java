@@ -44,8 +44,14 @@ public class DeliveredMessage extends Model {
     @Column(name = "platform_message_id", nullable = false)
     public String platformMessageId;
 
+    /**
+     * The most characters {@link #source} holds. Raising it would not reach an installed database, whose column
+     * {@code jpa.ddl=update} never widens.
+     */
+    public static final int SOURCE_LENGTH = 255;
+
     /** Completes "Replying to …", e.g. "the result of task 'payslip'". */
-    @Column(nullable = false)
+    @Column(nullable = false, length = SOURCE_LENGTH)
     public String source;
 
     @Column(nullable = false, columnDefinition = "TEXT")

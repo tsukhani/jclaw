@@ -732,30 +732,12 @@ class DeliveryDispatcherTest extends UnitTest {
         var agent = createAgent("ds-tg-reminder");
         var token = telegramToken();
         long bindingId = enableTelegram(agent, token);
-        var task = Tx.run(() -> {
-            var reminder = new Task();
-            reminder.agent = agent;
-            reminder.name = "stretch break";
-            reminder.description = "stretch";
-            reminder.type = Task.Type.SCHEDULED;
-            reminder.status = Task.initialStatusFor(Task.Type.SCHEDULED);
-            reminder.payloadType = "reminder";
-            reminder.delivery = "telegram:12345";
-            reminder.save();
-            return reminder;
-        });
-        var run = Tx.run(() -> {
-            var fired = new TaskRun();
-            fired.task = task;
-            fired.startedAt = AppClock.now();
-            fired.status = TaskRun.Status.COMPLETED;
-            fired.save();
-            return fired;
-        });
+        var reminder = firedTelegramReminder(agent, "stretch break");
         onTelegram(token, mock -> {
             mock.enqueueResponse("sendMessage", 200, sentMessage(701));
 
-            var result = Tx.run(() -> ReminderDispatcher.dispatch(task, run, "telegram:12345", "stretch"));
+            var result = Tx.run(() -> ReminderDispatcher.dispatch(reminder.task(), reminder.run(), "telegram:12345",
+                    "stretch"));
 
             assertEquals(new DispatchResult.Receipt("telegram", bindingId, "12345", List.of("701")), result.receipt());
             assertEquals(List.of(new Delivered(bindingId, "12345", "701", "the reminder 'stretch break'",
@@ -763,7 +745,94 @@ class DeliveryDispatcherTest extends UnitTest {
         });
     }
 
+    // ──────── A delivery's source fits its column, whatever the task's name ────────
+
+    @Test
+    void aTelegramReminderWhoseNameFillsItsColumnIsDeliveredAndRecordedWithItsSourceCut() throws Exception {
+        // The reminder's own name may be as long as the source column, which also holds the words around it.
+        var agent = createAgent("ds-tg-long-reminder");
+        var token = telegramToken();
+        long bindingId = enableTelegram(agent, token);
+        var reminder = firedTelegramReminder(agent, "n".repeat(DeliveredMessage.SOURCE_LENGTH));
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMessage", 200, sentMessage(702));
+
+            var result = Tx.run(() -> ReminderDispatcher.dispatch(reminder.task(), reminder.run(), "telegram:12345",
+                    "stretch"));
+
+            assertEquals(new DispatchResult.Receipt("telegram", bindingId, "12345", List.of("702")), result.receipt());
+            assertEquals(List.of(new Delivered(bindingId, "12345", "702", "the reminder '" + "n".repeat(240) + "…",
+                    "🔔 Reminder: stretch")), telegramDeliveries());
+        });
+    }
+
+    @Test
+    void aSourceAsLongAsItsColumnIsRecordedWhole() throws Exception {
+        var source = taskResultSource(234);
+        assertEquals(DeliveredMessage.SOURCE_LENGTH, source.length(), "test precondition: the source fills the column");
+
+        assertEquals(List.of(source), recordedSourcesOf(source));
+    }
+
+    @Test
+    void aSourceOneCharacterLongerThanItsColumnEndsInAnEllipsisWithinIt() throws Exception {
+        assertEquals(List.of("the result of task '" + "n".repeat(234) + "…"), recordedSourcesOf(taskResultSource(235)));
+    }
+
+    @Test
+    void aSourceCutAtAnEmojiDropsTheWholeEmoji() throws Exception {
+        // Its two chars would be split by the cut, and half an emoji is no character.
+        var source = "the result of task '" + "n".repeat(233) + "🙂nn'";
+
+        assertEquals(List.of("the result of task '" + "n".repeat(233) + "…"), recordedSourcesOf(source));
+    }
+
     // ──────── helpers ────────
+
+    private record FiredReminder(Task task, TaskRun run) {}
+
+    /** A reminder of {@code agent}'s, named {@code name}, to chat 12345 on Telegram, and the run that fired it. */
+    private static FiredReminder firedTelegramReminder(Agent agent, String name) {
+        return Tx.run(() -> {
+            var reminder = new Task();
+            reminder.agent = agent;
+            reminder.name = name;
+            reminder.description = "stretch";
+            reminder.type = Task.Type.SCHEDULED;
+            reminder.status = Task.initialStatusFor(Task.Type.SCHEDULED);
+            reminder.payloadType = "reminder";
+            reminder.delivery = "telegram:12345";
+            reminder.save();
+            var fired = new TaskRun();
+            fired.task = reminder;
+            fired.startedAt = AppClock.now();
+            fired.status = TaskRun.Status.COMPLETED;
+            fired.save();
+            return new FiredReminder(reminder, fired);
+        });
+    }
+
+    /** The source {@code services.TaskExecutor} gives the result of a task whose name is {@code nameLength} long. */
+    private static String taskResultSource(int nameLength) {
+        return "the result of task '%s'".formatted("n".repeat(nameLength));
+    }
+
+    /** Delivers a message to chat 12345 on Telegram from {@code source}, and returns the sources it was recorded with. */
+    private List<String> recordedSourcesOf(String source) throws Exception {
+        var agent = createAgent("ds-tg-source-" + System.nanoTime());
+        var token = telegramToken();
+        enableTelegram(agent, token);
+        var recorded = new AtomicReference<List<String>>();
+        onTelegram(token, mock -> {
+            mock.enqueueResponse("sendMessage", 200, sentMessage(801));
+
+            var result = Tx.run(() -> DeliveryDispatcher.dispatch(agent, "telegram", "12345", "done", source));
+
+            assertTrue(result.ok(), result.reason());
+            recorded.set(telegramDeliveries().stream().map(Delivered::source).toList());
+        });
+        return recorded.get();
+    }
 
     @FunctionalInterface
     private interface OnTelegram {

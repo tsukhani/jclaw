@@ -237,9 +237,21 @@ public final class DeliveryDispatcher {
         var receipt = result.receipt();
         if (receipt != null) {
             DeliveredMessage.record(receipt.channelType(), receipt.bindingId(), receipt.chatId(), receipt.messageIds(),
-                    source, text);
+                    clippedSource(source), text);
         }
         return result;
+    }
+
+    /**
+     * {@code source} cut to the column, ending in an ellipsis: it names a task, whose name alone may fill the column,
+     * and a row that does not fit fails the caller's transaction after the message went out, so its run is never
+     * stamped delivered.
+     */
+    private static String clippedSource(String source) {
+        if (source.length() <= DeliveredMessage.SOURCE_LENGTH) return source;
+        int end = DeliveredMessage.SOURCE_LENGTH - 1;
+        if (Character.isHighSurrogate(source.charAt(end - 1))) end--;
+        return source.substring(0, end) + "…";
     }
 
     private static DispatchResult dispatchTelegram(Agent agent, String chatId, String text) {
