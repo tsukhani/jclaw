@@ -56,6 +56,7 @@ and the eval suites.
 | UAT-22 Browser setup | `browser-setup.uat.spec.ts` | Settings components read live, never downloaded; Download now and the chat bar run on a mocked setup endpoint behind `blockApiWrites` |
 | UAT-16 Accessibility | `accessibility.uat.spec.ts` | axe-core, serious+critical only |
 | UAT-17 Circuit breakers | `breakers.uat.spec.ts` | Breakers not serving on the dashboard; every breaker on its provider card or beneath its MCP server; read-only |
+| UAT-18 Chat Background section | `chat-background.uat.spec.ts` | A stubbed conversation's subagent run, coding run, scrape and task run: the rail docks for them at 1440, each row's kind, status, ticking time and Stop; a Stop answered by the write guard, the run then listed ended under Just ended and announced; a coding run's Stop asks first; an ended row leaves after 10 s in view, held while the pointer is over the section; transcript and steps expand, Open full run; the toggle's count at 700; View all links. The page clock is paused for the timed cases; writes blocked, and a request naming a stubbed id that no stub answers fails the case |
 | UAT-19 Subagents page | `subagents.uat.spec.ts` | Stubbed runs: conversation column, grouping, filter; one read-only contract check |
 | UAT-20 Workspace manager | `workspace.uat.spec.ts` | Throwaway agent; tree, filter, colours, download, backup zip, protected refusal, delete; folder and symlink cases seed on disk and skip on a remote instance |
 | UAT-21 Error page | `error-page.uat.spec.ts` | Branded 404 with a way home |
