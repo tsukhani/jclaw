@@ -1,8 +1,12 @@
 import agents.AgentRunner;
+import agents.ConversationSink;
 import agents.MessageHydrator;
+import agents.ParallelToolExecutor;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import llm.LlmResilience;
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.AgentToolConfig;
 import models.Conversation;
@@ -381,6 +385,38 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         SubagentRun run = SubagentRun.findById(Long.parseLong(json.get("run_id").getAsString()));
         assertEquals(chat.id, run.childConversation.parentConversation.id, "control: the child's chat is a new one");
         assertNull(run.childConversation.fireTaskRunId);
+    }
+
+    // JF-719: the mark covers every child conversation a spawn starts, a subagent's as well as a hand-off's.
+    @Test
+    void aSessionChildsConversationIsMarkedWhenItsChatHadReadOutsideContentBeforeTheSpawnRound() throws Exception {
+        startLlmServer(simpleResponse("child done"));
+        configureProvider();
+        var parent = createAgent("p-round-marked", "spawn-provider", "test-model");
+        var chat = ConversationService.create(parent, "web", "u-round-marked");
+        ConversationService.markReadOutsideContent(chat.id);
+        commitAndReopen();
+
+        var run = spawnInToolRound(parent.id, chat.id, "{\"task\":\"do work\",\"mode\":\"session\"}");
+
+        assertEquals(SubagentRun.Status.COMPLETED, run.status);
+        assertTrue(storedReadOutsideContent(run.childConversation.id), "the mark is written with the task");
+    }
+
+    // The operator's ruling of 2026-12-15: the spawn call's own mark does not count against its child.
+    @Test
+    void aSessionChildsConversationStaysUnmarkedWhenItsChatHadReadNothingBeforeTheSpawnRound() throws Exception {
+        startLlmServer(simpleResponse("child done"));
+        configureProvider();
+        var parent = createAgent("p-round-clean", "spawn-provider", "test-model");
+        var chat = ConversationService.create(parent, "web", "u-round-clean");
+        commitAndReopen();
+
+        var run = spawnInToolRound(parent.id, chat.id, "{\"task\":\"do work\",\"mode\":\"session\"}");
+
+        assertEquals(SubagentRun.Status.COMPLETED, run.status);
+        assertTrue(ConversationService.hasReadOutsideContent(chat.id), "the spawn call marks the chat itself");
+        assertFalse(storedReadOutsideContent(run.childConversation.id));
     }
 
     @Test
@@ -1709,6 +1745,34 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     private String invokeOnVirtualThreadInConversation(Long parentAgentId, Long conversationId, String argsJson)
             throws Exception {
         return invokeOnVirtualThreadInConversation(parentAgentId, conversationId, argsJson, false);
+    }
+
+    /** One {@code subagent_spawn} call as a web chat's tool round dispatches it; the run it started in that chat. */
+    private SubagentRun spawnInToolRound(Long parentAgentId, Long conversationId, String argsJson) throws Exception {
+        var errorRef = new AtomicReference<Exception>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                var parent = Tx.run(() -> (Agent) Agent.findById(parentAgentId));
+                var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
+                var call = new ToolCall("c-spawn", "function", new FunctionCall(SubagentSpawnTool.TOOL_NAME, argsJson));
+                OwnerTagFixture.inChat(false, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
+                        List.of(call), parent, conversationId, new ArrayList<>(), null, null, null,
+                        new AtomicBoolean(false), new ConversationSink(conversation), null));
+            } catch (Exception e) {
+                errorRef.set(e);
+            }
+        });
+        thread.join(30_000);
+        assertFalse(thread.isAlive(), "the tool round must complete within 30s");
+        if (errorRef.get() != null) throw errorRef.get();
+        JPA.em().clear();
+        return SubagentRun.find("parentConversation.id = ?1", conversationId).first();
+    }
+
+    private static boolean storedReadOutsideContent(long conversationId) {
+        return SeparateTx.run(() -> JPA.em().createQuery(
+                "SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
+                .setParameter("id", conversationId).getSingleResult());
     }
 
     private String invokeOnVirtualThreadInConversation(Long parentAgentId, Long conversationId, String argsJson,

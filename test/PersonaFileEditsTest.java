@@ -23,6 +23,7 @@ import tools.MemoryTool;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -306,10 +307,10 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallSeesItsConversationsMarkAsItStoodBeforeItsRoundAndAFireCountsAsHavingReadOutsideContent() {
+    void aCallSeesItsConversationsMarkAsItStoodBeforeItsRound() {
         ToolRegistryFixture.canonicalForTest();
         try {
-            var seen = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+            var seen = new CopyOnWriteArrayList<Boolean>();
             ToolRegistry.publish(List.of(markProbe("edits_probe_quiet", false, seen),
                     markProbe("edits_probe_fetch", true, seen)));
             var agent = newAgent("edits-before-call");
@@ -319,12 +320,16 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
             run(agent, conversation, "edits_probe_fetch", "{}");
             run(agent, conversation, "edits_probe_fetch", "{}");
             run(agent, conversation, "edits_probe_quiet", "{}");
-            seen.add(ToolContext.withScope(null, 42L, ToolContext::readOutsideBeforeCall));
 
-            assertEquals(List.of(false, false, true, true, true), seen);
+            assertEquals(List.of(false, false, true, true), seen);
         } finally {
             ToolRegistryFixture.release();
         }
+    }
+
+    @Test
+    void aCallWithNoConversationCountsAsHavingReadOutsideContent() {
+        assertTrue(ToolContext.withScope(null, 42L, ToolContext::readOutsideBeforeCall));
     }
 
     // One tool's calls share a serialization group, so the round runs them one after the other, the first noting first.
@@ -332,7 +337,7 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
     void everyCallOfOneRoundSeesTheMarkAsItStoodBeforeTheRoundBegan() {
         ToolRegistryFixture.canonicalForTest();
         try {
-            var seen = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+            var seen = new CopyOnWriteArrayList<Boolean>();
             ToolRegistry.publish(List.of(markProbe("edits_probe_fetch", true, seen)));
             var agent = newAgent("edits-one-round");
             var conversation = conversation(agent, "web", null);
