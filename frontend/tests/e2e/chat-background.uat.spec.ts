@@ -1,4 +1,4 @@
-import type { APIRequestContext, Locator, Page, Route } from '@playwright/test'
+import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { test, expect, gotoPage, blockApiWrites } from './helpers'
 
 /**
@@ -7,14 +7,18 @@ import { test, expect, gotoPage, blockApiWrites } from './helpers'
  *
  * Runs against the operator's live instance, so the parent conversation, its background work, the child transcripts and
  * a coding run's steps are stubbed at the route level under 990xxx ids no real row carries, and every write is answered
- * in the page. The section reads its listing again when the event stream connects or names the conversation, so the
- * stub holds /api/events until a test publishes, as the server's bus does when work starts or ends.
+ * in the page. The section reads its listing again when the event bus connects and when an event names the
+ * conversation, so the page's /api/events EventSource is a stand-in: each case opens it once the conversation has
+ * loaded, and an event a case publishes reaches the section's handler over that open bus, as the server's does when
+ * work starts or ends, never as a reconnect's read.
  *
  * The cases that count seconds install the page's clock and pause it once the page has loaded: from then on each tick
  * of the section's one-second clock is one the test ran, so a time or the ten seconds an ended row shows is exact.
  */
 
 const PARENT = 990100
+/** A conversation no stub serves: an event naming it is another conversation's news. */
+const OTHER = 990199
 /** Any request naming one of these ids reaches a stub or is reported, never the instance. */
 const STUBBED_ID = /(^|\D)990\d{3}(\D|$)/
 const NOW = '2026-12-05T07:40:00Z'
@@ -77,15 +81,29 @@ interface Stub {
   steps?: Record<number, Step[]>
 }
 
+/** The page's `/api/events` EventSource as the stand-in in `serve` gives it: useEventBus sets these handlers. */
+type HeldBus = {
+  readyState: number
+  onopen: ((e: Event) => void) | null
+  onmessage: ((e: MessageEvent) => void) | null
+  onerror: ((e: Event) => void) | null
+  close: () => void
+}
+type BusWindow = { e2eBus?: HeldBus }
+
 interface Server {
   /** Requests naming a stubbed id that no stub answered. */
   unexpected: () => string[]
   /** The writes the guard answered, as `METHOD /path`. */
   writes: () => string[]
+  /** The parent's background-work reads the stub has answered. */
+  reads: () => number
   /** Ends `w` as the server lists it from then on. */
   end: (w: Work, status: Status, recordedStatus: string, outcome: string | null, elapsedMs: number) => void
-  /** Connects the page's event stream with a `conversation.background_work` event for the parent, as NotificationBus writes it. */
-  publish: () => Promise<void>
+  /** Opens the page's event bus, and resolves once the listing read its opening makes is answered. */
+  connect: () => Promise<void>
+  /** Writes a `conversation.background_work` event for `conversationId` to the open bus, as NotificationBus does. */
+  publish: (conversationId?: number) => Promise<void>
 }
 
 // A stubbed parent owned by a real top-level agent opens normally, not as a read-only subagent transcript.
@@ -117,7 +135,7 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
     ...stub.transcripts,
   }
   const unexpected: string[] = []
-  const streams: Route[] = []
+  let reads = 0
 
   // ApiConversationsController's row; the server leaves out parentConversationId when null.
   const conversation = (id: number, rows: Row[]) => {
@@ -139,8 +157,22 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
     return route.fulfill({ status: 404, json: { error: 'not stubbed' } })
   })
 
-  await page.route(url => url.pathname === '/api/events', (route) => {
-    streams.push(route)
+  // No event of the instance's reaches the page, and none reaches it as a reconnect: the bus opens and hears only what a
+  // case writes to it.
+  await page.addInitScript(() => {
+    const RealEventSource = window.EventSource
+    function StandIn(url: string | URL, init?: EventSourceInit) {
+      if (String(url) !== '/api/events') return new RealEventSource(url, init)
+      const bus: HeldBus = {
+        readyState: 0, onopen: null, onmessage: null, onerror: null,
+        close: () => {
+          bus.readyState = 2
+        },
+      }
+      ;(window as unknown as BusWindow).e2eBus = bus
+      return bus
+    }
+    window.EventSource = StandIn as unknown as typeof EventSource
   })
 
   await page.route(url => /^\/api\/conversations\/990\d{3}(\/|$)/.test(url.pathname), (route) => {
@@ -153,6 +185,7 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
       case undefined: return route.fulfill({ json: conversation(id, rows) })
       case '/messages': return route.fulfill({ json: messagePage(rows, url.searchParams) })
       case '/background-work': {
+        if (id === PARENT) reads++
         const own = id === PARENT ? listed : []
         return route.fulfill({ json: {
           asOf: NOW,
@@ -172,6 +205,7 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
       case '/stream': return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'retry: 3600000\n\n' })
       case '/btw': return route.fulfill({ json: { limit: 20, exchanges: [] } })
       case '/compactions':
+      case '/deleted-attachments':
       case '/sides':
       case '/usage':
       case '/btw/usage':
@@ -197,23 +231,40 @@ async function serve(page: Page, request: APIRequestContext, stub: Stub): Promis
   return {
     unexpected: () => unexpected,
     writes,
+    reads: () => reads,
     end: (w, status, recordedStatus, outcome, elapsedMs) => {
       const item = listed.find(l => l.kind === w.kind && l.id === w.id)
       if (!item) throw new Error(`${w.kind}#${w.id} is not listed`)
       Object.assign(item, { status, recordedStatus, outcome, elapsedMs, endedAt: NOW })
     },
-    publish: async () => {
-      await expect.poll(() => streams.length, 'the page waits on the event stream').toBeGreaterThan(0)
-      const body = `data: ${JSON.stringify({ type: 'conversation.background_work', data: { conversationId: PARENT } })}\n\n`
-      for (const stream of streams.splice(0)) await stream.fulfill({ status: 200, contentType: 'text/event-stream', body })
+    connect: async () => {
+      await page.waitForFunction(() => (window as unknown as BusWindow).e2eBus != null)
+      const before = reads
+      await page.evaluate(() => {
+        const bus = (window as unknown as BusWindow).e2eBus!
+        bus.readyState = 1
+        bus.onopen?.(new Event('open'))
+      })
+      await expect.poll(() => reads, 'the listing read as the bus opens').toBe(before + 1)
+    },
+    publish: async (conversationId = PARENT) => {
+      const event = JSON.stringify({ type: 'conversation.background_work', data: { conversationId } })
+      await page.evaluate((data) => {
+        const bus = (window as unknown as BusWindow).e2eBus
+        if (bus?.readyState !== 1) throw new Error('the event bus is not open')
+        bus.onmessage?.(new MessageEvent('message', { data }))
+      }, event)
     },
   }
 }
 
-async function openParent(page: Page, size: { width: number, height: number }) {
+/** Opens the parent, and its event bus once the listing read as it opens is answered, so no read is left in flight. */
+async function openParent(page: Page, server: Server, size: { width: number, height: number }) {
   await page.setViewportSize(size)
   await gotoPage(page, `/chat?conversation=${PARENT}`)
   await expect(page.getByText('e2e-uat parent reply')).toBeVisible()
+  await expect.poll(() => server.reads(), 'the listing read as the conversation opens').toBe(1)
+  await server.connect()
 }
 
 const section = (page: Page) => page.getByTestId('chat-rail-section-background')
@@ -244,7 +295,7 @@ test.describe('UAT-18 chat Background section', () => {
   test('at 1440 the rail docks by itself with a subagent run, a coding run, a scrape and a task run, each with its kind, status, ticking time and Stop', async ({ page, request }) => {
     await page.clock.install({ time: CLOCK_START })
     const server = await serve(page, request, { work: ALL_KINDS })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
 
     await expect(railDocked(page)).toBeVisible()
     await expect(page.locator('#chat-rail-panel-overlay')).toHaveCount(0)
@@ -275,19 +326,34 @@ test.describe('UAT-18 chat Background section', () => {
     await expectNoLeaks(server)
   })
 
-  test('a Stop the write guard answers shows Stopping…, and a read that lists the run ended moves it under Just ended with its outcome and reason, announced', async ({ page, request }) => {
+  test('at 1440 a conversation with no background work leaves the rail undocked, its toggle offered', async ({ page, request }) => {
+    const server = await serve(page, request, { work: [] })
+    await openParent(page, server, { width: 1440, height: 900 })
+
+    await expect(page.locator('#chat-rail-toggle')).toBeVisible()
+    await expect(railDocked(page)).toHaveCount(0)
+    await expect(page.locator('#chat-rail-panel-overlay')).toHaveCount(0)
+    await expectNoLeaks(server)
+  })
+
+  test('a Stop the write guard answers shows Stopping…, and the conversation\'s event re-reads the listing, which moves the run under Just ended with its outcome and reason, announced, while another conversation\'s event reads nothing', async ({ page, request }) => {
     const server = await serve(page, request, { work: [RESEARCH, DIGEST] })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
     const row = rowOf(page, RESEARCH)
+    const answered = server.reads()
 
     const kill = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === `/api/subagent-runs/${RESEARCH.id}/kill`)
     await row.getByRole('button', { name: `Stop ${RESEARCH.name}`, exact: true }).click()
     expect((await kill).postDataJSON()).toEqual({ reason: 'Stopped from the chat' })
     await expect(row.getByTestId('chat-background-status')).toHaveText('Stopping…')
+    // Answered before the run ends here, so only the event's read can list it ended.
+    await expect.poll(() => server.reads(), 'the listing read once the kill is answered').toBe(answered + 1)
     await expect(row.getByTestId('chat-background-stop')).toHaveCount(0)
     await expect(rowOf(page, DIGEST).getByTestId('chat-background-status')).toHaveText('Running')
 
     server.end(RESEARCH, 'STOPPED', 'KILLED', 'Stopped from the chat', 75_000)
+    const read = server.reads()
+    await server.publish(OTHER)
     await server.publish()
     await expect(page.getByTestId('chat-background-running').getByTestId('chat-background-name')).toHaveText([DIGEST.name])
     const ended = page.getByTestId('chat-background-ended')
@@ -297,12 +363,13 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(ended.getByTestId('chat-background-outcome')).toHaveText(['Stopped from the chat'])
     await expect(ended).toContainText('· 1:15')
     await expect(page.getByTestId('chat-progress-announcer')).toHaveText(`${RESEARCH.name} stopped`)
+    expect(server.reads(), 'listing reads for an event naming another conversation, then one naming this one').toBe(read + 1)
     await expectNoLeaks(server, [`POST /api/subagent-runs/${RESEARCH.id}/kill`])
   })
 
   test('a coding run\'s Stop asks first: Cancel sends nothing, and Kill run sends the kill and shows Stopping…', async ({ page, request }) => {
     const server = await serve(page, request, { work: [HOOK] })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
     const row = rowOf(page, HOOK)
     const stop = row.getByRole('button', { name: `Stop ${HOOK.name}`, exact: true })
     const dialog = page.getByRole('dialog', { name: 'Kill coding run' })
@@ -324,7 +391,7 @@ test.describe('UAT-18 chat Background section', () => {
   test('an ended row leaves after 10 s in view, and stays while the pointer is over the section', async ({ page, request }) => {
     await page.clock.install({ time: CLOCK_START })
     const server = await serve(page, request, { work: [RESEARCH, DIGEST] })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
     await expect(rowOf(page, RESEARCH).getByTestId('chat-background-status')).toHaveText('Running')
     await page.clock.pauseAt(PAUSED_AT)
 
@@ -368,7 +435,7 @@ test.describe('UAT-18 chat Background section', () => {
         ],
       },
     })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
     for (const w of [LISTINGS, DIGEST]) await expect(rowOf(page, w).getByTestId('chat-background-expand')).toHaveCount(0)
     const lines = (detail: Locator) => [detail.locator('li > span:first-child'), detail.locator('li > span:last-child')] as const
 
@@ -408,7 +475,7 @@ test.describe('UAT-18 chat Background section', () => {
 
   test('at 700 the rail stays closed, and its toggle carries the running count and names it', async ({ page, request }) => {
     const server = await serve(page, request, { work: ALL_KINDS })
-    await openParent(page, { width: 700, height: 800 })
+    await openParent(page, server, { width: 700, height: 800 })
     const toggle = page.locator('#chat-rail-toggle')
 
     await expect(page.getByTestId('chat-rail-badge')).toHaveText('4')
@@ -422,7 +489,7 @@ test.describe('UAT-18 chat Background section', () => {
 
   test('View all links the conversation\'s subagents, the scrapes and the tasks', async ({ page, request }) => {
     const server = await serve(page, request, { work: [RESEARCH] })
-    await openParent(page, { width: 1440, height: 900 })
+    await openParent(page, server, { width: 1440, height: 900 })
     const viewAll = page.getByTestId('chat-background-view-all')
 
     await expect(viewAll.getByRole('link', { name: 'Subagents', exact: true }))
