@@ -131,7 +131,10 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   }
 
   const passive = { passive: true }
+  // Held apart from target: the template ref is already cleared when onUnmounted runs.
+  let listened: HTMLElement | null = null
   function listen(el: HTMLElement) {
+    listened = el
     el.addEventListener('wheel', noteReaderWheel, passive)
     // A touch scrolls only once it moves: a tap on a card is not a scroll.
     el.addEventListener('touchmove', noteReaderInput, passive)
@@ -142,14 +145,16 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
     el.addEventListener('pointermove', noteReaderPointerMove, passive)
     el.addEventListener(POINTER_IN_FRAME_EVENT, notePointerInFrame)
   }
-  function unlisten(el: HTMLElement) {
-    el.removeEventListener('wheel', noteReaderWheel)
-    el.removeEventListener('touchmove', noteReaderInput)
-    el.removeEventListener('keydown', noteReaderKey)
-    el.removeEventListener('focusin', noteReaderFocus)
-    el.removeEventListener('pointerdown', noteReaderPointer)
-    el.removeEventListener('pointermove', noteReaderPointerMove)
-    el.removeEventListener(POINTER_IN_FRAME_EVENT, notePointerInFrame)
+  function unlisten() {
+    if (!listened) return
+    listened.removeEventListener('wheel', noteReaderWheel)
+    listened.removeEventListener('touchmove', noteReaderInput)
+    listened.removeEventListener('keydown', noteReaderKey)
+    listened.removeEventListener('focusin', noteReaderFocus)
+    listened.removeEventListener('pointerdown', noteReaderPointer)
+    listened.removeEventListener('pointermove', noteReaderPointerMove)
+    listened.removeEventListener(POINTER_IN_FRAME_EVENT, notePointerInFrame)
+    listened = null
   }
   // A drag can end anywhere on the page (captured, so a row that stops the event cannot hide it), at a context menu, or
   // with the window losing focus mid-drag.
@@ -164,14 +169,14 @@ export function useReaderScrollInput(target: Ref<HTMLElement | null>): ReaderScr
   window.addEventListener('pointerover', notePagePointerOver, { capture: true, passive: true })
 
   // Input on a scroller no longer shown says nothing about the one that replaced it.
-  watch(target, (el, prev) => {
-    if (prev instanceof HTMLElement) unlisten(prev)
+  watch(target, (el) => {
+    unlisten()
     forget()
     if (el instanceof HTMLElement) listen(el)
   }, { immediate: true })
 
   onUnmounted(() => {
-    if (target.value instanceof HTMLElement) unlisten(target.value)
+    unlisten()
     window.removeEventListener('pointerup', endPointer, true)
     window.removeEventListener('pointercancel', endPointer, true)
     window.removeEventListener('contextmenu', endPointer, true)

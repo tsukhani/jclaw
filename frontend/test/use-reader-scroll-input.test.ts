@@ -91,9 +91,8 @@ describe('useReaderScrollInput when its component unmounts', () => {
     expect(withoutHandlers(listeners.added())).toEqual(SCROLLER_LISTENERS)
   })
 
-  // JF-1294: Vue has already cleared the template ref when onUnmounted runs, so the helper finds no scroller to drop
-  // its listeners from.
-  it.fails('removes every listener it added to a scroller in the component\'s own template', async () => {
+  // Vue has already cleared the template ref when onUnmounted runs.
+  it('removes every listener it added to a scroller in the component\'s own template', async () => {
     const { wrapper, listeners } = await mountOnOwnScroller()
     wrapper.unmount()
     await nextTick()
