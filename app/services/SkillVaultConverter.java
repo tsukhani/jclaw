@@ -1662,13 +1662,13 @@ public final class SkillVaultConverter {
         /**
          * Declare a value a values file holds under {@code name}; returns the name it is declared under. An
          * {@code unnamed} value, a whole file whose own name is a value, is named for its shape or else
-         * {@link SkillKeyFinder#UNNAMED}, not by its file, so that name shares no declaration but one of the same value:
-         * not one SKILL.md already has, nor a placeholder declared before or after it.
+         * {@link SkillKeyFinder#UNNAMED}, not by its file, so that name shares no declaration but one of the same real
+         * value: not one SKILL.md already has, nor a placeholder declared before or after it, even an identical one.
          */
         String declare(String name, String value, String origin, boolean unnamed) {
             var v = value.strip();
             // In a values file a password of plain words is a value too, so a different key found later gets its own name.
-            boolean real = unnamed || SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
+            boolean real = SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
             if (taken(name)) {
                 var prior = valueOf.get(name);
                 boolean shares = (unnamed || unnamedNames.contains(name)) ? v.equals(prior)

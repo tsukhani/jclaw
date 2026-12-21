@@ -1283,6 +1283,63 @@ class SkillVaultConverterTest extends UnitTest {
         }
     }
 
+    /** The conversion of a fresh skill folder holding {@code pathsAndTexts}, for a test that converts two. */
+    private SkillVaultConverter.Conversion conversionOf(String... pathsAndTexts) throws Exception {
+        SkillPromotionService.deleteRecursive(root.resolve("probe"));
+        return SkillVaultConverter.convert(skill(pathsAndTexts)).conversion();
+    }
+
+    /**
+     * A whole file named by a value shares its name with the same value, whether another file declared it before or
+     * declares it after, so one key is asked for once.
+     */
+    @Test
+    void aWholeFileNamedByAValueSharesItsNameWithTheSameValueReadBeforeOrAfterIt() throws Exception {
+        var nameToken = "ghp_" + "Zq8RtY2uVw4xKp6sLm0nBc3dFg5hJk7aQe1W";
+        var valueToken = "ghp_" + "Mn4bV7cX1zLk9jH3gF6dS2aP8oI5uY0tR4eW";
+        var masked = "credentials/[redacted]";
+
+        var after = conversionOf("SKILL.md", HEAD,
+                "credentials/" + nameToken + ".txt", valueToken + "\n",
+                "prod.env", "GITHUB_TOKEN=" + valueToken + "\n");
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, masked + " (the whole file)")), after.declared());
+        assertEquals(List.of(new ValueFile(masked, "removed", List.of("GITHUB_TOKEN"), null),
+                new ValueFile("prod.env", "removed", List.of("GITHUB_TOKEN"), null)), after.valueFiles());
+
+        var before = conversionOf("SKILL.md", HEAD,
+                "credentials/.env", "GITHUB_TOKEN=" + valueToken + "\n",
+                "credentials/" + nameToken + ".txt", valueToken + "\n");
+        assertEquals(List.of(new Declared("GITHUB_TOKEN", SECRET, "credentials/.env (GITHUB_TOKEN)")), before.declared());
+        assertEquals(List.of(new ValueFile("credentials/.env", "removed", List.of("GITHUB_TOKEN"), null),
+                new ValueFile(masked, "removed", List.of("GITHUB_TOKEN"), null)), before.valueFiles());
+    }
+
+    /**
+     * A placeholder in a whole file named by a value is still that file's own, so another file's identical placeholder
+     * under the name it takes is numbered apart from it, whichever of the two is read first.
+     */
+    @Test
+    void aPlaceholderInAWholeFileNamedByAValueIsNumberedApartFromTheSamePlaceholderInEitherOrder() throws Exception {
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var masked = "credentials/[redacted]";
+
+        var fileFirst = conversionOf("SKILL.md", HEAD,
+                "credentials/" + uuid + ".txt", "changeme\n",
+                "prod.env", "SECRET=changeme\n");
+        assertEquals(List.of(new Declared("SECRET", SECRET, masked + " (the whole file)"),
+                new Declared("SECRET_2", SECRET, "prod.env (SECRET)")), fileFirst.declared());
+        assertEquals(List.of(new ValueFile(masked, "removed", List.of("SECRET"), null),
+                new ValueFile("prod.env", "removed", List.of("SECRET_2"), null)), fileFirst.valueFiles());
+
+        var placeholderFirst = conversionOf("SKILL.md", HEAD,
+                "credentials/.env", "SECRET=changeme\n",
+                "credentials/" + uuid + ".txt", "changeme\n");
+        assertEquals(List.of(new Declared("SECRET", SECRET, "credentials/.env (SECRET)"),
+                new Declared("SECRET_2", SECRET, masked + " (the whole file)")), placeholderFirst.declared());
+        assertEquals(List.of(new ValueFile("credentials/.env", "removed", List.of("SECRET"), null),
+                new ValueFile(masked, "removed", List.of("SECRET_2"), null)), placeholderFirst.valueFiles());
+    }
+
     /**
      * A webhook's address is the credential, so one beside a webhook's name is a value whatever its token looks like,
      * and so is an address beside a name ending in a credential's word; an endpoint such as token_uri and a
