@@ -1,6 +1,7 @@
 package controllers;
 
 import agents.AgentRunner;
+import agents.ConversationNotFoundException;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Agent;
@@ -17,6 +18,7 @@ import services.AttachmentService;
 import services.ConversationService;
 import services.Tx;
 import services.UploadStaging;
+import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 import utils.GsonHolder;
 
@@ -44,7 +46,8 @@ import static controllers.AgentAccess.Level.OWN_ONLY;
  * <p>Each invoke runs in a fresh app-owned {@code Conversation}
  * ({@code channelType="app"}, {@code peerId=slug}), so it is viewable and
  * filterable in the operator's Conversations page under the {@code app} channel
- * (AD-4). Being a non-{@code web} origin, an app turn is untrusted, so a dangerous
+ * (AD-4); one deleted before its turn saves the message answers 404 {@code not_found}
+ * (JF-1012). Being a non-{@code web} origin, an app turn is untrusted, so a dangerous
  * tool such as {@code exec} fails closed for it (see {@code utils.ChannelOriginTrust}
  * / JCLAW-777) — apps may feed the agent untrusted content (e.g. an uploaded RFP).
  */
@@ -105,7 +108,15 @@ public class ApiAppInvokeController extends Controller {
         // Short Tx.run so the insert commits and releases the connection before the agent run.
         var conversation = Tx.run(() -> ConversationService.create(agent, APP_CHANNEL, slug));
         // AD-6: reuse the existing agent-run pipeline — no parallel execution stack.
-        var result = AgentRunner.runForReply(agent, conversation, message == null ? "" : message, attachments);
+        AgentRunner.RunResult result;
+        try {
+            result = AgentRunner.runForReply(agent, conversation, message == null ? "" : message, attachments);
+        } catch (ConversationNotFoundException _) {
+            ApiResponses.errorWithTemplate(404, ApiResponses.NOT_FOUND,
+                    "This invoke's conversation was deleted before its message was saved.",
+                    ApiErrorTemplates.appInvokeConversationGone());
+            throw ApiResponses.unreachable();
+        }
         var resp = new HashMap<String, Object>();
         resp.put("conversationId", conversation.id);
         TurnReply.put(resp, result);

@@ -762,7 +762,7 @@ final class StreamingAgentRunner {
     private static Optional<Conversation> conversationGone(@Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                                                            AgentRunner.StreamingCallbacks cb) {
         if (admission != null) admission.complete(AgentRunner.TurnStart.NOT_FOUND);
-        cb.onError().accept(new RuntimeException("Conversation not found"));
+        cb.onError().accept(new ConversationNotFoundException());
         return Optional.empty();
     }
 

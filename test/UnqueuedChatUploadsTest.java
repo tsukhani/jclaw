@@ -47,6 +47,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -63,7 +64,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * only when the stop listed it as interrupted, whatever channel it came on (JF-950); a stop that lands once its turn has
  * deleted them, before that turn releases the conversation, lists nothing, and the request a stop handed the
  * conversation to stays the one running (JF-951). A drained request whose read of its conversation fails before its turn
- * starts follows the same rule (JF-1017).
+ * starts follows the same rule (JF-1017). A message whose conversation is deleted once its turn found it is answered as
+ * one naming a conversation already gone, and an app's invoke answers 404 (JF-1012).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
 
@@ -73,6 +75,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     private final List<Long> conversations = new ArrayList<>();
     private final List<String> agents = new ArrayList<>();
     private final List<Path> uploads = new ArrayList<>();
+    private final List<Path> apps = new ArrayList<>();
     private final List<Runnable> observers = new ArrayList<>();
 
     /** A file staged for a request, under the name the folder holds it by. */
@@ -102,6 +105,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         conversations.forEach(ConversationQueue::forgetForTest);
         agents.forEach(name -> deleteTree(AgentService.workspacePath(name)));
         uploads.forEach(UnqueuedChatUploadsTest::deleteTree);
+        apps.forEach(UnqueuedChatUploadsTest::deleteTree);
     }
 
     // ── A slash command ──
@@ -184,10 +188,9 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         var first = upload(busy.convo(), "first.txt");
         var second = upload(busy.convo(), "second.txt");
 
-        var response = POST(route, "application/json", send(gone, "hello", first, second));
+        var answer = postAsJsonCaller(route, send(gone, "hello", first, second));
 
-        // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on an error.
-        assertStatus("/api/chat/stream".equals(route) ? 200 : 404, response);
+        assertEquals(notFoundAnswer(route), answer);
         assertEquals(busy.leaves(), staged(busy.convo()));
     }
 
@@ -195,35 +198,28 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
-    void aMessageWhoseConversationIsDeletedBeforeItsTurnSavesItEndsNotFoundAndDeletesItsUploads(String route) {
+    void aMessageWhoseConversationIsDeletedBeforeItsTurnSavesItAnswersAsWhenItWasAlreadyGoneAndDeletesItsUploads(
+            String route) {
         var agent = agent();
         var busy = busy(agent);
         var doomed = conversation(agent);
         var first = upload(doomed, "first.txt");
         var second = upload(doomed, "second.txt");
-        var body = send(doomed, "hello", first, second);
         var deleted = deletedBeforeItsRequestIsSaved(doomed);
 
-        switch (route) {
-            case "/api/chat/turn" -> assertStatus(404, POST(route, "application/json", body));
-            // The chat stream has already answered 200 when its turn finds the conversation gone, and ends on the
-            // generic error frame, not a not-found one (JF-1012).
-            case "/api/chat/stream" -> assertEquals(List.of(genericErrorFrame()),
-                    frames(getContent(POST(route, "application/json", body))));
-            // The sync send lets the turn's failure propagate: a test request receives the exception, and an HTTP
-            // caller the 500 the test below pins, not the 404 a request naming a conversation already gone gets
-            // (JF-1012).
-            default -> assertEquals("Conversation not found",
-                    assertThrows(RuntimeException.class, () -> POST(route, "application/json", body)).getMessage());
-        }
+        var answer = postAsJsonCaller(route, send(doomed, "hello", first, second));
+
         assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(notFoundAnswer(route), answer);
+        assertEquals(postAsJsonCaller(route, send(gone(agent), "hello")), answer);
         assertEquals(busy.leaves(), staged(busy.convo()));
         assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
         awaitIdle(doomed);
     }
 
     @Test
-    void aSyncSendOverHttpWhoseConversationIsDeletedBeforeItsTurnSavesItAnswers500() throws Exception {
+    void aSyncSendOverHttpWhoseConversationIsDeletedBeforeItsTurnSavesItAnswers404AsWhenItWasAlreadyGone()
+            throws Exception {
         var agent = agent();
         var busy = busy(agent);
         var doomed = conversation(agent);
@@ -231,19 +227,42 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         var second = upload(doomed, "second.txt");
         var deleted = deletedBeforeItsRequestIsSaved(doomed);
 
-        var response = postOverHttp("/api/chat/send", send(doomed, "hello", first, second));
+        var answer = postOverHttp("/api/chat/send", send(doomed, "hello", first, second));
 
-        // The body of the dev mode the test server runs in, which names the exception; a prod install's is Play's
-        // generic one (errors/500.json).
-        var expected = new JsonObject();
-        expected.addProperty("type", "play.exceptions.JavaExecutionException");
-        expected.addProperty("message", "Conversation not found");
-        assertEquals(500, response.statusCode());
-        assertEquals("application/json", response.headers().firstValue("Content-Type").orElseThrow());
-        assertEquals(expected, JsonParser.parseString(response.body()));
         assertTrue(deleted.get(), "test precondition: the turn found the conversation before it was deleted");
+        assertEquals(notFoundAnswer("/api/chat/send"), answer);
+        assertEquals(postOverHttp("/api/chat/send", send(gone(agent), "hello")), answer);
         assertEquals(busy.leaves(), staged(busy.convo()));
         assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed.id)));
+        awaitIdle(doomed);
+    }
+
+    @Test
+    void anAppInvokeWhoseConversationIsDeletedBeforeItsTurnSavesItAnswers404AndDeletesItsUpload() throws IOException {
+        var agent = agent();
+        var busy = busy(agent);
+        var slug = app(agent);
+        var deleted = appConversationDeletedBeforeItsRequestIsSaved(slug);
+
+        var response = invoke(slug, "hello", file("sent.txt"));
+
+        var doomed = deleted.get();
+        assertNotNull(doomed, "test precondition: the turn found its conversation before it was deleted");
+        conversations.add(doomed);
+        var template = new JsonObject();
+        template.addProperty("whatBroke", "The message was not answered: its conversation was deleted first.");
+        template.addProperty("whatToCheck", "Nothing on the app's side. The conversation this invoke started was "
+                + "deleted, as from the Conversations page, before the message was saved.");
+        template.addProperty("howToRetry", "Invoke again: each invoke runs in a new conversation.");
+        var expected = new JsonObject();
+        expected.addProperty("type", "error");
+        expected.addProperty("code", "not_found");
+        expected.addProperty("message", "This invoke's conversation was deleted before its message was saved.");
+        expected.add("template", template);
+        assertEquals(new Answer(404, "application/json; charset=utf-8", expected),
+                answer(response, JsonParser.parseString(getContent(response))));
+        assertEquals(busy.leaves(), staged(agent));
+        assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed)));
         awaitIdle(doomed);
     }
 
@@ -1019,25 +1038,49 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     /** A file staged through Chat's upload route, as the page stages one ahead of its send. */
     private Staged upload(Agent agent, String filename) {
+        var params = new HashMap<String, String>();
+        params.put("agentId", String.valueOf(agent.id));
+        var files = new HashMap<String, File>();
+        files.put("files", file(filename));
+        var response = POST("/api/chat/upload", params, files);
+        assertIsOk(response);
+        var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files")
+                .get(0).getAsJsonObject();
+        return new Staged(new AttachmentService.Input(sent.get("attachmentId").getAsString(),
+                sent.get("originalFilename").getAsString(), sent.get("mimeType").getAsString(),
+                sent.get("sizeBytes").getAsLong(), sent.get("kind").getAsString()), sent);
+    }
+
+    /** A file on disk, outside any workspace, for a request to upload. */
+    private File file(String filename) {
         try {
             var dir = Files.createTempDirectory("jf891-upload");
             uploads.add(dir);
             var file = dir.resolve(filename);
             Files.writeString(file, "contents of " + filename);
-            var params = new HashMap<String, String>();
-            params.put("agentId", String.valueOf(agent.id));
-            var files = new HashMap<String, File>();
-            files.put("files", file.toFile());
-            var response = POST("/api/chat/upload", params, files);
-            assertIsOk(response);
-            var sent = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("files")
-                    .get(0).getAsJsonObject();
-            return new Staged(new AttachmentService.Input(sent.get("attachmentId").getAsString(),
-                    sent.get("originalFilename").getAsString(), sent.get("mimeType").getAsString(),
-                    sent.get("sizeBytes").getAsLong(), sent.get("kind").getAsString()), sent);
+            return file.toFile();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** An app whose manifest designates {@code agent}. */
+    private String app(Agent agent) throws IOException {
+        var slug = "jf1012-" + UUID.randomUUID().toString().substring(0, 8);
+        var dir = Play.getFile("public/apps").toPath().resolve(slug);
+        Files.createDirectories(dir);
+        apps.add(dir);
+        Files.writeString(dir.resolve("app.json"),
+                "{\"name\": \"JF-1012\", \"version\": \"1.0.0\", \"agent\": \"" + agent.id + "\"}");
+        return slug;
+    }
+
+    /** {@code message} and {@code file} sent to the app {@code slug}'s invoke from the app's own page. */
+    private static Http.Response invoke(String slug, String message, File file) {
+        var request = newRequest();
+        request.headers.put("referer", new Http.Header("referer", "http://localhost/apps/" + slug + "/"));
+        request.headers.put("sec-fetch-site", new Http.Header("sec-fetch-site", "same-origin"));
+        return POST(request, "/api/apps/" + slug + "/invoke", Map.of("message", message), Map.of("files", file));
     }
 
     /** A staged entry no delete can take: a directory holding a file, under the name a staged file would have. */
@@ -1090,10 +1133,26 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     }
 
     /**
+     * The id of the conversation an invoke of the app {@code slug} ran in, once {@link #deletedBeforeItsRequestIsSaved}'s
+     * point deleted it; null until then.
+     */
+    private AtomicReference<@Nullable Long> appConversationDeletedBeforeItsRequestIsSaved(String slug) {
+        var deleted = new AtomicReference<@Nullable Long>();
+        observers.add(AgentRunner.observeRequestSavesForTest(id -> {
+            boolean ours = Tx.run(() -> {
+                Conversation convo = Conversation.findById(id);
+                return convo != null && "app".equals(convo.channelType) && slug.equals(convo.peerId);
+            });
+            if (ours && deleted.compareAndSet(null, id)) Tx.run(() -> ConversationService.deleteByIds(List.of(id)));
+        }));
+        return deleted;
+    }
+
+    /**
      * {@code body} POSTed to {@code path} over a real connection to this JVM's test server by a JSON caller signed in as
      * the operator: a test request receives what the action throws, where this caller gets what Play answers it with.
      */
-    private static HttpResponse<String> postOverHttp(String path, String body) throws IOException, InterruptedException {
+    private static Answer postOverHttp(String path, String body) throws IOException, InterruptedException {
         var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port");
         try (var client = HttpClient.newHttpClient()) {
             var login = client.send(jsonPost(base + "/api/auth/login",
@@ -1104,7 +1163,9 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
                     .flatMap(header -> HttpCookie.parse(header).stream())
                     .filter(cookie -> "PLAY_SESSION".equals(cookie.getName()))
                     .findFirst().orElseThrow();
-            return client.send(jsonPost(base + path, body, session), HttpResponse.BodyHandlers.ofString());
+            var response = client.send(jsonPost(base + path, body, session), HttpResponse.BodyHandlers.ofString());
+            return new Answer(response.statusCode(), response.headers().firstValue("Content-Type").orElseThrow(),
+                    JsonParser.parseString(response.body()));
         }
     }
 
@@ -1118,18 +1179,45 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         return request.build();
     }
 
-    /** The generic error frame, whose advice to send the message again cannot help once the conversation is gone. */
-    private static JsonElement genericErrorFrame() {
+    /** What a caller of a route reads: the status, the content type and the body, a chat stream's as its frames. */
+    private record Answer(int status, String contentType, Object body) {}
+
+    /** {@code body} POSTed to {@code route} by a caller that asks for JSON, as the chat page's requests do. */
+    private static Answer postAsJsonCaller(String route, String body) {
+        var request = newRequest();
+        request.headers.put("accept", new Http.Header("accept", "application/json"));
+        // Play reads the format from the Accept header only as it creates the request.
+        request.format = "json";
+        var response = POST(request, route, "application/json", body);
+        var content = getContent(response);
+        return answer(response, "/api/chat/stream".equals(route) ? frames(content) : JsonParser.parseString(content));
+    }
+
+    private static Answer answer(Http.Response response, Object body) {
+        return new Answer(response.status, response.contentType, body);
+    }
+
+    /** What {@code route} answers a JSON caller whose message names a conversation that does not exist. */
+    private static Answer notFoundAnswer(String route) {
+        // The chat stream has answered 200 by the time its turn finds the conversation gone.
+        if ("/api/chat/stream".equals(route)) return new Answer(200, "text/event-stream", List.of(notFoundFrame()));
+        var body = new JsonObject();
+        body.addProperty("type", "NotFound");
+        body.addProperty("message", "");
+        return new Answer(404, "application/json", body);
+    }
+
+    /** The frame a chat stream ends on when its message's conversation does not exist. */
+    private static JsonElement notFoundFrame() {
         var frame = new JsonObject();
         frame.addProperty("type", "error");
         frame.addProperty("content", """
-                **What broke** — The reply could not be produced.
+                **What broke** — The message was not sent: its conversation was deleted.
 
-                **What to check** — Nothing on your side — the failure was inside JClaw, and the log entry for this \
-                turn carries what actually broke.
+                **What to check** — Nothing on your side. The conversation was deleted before the message was saved, \
+                so the message and any files sent with it were not kept.
 
-                **How to retry** — Send the message again. If it fails the same way twice, the log is the thing to \
-                read.""");
+                **How to retry** — Send it again in another conversation.""");
         return frame;
     }
 
@@ -1217,8 +1305,12 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     /** Until the turn on {@code convo} has released it, so its thread writes nothing once the test has ended. */
     private static void awaitIdle(Conversation convo) {
+        awaitIdle(convo.id);
+    }
+
+    private static void awaitIdle(Long conversationId) {
         var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
+        while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(20);
             } catch (InterruptedException _) {
@@ -1226,7 +1318,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
                 return;
             }
         }
-        assertFalse(ConversationQueue.isBusy(convo.id), "the turn released its conversation");
+        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
     }
 
     private static void assertBody(JsonObject expected, Http.Response response) {

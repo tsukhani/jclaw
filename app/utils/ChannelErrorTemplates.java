@@ -58,6 +58,18 @@ public final class ChannelErrorTemplates {
                 "Send the message again. If it fails the same way twice, the log is the thing to read.");
     }
 
+    /** A message whose conversation was deleted before its turn saved it (JF-1012). */
+    public static final String CONVERSATION_GONE = "channel_conversation_gone";
+
+    /** The operator's template for a message whose conversation is gone, where sending it again there cannot help. */
+    public static ErrorTemplate forConversationGone() {
+        return new ErrorTemplate(CONVERSATION_GONE,
+                "The message was not sent: its conversation was deleted.",
+                "Nothing on your side. The conversation was deleted before the message was saved, so the message "
+                        + "and any files sent with it were not kept.",
+                "Send it again in another conversation.");
+    }
+
     /** The reply a Slack, Telegram or WhatsApp reader gets for any failed turn, however classified. */
     public static ErrorTemplate forChannelReader() {
         return new ErrorTemplate(REPLY_UNAVAILABLE,

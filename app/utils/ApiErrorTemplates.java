@@ -56,6 +56,21 @@ public final class ApiErrorTemplates {
                 "Correct the path and send the request again.");
     }
 
+    /** An app's invoke whose conversation was deleted before its turn saved the message (JF-1012). */
+    public static final String APP_INVOKE_CONVERSATION_GONE = "app_invoke_conversation_gone";
+
+    /**
+     * Sent under the wire code {@code not_found}, whose own row says to pick the record from a list; the app never named
+     * this conversation, and its next invoke runs in a new one.
+     */
+    public static ErrorTemplate appInvokeConversationGone() {
+        return new ErrorTemplate(APP_INVOKE_CONVERSATION_GONE,
+                "The message was not answered: its conversation was deleted first.",
+                "Nothing on the app's side. The conversation this invoke started was deleted, as from the "
+                        + "Conversations page, before the message was saved.",
+                "Invoke again: each invoke runs in a new conversation.");
+    }
+
     /** A request the load-test gate refused (JCLAW-1218). */
     public static final String LOADTEST_ACCESS_DENIED = "loadtest_access_denied";
 

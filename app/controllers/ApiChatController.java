@@ -1,6 +1,7 @@
 package controllers;
 
 import agents.AgentRunner;
+import agents.ConversationNotFoundException;
 import agents.SideConversations;
 import agents.TurnBroadcast;
 import agents.TurnCancellation;
@@ -312,7 +313,8 @@ public class ApiChatController extends Controller {
 
     /**
      * POST /api/chat/send — Send a message and get a synchronous response. A send refused at the queue's limit answers
-     * 409 {@code queue_full}, as {@code /api/chat/turn} does (JF-228 D6).
+     * 409 {@code queue_full}, as {@code /api/chat/turn} does (JF-228 D6). One whose conversation does not exist answers
+     * 404, whether it was gone before the send or deleted before the turn saved the message (JF-1012).
      *
      * <p>A turn the operator stops answers {@link ConversationService#STOP_MARKER_CONTENT} even when it stopped
      * mid-reply: this caller was sent none of the tokens its watchers saw, though the saved row keeps them, followed by
@@ -360,7 +362,13 @@ public class ApiChatController extends Controller {
             if (!handedOn) discardUploads(ctx);
         }
 
-        var result = AgentRunner.runForReply(ctx.agent(), conversation, ctx.message(), ctx.attachments());
+        AgentRunner.RunResult result;
+        try {
+            result = AgentRunner.runForReply(ctx.agent(), conversation, ctx.message(), ctx.attachments());
+        } catch (ConversationNotFoundException _) {
+            notFound();
+            throw ApiResponses.unreachable();
+        }
         if (result.queueFull()) {
             ApiResponses.error(409, ApiResponses.QUEUE_FULL, AgentRunner.QUEUE_FULL_RESPONSE);
             throw ApiResponses.unreachable();
@@ -428,7 +436,9 @@ public class ApiChatController extends Controller {
      * A send that queues behind the running turn ends on a {@code complete} frame whose content is "Your message has
      * been queued and will be processed shortly."; one refused because {@link services.ConversationQueue#MAX_QUEUE_SIZE}
      * requests already wait ends on a {@code complete} frame whose content is {@link AgentRunner#QUEUE_FULL_RESPONSE},
-     * where {@link #startTurn} answers 409 {@code queue_full} (JF-228 D6).
+     * where {@link #startTurn} answers 409 {@code queue_full} (JF-228 D6). One whose conversation does not exist, gone
+     * before the send or deleted before its turn saved the message, ends on the {@code error} frame of
+     * {@link utils.ChannelErrorTemplates#forConversationGone}, where {@link #startTurn} answers 404 (JF-1012).
      *
      * <p>JCLAW-199: {@code @NoTransaction} opts out of Play 1.x's per-request
      * JPA transaction wrapper. Without this, the framework's TransactionalFilter

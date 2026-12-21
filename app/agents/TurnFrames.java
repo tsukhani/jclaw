@@ -140,10 +140,13 @@ public final class TurnFrames {
 
     /**
      * {@code error}: the 3-part template (JCLAW-1133), rich because the chat renders Markdown. Never the throwable's
-     * own message, which goes to event_log alongside.
+     * own message, which goes to event_log alongside. A turn whose conversation does not exist gets
+     * {@link ChannelErrorTemplates#forConversationGone}: the generic template's advice to send again there cannot help.
      */
     public static Map<String, Object> error(Throwable error) {
-        return Map.of(TYPE, "error", CONTENT, ErrorRendering.RICH.render(ChannelErrorTemplates.forTurnFailure(error)));
+        var template = error instanceof ConversationNotFoundException ? ChannelErrorTemplates.forConversationGone()
+                : ChannelErrorTemplates.forTurnFailure(error);
+        return Map.of(TYPE, "error", CONTENT, ErrorRendering.RICH.render(template));
     }
 
     /** {@code stopped}: the turn was canceled; whatever it had not committed is gone. */
