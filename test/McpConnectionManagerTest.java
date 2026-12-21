@@ -17,6 +17,8 @@ import models.Agent;
 import models.AgentSkillAllowedTool;
 import models.EventLog;
 import models.McpServer;
+import org.awaitility.core.ThrowingRunnable;
+import org.hibernate.Session;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.event.service.spi.EventListenerGroup;
 import org.hibernate.event.spi.PostInsertEventListener;
@@ -63,6 +65,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -606,12 +609,7 @@ class McpConnectionManagerTest extends UnitTest {
                     McpServerService.syncRuntime(row);
                     return null;
                 });
-                try {
-                    awaitTrue("the connect's CONNECTING write to be skipped", 10_000, () -> !logged.isEmpty());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(e);
-                }
+                awaitTrue("the connect's CONNECTING write to be skipped", 10_000, () -> !logged.isEmpty());
             });
 
             assertTrue(Objects.requireNonNull(connecting.get()).join(Duration.ofSeconds(20)), "the connect ended");
@@ -673,8 +671,12 @@ class McpConnectionManagerTest extends UnitTest {
             McpConnectionManager.connect(held.server());
             awaitStarted(held, 1);
             answerTheHandshakeWithTheRowHeld(held, () -> {
-                // H2 gives a lock wait up after 2 s; the connect's next write then waits out the rest.
-                Thread.sleep(3_000);
+                // H2 gives the CONNECTED write's lock wait up after 2 s; the row is held until the next write waits.
+                var connectedWrite = waitingStatementStart();
+                AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> {
+                    var waiting = waitingStatementStart();
+                    return waiting != null && !waiting.equals(connectedWrite);
+                });
                 return null;
             });
 
@@ -797,6 +799,18 @@ class McpConnectionManagerTest extends UnitTest {
             Files.createFile(held.release());
             RaceFixture.awaitASessionWaitingOnThisTransaction();
             return whileHeld.call();
+        });
+    }
+
+    /** When the statement of the session waiting on a row this transaction holds started, or null if none waits. */
+    private static @Nullable Object waitingStatementStart() {
+        // Over the connection itself, as RaceFixture reads the waiting sessions: a query would flush first.
+        return JPA.em().unwrap(Session.class).doReturningWork(connection -> {
+            try (var waiting = connection.prepareStatement("SELECT EXECUTING_STATEMENT_START"
+                    + " FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID()");
+                 var result = waiting.executeQuery()) {
+                return result.next() ? result.getObject(1) : null;
+            }
         });
     }
 
@@ -953,21 +967,17 @@ class McpConnectionManagerTest extends UnitTest {
         assertFalse(McpConnectionManager.tools("flaps").isEmpty(),
                 "a CONNECTED server must advertise its tools");
 
-        // Sample across several death/reconnect cycles. Asserts no timing of
-        // its own — only that the two reads never disagree, whenever we look.
-        var deadline = System.currentTimeMillis() + 3_000;
-        var sawNotConnected = false;
-        while (System.currentTimeMillis() < deadline) {
-            if (McpConnectionManager.status("flaps") != McpServer.Status.CONNECTED) {
-                sawNotConnected = true;
-                assertFalse(sustainedDisagreement(),
-                        "tools() must report nothing while the entry is not CONNECTED");
-            }
-            Thread.sleep(10);
-        }
-        // Known-zero guard: without a single non-CONNECTED sample the loop above
+        // Sample every 10 ms for 3 s, across several death/reconnect cycles. Asserts
+        // no timing of its own — only that the two reads never disagree, whenever we look.
+        var sawNotConnected = new AtomicBoolean();
+        var disagreeing = new AtomicInteger();
+        AwaitFixture.await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(10))
+                .failFast("tools() must report nothing while the entry is not CONNECTED",
+                        () -> sustainedDisagreement(sawNotConnected, disagreeing))
+                .until(() -> true);
+        // Known-zero guard: without a single non-CONNECTED sample the window above
         // asserted nothing, and a vacuous pass would read as coverage.
-        assertTrue(sawNotConnected, "fixture should have died at least once");
+        assertTrue(sawNotConnected.get(), "fixture should have died at least once");
     }
 
     @Test
@@ -990,13 +1000,10 @@ class McpConnectionManagerTest extends UnitTest {
             // the transport dies — that failure is our zero point.
             assertThrows(Exception.class,
                     () -> McpConnectionManager.callTool("dies", "die", new JsonObject()));
-            var deadline = System.currentTimeMillis() + 3_000;
-            while (McpConnectionManager.status("dies") == McpServer.Status.CONNECTED
-                    && System.currentTimeMillis() < deadline) {
-                Thread.sleep(1);
-            }
-            assertNotEquals(McpServer.Status.CONNECTED, McpConnectionManager.status("dies"),
-                    "cycle " + cycle + ": the manager never noticed the dead server");
+            var c = cycle;
+            AwaitFixture.await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(3))
+                    .untilAsserted(() -> assertNotEquals(McpServer.Status.CONNECTED, McpConnectionManager.status("dies"),
+                            "cycle " + c + ": the manager never noticed the dead server"));
             var millis = (System.nanoTime() - killedAt) / 1_000_000L;
             latencies.add(millis);
             if (millis < 60) prompt++;
@@ -1052,11 +1059,8 @@ class McpConnectionManagerTest extends UnitTest {
 
             assertThrows(Exception.class, () -> McpConnectionManager.callTool(name, "t", new JsonObject()));
 
-            var deadline = System.currentTimeMillis() + 10_000;
-            while ((initSessions.size() < 2 || McpConnectionManager.status(name) != McpServer.Status.CONNECTED)
-                    && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> initSessions.size() >= 2
+                    && McpConnectionManager.status(name) == McpServer.Status.CONNECTED);
             assertEquals(2, initSessions.size(), "the session loss must reconnect: " + initSessions);
             assertEquals(Optional.empty(), initSessions.get(0));
             assertEquals(Optional.empty(), initSessions.get(1), "the reconnect must not resend the old session id");
@@ -1077,16 +1081,18 @@ class McpConnectionManagerTest extends UnitTest {
 
     /** Status and tools are two reads, so one disagreeing sample can be an
      *  artifact of a legitimate transition landing between them. Require it to
-     *  persist — under the bug it lasts the whole reconnect, not 30 ms. */
-    private static boolean sustainedDisagreement() throws InterruptedException {
-        for (var i = 0; i < 3; i++) {
-            if (McpConnectionManager.status("flaps") == McpServer.Status.CONNECTED
-                    || McpConnectionManager.tools("flaps").isEmpty()) {
-                return false;
-            }
-            Thread.sleep(10);
+     *  persist for 3 samples in a row — under the bug it lasts the whole reconnect, not 30 ms. */
+    private static boolean sustainedDisagreement(AtomicBoolean sawNotConnected, AtomicInteger disagreeing) {
+        if (McpConnectionManager.status("flaps") == McpServer.Status.CONNECTED) {
+            disagreeing.set(0);
+            return false;
         }
-        return true;
+        sawNotConnected.set(true);
+        if (McpConnectionManager.tools("flaps").isEmpty()) {
+            disagreeing.set(0);
+            return false;
+        }
+        return disagreeing.incrementAndGet() >= 3;
     }
 
     // ==================== JCLAW-32: allowlist + MCP_TOOL_UNREGISTER ====================
@@ -1394,8 +1400,7 @@ class McpConnectionManagerTest extends UnitTest {
                 live -> {
                     try {
                         McpConnectionManager.connectAndAwait(server).get(10, TimeUnit.SECONDS);
-                        var deadline = System.currentTimeMillis() + 5_000;
-                        while (live.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(50);
+                        AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> !live.isEmpty());
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
@@ -1425,8 +1430,8 @@ class McpConnectionManagerTest extends UnitTest {
         var server = seedServer("await-cancel", McpServer.Transport.STDIO, cfg.toString());
 
         var future = McpConnectionManager.connectAndAwait(server);
-        // Give the connector VT a moment to actually start the subprocess.
-        Thread.sleep(200);
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> ProcessHandle.current().descendants()
+                .anyMatch(p -> p.info().commandLine().orElse("").contains(path.toString())));
         McpConnectionManager.stop("await-cancel");
         try {
             future.get(2, TimeUnit.SECONDS);
@@ -1539,13 +1544,14 @@ class McpConnectionManagerTest extends UnitTest {
         return name;
     }
 
-    private static void awaitTrue(String what, long maxMillis, java.util.function.BooleanSupplier condition)
-            throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxMillis);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("Timed out waiting for " + what);
-            Thread.sleep(20);
-        }
+    private static void awaitTrue(String what, long maxMillis, java.util.function.BooleanSupplier condition) {
+        AwaitFixture.await().atMost(Duration.ofMillis(maxMillis)).alias(what).until(condition::getAsBoolean);
+    }
+
+    /** Waits out {@code window}, with {@code invariant} holding at each check in it. */
+    private static void nothingMoreWithin(Duration window, ThrowingRunnable invariant) {
+        AwaitFixture.await().pollInterval(Duration.ofMillis(20)).during(window).atMost(window.plusSeconds(5))
+                .untilAsserted(invariant);
     }
 
     @Test
@@ -1565,9 +1571,10 @@ class McpConnectionManagerTest extends UnitTest {
             awaitTrue("the refreshed list", 5000, () -> McpConnectionManager.tools(n).size() == 2);
             // McpClient.refreshOnce swaps its list in before it republishes, so the registry trails the list.
             awaitTrue("the republish into the registry", 5000, () -> toolRegistered(McpServer.toolName(n, "b")));
-            Thread.sleep(300);
-            assertEquals(2, count(seen, "tools/list"), "one tools/list after the connect's: " + seen);
-            assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name));
+            nothingMoreWithin(Duration.ofMillis(300), () -> {
+                assertEquals(2, count(seen, "tools/list"), "one tools/list after the connect's: " + seen);
+                assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(n));
+            });
         } finally {
             if (name != null) {
                 McpConnectionManager.stop(name);
@@ -1585,8 +1592,8 @@ class McpConnectionManagerTest extends UnitTest {
                 (id, _) -> sse(ackEvent(id)).build())) {
             name = connectHttp("nolisten", http);
             awaitState(name, McpServer.Status.CONNECTED, 10);
-            Thread.sleep(300);
-            assertEquals(0, count(seen, "subscriptions/listen"), seen.toString());
+            nothingMoreWithin(Duration.ofMillis(300),
+                    () -> assertEquals(0, count(seen, "subscriptions/listen"), seen.toString()));
         } finally {
             if (name != null) {
                 McpConnectionManager.stop(name);
@@ -2836,15 +2843,10 @@ class McpConnectionManagerTest extends UnitTest {
         return a;
     }
 
-    private void awaitState(String name, McpServer.Status target, long maxSeconds) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(maxSeconds);
-        while (System.currentTimeMillis() < deadline) {
-            if (McpConnectionManager.status(name) == target) return;
-            Thread.sleep(50);
-        }
-        fail("Timed out waiting for " + name + " to reach " + target
-                + " (current=" + McpConnectionManager.status(name)
-                + ", lastError=" + McpConnectionManager.lastError(name) + ")");
+    private void awaitState(String name, McpServer.Status target, long maxSeconds) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(maxSeconds)).untilAsserted(() -> assertEquals(target,
+                McpConnectionManager.status(name), () -> name + "'s state (lastError="
+                        + McpConnectionManager.lastError(name) + ")"));
     }
 
     /** {@code category} events naming server {@code name} that any thread logs while {@code action} runs,
@@ -2856,8 +2858,7 @@ class McpConnectionManagerTest extends UnitTest {
                 live -> {
                     try {
                         action.run();
-                        var deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(maxSeconds);
-                        while (live.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(50);
+                        AwaitFixture.await().atMost(Duration.ofSeconds(maxSeconds)).until(() -> !live.isEmpty());
                     } catch (InterruptedException e) {
                         throw new RuntimeException(e);
                     }
