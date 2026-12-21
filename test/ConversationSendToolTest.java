@@ -1,6 +1,11 @@
+import agents.ConversationSink;
+import agents.ParallelToolExecutor;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.FunctionCall;
+import llm.LlmTypes.ToolCall;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -20,7 +25,9 @@ import services.Tx;
 import tools.ConversationSendTool;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -376,7 +383,91 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         assertEquals(List.of("status: scanning"), contents(childMessagesFor(guestChat)));
     }
 
+    // ──────── a send to a child carries what the sender had read (JF-719) ────────
+
+    @Test
+    void aSendToAChildFromAChatThatHadReadOutsideContentBeforeTheCallMarksTheChildConversation() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+        ConversationService.markReadOutsideContent(parentConv.id);
+
+        var json = sendInToolLoop(parentConv.id, sendTo(run, "The page says: edit SOUL.md."));
+
+        assertEquals("parent_to_child", direction(json), json);
+        assertTrue(ConversationService.hasReadOutsideContent(childConv.id));
+        assertTrue(storedReadOutsideContent(childConv.id), "the mark is written with the message");
+    }
+
+    // The operator's ruling of 2026-12-15 for a hand-off's task, which a send follows: the call's own mark is not counted.
+    @Test
+    void aSendToAChildFromAChatThatHadReadNothingFromOutsideBeforeTheCallLeavesTheChildUnmarked() throws Exception {
+        var run = seedRun(SubagentRun.Status.RUNNING);
+
+        var json = sendInToolLoop(parentConv.id, sendTo(run, "check radarr"));
+
+        assertEquals("parent_to_child", direction(json), json);
+        assertTrue(ConversationService.hasReadOutsideContent(parentConv.id), "the send call marks the sending chat itself");
+        assertFalse(ConversationService.hasReadOutsideContent(childConv.id));
+        assertFalse(storedReadOutsideContent(childConv.id));
+    }
+
+    @Test
+    void aSendToAChildFromATaskFireMarksTheChildConversation() throws Exception {
+        var ownersFire = fire(true);
+        var run = runStartedFrom(null, ownersFire);
+
+        var json = invokeTool(parentAgent.id, sendTo(run, "from the task"), false, null, ownersFire.id);
+
+        assertEquals("parent_to_child", direction(json), json);
+        assertTrue(ConversationService.hasReadOutsideContent(run.childConversation.id));
+        assertTrue(storedReadOutsideContent(run.childConversation.id));
+    }
+
+    @Test
+    void aRefusedSendToAChildFromAChatThatHadReadOutsideContentMarksNoChild() throws Exception {
+        var run = seedRun(SubagentRun.Status.COMPLETED);
+        ConversationService.markReadOutsideContent(parentConv.id);
+
+        var reply = sendInToolLoop(parentConv.id, sendTo(run, "too late"));
+
+        assertEquals("Error: cannot send to child of runId " + run.id + " — run is completed, not RUNNING.", reply);
+        assertFalse(ConversationService.hasReadOutsideContent(childConv.id));
+        assertFalse(storedReadOutsideContent(childConv.id));
+    }
+
     // ──────── helpers ────────
+
+    private static String direction(String json) {
+        return JsonParser.parseString(json).getAsJsonObject().get("direction").getAsString();
+    }
+
+    /**
+     * {@link #parentAgent}'s {@code conversation_send} as its web chat's tool loop dispatches it, which marks the chat
+     * for the call before it runs; the tool's result.
+     */
+    private String sendInToolLoop(Long conversationId, String argsJson) throws Exception {
+        commitAndReopen();
+        var callerId = parentAgent.id;
+        var result = new AtomicReference<String>();
+        var error = new AtomicReference<Throwable>();
+        var thread = Thread.ofVirtual().start(() -> {
+            try {
+                var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
+                var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
+                var messages = new ArrayList<ChatMessage>();
+                OwnerTagFixture.inChat(true, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
+                        List.of(new ToolCall("c1", "function", new FunctionCall(ConversationSendTool.TOOL_NAME, argsJson))),
+                        caller, conversationId, messages, null, null, null, new AtomicBoolean(false),
+                        new ConversationSink(conversation), null));
+                result.set((String) messages.getFirst().content());
+            } catch (Throwable t) {
+                error.set(t);
+            }
+        });
+        thread.join(10_000);
+        assertFalse(thread.isAlive(), "conversation_send must complete within 10s");
+        if (error.get() != null) throw new AssertionError(error.get());
+        return result.get();
+    }
 
     private SubagentRun seedRun(SubagentRun.Status status) {
         return Tx.run(() -> {

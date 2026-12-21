@@ -293,6 +293,8 @@ public class ConversationSendTool implements ToolRegistry.Tool {
         metadata.put("parentAgentId", run.parentAgent.id);
         if (!DEFAULT_PAYLOAD_TYPE.equals(payloadType)) metadata.put(PARAM_PAYLOAD_TYPE, payloadType);
         var msg = stampAsSubagentSend(childConv, message, metadata);
+        // Committed with the text, as a spawn's task marks the conversation it starts (JF-719).
+        if (ToolContext.readOutsideBeforeCall()) ConversationService.markReadOutsideContent(childConv.id);
         var payload = new LinkedHashMap<String, Object>();
         payload.put("action", "sent");
         payload.put("direction", "parent_to_child");

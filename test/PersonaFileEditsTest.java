@@ -304,6 +304,28 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aCallSeesItsConversationsMarkAsItStoodBeforeTheCallAndAFireCountsAsHavingReadOutsideContent() {
+        ToolRegistryFixture.canonicalForTest();
+        try {
+            var seen = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+            ToolRegistry.publish(List.of(markProbe("edits_probe_quiet", false, seen),
+                    markProbe("edits_probe_fetch", true, seen)));
+            var agent = newAgent("edits-before-call");
+            var conversation = conversation(agent, "web", null);
+
+            run(agent, conversation, "edits_probe_quiet", "{}");
+            run(agent, conversation, "edits_probe_fetch", "{}");
+            run(agent, conversation, "edits_probe_fetch", "{}");
+            run(agent, conversation, "edits_probe_quiet", "{}");
+            seen.add(ToolContext.withScope(null, 42L, ToolContext::readOutsideBeforeCall));
+
+            assertEquals(List.of(false, false, true, true, true), seen);
+        } finally {
+            ToolRegistryFixture.release();
+        }
+    }
+
     private static Agent newAgent(String name) {
         try {
             clearWorkspace(name);
@@ -387,6 +409,20 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
             @Override public String description() { return "stub that reads a page"; }
             @Override public Map<String, Object> parameters() { return Map.of("type", "object", "properties", Map.of()); }
             @Override public String execute(String argsJson, Agent agent) { return "a page"; }
+        };
+    }
+
+    /** A stub that records, when called, what {@link ToolContext#readOutsideBeforeCall} answers it. */
+    private static ToolRegistry.Tool markProbe(String name, boolean readsOutside, List<Boolean> seen) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return name; }
+            @Override public String description() { return "stub that records the mark before its call"; }
+            @Override public Map<String, Object> parameters() { return Map.of("type", "object", "properties", Map.of()); }
+            @Override public boolean readsOutsideContent(String argsJson, Agent agent) { return readsOutside; }
+            @Override public String execute(String argsJson, Agent agent) {
+                seen.add(ToolContext.readOutsideBeforeCall());
+                return "ok";
+            }
         };
     }
 }

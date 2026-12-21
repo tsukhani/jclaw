@@ -119,7 +119,11 @@ public final class ParallelToolExecutor {
         }
         // JF-136: the model reads the whole conversation, so once outside text is in it, persona-file edits wait.
         // Only noted here: this may be a call's own thread, whose write would wait on the row the turn holds.
+        // JF-719: the mark from before the call goes with it. A noted conversation answers from memory, so this reads
+        // the row at most once per conversation.
+        Boolean readOutsideBefore = null;
         if (conversationId != null && ToolRegistry.readsOutsideContent(rawName, rawArgs, agent)) {
+            readOutsideBefore = ConversationService.hasReadOutsideContent(conversationId);
             ConversationService.noteReadOutsideContent(conversationId);
         }
         // JCLAW-170: use the rich-output path so search-style tools can emit a
@@ -128,7 +132,8 @@ public final class ParallelToolExecutor {
         // JCLAW-462: expose the run scope (conversation id for chat, task-run
         // id for task fires) to tools that need it (ccr_retrieve) via
         // ToolContext, set on this tool's own VT.
-        var scope = new ToolContext.Scope(conversationId, requestId, taskRunId, cancelled, turnCancel, toolCall.id());
+        var scope = new ToolContext.Scope(conversationId, requestId, taskRunId, cancelled, turnCancel, toolCall.id(),
+                readOutsideBefore);
         var result = ToolContext.withScope(scope, () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
         logResult(agent, displayName, result.text());
         return result;

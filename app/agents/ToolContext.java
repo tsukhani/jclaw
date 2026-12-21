@@ -2,6 +2,7 @@ package agents;
 
 import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
+import services.ConversationService;
 import services.TaskRunRegistry;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,11 +37,13 @@ public final class ToolContext {
      * {@code taskRunId} is set. {@code requestId} is the USER row the dispatching turn answers in that conversation
      * ({@link AgentExecutionSink#requestId}), null when it names none; {@code cancel} reads the turn's stop signals
      * (Stop in chat, a subagent kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag,
-     * which {@link #onCancel} registers against; {@code toolCallId} is the model's id for the call being dispatched.
+     * which {@link #onCancel} registers against; {@code toolCallId} is the model's id for the call being dispatched;
+     * {@code readOutsideBefore} is the conversation's outside-content mark as it stood before the dispatch marked it
+     * for this call, null when the dispatch marked nothing ({@link #readOutsideBeforeCall}).
      */
     public record Scope(@Nullable Long conversationId, @Nullable Long requestId, @Nullable Long taskRunId,
                         @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
-                        @Nullable String toolCallId) {}
+                        @Nullable String toolCallId, @Nullable Boolean readOutsideBefore) {}
 
     private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
 
@@ -67,7 +70,7 @@ public final class ToolContext {
     public static <T> T withScope(@Nullable Long conversationId, @Nullable Long taskRunId,
                                   @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
                                   @Nullable String toolCallId, Supplier<T> body) {
-        return withScope(new Scope(conversationId, null, taskRunId, cancel, turnCancel, toolCallId), body);
+        return withScope(new Scope(conversationId, null, taskRunId, cancel, turnCancel, toolCallId, null), body);
     }
 
     /** Run {@code body} with {@code scope} visible to the accessors below. */
@@ -128,6 +131,20 @@ public final class ToolContext {
         if (s == null) return false;
         var cancel = s.cancel();
         return (cancel != null && cancel.getAsBoolean()) || TaskRunRegistry.isCancelled(s.taskRunId());
+    }
+
+    /**
+     * Whether text this call writes into another conversation, a child's task or a send to a running child, brings
+     * outside content there (JF-719): its conversation's mark as it stood before the dispatch marked it for this call,
+     * since the model wrote the call's arguments before reading its result. True with no conversation: a task fire's
+     * or an eval capture's own reads are never marked, so nothing shows that it read none.
+     */
+    public static boolean readOutsideBeforeCall() {
+        var s = SCOPE.get();
+        var conversationId = s == null ? null : s.conversationId();
+        if (s == null || conversationId == null) return true;
+        var before = s.readOutsideBefore();
+        return before != null ? before : ConversationService.hasReadOutsideContent(conversationId);
     }
 
     /** The id the model gave the call being dispatched, or {@code null} outside a dispatch that carries one. */

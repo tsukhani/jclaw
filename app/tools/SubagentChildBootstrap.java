@@ -332,6 +332,8 @@ final class SubagentChildBootstrap {
             childConv.parentContext = parentContextSummary;
         }
         childConv.save();
+        // JF-719: the task and any inherited summary are the spawning turn's words, so the child holds what it had read.
+        if (ToolContext.readOutsideBeforeCall()) ConversationService.markReadOutsideContent(childConv.id);
         return childConv;
     }
 

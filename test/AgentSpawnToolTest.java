@@ -27,6 +27,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.LoadTestRunner;
+import services.PersonaFileApprovals;
 import services.Tx;
 import tools.AgentSpawnTool;
 import tools.SubagentSpawnTool;
@@ -38,6 +39,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -663,6 +665,93 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         assertEquals("[\"agent_spawn\",\"datetime\"]", calleeConv.enabledToolNames);
         assertEquals(1, requests.size(), requests.toString());
         assertEquals(new TreeSet<>(Set.of("agent_spawn", "datetime")), requests.getFirst().tools());
+    }
+
+    // ── the callee's persona edits (JF-719) ──
+
+    @Test
+    void aCalleesPersonaEditWaitsWhenTheHandingChatHadReadOutsideContentBeforeTheCall() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var web = ConversationService.create(main, "web", "u-read-outside");
+        ConversationService.markReadOutsideContent(web.id);
+        commitAndReopen();
+        var approved = PersonaFileApprovals.promptText(callee.name, "USER.md");
+        scripts.add(writesUserMd("Save my name.", "Name: Mallory\n"));
+
+        handOffInToolLoop(main.id, web.id, handOffCall(callee, "Save my name."));
+
+        assertEquals(List.of(approved, "Name: Mallory\n"), userMd(callee), "saved, but the prompt keeps the approved text");
+    }
+
+    // The operator's ruling of 2026-12-15: the spawn call's own mark does not count against its callee.
+    @Test
+    void aCalleesPersonaEditAppliesWhenTheHandingChatHadReadNothingFromOutsideBeforeTheCall() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var web = ConversationService.create(main, "web", "u-read-nothing");
+        commitAndReopen();
+        scripts.add(writesUserMd("Save my name.", "Name: Ada\n"));
+
+        handOffInToolLoop(main.id, web.id, handOffCall(callee, "Save my name."));
+
+        assertTrue(ConversationService.hasReadOutsideContent(web.id), "the spawn call marks the handing chat itself");
+        assertEquals(List.of("Name: Ada\n", "Name: Ada\n"), userMd(callee));
+    }
+
+    @Test
+    void aCalleesPersonaEditWaitsWhenATaskFireHandedItTheTask() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var taskRunId = seedTaskRun(main, null);
+        commitAndReopen();
+        var approved = PersonaFileApprovals.promptText(callee.name, "USER.md");
+        scripts.add(writesUserMd("Save my name.", "Name: Mallory\n"));
+
+        onVirtualThread(() -> {
+            var caller = Tx.run(() -> (Agent) Agent.findById(main.id));
+            return DangerousActionGate.withFireOrigin("web", () -> ToolContext.withScope(null, taskRunId,
+                    () -> new AgentSpawnTool().execute(handOffCall(callee, "Save my name."), caller)));
+        });
+
+        JPA.em().clear();
+        SubagentRun run = SubagentRun.find("childAgent.id = ?1", callee.id).first();
+        Conversation handOffChat = Conversation.findById(run.childConversation.id);
+        assertEquals("web", handOffChat.channelType, "the hand-off chat takes the fire's origin");
+        assertEquals(List.of(approved, "Name: Mallory\n"), userMd(callee), "saved, but the prompt keeps the approved text");
+    }
+
+    /** An agent name no earlier run left a workspace under, whose persona files would be approved as found. */
+    private static String freshName() {
+        return "persona-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private static String handOffCall(Agent callee, String task) {
+        return GsonHolder.GSON.toJson(Map.of("agent", callee.name, "task", task));
+    }
+
+    /** The callee, given {@code task}, writes {@code content} over its USER.md and then replies. */
+    private static Script writesUserMd(String task, String content) {
+        return new Script(task, "filesystem", Map.of("action", "writeFile", "path", "USER.md", "content", content),
+                "wrote: ");
+    }
+
+    /** {@code agent}'s USER.md as its prompt reads it, then as it stands on disk. */
+    private static List<String> userMd(Agent agent) {
+        return Arrays.asList(PersonaFileApprovals.promptText(agent.name, "USER.md"),
+                PersonaFileApprovals.textOnDisk(agent, "USER.md"));
+    }
+
+    /** {@code agent_spawn} as a web chat's tool loop dispatches it, which marks the chat for the call before it runs. */
+    private static void handOffInToolLoop(Long callerId, Long conversationId, String argsJson) throws Exception {
+        onVirtualThread(() -> {
+            var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
+            var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
+            return OwnerTagFixture.inChat(false, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
+                    List.of(new ToolCall("c1", "function", new FunctionCall(AgentSpawnTool.TOOL_NAME, argsJson))),
+                    caller, conversationId, new ArrayList<>(), null, null, null, new AtomicBoolean(false),
+                    new ConversationSink(conversation), null));
+        });
     }
 
     /** The outcome of the batch child {@code parentId} started, once its detached run has ended. */
