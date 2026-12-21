@@ -1734,6 +1734,31 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     @Test
+    void aStopWhoseDropOfTheInterruptedRequestsPastTwentyFailsStillEndsAReadTurnsWaitWithinASecond() {
+        var held = new HeldCall();
+        script.add(held);
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        InterruptedRequestsFixture.fillToTheLimit(convo, InterruptedRequestsFixture.UNREADABLE_FILES);
+        var tab = new Tab();
+        var stopLog = new AtomicReference<List<EventLogger.Captured>>();
+
+        var stopped = stoppedWhileWaiting(convo, "Hi", acquire(), true, held, tab,
+                () -> stopLog.set(EventLogger.captureForTest(() -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                        ConversationQueue.stopOperatorTurn(convo.id, "web")))));
+
+        assertEndedOnItsStop(convo, stopped, tab);
+        assertEquals(List.of(MODEL), models());
+        var dropFailed = "Dropping the interrupted requests of conversation %d past the last 20 failed: "
+                .formatted(convo.id);
+        assertEquals(List.of("WARN queue null " + dropFailed), stopLog.get().stream()
+                .filter(e -> e.message().startsWith(dropFailed))
+                .map(e -> String.join(" ", e.level(), e.category(), e.agentId(), e.message().substring(0,
+                        dropFailed.length())))
+                .toList(), "the stop listed the turn's request, and its failure to drop R1 is logged");
+    }
+
+    @Test
     void aStopEndsADrainedTurnsWaitOnItsFirstCallWithinASecond() {
         var held = new HeldCall();
         script.add(held);

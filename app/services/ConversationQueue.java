@@ -1094,6 +1094,8 @@ public class ConversationQueue {
         }
         // The watchers' turn ends now, not when the stopped turn next looks at its flag.
         ConversationTurnStream.stop(conversationId, stoppedGeneration);
+        // Ahead of the database work below: nothing else ends a read turn's wait on its model call (JF-894).
+        TurnCancellation.cancel(stopped);
         if (markerFailure != null) {
             EventLogger.warn(QUEUE, "Stop marker not written for conversation %d: %s"
                     .formatted(conversationId, markerFailure.getMessage()));
@@ -1106,8 +1108,15 @@ public class ConversationQueue {
             takenOut.add(stoppedKind);
         }
         takenOut.add(droppedKind);
-        if (listed) takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
-        TurnCancellation.cancel(stopped);
+        if (listed) {
+            try {
+                takenOut.addAll(InterruptedRequests.dropOverLimit(conversationId));
+            } catch (RuntimeException e) {
+                // Not rethrown, or the request handed on below never runs.
+                EventLogger.warn(QUEUE, "Dropping the interrupted requests of conversation %d past the last %d failed: %s"
+                        .formatted(conversationId, InterruptedRequests.MAX, e.getMessage()));
+            }
+        }
         dropWaiters(conversationId, release.dropped());
         handOnAfterStop(conversationId, release, notice, markerOwed);
         // Last: the recheck can wait on an Include of any side, which a stop must not keep the next request waiting for.

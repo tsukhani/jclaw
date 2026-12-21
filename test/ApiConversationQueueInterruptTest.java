@@ -1,3 +1,4 @@
+import agents.TurnCancellation;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -10,6 +11,8 @@ import models.PendingInbound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.mvc.Http;
 import play.test.Fixtures;
@@ -19,6 +22,7 @@ import services.AttachmentService;
 import services.ConversationQueue;
 import services.ConversationQueue.QueuedMessage;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
 
@@ -33,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -643,6 +648,80 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         }
 
         assertEquals(expected.subList(0, 20), interrupted(convo), "R1 went when R21 came");
+    }
+
+    @ParameterizedTest(name = "dropping R1 fails: {0}")
+    @ValueSource(booleans = {false, true})
+    void aStopPastTwentyCancelsItsTurnAndRunsTheNextRequestWhetherOrNotDroppingTheOldestFails(boolean dropFails)
+            throws InterruptedException {
+        var convo = seed("jf1019-hand-on", "web");
+        InterruptedRequestsFixture.fillToTheLimit(convo, dropFails ? InterruptedRequestsFixture.UNREADABLE_FILES : null);
+        var running = busyWith(convo, "A", "B");
+
+        var stop = stopPastTwenty(convo, running);
+
+        assertTrue(stop.cancelled(), "the stop ran the action that ends its turn's model call");
+        assertEquals(dropFailures(convo, dropFails), stop.dropFailures());
+        awaitIdle(convo.id);
+        assertEquals(List.of("B"), userRows(convo.id), "B ran in A's place");
+        assertEquals(aAndR20ToR2(), interrupted(convo));
+    }
+
+    @ParameterizedTest(name = "dropping R1 fails: {0}")
+    @ValueSource(booleans = {false, true})
+    void aStopPastTwentyWithNothingQueuedCancelsItsTurnAndAnnouncesTheConversationIdleWhetherOrNotDroppingTheOldestFails(
+            boolean dropFails) {
+        var convo = seed("jf1019-idle", "web");
+        InterruptedRequestsFixture.fillToTheLimit(convo, dropFails ? InterruptedRequestsFixture.UNREADABLE_FILES : null);
+        var running = busyWith(convo, "A");
+        var stop = new AtomicReference<StopPastTwenty>();
+
+        var heard = BusyAnnouncements.heardWhile(convo.id, () -> stop.set(stopPastTwenty(convo, running)));
+
+        assertTrue(stop.get().cancelled(), "the stop ran the action that ends its turn's model call");
+        assertEquals(dropFailures(convo, dropFails), stop.get().dropFailures());
+        assertEquals(List.of(BusyAnnouncements.busy(convo.id, false)), heard, "every open tab reads it idle");
+        assertFalse(ConversationQueue.isBusy(convo.id));
+        assertEquals(aAndR20ToR2(), interrupted(convo));
+    }
+
+    /** Whether the stopped turn's cancel action ran, and the stop's failures to drop the oldest, as level and prefix. */
+    private record StopPastTwenty(boolean cancelled, List<String> dropFailures) {}
+
+    /**
+     * The operator's Stop of the turn running on {@code flag}, which waits on its model call: that wait registers the
+     * action that ends the call, and only a stop's cancel runs it (JF-894).
+     */
+    private static StopPastTwenty stopPastTwenty(Conversation convo, AtomicBoolean flag) {
+        var cancelled = new CountDownLatch(1);
+        try (var _ = TurnCancellation.register(flag, cancelled::countDown)) {
+            var log = EventLogger.captureForTest(() -> assertEquals(ConversationQueue.OperatorStop.STOPPED,
+                    ConversationQueue.stopOperatorTurn(convo.id, "web", true)));
+            var prefix = dropFailedPrefix(convo);
+            return new StopPastTwenty(cancelled.await(1, TimeUnit.SECONDS), log.stream()
+                    .filter(e -> e.message().startsWith(prefix))
+                    .map(e -> String.join(" ", e.level(), e.category(), e.message().substring(0, prefix.length())))
+                    .toList());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    private static String dropFailedPrefix(Conversation convo) {
+        return "Dropping the interrupted requests of conversation %d past the last 20 failed: ".formatted(convo.id);
+    }
+
+    private static List<String> dropFailures(Conversation convo, boolean dropFails) {
+        return dropFails ? List.of("WARN queue " + dropFailedPrefix(convo)) : List.of();
+    }
+
+    /** The list once A's stop took R1 off it, newest first. */
+    private static List<String> aAndR20ToR2() {
+        var expected = new ArrayList<String>();
+        expected.add("A, stopped");
+        for (int i = 20; i >= 2; i--) expected.add("R" + i + ", stopped");
+        return expected;
     }
 
     @Test
