@@ -65,7 +65,7 @@
     "globals": "17.15.0",
     "h3": "^1.15.11",
     "html-validate": "^11.22.1",
-    "jsdom": "^31.0.0",
+    "jsdom": "~31.2.0",
     "lint-staged": "^17.1.0",
     "postcss-html": "^2.0.0",
     "stylelint": "^18.0.0",

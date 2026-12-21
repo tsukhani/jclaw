@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import axe from 'axe-core'
 import ChatContextMeter from '~/components/ChatContextMeter.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import { billedSplitOf } from '~/utils/usage-cost'
+import { loadPopoverContent } from './popover-content'
 
 /**
  * JCLAW-314 — ChatContextMeter coverage.
@@ -15,6 +16,8 @@ import { billedSplitOf } from '~/utils/usage-cost'
  */
 
 type MeterProps = InstanceType<typeof ChatContextMeter>['$props']
+
+beforeAll(loadPopoverContent)
 
 async function openCard(props: MeterProps) {
   const component = await mountSuspended(ChatContextMeter, { props })

@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import type { Message } from '~/types/api'
 import type { MessageUsage } from '~/utils/usage-cost'
 import { renderMarkdownStreaming } from '~/utils/chat-markdown'
+import { loadPopoverContent } from './popover-content'
 
 function msg(o: Partial<Message> = {}): Message {
   return { id: 1, role: 'assistant', content: 'hello', createdAt: '2026-07-10T00:00:00Z', ...o } as Message
@@ -390,6 +391,8 @@ describe('ChatMessage stop marker (JCLAW-1388)', () => {
 })
 
 describe('ChatMessage usage card', () => {
+  beforeAll(loadPopoverContent)
+
   // The two-call reply the operator asked about: the second call reread the first's prompt plus the tool result.
   const twoCalls = {
     prompt: 54_581, completion: 228, total: 54_809, reasoning: 0, cached: 40_448,

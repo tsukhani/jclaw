@@ -8,19 +8,19 @@ import { vi } from 'vitest'
 // matchMedia — used by useTheme (prefers-color-scheme + prefers-reduced-motion)
 // and the login/setup-password pages. Reports no match (light theme, motion
 // enabled) and supports change subscription so useTheme's
-// `mq.addEventListener('change', …)` wiring doesn't throw.
-if (typeof window.matchMedia !== 'function') {
-  window.matchMedia = vi.fn((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(() => false),
-  })) as unknown as typeof window.matchMedia
-}
+// `mq.addEventListener('change', …)` wiring doesn't throw. Replaces jsdom's own
+// (31.1+), which answers for a 1024×768 screen and, once one of its lists
+// exists, arms a rendering timer on every DOM change that fake-timer tests count.
+window.matchMedia = vi.fn((query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addEventListener: vi.fn(),
+  removeEventListener: vi.fn(),
+  addListener: vi.fn(),
+  removeListener: vi.fn(),
+  dispatchEvent: vi.fn(() => false),
+})) as unknown as typeof window.matchMedia
 
 // scrollIntoView — used by guide.vue and chat.vue for smooth scrolling.
 if (typeof Element.prototype.scrollIntoView !== 'function') {

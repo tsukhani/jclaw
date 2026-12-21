@@ -467,7 +467,12 @@ describe('Chat page — a jump from the outline\'s drawer (JF-1100)', () => {
     }
     await flushPromises()
   }
-  afterEach(() => vi.useRealTimers())
+  // jsdom (31.1+) runs every animation frame and focus fixup off one shared timer, armed by any DOM change while an
+  // element holds focus. Armed on the fake clock and dropped with it, it never fires again in this file's window.
+  afterEach(() => {
+    if (vi.isFakeTimers()) vi.runOnlyPendingTimers()
+    vi.useRealTimers()
+  })
 
   const drawer = () => document.getElementById('chat-outline-panel-overlay')
   const inDrawer = (selector: string) => `#chat-outline-panel-overlay ${selector}`

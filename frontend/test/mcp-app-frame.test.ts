@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { registerEndpoint } from '@nuxt/test-utils/runtime'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
-import { nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import McpAppFrame from '~/components/chat/McpAppFrame.vue'
 import { MCP_APP_INIT_TIMEOUT_MS, MCP_APP_LOAD_CAP_MS, mcpAppHostKey, type McpAppHost } from '~/composables/useMcpAppBridge'
 import type { McpAppCall } from '~/types/api'
@@ -18,8 +18,10 @@ const CALL: McpAppCall = {
 let wrapper: VueWrapper | null = null
 
 function mountFrame(host?: McpAppHost) {
-  wrapper = mount(McpAppFrame, {
-    props: { call: CALL },
+  // The chat removes a view by no longer rendering it, so Vue runs its unmount hooks with the iframe still on the page.
+  // wrapper.unmount() first takes the attachTo container off the page, where an iframe has no contentWindow (jsdom 31.3+).
+  const shown = ref(true)
+  wrapper = mount(defineComponent(() => () => (shown.value ? h(McpAppFrame, { call: CALL }) : null)), {
     attachTo: document.body,
     global: { provide: host ? { [mcpAppHostKey as symbol]: host } : {} },
   })
@@ -34,7 +36,11 @@ function mountFrame(host?: McpAppHost) {
     clicked(true)
     iframe.focus()
   }
-  return { iframe, view, post, fromView, load, click, sent: () => post.mock.calls.map(([message]) => message) }
+  const remove = async () => {
+    shown.value = false
+    await nextTick()
+  }
+  return { iframe, view, post, fromView, load, click, remove, sent: () => post.mock.calls.map(([message]) => message) }
 }
 
 /** A ResizeObserver whose callback the test fires, as use-chat-scroll.test.ts stubs one. */
@@ -298,18 +304,19 @@ describe('McpAppFrame', () => {
     }])
   })
 
-  it('sends ui/resource-teardown before removing an initialized view, and nothing for one that never initialized', () => {
+  it('sends ui/resource-teardown before removing an initialized view, and nothing for one that never initialized', async () => {
     const first = mountFrame()
     first.fromView(initialize)
     first.fromView(initialized)
-    wrapper!.unmount()
-    wrapper = null
+    await first.remove()
+    expect(first.iframe.isConnected).toBe(false)
     expect(first.sent().at(-1)).toEqual(
       { jsonrpc: '2.0', id: 1, method: 'ui/resource-teardown', params: { reason: 'The chat removed this view.' } })
+    wrapper!.unmount()
 
     const second = mountFrame()
-    wrapper!.unmount()
-    wrapper = null
+    await second.remove()
+    expect(second.iframe.isConnected).toBe(false)
     expect(second.sent()).toEqual([])
   })
 
