@@ -131,13 +131,17 @@ watch(() => table.getRowModel().rows.map(r => r.id), (ids, before) => {
 }, { flush: 'pre' })
 
 function onFocusIn(e: FocusEvent) {
+  // The wrapper's ring surrounds the whole table, so focus there reaches no row: none stays shaded, and the arrows
+  // start again from the first.
+  if (e.target === e.currentTarget) focusedRowId.value = null
   const rowId = (e.target as HTMLElement).dataset.rowId
   if (rowId !== undefined) focusedRowId.value = rowId
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  const targetRowId = (e.target as HTMLElement).dataset.rowId
   // Keys bubbling from a control inside the table (a sort button, a checkbox, a row's star) belong to that control.
-  if (e.target !== e.currentTarget && (e.target as HTMLElement).dataset.rowId === undefined) return
+  if (e.target !== e.currentTarget && targetRowId === undefined) return
   const rows = table.getRowModel().rows
   if (!rows.length) return
   const current = rows.findIndex(r => r.id === focusedRowId.value)
@@ -150,9 +154,12 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     focusRow(rows[Math.max(current - 1, 0)]!.id)
   }
-  else if (e.key === 'Enter' && current >= 0) {
+  else if (e.key === 'Enter' && targetRowId !== undefined) {
+    // Only the row holding focus, and so the ring, opens: Enter on the wrapper opens none.
+    const row = rows.find(r => r.id === targetRowId)
+    if (!row) return
     e.preventDefault()
-    emit('row-click', rows[current]!.original)
+    emit('row-click', row.original)
   }
 }
 

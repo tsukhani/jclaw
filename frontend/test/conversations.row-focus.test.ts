@@ -168,6 +168,61 @@ describe('Conversations — the keyboard\'s row through a live refresh', () => {
     expect(navigateToMock).not.toHaveBeenCalled()
   })
 
+  it('gives Pinned\'s table focus with none of its rows reached when Running empties, though a row was reached there before', async () => {
+    server.running = [poller]
+    server.pinned = [row(201, 'Roadmap', { pinned: true }), row(202, 'Budget', { pinned: true })]
+    const page = await mountPage()
+    await arrowTo(page.find('[data-testid="pinned-conversations"]'), 2)
+    expect(focused()).toBe('row Budget')
+    await arrowTo(page.find('[data-testid="running-conversations"]'), 1)
+
+    server.running = []
+    server.list = [row(302, 'Telegram poller retry')]
+    turnEnded(302)
+    await vi.waitFor(() => expect(page.find('[data-testid="running-conversations"]').exists()).toBe(false))
+    await nextTick()
+
+    expect(focused()).toBe('wrapper pinned-conversations')
+    await press('Enter')
+    expect(navigateToMock).not.toHaveBeenCalled()
+    await press('ArrowDown')
+    expect(focused()).toBe('row Roadmap')
+  })
+
+  it('moves focus to All conversations\' table when a refresh empties Pinned, as its last conversation starts a turn', async () => {
+    server.pinned = [row(201, 'Roadmap', { pinned: true })]
+    server.list = [row(101, 'Invoices')]
+    const page = await mountPage()
+    await arrowTo(page.find('[data-testid="pinned-conversations"]'), 1)
+    expect(focused()).toBe('row Roadmap')
+
+    server.pinned = []
+    server.running = [runningRow(201, 'Roadmap')]
+    turnEnded(201)
+    await vi.waitFor(() => expect(page.find('[data-testid="pinned-conversations"]').exists()).toBe(false))
+    await nextTick()
+
+    expect(focused()).toBe('wrapper conversation-list')
+    await press('Enter')
+    expect(navigateToMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves focus on the page when Running empties while nothing has focus', async () => {
+    server.running = [poller]
+    server.pinned = [row(201, 'Roadmap', { pinned: true })]
+    const page = await mountPage()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    expect(focused()).toBe('body')
+
+    server.running = []
+    server.list = [row(302, 'Telegram poller retry')]
+    turnEnded(302)
+    await vi.waitFor(() => expect(page.find('[data-testid="running-conversations"]').exists()).toBe(false))
+    await nextTick()
+
+    expect(focused()).toBe('body')
+  })
+
   it('moves focus to All conversations\' table when Running empties and nothing is pinned', async () => {
     server.running = [poller]
     server.list = [row(101, 'Invoices')]

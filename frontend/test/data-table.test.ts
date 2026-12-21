@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { h, nextTick } from 'vue'
+import { h, nextTick, type VNode } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import type { RowData } from '@tanstack/vue-table'
 import type { DataTableColumn } from '~/utils/data-table'
@@ -111,11 +111,13 @@ describe('DataTable', () => {
     const wrapper = component.find('[tabindex="0"]')
     await wrapper.trigger('keydown', { key: 'ArrowDown' })
     await component.find('th button').trigger('keydown', { key: 'Enter' })
-    expect(component.emitted('row-click')).toBeFalsy()
+    expect(component.emitted('row-click')).toBeUndefined()
 
-    // The wrapper's own row navigation is unchanged.
+    // Only the row holding focus opens: the wrapper's ring surrounds the whole table, so its Enter opens none.
     await wrapper.trigger('keydown', { key: 'Enter' })
-    expect(component.emitted('row-click')![0]![0]).toEqual(testData[0])
+    expect(component.emitted('row-click')).toBeUndefined()
+    await component.find('tbody tr').trigger('keydown', { key: 'Enter' })
+    expect(component.emitted('row-click')).toEqual([[testData[0]]])
   })
 })
 
@@ -144,10 +146,10 @@ describe('DataTable — the keyboard\'s row', () => {
   const gamma = testData[2]!
   const delta: TestRow = { id: 4, name: 'Delta', status: 'active' }
 
-  async function mountKeyed(data: TestRow[] = testData) {
+  async function mountKeyed(data: TestRow[] = testData, columns: DataTableColumn<TestRow>[] = keyedColumns) {
     return mountSuspended(DataTable, {
       props: {
-        columns: keyedColumns as DataTableColumn<RowData>[],
+        columns: columns as DataTableColumn<RowData>[],
         data,
         getRowId: (r: RowData) => String((r as TestRow).id),
       },
@@ -365,6 +367,47 @@ describe('DataTable — the keyboard\'s row', () => {
     expect(document.activeElement).toBe(outside)
     expect(shaded(table)).toEqual(['Beta'])
     outside.remove()
+  })
+
+  it('forgets the reached row when the wrapper takes focus again, so Enter opens none and ArrowDown starts at the first row', async () => {
+    const table = await mountKeyed()
+    await reachRow(table, 2)
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    wrapperOf(table).focus()
+    await nextTick()
+    expect(focused()).toBe('wrapper')
+    expect(shaded(table)).toEqual([])
+    await press('Enter')
+    expect(table.emitted('row-click')).toBeUndefined()
+    await press('ArrowDown')
+    expect(focused()).toBe('row Alpha')
+    outside.remove()
+  })
+
+  it('leaves focus with a control the refresh mounts focused, rather than taking it back', async () => {
+    const withNote: DataTableColumn<TestRow>[] = [
+      ...keyedColumns,
+      {
+        id: 'note',
+        header: 'Note',
+        enableSorting: false,
+        // As the Conversations page's rename input does: a control that focuses itself when it mounts.
+        cell: ({ row }) => row.original.id === delta.id
+          ? h('button', { 'type': 'button', 'aria-label': 'Note Delta', 'onVnodeMounted': ({ el }: VNode) => (el as HTMLElement).focus() })
+          : null,
+      },
+    ]
+    const table = await mountKeyed(testData, withNote)
+    await reachRow(table, 2)
+    expect(tab()).toBe('button Star Beta')
+
+    await table.setProps({ data: [alpha, beta, gamma, delta] })
+    await nextTick()
+
+    expect(focused()).toBe('button Note Delta')
   })
 
   it('tabs from the focused row into its own controls, then the next row\'s, and Shift+Tab back to the previous row\'s last', async () => {

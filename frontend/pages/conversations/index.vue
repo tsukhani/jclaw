@@ -336,18 +336,24 @@ onUnmounted(() => clearTimeout(liveRefresh))
 // Rows keyed by conversation, so a refresh that moves rows leaves the keyboard on the same conversation.
 const conversationRowId = (c: Conversation) => String(c.id)
 
-// Running is v-if'd on its rows, so a refresh that empties it while focus is inside unmounts the focused element and
-// drops focus to the body: the next table takes it. Read before the render, which removes what held focus.
+// Running and Pinned are v-if'd on their rows, so a refresh that empties one while focus is inside unmounts the focused
+// element and drops focus to the body: the next table takes it. Read before the render, which removes what held focus.
+type FocusableTable = { focus: () => void }
 const runningSection = ref<HTMLElement | null>(null)
-const pinnedTable = ref<{ focus: () => void } | null>(null)
-const listTable = ref<{ focus: () => void } | null>(null)
-watch(() => runningConversations.value.length, (count) => {
-  if (count > 0 || !runningSection.value?.contains(document.activeElement)) return
-  void nextTick(() => {
-    if (document.activeElement !== document.body && document.activeElement !== null) return
-    ;(pinnedTable.value ?? listTable.value)?.focus()
-  })
-}, { flush: 'pre' })
+const pinnedSection = ref<HTMLElement | null>(null)
+const pinnedTable = ref<FocusableTable | null>(null)
+const listTable = ref<FocusableTable | null>(null)
+function handFocusOnWhenEmptied(count: () => number, section: Ref<HTMLElement | null>, next: () => FocusableTable | null) {
+  watch(count, (rows) => {
+    if (rows > 0 || !section.value?.contains(document.activeElement)) return
+    void nextTick(() => {
+      if (document.activeElement !== document.body && document.activeElement !== null) return
+      next()?.focus()
+    })
+  }, { flush: 'pre' })
+}
+handFocusOnWhenEmptied(() => runningConversations.value.length, runningSection, () => pinnedTable.value ?? listTable.value)
+handFocusOnWhenEmptied(() => pinnedConversations.value.length, pinnedSection, () => listTable.value)
 
 watch(view, () => {
   page.value = 1
@@ -1099,6 +1105,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
            the paginated set and must not affect its "Showing X-Y of N". -->
       <section
         v-if="pinnedConversations.length"
+        ref="pinnedSection"
         class="mb-4 bg-surface-elevated border border-border"
       >
         <div class="flex items-center justify-between px-4 py-2 border-b border-border">
