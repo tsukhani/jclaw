@@ -150,31 +150,43 @@ class QuotedReplyTest extends UnitTest {
     void aWebReplyToAReminderOrADeliveryCarriesOutsideTextAndOneToTheChatsOwnTurnsDoesNot() {
         // JF-717: an agent wrote the reminder, and a delivery can carry whatever its sender read.
         assertEquals(new QuotedReply.Turn("[Replying to a reminder]\n> r\n\nok", true),
-                QuotedReply.webTurn("ok", "reminder", "r"));
+                QuotedReply.webTurn("ok", "reminder", "r", true));
         assertEquals(new QuotedReply.Turn("[Replying to a message delivered to this chat]\n> d\n\nok", true),
-                QuotedReply.webTurn("ok", "delivered", "d"));
+                QuotedReply.webTurn("ok", "delivered", "d", true));
         assertEquals(new QuotedReply.Turn("[Replying to an earlier reply from you]\n> a\n\nok", false),
-                QuotedReply.webTurn("ok", "assistant", "a"));
+                QuotedReply.webTurn("ok", "assistant", "a", true));
         assertEquals(new QuotedReply.Turn("[Replying to an earlier message of mine]\n> u\n\nok", false),
-                QuotedReply.webTurn("ok", "user", "u"));
+                QuotedReply.webTurn("ok", "user", "u", true));
+    }
+
+    @Test
+    void aWebReplyToTheChatsOwnTurnsTakenInAnotherConversationCarriesOutsideText() {
+        // JF-784: the other conversation's turns may carry whatever it read.
+        assertEquals(new QuotedReply.Turn("[Replying to an earlier reply from you]\n> a\n\nok", true),
+                QuotedReply.webTurn("ok", "assistant", "a", false));
+        assertEquals(new QuotedReply.Turn("[Replying to an earlier message of mine]\n> u\n\nok", true),
+                QuotedReply.webTurn("ok", "user", "u", false));
+        assertEquals(new QuotedReply.Turn("[Replying to a reminder]\n> r\n\nok", true),
+                QuotedReply.webTurn("ok", "reminder", "r", false));
+        assertEquals(new QuotedReply.Turn("/help", false), QuotedReply.webTurn("/help", "assistant", "a", false));
     }
 
     @Test
     void aWebReplyToAnIncludedSideAnswerNamesItTheSidesAndCarriesOutsideText() {
         // JF-692: the side's words, never the operator's, and they may carry what the side read.
         assertEquals(new QuotedReply.Turn("[Replying to a side conversation's answer I included]\n> s\n\nok", true),
-                QuotedReply.webTurn("ok", "side_answer", "s"));
+                QuotedReply.webTurn("ok", "side_answer", "s", true));
     }
 
     @Test
     void aWebCommandSentAsAReplyToAReminderRunsWithoutTheQuoteSoCarriesNoOutsideText() {
-        assertEquals(new QuotedReply.Turn("/help", false), QuotedReply.webTurn("/help", "reminder", "r"));
+        assertEquals(new QuotedReply.Turn("/help", false), QuotedReply.webTurn("/help", "reminder", "r", true));
     }
 
     @Test
     void aWebReplyOfAnUnknownKindHasNoTurn() {
-        assertNull(QuotedReply.webTurn("ok", "system", "x"));
-        assertNull(QuotedReply.webTurn("ok", null, "x"));
+        assertNull(QuotedReply.webTurn("ok", "system", "x", true));
+        assertNull(QuotedReply.webTurn("ok", null, "x", true));
     }
 
     @Test

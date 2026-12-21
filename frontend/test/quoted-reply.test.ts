@@ -66,6 +66,25 @@ describe('quoteFor (JCLAW-1299)', () => {
     expect(QUOTE_KIND_LABELS.side_answer).toBe('Replying to a side conversation\'s answer')
   })
 
+  it('quotes a background completion\'s notice as a delivered message, never as the operator\'s (JF-784)', () => {
+    const notices = [
+      msg({ role: 'user', messageKind: 'subagent_announce', content: 'Subagent "dig" finished.' }),
+      msg({ role: 'user', messageKind: 'task_run_result', content: 'Task "digest" ran.' }),
+      msg({ role: 'user', messageKind: 'scrape_job_complete', content: 'Scrape job 7 finished.' }),
+    ]
+    expect(notices.map(quoteFor)).toEqual([
+      { kind: 'delivered', text: 'Subagent "dig" finished.' },
+      { kind: 'delivered', text: 'Task "digest" ran.' },
+      { kind: 'delivered', text: 'Scrape job 7 finished.' },
+    ])
+    expect(QUOTE_KIND_LABELS.delivered).toBe('Replying to a delivered message')
+  })
+
+  it('still quotes the operator\'s own message, with or without a kind of its own, as theirs', () => {
+    expect(quoteFor(msg({ role: 'user', content: 'u', messageKind: null })).kind).toBe('user')
+    expect(quoteFor(msg({ role: 'user', content: 'u', messageKind: 'stop_marker' })).kind).toBe('user')
+  })
+
   it('quotes a reply by its own words, never nesting the block it carried', () => {
     expect(quoteFor(msg({ content: '[Replying to x]\n> earlier\n\nmy words' })).text).toBe('my words')
   })

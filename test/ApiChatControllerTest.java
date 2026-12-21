@@ -1177,7 +1177,8 @@ class ApiChatControllerTest extends FunctionalTest {
             var chat = seedWebChat(model);
             markWhenCalled.watch(chat.agentId());
             try {
-                assertIsOk(POST(endpoint, "application/json", quotingBody(chat, "ok", kind)));
+                assertIsOk(POST(endpoint, "application/json",
+                        quotingBody(chat, "ok", kind, Long.toString(chat.conversationId()))));
             } finally {
                 awaitIdle(chat.conversationId());
             }
@@ -1187,6 +1188,96 @@ class ApiChatControllerTest extends FunctionalTest {
             assertFalse(storedReadOutsideContent(chat.conversationId()));
             assertFalse(ConversationService.hasReadOutsideContent(chat.conversationId()),
                     "an agent's edit of its workspace files here still applies on its own");
+        }
+    }
+
+    // JF-784: the chat's own turns are this chat's only while the quote names it as the conversation it was taken in.
+
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource({
+            "/api/chat/send,   assistant",
+            "/api/chat/stream, assistant",
+            "/api/chat/turn,   assistant",
+            "/api/chat/send,   user",
+            "/api/chat/stream, user",
+            "/api/chat/turn,   user"
+    })
+    void aReplyQuotingAnotherConversationsTurnsMarksTheChatItRunsIn(String endpoint, String kind) throws Exception {
+        login();
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
+            var source = seedWebChat(model);
+            var chat = anotherWebChat(source);
+            markWhenCalled.watch(chat.agentId());
+            try {
+                assertIsOk(POST(endpoint, "application/json",
+                        quotingBody(chat, "ok", kind, Long.toString(source.conversationId()))));
+            } finally {
+                awaitIdle(chat.conversationId());
+            }
+            assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
+                    transcript(chat.conversationId()));
+            assertEquals(Boolean.TRUE, markWhenCalled.of(chat.conversationId()),
+                    "the turn reading the other chat's text is itself one that may ask for the edit");
+            assertTrue(storedReadOutsideContent(chat.conversationId()), "the mark is written, not only held in memory");
+            assertFalse(storedReadOutsideContent(source.conversationId()), "the chat the quote was taken in is left alone");
+        }
+    }
+
+    @ParameterizedTest(name = "{0} from {1}")
+    @CsvSource({
+            "assistant, absent",
+            "user,      absent",
+            "assistant, null",
+            "user,      '\"42x\"'",
+            "assistant, '{}'"
+    })
+    void aReplyQuotingTheChatsOwnTurnsWithNoReadableSourceMarksTheChatItRunsIn(String kind, String source)
+            throws Exception {
+        login();
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
+            var chat = seedWebChat(model);
+            markWhenCalled.watch(chat.agentId());
+            var body = source.equals("absent") ? quotingBody(chat, "ok", kind) : quotingBody(chat, "ok", kind, source);
+            try {
+                assertIsOk(POST("/api/chat/turn", "application/json", body));
+            } finally {
+                awaitIdle(chat.conversationId());
+            }
+            assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
+                    transcript(chat.conversationId()));
+            assertEquals(Boolean.TRUE, markWhenCalled.of(chat.conversationId()),
+                    "a stale tab or another client may have taken the quote anywhere");
+            assertTrue(storedReadOutsideContent(chat.conversationId()));
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/api/chat/stream", "/api/chat/turn"})
+    void aFreshChatReplyingToAnotherConversationsTurnMarksTheConversationItsTurnCreates(String endpoint)
+            throws Exception {
+        login();
+        var markWhenCalled = new MarkWhenModelCalled();
+        try (var model = HeldModel.answering(markWhenCalled)) {
+            var source = seedWebChat(model);
+            markWhenCalled.watch(source.agentId());
+            var gson = new com.google.gson.Gson();
+            var body = ("{\"agentId\": %d, \"message\": \"ok\", "
+                    + "\"quote\": {\"kind\": \"assistant\", \"text\": %s, \"conversationId\": %d}}")
+                    .formatted(source.agentId(), gson.toJson(INJECTED), source.conversationId());
+
+            assertIsOk(POST(endpoint, "application/json", body));
+
+            var conversations = conversationsOf(source.agentId());
+            assertEquals(2, conversations.size(), "a send with no conversation starts a new one: " + conversations);
+            long created = conversations.getLast();
+            awaitIdle(created);
+            assertEquals(List.of("user " + QuotedReply.webBlock("assistant", INJECTED) + "\n\nok",
+                    "assistant " + TURN_REPLY), transcript(created));
+            assertEquals(Boolean.TRUE, markWhenCalled.of(created), "marked before its first turn reached the model");
+            assertTrue(storedReadOutsideContent(created));
+            assertFalse(storedReadOutsideContent(source.conversationId()), "the chat the quote was taken in is left alone");
         }
     }
 
@@ -1237,6 +1328,13 @@ class ApiChatControllerTest extends FunctionalTest {
         return "{\"agentId\": %d, \"conversationId\": %d, \"message\": %s, \"quote\": {\"kind\": %s, \"text\": %s}}"
                 .formatted(chat.agentId(), chat.conversationId(), gson.toJson(message), gson.toJson(kind),
                         gson.toJson(INJECTED));
+    }
+
+    /** {@link #quotingBody(Seeded, String, String)} with the quote's {@code conversationId} set to the JSON {@code source}. */
+    private static String quotingBody(Seeded chat, String message, String kind, String source) {
+        var body = JsonParser.parseString(quotingBody(chat, message, kind)).getAsJsonObject();
+        body.getAsJsonObject("quote").add("conversationId", JsonParser.parseString(source));
+        return body.toString();
     }
 
     private static boolean storedReadOutsideContent(long conversationId) {

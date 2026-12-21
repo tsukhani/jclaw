@@ -612,6 +612,11 @@ export type ChatQuoteKind = 'assistant' | 'user' | 'delivered' | 'reminder' | 's
 export interface ChatQuote {
   kind: ChatQuoteKind
   text: string
+  /**
+   * The conversation the quoted message was shown in. The server reads a quote of the chat's own turns as that chat's
+   * text only when this names the conversation the reply runs in, and marks the conversation otherwise (JF-784).
+   */
+  conversationId?: number | null
 }
 
 /** One of the operator's prompts, as `GET /api/conversations/{id}/outline` lists it (ConversationOutline.Prompt). */

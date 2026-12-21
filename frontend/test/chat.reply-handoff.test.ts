@@ -1,17 +1,27 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import Chat from '~/pages/chat.vue'
 
-// Its own file: a Chat page left mounted by another spec would take the hand-off first.
+type Vm = { selectedAgentId: number, selectedConvoId: number | null, input: string, loadConversation: (id: number) => Promise<void> }
+
+function twoAgents() {
+  registerEndpoint('/api/agents', () => [
+    { id: 1, name: 'main', modelProvider: 'p', modelId: 'm', enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+    { id: 2, name: 'helper', modelProvider: 'p', modelId: 'm', enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
+  ])
+  registerEndpoint('/api/conversations', () => [])
+  registerEndpoint('/api/subagent-runs', () => [])
+}
+
+// Its own file, each test unmounting its page: a Chat page left mounted by another spec would take the hand-off first.
 describe('Chat page — a reply handed over from a reminder toast (JCLAW-1299)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+  })
+
   it('opens the reminder\'s agent with the reminder quoted above the composer', async () => {
-    registerEndpoint('/api/agents', () => [
-      { id: 1, name: 'main', modelProvider: 'p', modelId: 'm', enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
-      { id: 2, name: 'helper', modelProvider: 'p', modelId: 'm', enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
-    ])
-    registerEndpoint('/api/conversations', () => [])
-    registerEndpoint('/api/subagent-runs', () => [])
+    twoAgents()
     useChatReplyHandoff().value = { agentId: 2, quote: { kind: 'reminder', text: 'Call the dentist' } }
 
     const component = await mountSuspended(Chat)
@@ -20,7 +30,51 @@ describe('Chat page — a reply handed over from a reminder toast (JCLAW-1299)',
     const preview = component.find('[data-testid="reply-quote"]')
     expect(preview.text()).toContain('Replying to a reminder')
     expect(preview.text()).toContain('Call the dentist')
-    expect((component.vm as unknown as { selectedAgentId: number }).selectedAgentId).toBe(2)
+    expect((component.vm as unknown as Vm).selectedAgentId).toBe(2)
     expect(useChatReplyHandoff().value).toBeNull()
+    component.unmount()
+  })
+
+  it('opens a new chat of the reminder\'s agent, quote kept, when a conversation of that agent is open (JF-784)', async () => {
+    twoAgents()
+    registerEndpoint('/api/conversations/42/messages', () => [
+      { id: 9000, role: 'user', content: 'earlier talk', createdAt: '2026-05-15T10:00:00Z' },
+    ])
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const vm = component.vm as unknown as Vm
+    vm.selectedAgentId = 2
+    await flushPromises()
+    await vm.loadConversation(42)
+    await flushPromises()
+    expect(component.text()).toContain('earlier talk')
+
+    useChatReplyHandoff().value = { agentId: 2, quote: { kind: 'reminder', text: 'Call the dentist' } }
+    await flushPromises()
+
+    expect(vm.selectedConvoId).toBeNull()
+    expect(component.text()).not.toContain('earlier talk')
+    expect(component.find('[data-testid="reply-quote"]').text()).toContain('Call the dentist')
+    component.unmount()
+  })
+
+  it('switches from another agent\'s conversation to the reminder\'s agent with the quote and the words typed kept (JF-784)', async () => {
+    twoAgents()
+    registerEndpoint('/api/conversations/42/messages', () => [
+      { id: 9000, role: 'user', content: 'earlier talk', createdAt: '2026-05-15T10:00:00Z' },
+    ])
+    const component = await mountSuspended(Chat)
+    await flushPromises()
+    const vm = component.vm as unknown as Vm
+    await vm.loadConversation(42)
+    await flushPromises()
+    vm.input = 'half a thought'
+
+    useChatReplyHandoff().value = { agentId: 2, quote: { kind: 'reminder', text: 'Call the dentist' } }
+    await flushPromises()
+
+    expect([vm.selectedAgentId, vm.selectedConvoId, vm.input]).toEqual([2, null, 'half a thought'])
+    expect(component.find('[data-testid="reply-quote"]').text()).toContain('Call the dentist')
+    component.unmount()
   })
 })

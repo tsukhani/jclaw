@@ -105,11 +105,15 @@ public final class QuotedReply {
     /**
      * The web chat turn {@code message} becomes as a reply quoting {@code quoted}, a message of {@code kind}, or null
      * for a kind the chat never sends.
+     *
+     * @param takenHere whether the client named the conversation the turn runs in as the one the quote was taken in.
+     *                  A quote of the chat's own turns is that chat's text only there: taken in another conversation, or
+     *                  in one a stale tab or another client did not name, it may carry whatever that one read (JF-784).
      */
-    public static @Nullable Turn webTurn(String message, @Nullable String kind, String quoted) {
+    public static @Nullable Turn webTurn(String message, @Nullable String kind, String quoted, boolean takenHere) {
         if (kind == null) return null;
         var block = webBlock(kind, quoted);
-        return block == null ? null : fold(message, block, WEB_OUTSIDE_KINDS.contains(kind));
+        return block == null ? null : fold(message, block, WEB_OUTSIDE_KINDS.contains(kind) || !takenHere);
     }
 
     /**

@@ -44,8 +44,12 @@ export function quoteFor(msg: Message): ChatQuote {
   return { kind: quoteKindOf(msg), text: splitQuotedReply(content)?.reply ?? content }
 }
 
+// A conversation_send delivery, and the notices BackgroundCompletion.post saves (a subagent's announce, a task run's
+// report, a scrape job's completion): user-role rows whose words another agent or a job wrote, never the operator.
+const DELIVERED_KINDS = new Set(['subagent_send', 'subagent_announce', 'task_run_result', 'scrape_job_complete'])
+
 function quoteKindOf(msg: Message): ChatQuoteKind {
-  if (msg.messageKind === 'subagent_send') return 'delivered'
+  if (msg.messageKind && DELIVERED_KINDS.has(msg.messageKind)) return 'delivered'
   if (holdsSideAnswer(msg)) return 'side_answer'
   return msg.role === 'assistant' ? 'assistant' : 'user'
 }

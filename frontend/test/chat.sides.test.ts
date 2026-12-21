@@ -437,7 +437,8 @@ describe('Replying to an included side answer (JF-692)', () => {
     await send(component, 'Is that the only one?')
 
     await vi.waitFor(() => expect(bodies).toHaveLength(1))
-    expect([bodies[0]!.message, bodies[0]!.quote]).toEqual(['Is that the only one?', { kind: 'side_answer', text: answer }])
+    expect([bodies[0]!.message, bodies[0]!.quote])
+      .toEqual(['Is that the only one?', { kind: 'side_answer', text: answer, conversationId: PARENT }])
   })
 })
 

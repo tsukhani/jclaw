@@ -654,6 +654,32 @@ describe('useChatStream', () => {
       expect(contents(deps)).toEqual([])
     })
 
+    it('gives the box back its text and files but not its quote when the upload fails after another conversation opened (JF-784)', async () => {
+      const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
+      const held = heldUpload()
+      const file = note()
+      const deps = onConversation(42, {
+        attachedFiles: ref([file]),
+        uploadAttachments: held.upload,
+        quote: ref({ kind: 'assistant' as const, text: 'Three guests waited over six hours.', conversationId: 42 }),
+      })
+      const { api } = await mountStream(deps)
+
+      deps.input.value = 'Summarize the attached note.'
+      const sending = api.sendMessage()
+      deps.selectedConvoId.value = 43
+      deps.followedConvoId.value = 43
+      deps.messages.value = []
+      held.refuse('The file is larger than 25 MB.')
+      await sending
+      await flushPromises()
+
+      expect(bodies).toEqual([])
+      expect(deps.input.value).toBe('Summarize the attached note.')
+      expect(deps.attachedFiles.value).toEqual([file])
+      expect(deps.quote!.value).toBeNull()
+    })
+
     it('lets a message held behind a failed upload go out', async () => {
       const bodies = serveTurnStart(() => ({ status: 'started', conversationId: 42 }))
       const held = heldUpload()

@@ -168,9 +168,9 @@ public class ApiChatController extends Controller {
             throw ApiResponses.unreachable();
         }
 
-        var turn = parseTurn(body);
         Long conversationId = (body.has(KEY_CONVERSATION_ID) && !body.get(KEY_CONVERSATION_ID).isJsonNull())
                 ? body.get(KEY_CONVERSATION_ID).getAsLong() : null;
+        var turn = parseTurn(body, conversationId);
         if (conversationId != null) {
             refuseAnotherAgentsConversation(agent, conversationId);
             if (agent.serviceAgent) refuseReadOnlySide(conversationId);
@@ -209,15 +209,21 @@ public class ApiChatController extends Controller {
         }
     }
 
-    /** JCLAW-1299: the user turn the body's message becomes, with the block for any reply it quotes ahead of it. */
-    private static QuotedReply.Turn parseTurn(JsonObject body) {
+    /**
+     * JCLAW-1299: the user turn the body's message becomes, with the block for any reply it quotes ahead of it. The
+     * quote's own {@code conversationId} names the conversation it was taken in; a fresh chat's turn, with no
+     * {@code conversationId}, runs in none it can name.
+     */
+    private static QuotedReply.Turn parseTurn(JsonObject body, @Nullable Long conversationId) {
         var message = body.get("message").getAsString();
         if (!body.has(KEY_QUOTE) || body.get(KEY_QUOTE).isJsonNull()) return new QuotedReply.Turn(message, false);
         QuotedReply.Turn turn = null;
         if (body.get(KEY_QUOTE).isJsonObject()) {
             var quote = body.getAsJsonObject(KEY_QUOTE);
             var text = optionalString(quote, "text");
-            if (text != null) turn = QuotedReply.webTurn(message, optionalString(quote, "kind"), text);
+            boolean takenHere = conversationId != null
+                    && conversationId.equals(JsonArgs.optLong(quote, KEY_CONVERSATION_ID));
+            if (text != null) turn = QuotedReply.webTurn(message, optionalString(quote, "kind"), text, takenHere);
         }
         if (turn == null) {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST,

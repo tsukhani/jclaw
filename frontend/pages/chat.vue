@@ -234,6 +234,10 @@ const SERVICE_AGENT_SIDES = 'this is a service agent, so its side conversations 
 const input = ref('')
 // JCLAW-1299: the message the next send replies to, shown above the composer until sent or dismissed.
 const pendingQuote = ref<ChatQuote | null>(null)
+// JF-784: a quote stays in the chat it was taken from, where its text already is; another chat would read it as its own.
+watch([selectedAgentId, selectedConvoId], () => {
+  pendingQuote.value = null
+})
 // JCLAW-1569: the stream's latest checklist call, or the list a `checklist` cue carries once the turn has ended;
 // otherwise the stored row, which /reset and abandonment clear.
 const liveChecklist = ref<ChecklistItem[] | null>(null)
@@ -809,16 +813,20 @@ function focusInput() {
 }
 
 function replyToMessage(msg: Message) {
-  pendingQuote.value = quoteFor(msg)
+  pendingQuote.value = { ...quoteFor(msg), conversationId: selectedConvoId.value }
   focusInput()
 }
 
-// A reminder toast's "Reply in chat" (JCLAW-1299): open its agent's chat with the reminder quoted.
+// A reminder toast's "Reply in chat" (JCLAW-1299): open a new chat of its agent, where the toast's navigation to a bare
+// /chat lands, with the reminder quoted. The quote goes in once that move has settled, or the move's own drop takes it.
 const replyHandoff = useChatReplyHandoff()
-watch(replyHandoff, (handoff) => {
+watch(replyHandoff, async (handoff) => {
   if (!handoff) return
   replyHandoff.value = null
   selectedAgentId.value = handoff.agentId
+  await nextTick()
+  if (selectedConvoId.value !== null) newChat()
+  await nextTick()
   pendingQuote.value = handoff.quote
   focusInput()
 }, { immediate: true })
@@ -892,6 +900,8 @@ function newChat() {
   streamReasoning.value = ''
   streamStatus.value = ''
   input.value = ''
+  // A New Chat from one that has no conversation yet moves no conversation, so the drop on a move does not reach it.
+  pendingQuote.value = null
   attachedFiles.value = []
   attachError.value = null
   focusInput()

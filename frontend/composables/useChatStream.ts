@@ -1143,7 +1143,8 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     try {
       const handles = await uploadOrReportAttachError(agentId, pending)
       if (handles === null) {
-        takeBack(sent, text, quote, pending)
+        // A quote stays in the view it was taken in (JF-784): one the operator has left gets back its words alone.
+        takeBack(sent, text, gen === viewGen ? quote : null, pending)
         return
       }
       uploaded = handles
