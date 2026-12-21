@@ -13,8 +13,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.ToIntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -209,18 +212,99 @@ final class SkillKeyFinder {
         var armored = pgpPrivateKeys(text).stream().map(k -> namedByItsElement(k, masked)).toList();
         var spans = withArmoredKeys(masked, armored);
         if (spans.isEmpty()) return List.of();
+        var armoredKeys = Set.copyOf(armored);
+        var lines = new Lines(text);
         var out = new ArrayList<Found>();
         for (var span : spans) {
             if (span.phrase() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var value = valueOf(text, span);
             var beside = beside(text, span);
             // An armored body is radix-64, so a placeholder word isAValue looks for, as "your", can be a run in the key.
-            if (span.exact() && !armored.contains(span) && !isAValue(value, beside, span.bounded())) continue;
+            if (span.exact() && !armoredKeys.contains(span) && !isAValue(value, beside, span.bounded())) continue;
             var raw = text.substring(span.start(), span.end());
-            out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), raw),
-                    lineOf(text, span.start())));
+            out.add(new Found(span.start(), span.end(), value, beside, shapeName(text, span.start(), raw, lines),
+                    lines.lineOf(span.start())));
         }
         return out;
+    }
+
+    /**
+     * A text's line breaks and {@code ://} separators, found once: reading back from each value to them took time
+     * quadratic in the values a file holds (JF-795).
+     */
+    private static final class Lines {
+        private final int[] breaks;
+        private final int[] schemes;
+
+        Lines(String text) {
+            breaks = positions(text, "\n");
+            schemes = positions(text, "://");
+        }
+
+        private static int[] positions(String text, String of) {
+            return IntStream.iterate(text.indexOf(of), i -> i >= 0, i -> text.indexOf(of, i + 1)).toArray();
+        }
+
+        /** The 1-based line the position {@code at} is on. */
+        int lineOf(int at) {
+            return 1 + below(breaks, at);
+        }
+
+        /** The last line break at or before {@code at}, or -1, as {@code text.lastIndexOf('\n', at)} gives it. */
+        int lastBreak(int at) {
+            return lastAtOrBefore(breaks, at);
+        }
+
+        /** The first line break at or after {@code at}, or -1, as {@code text.indexOf('\n', at)} gives it. */
+        int nextBreak(int at) {
+            int i = below(breaks, at);
+            return i < breaks.length ? breaks[i] : -1;
+        }
+
+        /** The last {@code ://} starting at or before {@code at}, or -1, as {@code text.lastIndexOf("://", at)} gives it. */
+        int lastScheme(int at) {
+            return lastAtOrBefore(schemes, at);
+        }
+
+        private static int below(int[] positions, int at) {
+            int i = Arrays.binarySearch(positions, at);
+            return i >= 0 ? i : -i - 1;
+        }
+
+        private static int lastAtOrBefore(int[] positions, int at) {
+            int i = Arrays.binarySearch(positions, at);
+            int atOrBefore = i >= 0 ? i + 1 : -i - 1;
+            return atOrBefore == 0 ? -1 : positions[atOrBefore - 1];
+        }
+    }
+
+    /**
+     * Whether a range of {@code sorted}, ordered by start and none overlapping another, overlaps {@code [start, end)}.
+     * Their ends then ascend too, so only the first to end past {@code start} can be the first to overlap it.
+     */
+    private static <T> boolean overlapsAny(List<T> sorted, ToIntFunction<T> startOf, ToIntFunction<T> endOf, int start,
+                                           int end) {
+        int first = firstEndingAfter(sorted, endOf, start);
+        return first < sorted.size() && startOf.applyAsInt(sorted.get(first)) < end;
+    }
+
+    /** The spans of {@code sorted}, as {@link #overlapsAny} takes them, that overlap {@code [start, end)}, in order. */
+    private static List<Span> overlapping(List<Span> sorted, int start, int end) {
+        int from = firstEndingAfter(sorted, Span::end, start);
+        int to = from;
+        while (to < sorted.size() && sorted.get(to).start() < end) to++;
+        return sorted.subList(from, to);
+    }
+
+    private static <T> int firstEndingAfter(List<T> sorted, ToIntFunction<T> endOf, int at) {
+        int low = 0;
+        int high = sorted.size();
+        while (low < high) {
+            int mid = (low + high) >>> 1;
+            if (endOf.applyAsInt(sorted.get(mid)) > at) high = mid;
+            else low = mid + 1;
+        }
+        return low;
     }
 
     /** Each armored PGP private key block in {@code text} whose body is no placeholder, less the space after it. */
@@ -248,21 +332,15 @@ final class SkillKeyFinder {
      * {@link #withArmoredKeys} drops that element's run, which carried the name.
      */
     private static Span namedByItsElement(Span k, List<Span> masked) {
-        for (var s : masked) {
-            if (s.bounded() && s.element() != null && s.start() < k.end() && s.end() > k.start()) {
-                return new Span(k.start(), k.end(), true, true, false, s.element(), null);
-            }
-        }
-        return k;
+        return overlapping(masked, k.start(), k.end()).stream().filter(s -> s.bounded() && s.element() != null)
+                .findFirst().map(s -> new Span(k.start(), k.end(), true, true, false, s.element(), null)).orElse(k);
     }
 
     /** {@code spans} with each armored key taking its whole block, in place of any run the redactor masked in it. */
     private static List<Span> withArmoredKeys(List<Span> spans, List<Span> armored) {
         if (armored.isEmpty()) return spans;
         var out = new ArrayList<>(armored);
-        for (var s : spans) {
-            if (armored.stream().noneMatch(k -> s.start() < k.end() && s.end() > k.start())) out.add(s);
-        }
+        out.addAll(spans.stream().filter(s -> !overlapsAny(armored, Span::start, Span::end, s.start(), s.end())).toList());
         out.sort(Comparator.comparingInt(Span::start));
         return out;
     }
@@ -279,9 +357,8 @@ final class SkillKeyFinder {
             int start = m.start();
             int end = m.end();
             while (end > start && ".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
-            int stop = end;
             if (!namesAWebhook(besideName(text, start)) || !carriesAToken(text.substring(start, end))
-                    || masked.stream().anyMatch(s -> s.start() < stop && s.end() > start)) {
+                    || overlapsAny(masked, Span::start, Span::end, start, end)) {
                 continue;
             }
             if (out == null) out = new ArrayList<>(masked);
@@ -347,24 +424,26 @@ final class SkillKeyFinder {
      */
     private static List<Span> withHostVariables(String text, List<Span> masked) {
         var out = new ArrayList<Span>(masked.size());
+        var lines = new Lines(text);
         int lineStart = -1;
         int valuesFrom = 0;
-        List<SkillValueFiles.HostVariable> variables = null;
+        Map<Integer, SkillValueFiles.HostVariable> variables = null;
         for (var span : masked) {
-            int start = text.lastIndexOf('\n', Math.max(0, span.start() - 1)) + 1;
+            int start = lines.lastBreak(Math.max(0, span.start() - 1)) + 1;
             if (start != lineStart) {
                 lineStart = start;
-                int end = text.indexOf('\n', span.start());
+                int end = lines.nextBreak(span.start());
                 var line = text.substring(start, end < 0 ? text.length() : end);
                 int lead = 0;
                 while (lead < line.length() && Character.isWhitespace(line.charAt(lead))) lead++;
                 valuesFrom = start + lead;
-                variables = SkillValueFiles.hostVariables(line.strip());
+                var onLine = SkillValueFiles.hostVariables(line.strip());
+                // By where each value starts, so a line setting thousands is not searched once per value.
+                variables = onLine == null ? null : onLine.stream().collect(Collectors.toMap(
+                        SkillValueFiles.HostVariable::start, v -> v, (first, later) -> first));
             }
-            int from = valuesFrom;
-            var variable = !span.exact() || variables == null ? null : variables.stream()
-                    .filter(v -> from + v.start() == span.start() && from + v.end() == span.end())
-                    .findFirst().orElse(null);
+            var at = !span.exact() || variables == null ? null : variables.get(span.start() - valuesFrom);
+            var variable = at != null && valuesFrom + at.end() == span.end() ? at : null;
             out.add(variable != null && namesACredential(variable.name())
                     ? new Span(span.start(), span.end(), true, true, false, nameOf(variable.name()), null)
                     : span);
@@ -378,7 +457,10 @@ final class SkillKeyFinder {
      */
     private static List<Span> withElements(String text, List<Span> masked, Source source) {
         if (text.indexOf('<') < 0) return masked;
-        List<Span> out = null;
+        // By start: the spans never overlap and none is empty, so a run overlaps only the one starting before it, if
+        // that one ends inside it, and those starting inside it; and a span with the run's range is the only one.
+        TreeMap<Integer, Span> taken = null;
+        boolean added = false;
         var credential = new HashMap<String, Boolean>();
         var ends = new Ends(text);
         var m = START_TAG.matcher(text);
@@ -386,30 +468,32 @@ final class SkillKeyFinder {
             var named = named(text, m, ends, credential);
             if (named == null) continue;
             var run = named.run();
+            if (taken == null) {
+                taken = masked.stream().collect(Collectors.toMap(Span::start, s -> s, (a, b) -> a, TreeMap::new));
+            }
             // An element inside another's text, in a CDATA section or a comment, is part of that value: replace and
             // coversAll walk the spans in order, so none may overlap another. An attribute's value the redactor
             // masks whole, by a key's shape, is the one exception: masked, it would be named by the word before it,
             // the attribute's own "value". It takes the attribute's name instead, whatever its words, since its shape
             // already makes it a key.
-            var taken = out != null ? out : masked;
-            var overlap = taken.stream().filter(s -> s.start() < run.end() && s.end() > run.start()).toList();
-            var renamed = named.attribute() && overlap.size() == 1 && overlap.getFirst().start() == run.start()
-                    && overlap.getFirst().end() == run.end() ? overlap.getFirst() : null;
-            if (!overlap.isEmpty() && renamed == null) continue;
+            var before = taken.lowerEntry(run.start());
+            var after = taken.ceilingKey(run.start());
+            boolean overlaps = before != null && before.getValue().end() > run.start()
+                    || after != null && after < run.end();
+            var same = taken.get(run.start());
+            var renamed = named.attribute() && same != null && same.end() == run.end() ? same : null;
+            if (overlaps && renamed == null) continue;
             var value = valueOf(text, run);
             var reading = reading(value, source);
             if (renamed == null && (reading == Reading.NONE
                     || (named.label() || named.name().equalsIgnoreCase(BARE_TOKEN)) && !readsAsAKey(value))) {
                 continue;
             }
-            if (out == null) out = new ArrayList<>(masked);
-            if (renamed != null) out.remove(renamed);
-            out.add(new Span(run.start(), run.end(), true, true, reading == Reading.PHRASE && renamed == null,
-                    nameOf(named.name()), run.value()));
+            taken.put(run.start(), new Span(run.start(), run.end(), true, true,
+                    reading == Reading.PHRASE && renamed == null, nameOf(named.name()), run.value()));
+            added = true;
         }
-        if (out == null) return masked;
-        out.sort(Comparator.comparingInt(Span::start));
-        return out;
+        return taken == null || !added ? masked : new ArrayList<>(taken.values());
     }
 
     /**
@@ -874,7 +958,7 @@ final class SkillKeyFinder {
      */
     static boolean flagsACredential(String text, Source source, List<Found> found) {
         for (var span : maskedSpans(text, source)) {
-            if (found.stream().anyMatch(f -> f.start() < span.end() && f.end() > span.start())) continue;
+            if (overlapsAny(found, Found::start, Found::end, span.start(), span.end())) continue;
             var v = stripEdges(valueOf(text, span));
             var beside = beside(text, span);
             if (span.phrase() || holdsNothing(v, span.bounded()) || beside == null
@@ -908,7 +992,10 @@ final class SkillKeyFinder {
      * rewrite would break. Positions in {@code ignore} are never read.
      */
     static boolean leavesAWord(String text, @Nullable Span ignore, Source source) {
-        for (var span : maskedSpans(text, source)) {
+        var masked = maskedSpans(text, source);
+        if (masked.isEmpty()) return false;
+        var lines = new Lines(text);
+        for (var span : masked) {
             if (!span.exact() || ignore != null && span.start() < ignore.end() && span.end() > ignore.start()) continue;
             var raw = valueOf(text, span);
             var v = stripEdges(raw);
@@ -916,18 +1003,23 @@ final class SkillKeyFinder {
                 if (!holdsNothing(v, true) && !CODE.matcher(v).find()) return true;
                 continue;
             }
-            int lineEnd = text.indexOf('\n', span.end());
-            var rest = text.substring(span.end(), lineEnd < 0 ? text.length() : lineEnd);
             var beside = beside(text, span);
             boolean bounded = span.bounded();
             if (holdsNothing(v, bounded) || isAValue(raw, beside, bounded) || SkillValueFiles.name(v).equals(beside)) {
                 continue;
             }
-            if (bounded || IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find() && LINE_END.matcher(rest).matches()) {
+            if (bounded || IDENTIFIER.matcher(v).matches() && !CODE.matcher(v).find()
+                    && endsItsLine(text, span.end(), lines)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether only {@link #LINE_END}'s quotes, brackets and stops follow {@code at} on its line. */
+    private static boolean endsItsLine(String text, int at, Lines lines) {
+        int lineEnd = lines.nextBreak(at);
+        return LINE_END.matcher(text).region(at, lineEnd < 0 ? text.length() : lineEnd).matches();
     }
 
     /** Whether a value a values file gives is one, rather than a reference, a placeholder or a run such as xxxx. */
@@ -965,9 +1057,9 @@ final class SkillKeyFinder {
      * value, as a token written where a dict's key goes is: a name reaches SKILL.md.
      */
     static @Nullable String besideName(String text, int start) {
-        int i = start;
-        int lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
-        var before = text.substring(Math.max(lineStart, start - 160), i);
+        // The line's start is looked for in the window alone: a file on one line would be reread for each value.
+        var window = text.substring(Math.max(0, start - 160), start);
+        var before = window.substring(window.lastIndexOf('\n') + 1);
         var trimmed = before.replaceFirst("(?i)(?:bearer|basic|token|digest)\\s++$", "")
                 .replaceFirst("[\\s\"'`:=\\\\]++$", "");
         var m = BESIDE.matcher(trimmed);
@@ -977,23 +1069,15 @@ final class SkillKeyFinder {
     }
 
     /** The name a value's shape gives it, {@code xoxb-…} giving SLACK_TOKEN; a URL's password is PASSWORD. */
-    static @Nullable String shapeName(String text, int start, String value) {
+    private static @Nullable String shapeName(String text, int start, String value, Lines lines) {
         var v = value.strip();
         for (var shape : SHAPES) {
             if (shape.pattern().matcher(v).matches()) return shape.name();
         }
-        if (start > 3 && text.lastIndexOf("://", start) > text.lastIndexOf('\n', start) && text.startsWith("@", start + value.length())) {
+        if (start > 3 && text.startsWith("@", start + value.length()) && lines.lastScheme(start) > lines.lastBreak(start)) {
             return "PASSWORD";
         }
         return null;
-    }
-
-    private static int lineOf(String text, int at) {
-        int line = 1;
-        for (int i = 0; i < at; i++) {
-            if (text.charAt(i) == '\n') line++;
-        }
-        return line;
     }
 
     /** {@code text} with each found key replaced by {@code $NAME}, {@code names} holding each one's name in order. */

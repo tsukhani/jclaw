@@ -38,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Brings a skill into the vault format (JF-410), the one format import, upload and promotion write to the library:
@@ -819,12 +820,12 @@ public final class SkillVaultConverter {
                 removed.put(path, List.of());
                 return;
             }
-            var names = new ArrayList<String>();
+            var names = new LinkedHashSet<String>();
             boolean allExisting = true;
             for (var v : values) {
                 var origin = SkillValueFiles.origin(path, v.key());
                 var name = book.declare(v.name(), v.value(), origin);
-                if (!names.contains(name)) names.add(name);
+                names.add(name);
                 allExisting &= book.existing.contains(name);
             }
             valueFiles.add(allExisting
@@ -988,12 +989,17 @@ public final class SkillVaultConverter {
             var lines = new ArrayList<>(Arrays.asList(text.split("\n", -1)));
             var names = new LinkedHashSet<String>();
             int lineStart = 0;
+            // The keys are in order and never overlap, so those on a line follow those on the lines above it.
+            int first = 0;
             for (int i = 0; i < lines.size(); i++) {
                 var line = lines.get(i);
                 int start = lineStart;
                 int end = lineStart + line.length();
                 lineStart = end + 1;
-                var onLine = found.stream().filter(f -> f.start() < end && f.end() > start).toList();
+                while (first < found.size() && found.get(first).end() <= start) first++;
+                int past = first;
+                while (past < found.size() && found.get(past).start() < end) past++;
+                var onLine = found.subList(first, past);
                 if (onLine.isEmpty()) continue;
                 var m = DECLARATION_LINE.matcher(line);
                 if (!m.matches()) {
@@ -1636,10 +1642,12 @@ public final class SkillVaultConverter {
      * to number two different values that would share one.
      */
     private static final class Book {
+        private static final Pattern REFERENCE = Pattern.compile("\\$(\\w++)");
         final Set<String> existing;
         private final Map<String, String> valueOf = new HashMap<>();
         private final Map<String, String> nameOf = new HashMap<>();
         private final LinkedHashMap<String, Declared> added = new LinkedHashMap<>();
+        private final Map<String, Integer> nextNumber = new HashMap<>();
 
         Book(Set<String> existing) {
             this.existing = existing;
@@ -1683,10 +1691,18 @@ public final class SkillVaultConverter {
             return existing.contains(name) || added.containsKey(name);
         }
 
+        /**
+         * The first of {@code NAME_2}, {@code NAME_3} … not taken, looked for from where the last search for
+         * {@code name} ended: a name once taken stays taken until {@link #keepFirst}, and looking from 2 each time
+         * took time quadratic in the values under one name (JF-795).
+         */
         private String numbered(String name) {
-            for (int n = 2; ; n++) {
+            for (int n = nextNumber.getOrDefault(name, 2); ; n++) {
                 var candidate = SkillValueFiles.valid(name + "_" + n, "");
-                if (!taken(candidate)) return candidate;
+                if (!taken(candidate)) {
+                    nextNumber.put(name, n);
+                    return candidate;
+                }
             }
         }
 
@@ -1704,24 +1720,31 @@ public final class SkillVaultConverter {
          * {@code $NAME} now stands: replacing a key that spans lines, or declaring above it, moves the lines after it.
          */
         void reline(String path, String text) {
-            var lines = text.split("\n", -1);
             var prefix = path + " (line ";
+            var firstLines = firstLines(text);
             for (var entry : added.entrySet()) {
                 var d = entry.getValue();
-                if (!d.origin().startsWith(prefix)) continue;
-                var reference = Pattern.compile("\\$" + Pattern.quote(d.name()) + "(?!\\w)");
-                for (int i = 0; i < lines.length; i++) {
-                    if (reference.matcher(lines[i]).find()) {
-                        entry.setValue(new Declared(d.name(), d.kind(), "%s (line %d)".formatted(path, i + 1)));
-                        break;
-                    }
-                }
+                var line = d.origin().startsWith(prefix) ? firstLines.get(d.name()) : null;
+                if (line != null) entry.setValue(new Declared(d.name(), d.kind(), "%s (line %d)".formatted(path, line)));
             }
+        }
+
+        /**
+         * The line each {@code $NAME} in {@code text} first stands on, found in one pass rather than one per name: a
+         * name is capitals, digits and underscores, so {@code $NAME} stands where the word after a {@code $} is it.
+         */
+        private static Map<String, Integer> firstLines(String text) {
+            var lines = text.split("\n", -1);
+            var out = new HashMap<String, Integer>();
+            IntStream.range(0, lines.length).forEach(i -> REFERENCE.matcher(lines[i]).results()
+                    .forEach(r -> out.putIfAbsent(r.group(1), i + 1)));
+            return out;
         }
 
         void keepFirst(int n) {
             var keep = new ArrayList<>(added.keySet()).subList(0, Math.min(n, added.size()));
             added.keySet().retainAll(new HashSet<>(keep));
+            nextNumber.clear();
         }
     }
 }
