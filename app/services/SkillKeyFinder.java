@@ -20,9 +20,9 @@ import java.util.stream.IntStream;
 /**
  * Where the keys in a skill's text file are, for the vault converter (JF-410), which replaces each one in a document or
  * script by its {@code $NAME}: the runs {@link SecretRedactor#redact} masks, an armored PGP private key, which it
- * misses, and an XML value an element's name or an attribute names for a credential, less those that hold no value (a
- * {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such as
- * {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
+ * misses, and an XML value an element's name, an attribute or a plist's key names for a credential, less those that
+ * hold no value (a {@code $NAME} reference, a placeholder such as {@code <your-api-key>}, or code that reads one, such
+ * as {@code os.environ["X"]}), each with the name written beside it and the name its shape suggests. The redactor is
  * built to over-mask a log, so this is what keeps a document's examples and a script's own variables from being read
  * as keys. Each reader takes the {@link Source} the text comes from, which decides how an element's text reads.
  */
@@ -120,6 +120,14 @@ final class SkillKeyFinder {
     private static final Set<String> VALUE_ELEMENTS = Set.of("property", "set", "arg", "put");
     /** A web form's controls, whose value is mostly a button's label, as a reset_password button's Reset is. */
     private static final Set<String> FORM_CONTROLS = Set.of("input", "button");
+    private static final String PLIST_KEY = "key";
+    /** The elements after a plist's {@code <key>} that hold a value JClaw reads: a string, and data in base64. */
+    private static final Set<String> PLIST_VALUES = Set.of("string", "data");
+    /**
+     * A plist key that is a name: a strings file keys each translation by its source text, as
+     * {@code Enter your password} is, which names no value.
+     */
+    private static final Pattern PLIST_KEY_NAME = Pattern.compile("[A-Za-z_][\\w.:-]{0,127}+");
     /**
      * An Android resource reference, as a manifest's {@code @string/google_maps_key} or
      * {@code @android:string/untitled} gives one: it names where a value is.
@@ -365,9 +373,8 @@ final class SkillKeyFinder {
     }
 
     /**
-     * {@code masked} with each XML value named for a credential, as {@link #named} finds one; a plist's {@code <key>}
-     * names the value after it and is none. How the value reads depends on the {@code source}, as {@link #reading}
-     * says.
+     * {@code masked} with each XML value named for a credential, as {@link #named} finds one. How the value reads
+     * depends on the {@code source}, as {@link #reading} says.
      */
     private static List<Span> withElements(String text, List<Span> masked, Source source) {
         if (text.indexOf('<') < 0) return masked;
@@ -423,7 +430,8 @@ final class SkillKeyFinder {
      * as Hibernate's does, or Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name,
      * XAML's {@code x:Key} among them, names a resource whose text is mostly a label, as Android's
      * {@code <string name="prompt_password">Password</string>} is, though it may hold a key, as
-     * {@code <string name="maps_api_key">} can.
+     * {@code <string name="maps_api_key">} can. A plist's {@code <key>} names the value after it, as
+     * {@link #plistValue} reads it.
      */
     private static @Nullable Named named(String text, Matcher tag, Ends ends, Map<String, Boolean> credential) {
         var local = tag.group(2);
@@ -436,13 +444,33 @@ final class SkillKeyFinder {
         }
         var byKey = credentialName(text, attributes.get(KEY), credential);
         var name = byKey != null ? byKey : credentialName(text, attributes.get(NAME), credential);
-        if (name == null) return null;
+        if (name == null) return plistValue(text, tag, ends, credential);
         if (value != null) {
             return attributeValue(text, value, name, FORM_CONTROLS.contains(local.toLowerCase(Locale.ROOT)));
         }
         var run = elementText(text, tag.end(), tag.group(1), ends);
         if (run == null) return null;
         return new Named(name, run, false, byKey == null && !VALUE_ELEMENTS.contains(local.toLowerCase(Locale.ROOT)));
+    }
+
+    /**
+     * The value the start tag {@code key}, when it is a plist's {@code <key>}, names for a credential, as
+     * {@code <key>apiToken</key>} does: the text of the {@code <string>} or {@code <data>} element right after it,
+     * space and comments aside. Null when the key names none, or no such element follows it, as a flag's
+     * {@code <true/>} does, so the next key's value is never read as this one's.
+     */
+    private static @Nullable Named plistValue(String text, Matcher key, Ends ends, Map<String, Boolean> credential) {
+        if (!key.group(1).equals(PLIST_KEY)) return null;
+        var keyElement = element(text, key.end(), PLIST_KEY, ends);
+        if (keyElement == null) return null;
+        var name = valueOf(text, keyElement.run()).strip();
+        if (!PLIST_KEY_NAME.matcher(name).matches() || !isCredential(name, credential)) return null;
+        int at = skipSpaceAndMarkup(text, keyElement.past(), ends);
+        if (at < 0) return null;
+        var tag = START_TAG.matcher(text).region(at, text.length());
+        if (!tag.lookingAt() || !PLIST_VALUES.contains(tag.group(1))) return null;
+        var run = elementText(text, tag.end(), tag.group(1), ends);
+        return run == null ? null : new Named(name, run, false, false);
     }
 
     private static @Nullable String credentialName(String text, @Nullable Span naming,
@@ -531,6 +559,14 @@ final class SkillKeyFinder {
      * the value surrounds, and the span's value is the text without it.
      */
     private static @Nullable Span elementText(String text, int at, String qname, Ends ends) {
+        var element = element(text, at, qname, ends);
+        return element == null ? null : element.run();
+    }
+
+    /** An element's text, as {@link #elementText} reads it, and where its end tag ends. */
+    private record Element(Span run, int past) {}
+
+    private static @Nullable Element element(String text, int at, String qname, Ends ends) {
         int start = skipSpaceAndMarkup(text, at, ends);
         if (start < 0) return null;
         var body = bodyFrom(text, start, ends);
@@ -552,7 +588,7 @@ final class SkillKeyFinder {
         var run = text.substring(start, end);
         var value = unwrapped || run.indexOf('<') < 0 ? null : withoutMarkup(run);
         if (value != null && value.isBlank()) return null;
-        return new Span(start, end, true, false, false, null, value);
+        return new Element(new Span(start, end, true, false, false, null, value), gt + 1);
     }
 
     /**

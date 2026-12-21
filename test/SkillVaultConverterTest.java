@@ -1607,8 +1607,8 @@ class SkillVaultConverterTest extends UnitTest {
      * An XML element named for a credential holds a value, as Maven's {@code <password>} does, though the redactor
      * masks no element's text: a settings.xml goes to the vault whole, as a config.json does, and in any other XML
      * file the value is replaced in place, a namespace's prefix, attributes and the space around it aside. A property
-     * reference, a count such as {@code <maxTokens>} and a plist's {@code <key>} hold none, and a password of plain
-     * words is named in a check.
+     * reference, a count such as {@code <maxTokens>} and a plist's {@code <key>} naming no credential hold none, and a
+     * password of plain words is named in a check.
      */
     @Test
     void anXmlElementNamedForACredentialHoldsAValue() throws Exception {
@@ -1684,6 +1684,95 @@ class SkillVaultConverterTest extends UnitTest {
                 + "SMTP_PASSWORD=   # From tools/pom.xml (line 8)\n```\n",
                 "tools/pom.xml", pom.formatted("$DB_PASSWORD", "$KEYSTORE_PASSWORD", "$SIGNING_PASSPHRASE",
                         "$SMTP_PASSWORD")), written(converted));
+    }
+
+    private static final String PLIST_HEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            + "<plist version=\"1.0\">\n<dict>\n";
+
+    /**
+     * A property list's {@code <key>} names the value in the element after it, so a key named for a credential, as
+     * {@code password} or the camel-case {@code apiToken} is, sends the {@code <string>} after it to the vault, under
+     * the key's name.
+     */
+    @Test
+    void aPlistKeyNamedForACredentialSendsTheStringAfterItToTheVault() throws Exception {
+        var plist = PLIST_HEAD
+                + "  <key>CFBundleName</key>\n  <string>Probe</string>\n"
+                + "  <key>password</key>\n  <string>%s</string>\n"
+                + "  <key>apiToken</key>\n  <string>%s</string>\n"
+                + "</dict>\n</plist>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Info.plist", plist.formatted("Tr0ub4dor3plist", "q7Zp2Xk9wR4m"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/Info.plist (line 8)"),
+                new Declared("API_TOKEN", SECRET, "tools/Info.plist (line 10)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/Info.plist", "keys-replaced", List.of("PASSWORD", "API_TOKEN"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "PASSWORD=   # From tools/Info.plist (line 8)\n"
+                + "API_TOKEN=   # From tools/Info.plist (line 10)\n```\n",
+                "tools/Info.plist", plist.formatted("$PASSWORD", "$API_TOKEN")), written(converted));
+    }
+
+    /**
+     * A {@code <data>} element after a key named for a credential holds its value in base64, all of its lines one
+     * value, and a comment between the key and the value does not part them.
+     */
+    @Test
+    void aPlistKeyNamedForACredentialSendsTheDataAfterItToTheVault() throws Exception {
+        var plist = PLIST_HEAD
+                + "  <key>password</key>\n  <!-- set by the installer -->\n"
+                + "  <data>\n  %s\n  </data>\n"
+                + "</dict>\n</plist>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Signing.plist",
+                plist.formatted("VHIwdWI0ZG9yM3BsaXN0LXNpZ25p\n  bmctcGFzc3dvcmQ="));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWORD", SECRET, "tools/Signing.plist (line 8)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/Signing.plist", "keys-replaced", List.of("PASSWORD"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "PASSWORD=   # From tools/Signing.plist (line 8)\n```\n",
+                "tools/Signing.plist", plist.formatted("$PASSWORD")), written(converted));
+    }
+
+    /**
+     * What a plist's key names stays when the key names no credential ({@code CFBundleName}), only says something
+     * about one ({@code passwordMaxAge}), or is a sentence, as a strings file keys a translation by its source text;
+     * when the value after it is no string or data, as a flag's {@code <true/>} is, the next key's string is not read
+     * as its value; and when the value is a reference or a placeholder. Another XML vocabulary's {@code <key>}
+     * followed by anything but a string or data, as an API reference's {@code <description>} is, names no value.
+     */
+    @Test
+    void aPlistValueStaysUnlessItsKeyNamesACredentialAndItHoldsOne() throws Exception {
+        var plist = PLIST_HEAD
+                + "  <key>CFBundleName</key>\n  <string>Probe</string>\n"
+                + "  <key>passwordMaxAge</key>\n  <string>365d</string>\n"
+                + "  <key>Enter your password</key>\n  <string>Saisissez votre mot de passe</string>\n"
+                + "  <key>rememberPassword</key>\n  <true/>\n"
+                + "  <key>CFBundleShortVersionString</key>\n  <string>1.4.2</string>\n"
+                + "  <key>apiToken</key>\n  <string>${API_TOKEN}</string>\n"
+                + "  <key>password</key>\n  <string>your-password-here</string>\n"
+                + "</dict>\n</plist>\n";
+        var params = "<params>\n  <param>\n    <key>password</key>\n"
+                + "    <description>The account's password, at least 12 characters</description>\n"
+                + "  </param>\n</params>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Info.plist", plist, "tools/params.xml", params);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD, "tools/Info.plist", plist, "tools/params.xml", params),
+                written(converted));
     }
 
     /**
