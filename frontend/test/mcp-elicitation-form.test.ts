@@ -167,6 +167,9 @@ describe('McpElicitationForm — answering', () => {
   beforeEach(() => {
     clearNuxtData()
   })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
 
   it('submits the values the operator reviewed, typed as the schema says, and leaves blank optional fields out', async () => {
     const bodies = serveAnswer('q2')
@@ -256,6 +259,59 @@ describe('McpElicitationForm — answering', () => {
     expect(bodies).toEqual([])
   })
 
+  /** Mounts in the document, so focus can land in the form, and records each scrollIntoView with its options. */
+  async function mountAttached(elicitation: McpElicitation) {
+    const scrolled: Array<[Element, unknown]> = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options?: unknown) {
+      scrolled.push([this, options])
+    })
+    const component = await mountSuspended(McpElicitationForm, { props: { elicitation }, attachTo: document.body })
+    mounted.push(component)
+    return { component, scrolled }
+  }
+  const problemOf = (component: Awaited<ReturnType<typeof mountForm>>, key: string) =>
+    component.find(`[data-testid="mcp-elicitation-field-${key}"] [data-testid="mcp-elicitation-problem"]`)
+
+  it('takes a refused Submit to the first field with a problem, past one without, and scrolls that problem into view', async () => {
+    const { component, scrolled } = await mountAttached(question('q7'))
+    await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('ops@example.com')
+    await component.find('[data-testid="mcp-elicitation-field-age"] input').setValue('121')
+    await component.find('[data-testid="mcp-elicitation-field-nick"] input').setValue('t')
+    const submit = component.find('[data-testid="mcp-elicitation-submit"]').element as HTMLButtonElement
+    submit.focus()
+    await component.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(problemOf(component, 'age').text()).toBe('Must be at most 120.')
+    expect(problemOf(component, 'nick').text()).toBe('Must be at least 2 characters.')
+    expect(document.activeElement).toBe(component.find('[data-testid="mcp-elicitation-field-age"] input').element)
+    expect(scrolled).toEqual([[problemOf(component, 'age').element, { block: 'nearest' }]])
+  })
+
+  it('takes a refused Submit to the first box of a list of choices', async () => {
+    const { component, scrolled } = await mountAttached(question('q8'))
+    await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('ops@example.com')
+    for (const box of component.findAll('[data-testid="mcp-elicitation-field-tags"] input')) await box.setValue(true)
+    await component.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(problemOf(component, 'tags').text()).toBe('Choose at most 1.')
+    expect(document.activeElement).toBe(component.findAll('[data-testid="mcp-elicitation-field-tags"] input')[0]!.element)
+    expect(scrolled).toEqual([[problemOf(component, 'tags').element, { block: 'nearest' }]])
+  })
+
+  it('moves no focus and scrolls nothing for a Submit that passes the check', async () => {
+    serveAnswer('q9')
+    const { component, scrolled } = await mountAttached(question('q9'))
+    await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('ops@example.com')
+    const submit = component.find('[data-testid="mcp-elicitation-submit"]').element as HTMLButtonElement
+    submit.focus()
+    await component.find('form').trigger('submit')
+    await vi.waitFor(() => expect(component.emitted('done')).toEqual([['q9']]))
+    expect(component.findAll('input, select').filter(f => f.element === document.activeElement), 'no field took focus').toEqual([])
+    expect(scrolled).toEqual([])
+  })
+
   it('declines or cancels with the action alone, whatever the fields hold', async () => {
     for (const action of ['decline', 'cancel'] as const) {
       const bodies = serveAnswer(`q-${action}`)
@@ -274,12 +330,15 @@ describe('McpElicitationForm — answering', () => {
       return { type: 'error', code: 'invalid_request', message: 'Field \'email\' must be an email address', field: 'email',
         template: { whatBroke: 'x', whatToCheck: 'y', howToRetry: 'z' } }
     })
-    const component = await mountForm(question('q4'))
+    const { component, scrolled } = await mountAttached(question('q4'))
     await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('ops@example.com')
+    ;(component.find('[data-testid="mcp-elicitation-submit"]').element as HTMLButtonElement).focus()
     await component.find('form').trigger('submit')
     await vi.waitFor(() => expect(component.find('[data-testid="mcp-elicitation-field-email"] [data-testid="mcp-elicitation-problem"]')
       .text()).toBe('Field \'email\' must be an email address'))
     expect(component.emitted('done')).toBeUndefined()
+    await vi.waitFor(() => expect(document.activeElement).toBe(component.find('[data-testid="mcp-elicitation-field-email"] input').element))
+    expect(scrolled).toEqual([[problemOf(component, 'email').element, { block: 'nearest' }]])
 
     await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('billing@example.com')
     expect(component.find('[data-testid="mcp-elicitation-field-email"] [data-testid="mcp-elicitation-problem"]').exists()).toBe(false)
@@ -291,12 +350,15 @@ describe('McpElicitationForm — answering', () => {
       return { type: 'error', code: 'invalid_request', message: 'Field \'extra\' is not in the form', field: 'extra',
         template: { whatBroke: 'x', whatToCheck: 'y', howToRetry: 'z' } }
     })
-    const component = await mountForm(question('q5'))
+    const { component, scrolled } = await mountAttached(question('q5'))
     await component.find('[data-testid="mcp-elicitation-field-email"] input').setValue('ops@example.com')
     await component.find('form').trigger('submit')
     await vi.waitFor(() => expect(component.find('[data-testid="mcp-elicitation-error"]').text())
       .toBe('Field \'extra\' is not in the form'))
     expect(component.emitted('done')).toBeUndefined()
+    await vi.waitFor(() => expect(scrolled).toEqual([[component.find('[data-testid="mcp-elicitation-error"]').element, { block: 'nearest' }]]))
+    expect(component.findAll('input, select').filter(f => f.element === document.activeElement), 'an alert, which focus need not reach')
+      .toEqual([])
   })
 
   it('drops a form that is no longer waiting', async () => {
@@ -331,13 +393,18 @@ const AFTER_TEXT = 12
 const FRAME = 2 + 8
 
 let restoreOffsetHeight: (() => void) | null = null
+// Each read forces a synchronous layout in a browser.
+let headReads = 0
 function layOut({ message = LINE, field = FIELD }: { message?: number, field?: number } = {}) {
   const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
     get(this: HTMLElement) {
       const id = this.dataset.testid ?? ''
-      if (id === 'mcp-elicitation-head') return HEAD_ABOVE_MESSAGE + message
+      if (id === 'mcp-elicitation-head') {
+        headReads++
+        return HEAD_ABOVE_MESSAGE + message
+      }
       if (id === 'mcp-elicitation-message') return message
       if (id === 'mcp-elicitation-foot') return FOOT
       if (id === 'mcp-elicitation-error') return ERROR
@@ -359,6 +426,7 @@ describe('McpElicitationForm — the floor it keeps in the dock (D21)', () => {
   afterEach(() => {
     restoreOffsetHeight?.()
     restoreOffsetHeight = null
+    vi.restoreAllMocks()
   })
 
   const twoFields = { type: 'object', properties: {
@@ -399,6 +467,49 @@ describe('McpElicitationForm — the floor it keeps in the dock (D21)', () => {
     expect(component.find('[data-testid="mcp-elicitation-field-project"] [data-testid="mcp-elicitation-problem"]').text())
       .toBe('Required.')
     expect(component.emitted('floor')).toEqual([[186], [186 + PROBLEM]])
+  })
+
+  it('measures again once the first field\'s problem goes, and not for a keystroke in a field with none', async () => {
+    const component = await mountForm(question('f16', 5, { requestedSchema: twoFields }))
+    await component.find('form').trigger('submit')
+    await flushPromises()
+    expect(component.emitted('floor')).toEqual([[186], [186 + PROBLEM]])
+    const reads = headReads
+    await component.find('[data-testid="mcp-elicitation-field-summary"] input').setValue('Clipped bot name')
+    await flushPromises()
+    expect(headReads, 'no layout read for a keystroke that clears no problem').toBe(reads)
+    await component.find('[data-testid="mcp-elicitation-field-project"] input').setValue('JF')
+    await flushPromises()
+    expect(component.emitted('floor')).toEqual([[186], [186 + PROBLEM], [186]])
+  })
+
+  it('holds its section to a refused field\'s problem before scrolling to it, so the dock scrolls rather than the fields', async () => {
+    const minimums: string[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      minimums.push((this.closest('[data-testid="mcp-elicitation"]') as HTMLElement).style.minHeight)
+    })
+    const component = await mountSuspended(McpElicitationForm, { props: { elicitation: question('f17', 5, { requestedSchema: twoFields }) }, attachTo: document.body })
+    mounted.push(component)
+    await component.find('form').trigger('submit')
+    await flushPromises()
+    expect(minimums).toEqual([`${186 + PROBLEM}px`])
+  })
+
+  it('holds its section to a failed send\'s error before scrolling to it', async () => {
+    serveAnswer('f18', (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'The answer could not be sent.',
+        template: { whatBroke: 'x', whatToCheck: 'y', howToRetry: 'z' } }
+    })
+    const minimums: string[] = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      minimums.push((this.closest('[data-testid="mcp-elicitation"]') as HTMLElement).style.minHeight)
+    })
+    const component = await mountSuspended(McpElicitationForm, { props: { elicitation: question('f18', 5, { requestedSchema: twoFields }) }, attachTo: document.body })
+    mounted.push(component)
+    await component.find('[data-testid="mcp-elicitation-field-project"] input').setValue('JF')
+    await component.find('form').trigger('submit')
+    await vi.waitFor(() => expect(minimums).toEqual([`${186 + ERROR + AFTER_TEXT - AFTER_FIELDS}px`]))
   })
 
   it('keeps the floor for a problem under a later field, which scrolls in the fields region', async () => {

@@ -1322,8 +1322,11 @@ function focusDockQuestion(composerHidden = false): boolean {
   return !!field
 }
 let focusInQuestion = false
+// What held focus when short mode moved it into the question, until focus moves again.
+let focusTakenFrom: HTMLElement | null = null
 function onDocumentFocusIn(e: FocusEvent) {
   focusInQuestion = !!questionRoot()?.contains(e.target as Node)
+  focusTakenFrom = null
 }
 onMounted(() => document.addEventListener('focusin', onDocumentFocusIn))
 onBeforeUnmount(() => document.removeEventListener('focusin', onDocumentFocusIn))
@@ -1331,11 +1334,19 @@ watch(() => dockQuestion.value?.id, () => {
   // Read before the floor goes, which lifts short mode in this render. Where the message box was hidden, the next
   // question takes focus as short mode gives it, never in a field: the operator may still be typing.
   const composerHidden = dockFit.value.short
+  const takenFrom = focusTakenFrom
   questionFloor.value = 0
   questionClearance.value = 0
   const active = document.activeElement
   if (!focusInQuestion || (active && active !== document.body && !questionRoot()?.contains(active))) return
   nextTick(() => {
+    // Focus short mode took goes back where the operator left it, unless the next question's fit keeps that hidden. A
+    // fit not yet measured is the loose one, and the watch below moves focus on again if short mode then hides it.
+    if (takenFrom?.isConnected) {
+      if (!dockFit.value.short) takenFrom.focus()
+      else if (focusDockQuestion(true)) focusTakenFrom = takenFrom
+      return
+    }
     if (!focusDockQuestion(composerHidden)) focusInput()
   })
 }, { flush: 'pre' })
@@ -1345,7 +1356,8 @@ watch(() => dockFit.value.short, (short) => {
   const active = document.activeElement
   if (!short || !(active instanceof HTMLElement) || active === document.body || questionRoot()?.contains(active)) return
   nextTick(() => {
-    if (!active.isConnected || !active.getClientRects().length) focusDockQuestion(true)
+    if (active.isConnected && active.getClientRects().length) return
+    if (focusDockQuestion(true)) focusTakenFrom = active
   })
 }, { flush: 'pre' })
 

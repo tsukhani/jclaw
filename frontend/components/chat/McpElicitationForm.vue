@@ -38,6 +38,8 @@ const problems = ref<Record<string, string>>({})
 // A problem goes once its field changes, since it described the old value; Submit checks again.
 watch(() => fields.value.map(f => JSON.stringify(values[f.key] ?? null)), (now, before) => {
   const changed = new Set(fields.value.filter((_, i) => now[i] !== before[i]).map(f => f.key))
+  // Left alone otherwise: a new object would remeasure the floor, a forced layout, on every keystroke.
+  if (!Object.keys(problems.value).some(key => changed.has(key))) return
   problems.value = Object.fromEntries(Object.entries(problems.value).filter(([key]) => !changed.has(key)))
 })
 const formError = ref<string | null>(null)
@@ -57,11 +59,32 @@ function describedBy(f: McpFormField): string | undefined {
   return ids.filter(Boolean).join(' ') || undefined
 }
 
+// Waits for the render that shows a problem or the error, then for the section's min-height to count it: until then the
+// section is squeezed, the fields region clips the new line, and a scroll would go to that region instead of the dock.
+async function settle() {
+  await nextTick()
+  remeasure()
+  await nextTick()
+}
+
+// The sticky footer keeps Submit in view over the field it refuses, and a problem line is no live region: focus goes to
+// the first field with a problem, whose aria-describedby reads it out, and the dock's scroll-padding-bottom keeps the
+// line clear of the footer.
+async function showProblem() {
+  await settle()
+  const box = fieldsEl.value?.children[fields.value.findIndex(f => problems.value[f.key])]
+  box?.querySelector<HTMLElement>('input, select, textarea')?.focus()
+  box?.querySelector('[data-testid="mcp-elicitation-problem"]')?.scrollIntoView({ block: 'nearest' })
+}
+
 async function send(action: 'accept' | 'decline' | 'cancel') {
   formError.value = null
   if (action === 'accept') {
     problems.value = validate(fields.value, values)
-    if (Object.keys(problems.value).length) return
+    if (Object.keys(problems.value).length) {
+      await showProblem()
+      return
+    }
   }
   const body = action === 'accept' ? { action, content: answerContent(fields.value, values, initial) } : { action }
   const sent = await mutate(`/api/mcp-servers/elicitations/${encodeURIComponent(props.elicitation.id)}`, {
@@ -80,9 +103,13 @@ async function send(action: 'accept' | 'decline' | 'cancel') {
   }
   if (failure?.field && fields.value.some(f => f.key === failure.field)) {
     problems.value = { [failure.field]: failure.message }
+    await showProblem()
     return
   }
   formError.value = failure?.message ?? 'The answer could not be sent.'
+  // An alert, so it is heard where focus is; it sits above the footer, under it where the dock scrolls.
+  await settle()
+  errorEl.value?.scrollIntoView({ block: 'nearest' })
 }
 
 // As SelfEditApprovalPrompt's floor: CSS cannot state it, since the card must be min-h-0 to shrink at all, and a column

@@ -274,6 +274,7 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
     size: Layout,
     before?: () => void,
     settled?: (c: VueWrapper) => Promise<void>,
+    question: McpElicitation = elicitation('f1', { expiresAt: '2026-12-05T06:26:00Z' }),
   ) {
     layOut(size)
     serveConversation(5, [USER] as Array<{ id: number }>)
@@ -289,7 +290,7 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
       await settled?.(c)
     }
     // Raised at 06:21, before the prompt's request: the older question docks first (D26).
-    emitBus('mcp.elicitation', elicitation('f1', { expiresAt: '2026-12-05T06:26:00Z' }))
+    emitBus('mcp.elicitation', question)
     await vi.waitFor(() => expect(dock(c).find('[data-testid="mcp-elicitation"]').exists()).toBe(true))
     await flushPromises()
     return { c, input: input.element as HTMLTextAreaElement }
@@ -377,5 +378,75 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
     await flushPromises()
     expect(document.activeElement, 'never a field the operator\'s next keys would fill')
       .toBe(c.find('[data-testid="mcp-elicitation"] h2').element)
+  })
+
+  it('moves focus to the heading of an older question that displaces a prompt the operator was working in', async () => {
+    const { c } = await askWhileTyping({ ...SIDEWAYS, parts: { ...SIDEWAYS.parts, 'self-edit-approval-head': 150 } }, () => {
+      emitBus('codingrun.jclawedit', editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' }))
+    }, async (c) => {
+      await vi.waitFor(() => expect(document.activeElement).toBe(c.find('[data-testid="self-edit-approval-details"]').element))
+      ;(c.find('[data-testid="self-edit-approval-decline"]').element as HTMLButtonElement).focus()
+    })
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('short'))
+    await flushPromises()
+    expect(document.activeElement).toBe(c.find('[data-testid="mcp-elicitation"] h2').element)
+  })
+
+  it('gives focus back to the message box when an older question that fits beside it displaces a prompt short mode focused', async () => {
+    // A prompt past the room the message box leaves at 1440 × 900; jira's question fits beside it.
+    const { c, input } = await askWhileTyping({ ...DESKTOP, parts: { ...DESKTOP.parts, 'self-edit-approval-head': 600 } }, () => {
+      emitBus('codingrun.jclawedit', editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' }))
+    }, async (c) => {
+      await vi.waitFor(() => expect(document.activeElement).toBe(c.find('[data-testid="self-edit-approval-details"]').element))
+      expect(composer(c).style.display).toBe('none')
+    })
+    await vi.waitFor(() => expect((dock(c).element as HTMLElement).style.minHeight).toBe(`${DESKTOP.floor}px`))
+    await flushPromises()
+    expect(dock(c).attributes('data-fit')).toBe('normal')
+    expect(composer(c).style.display).toBe('')
+    expect(document.activeElement, 'where the operator was typing before the prompt docked').toBe(input)
+    expect(input.value).toBe(DRAFT)
+  })
+
+  const PROJECTS = {
+    type: 'object',
+    properties: { project: { type: 'string', title: 'Project', oneOf: [{ const: 'JF', title: 'JClaw (JF)' }, { const: 'OPS', title: 'Operations (OPS)' }] } },
+    required: ['project'],
+  }
+
+  it('moves focus from a question that closes to the next one\'s first field while the message box shows (D27)', async () => {
+    const { c } = await askWhileTyping(DESKTOP)
+    emitBus('mcp.elicitation', elicitation('f2', { expiresAt: '2026-12-05T06:28:00Z', requestedSchema: PROJECTS }))
+    await flushPromises()
+    const first = c.find('[data-testid="mcp-elicitation-field-project"] input')
+    expect(first.exists(), 'the older question holds the dock').toBe(true)
+    ;(first.element as HTMLInputElement).focus()
+    emitBus('mcp.elicitation.closed', { id: 'f1', conversationId: 5, action: 'cancel' })
+    await vi.waitFor(() => expect(c.find('[data-testid="mcp-elicitation-field-project"] select').exists()).toBe(true))
+    await flushPromises()
+    expect(composer(c).style.display).toBe('')
+    expect(document.activeElement).toBe(c.find('[data-testid="mcp-elicitation-field-project"] select').element)
+  })
+
+  it('takes a refused Submit to its field under the sticky footer and scrolls the problem clear of it', async () => {
+    const scrolled: Array<[Element, unknown]> = []
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element, options?: unknown) {
+      scrolled.push([this, options])
+    })
+    const message = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of the server's notes.`).join('\n')
+    const { c } = await askWhileTyping(
+      { ...SIDEWAYS, parts: { ...SIDEWAYS.parts, 'mcp-elicitation-head': 636, 'mcp-elicitation-message': 600 } },
+      undefined, undefined,
+      elicitation('f1', { expiresAt: '2026-12-05T06:26:00Z', message, requestedSchema: PROJECTS }),
+    )
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('short'))
+    scrolled.length = 0
+    await c.find('[data-testid="mcp-elicitation-submit"]').trigger('click')
+    await flushPromises()
+    const field = c.find('[data-testid="mcp-elicitation-field-project"]')
+    const problem = field.find('[data-testid="mcp-elicitation-problem"]')
+    expect(problem.text()).toBe('Required.')
+    expect(document.activeElement).toBe(field.find('select').element)
+    expect(scrolled.filter(([el]) => dock(c).element.contains(el))).toEqual([[problem.element, { block: 'nearest' }]])
   })
 })
