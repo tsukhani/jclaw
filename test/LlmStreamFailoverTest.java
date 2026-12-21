@@ -529,6 +529,29 @@ class LlmStreamFailoverTest extends UnitTest {
                 events.getFirst().message());
     }
 
+    @Test
+    void anAdmittedFailureWhoseReshapeThrowsAnErrorEndsInThePrimarysErrorRatherThanHoldingTheCall() throws Exception {
+        var primary = provider("jf1314-error-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        var secondary = streamingProvider("jf1314-error-secondary", "from-secondary");
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").sending(_ -> {
+            throw new LinkageError("no image codec");
+        });
+
+        var accumulator = new AtomicReference<LlmProvider.StreamAccumulator>();
+        var events = EventLogger.captureMatchingForTest(
+                event -> event.message().startsWith("Failing over to jf1314-error-secondary "),
+                _ -> accumulator.set(streamViaOrFail(primary, fallback)));
+
+        var error = assertInstanceOf(LlmException.ServerError.class, accumulator.get().error());
+        assertEquals("HTTP 500: upstream is unwell", error.getMessage());
+        assertEquals(1, server(primary).getRequestCount());
+        assertEquals(0, server(secondary).getRequestCount());
+        assertEquals(List.of(new EventLogger.Captured("WARN", "llm", null, null,
+                "Failing over to jf1314-error-secondary / x-fallback broke off: java.lang.LinkageError: no image codec",
+                null)), events);
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────
 
     private static void awaitOrFail(CountDownLatch latch) {
