@@ -663,20 +663,44 @@ public final class SideConversations {
     }
 
     /**
-     * Takes back the mark of each of {@code sideIds} whose answer {@code parentId} holds no copy of, as
-     * {@link #takenOut} says.
+     * At boot, once the requests the previous run stored are back in their lines: takes back the mark of each side whose
+     * parent holds no copy of its included answer, as {@link #takenOut} says. A request whose stored row could not be
+     * written was a copy only in the line a restart loses (JF-1015). Returns how many marks it took back.
      */
-    private static void recheck(long parentId, Collection<Long> sideIds) {
-        boolean released = false;
+    public static int releaseUnheldAfterRestart() {
+        var byParent = new LinkedHashMap<Long, List<Long>>();
+        try {
+            for (var row : Tx.run(() -> JPA.em().createQuery("SELECT c.sideOfId, c.id FROM Conversation c"
+                    + " WHERE c.sideIncludedThrough IS NOT NULL AND c.sideOfId IS NOT NULL ORDER BY c.id",
+                    Object[].class).getResultList())) {
+                byParent.computeIfAbsent((Long) row[0], _ -> new ArrayList<>()).add((Long) row[1]);
+            }
+        } catch (RuntimeException e) {
+            EventLogger.warn("queue", "Boot recovery: the side conversations marked included were not read, so none "
+                    + "whose answer a restart lost is offered Include again: %s".formatted(e.getMessage()));
+            return 0;
+        }
+        int released = 0;
+        for (var marked : byParent.entrySet()) released += recheck(marked.getKey(), marked.getValue());
+        return released;
+    }
+
+    /**
+     * Takes back the mark of each of {@code sideIds} whose answer {@code parentId} holds no copy of, as
+     * {@link #takenOut} says; how many it took back.
+     */
+    private static int recheck(long parentId, Collection<Long> sideIds) {
+        int released = 0;
         for (long sideId : sideIds) {
             try {
-                released |= releaseUnheld(parentId, sideId);
+                if (releaseUnheld(parentId, sideId)) released++;
             } catch (RuntimeException e) {
                 EventLogger.warn("queue", "Side conversation %d stays marked included though its answer left conversation %d: %s"
                         .formatted(sideId, parentId, e.getMessage()));
             }
         }
-        if (released) publish(parentId);
+        if (released > 0) publish(parentId);
+        return released;
     }
 
     /** Takes back side {@code sideId}'s mark when the parent holds no copy of the answer it marks; whether it did. */

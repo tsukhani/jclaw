@@ -29,6 +29,7 @@ import services.AgentService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.InboundRecoverySweep;
 import services.InterruptedRequests;
 import services.NotificationBus;
 import services.Tx;
@@ -50,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1653,6 +1655,144 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
+    void aRestartThatLostAnIncludeItCouldNotStoreLeavesItsSideAnsweredToIncludeAgain() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            busyWith(parent, 0);
+            refusingStore(() -> assertBody("{\"result\":\"queued\"}", include(parent, side)));
+            assertEquals(0L, storedRows(parent), "test precondition: the waiting answer was not stored");
+            ConversationQueue.forgetForTest(parent.id);
+            assertEquals(List.of("included"), states(parent), "test precondition: the restart left its side included");
+
+            var heard = new ArrayList<Object>();
+            var events = EventLogger.captureForTest(() -> heard.addAll(sidesHeard(() -> assertEquals(0,
+                    TelegramStreamingRecoveryJob.sweep(AppClock.now()).requeued()))));
+
+            assertEquals(answered(side), sides(parent));
+            assertEquals(List.of(parent.id), heard);
+            assertEquals(List.of("Boot recovery: 1 side conversation(s) whose included answer the restart lost show it "
+                    + "answered again"), events.stream().filter(e -> e.category().equals("queue"))
+                    .map(EventLogger.Captured::message).toList());
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
+                    "assistant " + HeldModel.REPLY), transcript(parent.id));
+        }
+    }
+
+    @Test
+    void aRestartThatCannotReadTheMarkedSidesStillEndsItsSweepAndTheNextOneOffersIncludeAgain() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        refusingStore(() -> assertBody("{\"result\":\"queued\"}", include(parent, side)));
+        var marked = listedIncluded(side);
+        ConversationQueue.forgetForTest(parent.id);
+        var outcome = new AtomicReference<InboundRecoverySweep.Outcome>();
+
+        var events = EventLogger.captureForTest(() -> refusingConversationReads(
+                () -> outcome.set(InboundRecoverySweep.run(AppClock.now(), null, Set.of(), null))));
+
+        assertEquals(new InboundRecoverySweep.Outcome(0, 0), outcome.get());
+        var warned = events.stream().filter(e -> e.category().equals("queue") && e.level().equals("WARN"))
+                .map(EventLogger.Captured::message).toList();
+        assertEquals(1, warned.size(), warned.toString());
+        var prefix = "Boot recovery: the side conversations marked included were not read, so none whose answer a "
+                + "restart lost is offered Include again: ";
+        assertTrue(warned.getFirst().startsWith(prefix) && warned.getFirst().contains(ConversationReadsRefused.WHY),
+                warned.getFirst());
+        assertEquals(marked, sides(parent));
+        InboundRecoverySweep.run(AppClock.now(), null, Set.of(), null);
+        assertEquals(answered(side), sides(parent));
+    }
+
+    @Test
+    void aRestartLeavesASideIncludedWhileTheLineItRestoredHoldsItsAnswer() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        busyWith(parent, 0);
+        assertBody("{\"result\":\"queued\"}", include(parent, side));
+        var marked = listedIncluded(side);
+        ConversationQueue.forgetForTest(parent.id);
+        // A turn of this process holds the parent, so the restored answer waits behind it.
+        busyWith(parent, 0);
+
+        var heard = sidesHeard(() -> assertEquals(1, TelegramStreamingRecoveryJob.sweep(AppClock.now()).requeued()));
+
+        assertEquals(List.of(FRAMED), pendingTexts(parent));
+        assertEquals(marked, sides(parent));
+        assertEquals(List.of(), heard);
+    }
+
+    @Test
+    void aRestartLeavesASideIncludedWhileItsAnswerWaitsUnderInterrupted() {
+        var parent = seedParent("no-such-provider");
+        var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+        stoppedBeforeItsRow(parent, side);
+        var marked = listedIncluded(side);
+        // As the stopped turn's end deletes it: the turn handed the answer never ran.
+        Tx.run(() -> PendingInbound.delete("conversation.id = ?1", parent.id));
+        ConversationQueue.forgetForTest(parent.id);
+
+        assertEquals(0, TelegramStreamingRecoveryJob.sweep(AppClock.now()).requeued());
+
+        assertEquals(1, interruptedIds(parent).size());
+        assertEquals(marked, sides(parent));
+    }
+
+    @Test
+    void aRestartLeavesASideIncludedWhileTheTranscriptHoldsItsAnswer() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            var marked = listedIncluded(side);
+            ConversationQueue.forgetForTest(parent.id);
+
+            TelegramStreamingRecoveryJob.sweep(AppClock.now());
+
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
+            assertEquals(marked, sides(parent));
+        }
+    }
+
+    @Test
+    void aDrainedIncludeWhoseConversationCannotBeReadLeavesItsSideAnsweredToIncludeAgain() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            busyWith(parent, 0);
+            assertBody("{\"result\":\"queued\"}", include(parent, side));
+            assertEquals(1L, storedRows(parent), "test precondition: the waiting answer was stored");
+            var unobserve = QueueDrainOrchestrator.observeConversationReadsForTest(id -> {
+                if (parent.id.equals(id)) throw new IllegalStateException("The database cannot be read.");
+            });
+            List<Object> heard;
+            try {
+                heard = sidesHeard(1, () -> {
+                    long generation = ConversationQueue.currentGeneration(parent.id);
+                    QueueDrainOrchestrator.runOwned(parent.id, generation, handOverUnrun(parent));
+                    awaitIdleUnchecked(parent.id);
+                    awaitAnswered(parent, side);
+                });
+            } finally {
+                unobserve.run();
+            }
+
+            assertEquals(List.of("user Is the hook fixed?", "assistant Not yet."), transcript(parent.id));
+            assertEquals(0L, storedRows(parent), "a restart would run the dropped answer again");
+            assertEquals(List.of(), interruptedIds(parent));
+            assertEquals(answered(side), sides(parent));
+            assertEquals(List.of(parent.id), heard);
+            assertBody("{\"result\":\"started\"}", include(parent, side));
+            awaitIdle(parent.id);
+            assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
+        }
+    }
+
+    @Test
     void reorderingTheSideListChangesOnlyItsOrderAndTellsEveryPage() {
         var parent = seedParent("no-such-provider");
         var a = seedSide(parent, "a", "user Is it up?", "assistant It is up.");
@@ -2126,16 +2266,37 @@ class ApiSideIncludeTest extends FunctionalTest {
 
     /** The conversations a {@code conversation.sides} event named while {@code body} ran. */
     private static List<Object> sidesHeard(Runnable body) {
+        return sidesHeard(0, body);
+    }
+
+    /**
+     * {@link #sidesHeard}, waiting after {@code body} until {@code count} events came: a recheck on another thread
+     * sends its event only once its write commits, which a read in {@code body} may already have seen.
+     */
+    private static List<Object> sidesHeard(int count, Runnable body) {
         var heard = new CopyOnWriteArrayList<Object>();
         var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
             if (NotificationBus.BUS_CONVERSATION_SIDES.equals(type)) heard.add(data.get("conversationId"));
         });
         try {
             body.run();
+            for (int i = 0; i < 200 && heard.size() < count; i++) {
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
         } finally {
             unsubscribe.run();
         }
         return heard;
+    }
+
+    /** How many of {@code parent}'s waiting requests are stored for a restart to run. */
+    private static long storedRows(Conversation parent) {
+        return Tx.run(() -> PendingInbound.count("conversation.id = ?1", parent.id));
     }
 
     /**
@@ -2510,6 +2671,42 @@ class ApiSideIncludeTest extends FunctionalTest {
      * read of the message table, until {@link #disarm}. Its state lives in the system properties for the reason
      * {@link RowGate} gives.
      */
+    /** Runs {@code body} with every read of the conversation table made on this thread refused. */
+    private static void refusingConversationReads(Runnable body) {
+        var trigger = "CALL '" + ConversationReadsRefused.class.getName() + "'";
+        Tx.run(() -> JPA.em().createNativeQuery("CREATE TRIGGER jf1015_reads BEFORE SELECT ON conversation " + trigger)
+                .executeUpdate());
+        ConversationReadsRefused.arm();
+        try {
+            body.run();
+        } finally {
+            ConversationReadsRefused.disarm();
+            Tx.run(() -> JPA.em().createNativeQuery("DROP TRIGGER IF EXISTS jf1015_reads").executeUpdate());
+        }
+    }
+
+    /**
+     * Refuses each read of its table made on the thread that armed it. H2 loads it apart from the test's classes, so the
+     * armed thread is kept in a system property; the trigger fires on the thread making the read.
+     */
+    public static final class ConversationReadsRefused implements Trigger {
+        static final String WHY = "reads of the conversation table are refused";
+        private static final String STATE = "jf1015.conversationReadsRefused";
+
+        static void arm() {
+            System.getProperties().put(STATE, Thread.currentThread());
+        }
+
+        static void disarm() {
+            System.getProperties().remove(STATE);
+        }
+
+        @Override
+        public void fire(Connection conn, Object[] oldRow, Object[] newRow) throws SQLException {
+            if (System.getProperties().get(STATE) == Thread.currentThread()) throw new SQLException(WHY);
+        }
+    }
+
     public static final class ReadsRefusedOnceMarked implements Trigger {
         private static final String STATE = "jf1007.readsRefusedOnceMarked";
         private int idColumn = -1;

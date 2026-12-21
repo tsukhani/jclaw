@@ -1,6 +1,7 @@
 package services;
 
 import agents.QueueDrainOrchestrator;
+import agents.SideConversations;
 import channels.Channel;
 import channels.ChannelRegistry;
 import channels.TelegramChannel;
@@ -29,7 +30,8 @@ import java.util.stream.Collectors;
  * conversation that asked for the restart gets a notice beginning {@link #RESTART_BACK_NOTE} in its
  * place, on any channel (JF-354): resending would restart JClaw again. The boot holds that conversation
  * ({@link #holdAsker}) until
- * {@link SystemEventDelivery} sends the notice, so what waited in its queue runs after it (JF-351).
+ * {@link SystemEventDelivery} sends the notice, so what waited in its queue runs after it (JF-351). A side conversation
+ * whose included answer the restart lost, as one whose stored message could not be written, is offered Include again.
  */
 public final class InboundRecoverySweep {
 
@@ -146,6 +148,12 @@ public final class InboundRecoverySweep {
         if (requeued > 0 || notified > 0) {
             EventLogger.info(CATEGORY, "Boot recovery: re-queued %d stored message(s), notified %d interrupted turn(s)"
                     .formatted(requeued, notified));
+        }
+        // After the requeue: an included answer waiting in a restored line is still its side's copy.
+        int released = SideConversations.releaseUnheldAfterRestart();
+        if (released > 0) {
+            EventLogger.info(CATEGORY, "Boot recovery: %d side conversation(s) whose included answer the restart lost show it answered again"
+                    .formatted(released));
         }
         return new Outcome(requeued, notified);
     }
