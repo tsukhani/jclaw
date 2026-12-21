@@ -120,7 +120,7 @@ Goal: remove code **definitely** not in use. The standard is *proof of non-use*,
 
 **Phase 4 — Modernize to Java 25 idiom**
 
-Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-preserving. This codebase is *already* broadly modern (records, sealed hierarchies, arrow-switch, text blocks, `var`, pattern-`instanceof`, `_` are pervasive) — so target the **residue**, and never re-churn code that's already idiomatic. Measured 2026-12-21: arrow `switch` cases outnumbered colon cases 1,373 to 7 in `app/` and 282 to 21 in `test/`, and of about 3,300 multi-line for-each loops, about 360 had a body a stream replaces outright.
+Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-preserving. This codebase is *already* broadly modern (records, sealed hierarchies, arrow-switch, text blocks, `var`, pattern-`instanceof`, `_` are pervasive) — so target the **residue**, and never re-churn code that's already idiomatic. Measured 2026-12-21: arrow `switch` cases outnumbered colon cases 1,373 to 7 in `app/` and 282 to 21 in `test/`, and of about 3,300 multi-line for-each loops, about 360 had a body a stream replaces outright. These rules serve readability and consistency, not speed (the operator's decision, JF-1320): under a load test with JFR, stream pipelines were 0.9% of CPU samples and JClaw's hottest code was database reads, so loop shape costs a turn nothing measurable, and the hot-path exception below covers no loop measured so far.
 
 13. **Modernization targets** (apply only where it's a clear, behavior-preserving win):
     - Anonymous inner classes → lambdas / method refs (mind the Play `Model` finder trap: `S1612` method refs on finders bind to `GenericModel` and break at runtime — keep those as lambdas).
