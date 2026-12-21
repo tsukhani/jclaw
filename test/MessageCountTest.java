@@ -77,8 +77,9 @@ class MessageCountTest extends FunctionalTest {
         assertEquals(List.of(5, 5, 5), counts(chat), "the tool result deleted");
 
         // Chat's Regenerate deletes the rows from the request on, newest first.
-        chat.rows.subList(4, 6).reversed()
-                .forEach(row -> assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + row)));
+        for (var row : chat.rows.subList(4, 6).reversed()) {
+            assertIsOk(DELETE("/api/conversations/" + chat.id + "/messages/" + row));
+        }
         assertEquals(List.of(3, 3, 3), counts(chat), "the last request and its reply rewound");
     }
 

@@ -42,7 +42,7 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
     private static final List<String> ENGINE_KEYS =
             List.of("transcription.provider", "provider.openrouter.baseUrl", "provider.openrouter.apiKey");
 
-    private final Map<String, String> priorConfig = new HashMap<>();
+    private Map<String, String> priorConfig;
     /** The engine answers once the append's transaction has ended, so the transcript's save can find the row. */
     private final CountDownLatch appendEnded = new CountDownLatch(1);
     private MockWebServer engine;
@@ -52,7 +52,9 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
 
     @BeforeEach
     void setUp() throws IOException {
-        ENGINE_KEYS.forEach(key -> priorConfig.put(key, ConfigService.get(key)));
+        // A key that was unset maps to null, which Collectors.toMap refuses.
+        priorConfig = ENGINE_KEYS.stream()
+                .collect(HashMap::new, (prior, key) -> prior.put(key, ConfigService.get(key)), Map::putAll);
         engine = new MockWebServer();
         engine.start();
         ConfigService.set("transcription.provider", "openrouter");
@@ -67,10 +69,10 @@ class AppendedVoiceNoteTranscriptTest extends UnitTest {
     void tearDown() throws IOException {
         PendingTranscripts.consume(attachmentId);
         engine.close();
-        priorConfig.forEach((key, prior) -> {
-            if (prior == null) ConfigService.delete(key);
-            else ConfigService.set(key, prior);
-        });
+        for (var prior : priorConfig.entrySet()) {
+            if (prior.getValue() == null) ConfigService.delete(prior.getKey());
+            else ConfigService.set(prior.getKey(), prior.getValue());
+        }
         ProviderRegistry.refresh();
         var workspace = AgentService.workspacePath(agentName);
         if (!Files.exists(workspace)) return;
