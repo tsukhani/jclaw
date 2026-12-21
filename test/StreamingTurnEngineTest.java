@@ -615,6 +615,58 @@ class StreamingTurnEngineTest extends UnitTest {
         assertEquals(List.of("user: Child task", "assistant: From the next model."), rows(convo.id));
     }
 
+    @Test
+    void anInlineSynthesisRetryWhoseEveryAttemptBreaksAfterATokenAsksTheAgentsFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                brokenAfter("Partly synthes"), brokenAfter("Partly synthes"), brokenAfter("Partly synthes"),
+                json(reply("From the fallback."))));
+        var convo = inlineChildWithFallback();
+
+        var outcome = new AtomicReference<TurnOutcome>();
+        var events = EventLogger.captureForTest(() -> outcome.set(
+                runOnCallerThread(convo, ASK, new TurnOwnership.Inline(), new Tab(), false)));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "From the fallback.", false, List.of(),
+                null, false), outcome.get());
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, MODEL, MODEL, FALLBACK_MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList(),
+                "an inline child publishes no tokens, so the retry is retried on the primary and then the fallback is "
+                        + "asked, as the sync engine asks it");
+        assertEquals(List.of(
+                "Synthesis retry on %s failed: All retries exhausted for %s".formatted(provider, provider),
+                "Retrying the synthesis on fallback %s / %s".formatted(fallbackProvider, FALLBACK_MODEL)),
+                synthesisRetryLog(events));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: From the fallback."),
+                rows(convo.id));
+    }
+
+    @Test
+    void anInlineSynthesisRetryThatBreaksAfterATokenThreeTimesAnswersOnItsFourthAttemptWithoutTheFallback() {
+        script.addAll(List.of(json(toolCall()), json(reply("")), brokenAfter("Partly synthes"),
+                brokenAfter("Partly synthes"), brokenAfter("Partly synthes"), json(reply("Synthesized at last.")),
+                json(reply("From the fallback."))));
+        var convo = inlineChildWithFallback();
+
+        var outcome = runOnCallerThread(convo, ASK, new TurnOwnership.Inline(), new Tab(), false);
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Synthesized at last.", false, List.of(),
+                null, false), outcome);
+        assertEquals(List.of(MODEL, MODEL, MODEL, MODEL, MODEL, MODEL),
+                bodies.stream().map(StreamingTurnEngineTest::model).toList());
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: ok", "assistant: Synthesized at last."),
+                rows(convo.id));
+    }
+
+    /** A conversation whose agent has a fallback, held by a parent turn an inline child runs inside. */
+    private Conversation inlineChildWithFallback() {
+        var convo = seedConversation("web");
+        withFallback(convo.agent);
+        ConversationQueue.tryAcquireOwnership(convo.id,
+                new ConversationQueue.QueuedMessage("Parent turn", "web", convo.peerId, convo.agent),
+                new AtomicBoolean());
+        return convo;
+    }
+
     // --- the no-reader mode ---
 
     @Test
