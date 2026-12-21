@@ -95,7 +95,12 @@ export function useDockFit(deps: UseDockFitDeps): ComputedRef<DockFit> {
     }
   }
 
-  watch([deps.floor, deps.hostHeight, deps.cardsHeight], () => nextTick(layout))
+  watch([deps.floor, deps.hostHeight, deps.cardsHeight], () => {
+    // No question needs measuring, and the message box must show in the render that closes it: focus returns there
+    // one tick later, and a hidden textarea takes no focus.
+    if (!deps.floor.value) fit.value = LOOSE_FIT
+    nextTick(layout)
+  })
 
   // The host can sit at 0 px while the column or the message box changes height, so none of the heights above moves:
   // watched apart.

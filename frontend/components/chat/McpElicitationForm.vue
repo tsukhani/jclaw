@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A form an MCP server asked the operator to fill in mid-call. The server's text is shown as plain text, so a link
 // in it never becomes clickable.
-import { computed, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { ChatBubbleLeftEllipsisIcon } from '@heroicons/vue/24/outline'
 import { useApiMutation } from '~/composables/useApiMutation'
 import type { McpElicitation } from '~/types/api'
@@ -15,7 +15,11 @@ import {
 } from '~/utils/mcp-elicitation'
 
 const props = defineProps<{ elicitation: McpElicitation }>()
-const emit = defineEmits<{ done: [id: string] }>()
+const emit = defineEmits<{
+  /** The height the dock must leave the form: its heading, its first field and its answers (D21). */
+  floor: [px: number]
+  done: [id: string]
+}>()
 
 const fields = computed(() => formFields(props.elicitation))
 const initial = initialValues(fields.value)
@@ -76,6 +80,58 @@ async function send(action: 'accept' | 'decline' | 'cancel') {
   formError.value = failure?.message ?? 'The answer could not be sent.'
 }
 
+// As SelfEditApprovalPrompt's floor: CSS cannot state it, since the card must be min-h-0 to shrink at all, and a column
+// flexbox's automatic minimum in Chromium is its whole content. A later field scrolls in the fields region.
+const head = ref<HTMLElement | null>(null)
+const fieldsEl = ref<HTMLElement | null>(null)
+const errorEl = ref<HTMLElement | null>(null)
+const foot = ref<HTMLElement | null>(null)
+const heading = ref<HTMLElement | null>(null)
+const floor = ref<number | null>(null)
+// The fields region's pb-1 keeps a focused field's ring inside its clip, so what follows it gives those 4 px back.
+const footGap = computed(() => (fields.value.length && !formError.value ? 8 : 12))
+const firstField = () => (fieldsEl.value?.firstElementChild ?? null) as HTMLElement | null
+function measureFloor() {
+  if (!head.value || !foot.value) return
+  const field = firstField()
+  const error = errorEl.value?.offsetHeight ?? 0
+  // 16: the fields region's pt-3 and pb-1; then the footer's margin; 2: the card's borders; 8: the section's pb-2.
+  const px = head.value.offsetHeight + (field ? 16 + field.offsetHeight : 0) + error
+    + foot.value.offsetHeight + footGap.value + 2 + 8
+  if (px !== floor.value) {
+    floor.value = px
+    emit('floor', px)
+  }
+}
+
+let observer: ResizeObserver | undefined
+let errorObserved: HTMLElement | null = null
+function remeasure() {
+  if (observer && errorEl.value !== errorObserved) {
+    if (errorObserved) observer.unobserve(errorObserved)
+    errorObserved = errorEl.value
+    if (errorObserved) observer.observe(errorObserved)
+  }
+  measureFloor()
+}
+onMounted(() => {
+  measureFloor()
+  if (typeof ResizeObserver === 'undefined') return
+  observer = new ResizeObserver(measureFloor)
+  for (const el of [head.value, firstField(), foot.value]) if (el) observer.observe(el)
+})
+onBeforeUnmount(() => observer?.disconnect())
+// The error and a problem under the first field are part of the floor, so the dock grows to keep the answers in view.
+watch([formError, problems], () => nextTick(remeasure))
+
+defineExpose({
+  /**
+   * Where focus lands when short mode hides the message box under it: the heading, since in a field the keys the
+   * operator goes on typing would fill it, and Enter would submit it.
+   */
+  focusHeading: () => heading.value?.focus(),
+})
+
 const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-fg-strong '
   + 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'
 </script>
@@ -83,7 +139,8 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
 <template>
   <section
     data-testid="mcp-elicitation"
-    class="mx-auto w-full max-w-3xl px-4 pb-2"
+    class="mx-auto w-full max-w-3xl px-4 pb-2 min-h-0 flex flex-col"
+    :style="floor ? { minHeight: `${floor}px` } : undefined"
     :aria-labelledby="`${uid}-title`"
   >
     <p
@@ -94,14 +151,21 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
       {{ announcement }}
     </p>
     <form
-      class="rounded-lg border border-border bg-surface-elevated text-sm"
+      class="flex flex-col min-h-0 rounded-lg border border-border bg-surface-elevated text-sm"
       novalidate
       @submit.prevent="send('accept')"
     >
-      <div class="px-3 pt-3 space-y-1">
+      <div
+        ref="head"
+        data-testid="mcp-elicitation-head"
+        class="shrink-0 px-3 pt-3 space-y-1"
+      >
         <h2
           :id="`${uid}-title`"
-          class="flex items-center gap-2 font-medium text-fg-strong"
+          ref="heading"
+          tabindex="-1"
+          class="flex items-center gap-2 font-medium text-fg-strong rounded-sm
+                 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           <ChatBubbleLeftEllipsisIcon
             class="w-4 h-4 shrink-0 text-sky-500"
@@ -120,7 +184,8 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
 
       <div
         v-if="fields.length"
-        class="px-3 pt-3 space-y-3 max-h-80 overflow-y-auto"
+        ref="fieldsEl"
+        class="min-h-0 px-3 pt-3 pb-1 space-y-3 max-h-80 overflow-y-auto overscroll-contain"
       >
         <div
           v-for="f in fields"
@@ -245,14 +310,26 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
 
       <p
         v-if="formError"
+        ref="errorEl"
         role="alert"
         data-testid="mcp-elicitation-error"
-        class="px-3 pt-3 text-xs text-red-700 dark:text-red-300"
+        class="shrink-0 px-3 text-xs text-red-700 dark:text-red-300"
+        :class="fields.length ? 'pt-2' : 'pt-3'"
       >
         {{ formError }}
       </p>
 
-      <div class="mt-3 px-3 py-2 border-t border-border flex flex-wrap items-center gap-2">
+      <!--
+        Sticky where the dock still scrolls, so the answers stay at its foot. The heading is not: a long message would
+        then cover the fields between them.
+      -->
+      <div
+        ref="foot"
+        data-testid="mcp-elicitation-foot"
+        class="sticky bottom-0 z-[1] shrink-0 px-3 py-2 border-t border-border rounded-b-lg bg-surface-elevated
+               flex flex-wrap items-center gap-2"
+        :class="footGap === 8 ? 'mt-2' : 'mt-3'"
+      >
         <span
           v-if="deadline"
           class="mr-auto text-xs text-fg-muted"

@@ -1273,10 +1273,10 @@ provide(mcpAppHostKey, {
 
 const formatAttachmentSize = formatSize
 
-// D21: what gives way above the composer while a self-edit prompt waits, so its task and answers stay on screen.
+// D21: what gives way above the composer while a question waits, so its text and answers stay on screen.
 const dockEl = ref<HTMLElement | null>(null)
 const questionFloor = ref(0)
-watch(() => dockPrompt.value?.id, () => {
+watch(() => dockQuestion.value?.id, () => {
   questionFloor.value = 0
 })
 const dockFit = useDockFit({
@@ -1308,9 +1308,13 @@ const elicitationRef = ref<InstanceType<typeof McpElicitationForm> | null>(null)
 function questionRoot(): HTMLElement | null {
   return (promptRef.value?.$el ?? elicitationRef.value?.$el ?? null) as HTMLElement | null
 }
-function focusDockQuestion(): boolean {
+function focusDockQuestion(composerHidden = false): boolean {
   if (promptRef.value) {
     promptRef.value.focusDetails()
+    return true
+  }
+  if (composerHidden && elicitationRef.value) {
+    elicitationRef.value.focusHeading()
     return true
   }
   const field = questionRoot()?.querySelector<HTMLElement>('input, select, textarea')
@@ -1336,7 +1340,7 @@ watch(() => dockFit.value.short, (short) => {
   const active = document.activeElement
   if (!short || !(active instanceof HTMLElement) || active === document.body || questionRoot()?.contains(active)) return
   nextTick(() => {
-    if (!active.isConnected || !active.getClientRects().length) focusDockQuestion()
+    if (!active.isConnected || !active.getClientRects().length) focusDockQuestion(true)
   })
 }, { flush: 'pre' })
 
@@ -1867,8 +1871,8 @@ function exportConversation() {
             v-if="dockElicitation"
             ref="elicitationRef"
             :key="dockElicitation.id"
-            class="shrink-0"
             :elicitation="dockElicitation"
+            @floor="questionFloor = $event"
             @done="dropMcpElicitation"
           />
           <SelfEditApprovalPrompt

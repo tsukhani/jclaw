@@ -312,6 +312,110 @@ describe('McpElicitationForm — answering', () => {
   })
 })
 
+// jsdom lays nothing out, so each part of the form reports the height Chromium measured for it at 1440 × 900 (the JF-716
+// review driver): the heading block with a one-line message, a labelled field and the footer on one row. The error and
+// a field's problem are a 16 px line of text-xs under their pt-2 and mt-1.
+const HEAD = 56
+const FIELD = 49
+const PROBLEM = 20
+const ERROR = 24
+const FOOT = 47
+// The fields region's pt-3 and pb-1; the footer's mt-2 after the fields, mt-3 after the heading or an error; the
+// card's two borders and the section's pb-2.
+const FIELDS_PAD = 12 + 4
+const AFTER_FIELDS = 8
+const AFTER_TEXT = 12
+const FRAME = 2 + 8
+
+let restoreOffsetHeight: (() => void) | null = null
+function layOut() {
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      const id = this.dataset.testid ?? ''
+      if (id === 'mcp-elicitation-head') return HEAD
+      if (id === 'mcp-elicitation-foot') return FOOT
+      if (id === 'mcp-elicitation-error') return ERROR
+      if (id.startsWith('mcp-elicitation-field-')) {
+        return FIELD + (this.querySelector('[data-testid="mcp-elicitation-problem"]') ? PROBLEM : 0)
+      }
+      return 0
+    },
+  })
+  restoreOffsetHeight = () => Object.defineProperty(HTMLElement.prototype, 'offsetHeight', original)
+}
+
+describe('McpElicitationForm — the floor it keeps in the dock (D21)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+    layOut()
+  })
+  afterEach(() => {
+    restoreOffsetHeight?.()
+    restoreOffsetHeight = null
+  })
+
+  const twoFields = { type: 'object', properties: {
+    project: { type: 'string', title: 'Project' },
+    summary: { type: 'string', title: 'Summary' },
+  }, required: ['project'] }
+
+  it('reports its heading, its first field and its answers as the floor, and holds its section to it', async () => {
+    const component = await mountForm(question('f1', 5, { requestedSchema: twoFields }))
+    const floor = HEAD + FIELDS_PAD + FIELD + FOOT + AFTER_FIELDS + FRAME
+    expect(floor).toBe(186)
+    expect(component.emitted('floor')).toEqual([[floor]])
+    expect((component.find('[data-testid="mcp-elicitation"]').element as HTMLElement).style.minHeight).toBe('186px')
+  })
+
+  it('reports only its heading and answers when the server asks for no field', async () => {
+    const component = await mountForm(question('f2', 5, { requestedSchema: { type: 'object', properties: {} } }))
+    expect(component.emitted('floor')).toEqual([[HEAD + FOOT + AFTER_TEXT + FRAME]])
+  })
+
+  it('raises the floor by the error a failed send shows, so the answers stay in view', async () => {
+    serveAnswer('f3', (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'The answer could not be sent.',
+        template: { whatBroke: 'x', whatToCheck: 'y', howToRetry: 'z' } }
+    })
+    const component = await mountForm(question('f3', 5, { requestedSchema: twoFields }))
+    await component.find('[data-testid="mcp-elicitation-field-project"] input').setValue('JF')
+    await component.find('form').trigger('submit')
+    await vi.waitFor(() => expect(component.find('[data-testid="mcp-elicitation-error"]').exists()).toBe(true))
+    await vi.waitFor(() => expect(component.emitted('floor')).toEqual([[186], [186 + ERROR + AFTER_TEXT - AFTER_FIELDS]]))
+  })
+
+  it('raises the floor by a problem under the first field', async () => {
+    const component = await mountForm(question('f4', 5, { requestedSchema: twoFields }))
+    await component.find('form').trigger('submit')
+    await flushPromises()
+    expect(component.find('[data-testid="mcp-elicitation-field-project"] [data-testid="mcp-elicitation-problem"]').text())
+      .toBe('Required.')
+    expect(component.emitted('floor')).toEqual([[186], [186 + PROBLEM]])
+  })
+
+  it('keeps the floor for a problem under a later field, which scrolls in the fields region', async () => {
+    const component = await mountForm(question('f5', 5, { requestedSchema: { ...twoFields, required: ['summary'] } }))
+    await component.find('form').trigger('submit')
+    await flushPromises()
+    expect(component.find('[data-testid="mcp-elicitation-field-summary"] [data-testid="mcp-elicitation-problem"]').text())
+      .toBe('Required.')
+    expect(component.emitted('floor')).toEqual([[186]])
+  })
+
+  it('takes focus on its heading, which answers nothing, so keys typed next cannot submit it', async () => {
+    const component = await mountSuspended(McpElicitationForm, { props: { elicitation: question('f6') }, attachTo: document.body })
+    mounted.push(component)
+    ;(component.vm as unknown as { focusHeading: () => void }).focusHeading()
+    const heading = component.find('h2').element as HTMLElement
+    expect(document.activeElement).toBe(heading)
+    expect(heading.tabIndex).toBe(-1)
+    expect(heading.textContent?.trim()).toBe('Question from crm')
+  })
+})
+
 describe('useMcpElicitations — which form shows', () => {
   beforeEach(() => {
     bus.handlers.length = 0

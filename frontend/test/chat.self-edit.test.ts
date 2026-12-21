@@ -225,3 +225,109 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
     expect(asked.filter(q => q.after === '1')).toEqual([])
   })
 })
+
+// jsdom lays nothing out, so the chat column and its parts report the heights Chromium measured (the JF-716 review
+// driver): a 49 px chat header, a 154 px message box and jira's one-question form, whose footer takes two rows at
+// 844 × 390, where the docked outline narrows the column, and one at 1440 × 900.
+const PARTS = {
+  'chat-header': 49,
+  'chat-composer': 154,
+  'mcp-elicitation-head': 56,
+  'mcp-elicitation-field-project': 49,
+}
+const SIDEWAYS = { column: 334, parts: { ...PARTS, 'mcp-elicitation-foot': 85 }, floor: 56 + 16 + 49 + 85 + 8 + 2 + 8 }
+const DESKTOP = { column: 844, parts: { ...PARTS, 'mcp-elicitation-foot': 47 }, floor: 56 + 16 + 49 + 47 + 8 + 2 + 8 }
+
+describe('Chat page — an MCP server\'s question on a short screen (JF-716)', () => {
+  const restore: Array<() => void> = []
+  afterEach(() => {
+    while (restore.length) restore.pop()!()
+  })
+
+  /** Lays the chat column out as Chromium did: the viewport less the 56 px top bar, and the parts in it. */
+  function layOut({ column, parts }: typeof SIDEWAYS) {
+    const heights: Record<string, number> = parts
+    const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!
+    const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.style.display === 'none' ? 0 : heights[this.dataset.testid ?? ''] ?? 0
+      },
+    })
+    Object.defineProperty(Element.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: Element) {
+        return this.querySelector(':scope > [data-testid="chat-overlay-host"]') ? column : 0
+      },
+    })
+    restore.push(() => {
+      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offset)
+      Object.defineProperty(Element.prototype, 'clientHeight', client)
+    })
+  }
+
+  const DRAFT = 'Also check the WhatsApp page for the same clipping.'
+
+  /** The operator is typing the next message when jira's question arrives on the bus. */
+  async function askWhileTyping(size: typeof SIDEWAYS) {
+    layOut(size)
+    serveConversation(5, [USER] as Array<{ id: number }>)
+    const c = await mountSuspended(Chat, { attachTo: document.body })
+    await flushPromises()
+    await (c.vm as unknown as { loadConversation: (id: number) => Promise<void> }).loadConversation(5)
+    await flushPromises()
+    const input = c.find('#chat-message-input')
+    await input.setValue(DRAFT)
+    ;(input.element as HTMLTextAreaElement).focus()
+    emitBus('mcp.elicitation', elicitation('f1'))
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="mcp-elicitation"]').exists()).toBe(true))
+    await flushPromises()
+    return { c, input: input.element as HTMLTextAreaElement }
+  }
+
+  const composer = (c: VueWrapper) => c.find('[data-testid="chat-composer"]').element as HTMLElement
+
+  it('hides the message box on a phone held sideways and gives the form the height under the header', async () => {
+    const { c } = await askWhileTyping(SIDEWAYS)
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('short'))
+    expect(composer(c).style.display).toBe('none')
+    const style = (dock(c).element as HTMLElement).style
+    expect([style.minHeight, style.maxHeight]).toEqual(['285px', '285px'])
+    expect((c.find('[data-testid="mcp-elicitation"]').element as HTMLElement).style.minHeight).toBe(`${SIDEWAYS.floor}px`)
+  })
+
+  it('moves focus from the hidden message box to the question\'s heading, never into a field Enter would submit', async () => {
+    const { c } = await askWhileTyping(SIDEWAYS)
+    await vi.waitFor(() => expect(document.activeElement).toBe(c.find('[data-testid="mcp-elicitation"] h2').element))
+  })
+
+  it('leaves the message box in view on a desktop, the dock held at the form\'s floor', async () => {
+    const { c, input } = await askWhileTyping(DESKTOP)
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('normal'))
+    expect(composer(c).style.display).toBe('')
+    expect((dock(c).element as HTMLElement).style.minHeight).toBe(`${DESKTOP.floor}px`)
+    expect(document.activeElement, 'focus stays where the operator is typing').toBe(input)
+  })
+
+  it('shows the message box again once the question is answered, with the draft as it was', async () => {
+    const bodies: unknown[] = []
+    registerEndpoint('/api/mcp-servers/elicitations/f1', {
+      method: 'POST',
+      handler: async (event) => {
+        bodies.push(await readBody(event))
+        return { status: 'ok', action: 'accept' }
+      },
+    })
+    const { c, input } = await askWhileTyping(SIDEWAYS)
+    await vi.waitFor(() => expect(composer(c).style.display).toBe('none'))
+    await c.find('[data-testid="mcp-elicitation-field-project"] input').setValue('JF')
+    await c.find('[data-testid="mcp-elicitation-submit"]').trigger('click')
+    await vi.waitFor(() => expect(dock(c).exists()).toBe(false))
+    expect(bodies).toEqual([{ action: 'accept', content: { project: 'JF' } }])
+    await flushPromises()
+    expect(composer(c).style.display).toBe('')
+    expect(input.value).toBe(DRAFT)
+    await vi.waitFor(() => expect(document.activeElement, 'focus goes back to the message box').toBe(input))
+  })
+})
