@@ -16,15 +16,19 @@ import java.util.Map;
  * a Slack channel, a Telegram group with guests and a WhatsApp customer all read the sink's reply,
  * none of them can fix a key, and each would learn which provider the deployment runs on and that
  * its billing lapsed. They get {@link #forChannelReader}; the operator's remedy goes to the event
- * log through {@link #operatorDetail}.
+ * log through {@link #operatorDetail}. The operator gets one more, {@link #forConversationGone}, where
+ * the turn's conversation is gone and sending the message again there cannot help.
  *
- * <p>Nothing static registers here: the useful templates are parameterized by the failing call, so
- * {@link #forTurnFailure} builds them and {@link ErrorTemplates#forCode} falls back for the codes.
+ * <p>Nothing static registers here: each template is built where it is used, {@link #forTurnFailure}
+ * from the failing call, and {@link ErrorTemplates#forCode} falls back for the codes.
  */
 public final class ChannelErrorTemplates {
 
     /** A turn that failed for a reason the classifier could not name. */
     public static final String TURN_FAILED = "channel_turn_failed";
+
+    /** A message whose conversation was deleted before its turn saved it (JF-1012). */
+    public static final String CONVERSATION_GONE = "channel_conversation_gone";
 
     /** What a channel reader is told about any failed turn. */
     public static final String REPLY_UNAVAILABLE = "channel_reply_unavailable";
@@ -57,9 +61,6 @@ public final class ChannelErrorTemplates {
                         + "turn carries what actually broke.",
                 "Send the message again. If it fails the same way twice, the log is the thing to read.");
     }
-
-    /** A message whose conversation was deleted before its turn saved it (JF-1012). */
-    public static final String CONVERSATION_GONE = "channel_conversation_gone";
 
     /** The operator's template for a message whose conversation is gone, where sending it again there cannot help. */
     public static ErrorTemplate forConversationGone() {
