@@ -101,6 +101,12 @@ final class SkillValueFiles {
     private static final Pattern BACKUP_SUFFIX = Pattern.compile(
             "(?i)(?:\\.(?:bak|backup|old|orig|save|sav|tmp)\\d*+)++$");
     /**
+     * Those, or a bare number as logrotate numbers its copies ({@code password.txt.1}), which counts only where the
+     * name before it counts on its own: a man page's {@code ls.1} and a library's {@code libfoo.so.1} keep theirs.
+     */
+    private static final Pattern NUMBERED_BACKUP_SUFFIX = Pattern.compile(
+            "(?i)(?:\\.(?:(?:bak|backup|old|orig|save|sav|tmp)\\d*+|\\d++))++$");
+    /**
      * The last word of a name that makes a text file a values file by its name alone, as {@code db_password.txt},
      * {@code github-token} or {@code api_key} do: the redactor leaves a password of letters and digits unmasked, so the
      * name is what catches it. Only the last word counts, so {@code token_prices.csv}, {@code token-limits.txt} and
@@ -269,12 +275,29 @@ final class SkillValueFiles {
 
     /**
      * {@code path}'s file name with what a backup adds cut ({@code password.txt.bak} giving {@code password.txt}), so
-     * a backup is read as the file it copies; a name that is nothing but such a suffix, as {@code .bak}, stays.
+     * a backup is read as the file it copies; a name that is nothing but such a suffix, as {@code .bak}, stays. A
+     * bare number is cut too where the name before it is one a file of values or keys goes by.
      */
     static String original(String path) {
-        var name = path.substring(path.lastIndexOf('/') + 1);
-        var m = BACKUP_SUFFIX.matcher(name);
+        int slash = path.lastIndexOf('/');
+        var name = path.substring(slash + 1);
+        var named = cut(name, BACKUP_SUFFIX);
+        var numbered = cut(name, NUMBERED_BACKUP_SUFFIX);
+        // The judges call original() again, which finds nothing left to cut from numbered and so recurses no further.
+        if (numbered.length() < named.length() && namesValuesOrKeys(path.substring(0, slash + 1) + numbered)) {
+            return numbered;
+        }
+        return named;
+    }
+
+    private static String cut(String name, Pattern suffix) {
+        var m = suffix.matcher(name);
         return m.find() && m.start() > 0 ? name.substring(0, m.start()) : name;
+    }
+
+    /** Whether {@code path}'s own name is one a file of values or keys goes by. */
+    private static boolean namesValuesOrKeys(String path) {
+        return isNamedValuesFile(path) || isNamedXmlValuesFile(path) || SkillVaultConverter.isKeyFileName(path);
     }
 
     private static String lowerOriginal(String path) {

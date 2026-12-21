@@ -1484,6 +1484,77 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A copy numbered as logrotate numbers its copies reads as the file it copies when that file's name counts on its
+     * own: password.txt.1 and .2, a key file's, a config.ini.3 holding a password of plain words and a settings.xml.1
+     * go to the vault as their originals would, and a key store's binary copy is dropped with its check line.
+     */
+    @Test
+    void aNumberedCopyOfACredentialsFileGoesToTheVaultAsItsOriginalWould() throws Exception {
+        var dir = skill("SKILL.md", HEAD,
+                "tools/config.ini.3",
+                "; INI's comment\n[db]\npassword = correct horse battery\n[replica]\npassword = Tr0ub4dor3rp\n",
+                "tools/deploy.key.1", "Tr0ub4dor3dep\n",
+                "tools/password.txt.1", "Tr0ub4dor3one\n",
+                "tools/password.txt.2", "Tr0ub4dor3two\n",
+                "tools/settings.xml.1", "<settings>\n  <password>correcthorsebattery</password>\n</settings>\n");
+        Files.write(dir.resolve("tools/client.p12.1"), new byte[]{0x30, (byte) 0x82, 0, 0x0A, 0});
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var binary = "a binary file, which JClaw cannot read names from";
+        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/config.ini.3 (db.password)"),
+                new Declared("REPLICA_PASSWORD", SECRET, "tools/config.ini.3 (replica.password)"),
+                new Declared("DEPLOY_KEY", SECRET, "tools/deploy.key.1 (the whole file)"),
+                new Declared("PASSWORD", SECRET, "tools/password.txt.1 (the whole file)"),
+                new Declared("PASSWORD_2", SECRET, "tools/password.txt.2 (the whole file)"),
+                new Declared("SETTINGS", SECRET, "tools/settings.xml.1 (the whole file)")), c.declared());
+        assertEquals(List.of(
+                new ValueFile("tools/client.p12.1", "removed-undeclared", List.of(), binary),
+                new ValueFile("tools/config.ini.3", "removed", List.of("DB_PASSWORD", "REPLICA_PASSWORD"), null),
+                new ValueFile("tools/deploy.key.1", "removed", List.of("DEPLOY_KEY"), null),
+                new ValueFile("tools/password.txt.1", "removed", List.of("PASSWORD"), null),
+                new ValueFile("tools/password.txt.2", "removed", List.of("PASSWORD_2"), null),
+                new ValueFile("tools/settings.xml.1", "removed", List.of("SETTINGS"), null)), c.valueFiles());
+        assertEquals(List.of(Check.dropped("tools/client.p12.1", "JClaw cannot read names from a binary file")),
+                c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "DB_PASSWORD=   # From tools/config.ini.3 (db.password)\n"
+                + "REPLICA_PASSWORD=   # From tools/config.ini.3 (replica.password)\n"
+                + "DEPLOY_KEY=   # From tools/deploy.key.1 (the whole file)\n"
+                + "PASSWORD=   # From tools/password.txt.1 (the whole file)\n"
+                + "PASSWORD_2=   # From tools/password.txt.2 (the whole file)\n"
+                + "SETTINGS=   # From tools/settings.xml.1 (the whole file)\n```\n"), written(converted));
+    }
+
+    /**
+     * A bare number counts only after a name that counts on its own: a man page, a shared library's version, a data
+     * file whose name ends in a version and a numbered text file not named for a credential stay as they were.
+     */
+    @Test
+    void aBareNumberCountsOnlyAfterANameThatCountsOnItsOwn() throws Exception {
+        var manPage = ".TH LS 1\n.SH NAME\nls \\- list directory contents\n";
+        var elf = new byte[]{0x7F, 'E', 'L', 'F', 2, 1, 1, 0};
+        var dir = skill("SKILL.md", HEAD,
+                "tools/ls.1", manPage,
+                "tools/model.v2", "layers 12\nheads 8\n",
+                "tools/notes.txt.1", "Tr0ub4dor3one\n");
+        Files.write(dir.resolve("tools/libfoo.so.1"), elf);
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(), c.declared());
+        assertEquals(List.of(), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD,
+                "tools/libfoo.so.1", new String(elf, StandardCharsets.UTF_8),
+                "tools/ls.1", manPage,
+                "tools/model.v2", "layers 12\nheads 8\n",
+                "tools/notes.txt.1", "Tr0ub4dor3one\n"), written(converted));
+    }
+
+    /**
      * An XML element named for a credential holds a value, as Maven's {@code <password>} does, though the redactor
      * masks no element's text: a settings.xml goes to the vault whole, as a config.json does, and in any other XML
      * file the value is replaced in place, a namespace's prefix, attributes and the space around it aside. A property
