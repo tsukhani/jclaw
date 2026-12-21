@@ -12,6 +12,7 @@ import it.auties.whatsapp.model.jid.Jid;
 import models.Agent;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
+import org.awaitility.core.ThrowingRunnable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,12 +25,12 @@ import services.Tx;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -83,7 +84,10 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            idle(3 * TIMEOUT_MS);
+            throughoutTheTimeout(() -> {
+                assertEquals(1, cobalt.connects());
+                assertNull(text(qrStatus(binding), "problem"));
+            });
         }));
 
         var status = qrStatus(binding);
@@ -118,7 +122,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> cobalt.connects() == 2);
+            awaitConnects(cobalt, 2);
         }));
 
         assertEquals(List.of(firstWarning(binding)), warnings);
@@ -132,8 +136,11 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
-            idle(3 * TIMEOUT_MS);
+            awaitGiveUp(binding);
+            throughoutTheTimeout(() -> {
+                assertEquals(2, cobalt.connects());
+                assertEquals(NO_CODE, text(qrStatus(binding), "problem"));
+            });
         }));
 
         var status = qrStatus(binding);
@@ -153,8 +160,11 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> cobalt.connects() == 2);
-            idle(3 * TIMEOUT_MS);
+            awaitConnects(cobalt, 2);
+            throughoutTheTimeout(() -> {
+                assertEquals(2, cobalt.connects());
+                assertNull(text(qrStatus(binding), "problem"));
+            });
         }));
 
         var status = qrStatus(binding);
@@ -174,8 +184,11 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> cobalt.connects() == 2);
-            idle(3 * TIMEOUT_MS);
+            awaitConnects(cobalt, 2);
+            throughoutTheTimeout(() -> {
+                assertEquals(2, cobalt.connects());
+                assertNull(text(qrStatus(binding), "problem"));
+            });
         }));
 
         var status = qrStatus(binding);
@@ -200,7 +213,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> cobalt.connects() == 2);
+            awaitConnects(cobalt, 2);
         });
 
         assertEquals(List.of(cobaltsOwn + 3), listenersBeforeTheRetry);
@@ -216,9 +229,12 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
             assertTrue(pair(binding).get("started").getAsBoolean());
-            idle(3 * TIMEOUT_MS);
+            throughoutTheTimeout(() -> {
+                assertEquals(3, cobalt.connects());
+                assertNull(text(qrStatus(binding), "problem"));
+            });
         }));
 
         var status = qrStatus(binding);
@@ -235,7 +251,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
             assertEquals(2, cobalt.connects());
 
             var started = pair(binding);
@@ -285,7 +301,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
             assertTrue(pair(binding).get("started").getAsBoolean());
             cobaltsOwn.store().setJid(PAIRED);
             fireLoggedIn(cobaltsOwn);
@@ -337,7 +353,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
             var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
                 WhatsAppCobaltRunner.register(binding);
                 close.accept(binding);
-                idle(2500);
+                throughout(Duration.ofMillis(2500), () -> assertEquals(1, cobalt.connects()));
             }));
 
             assertEquals(1, cobalt.connects());
@@ -357,7 +373,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
         }));
 
         assertEquals(List.of(firstWarning(binding), secondWarning(binding)), warnings);
@@ -371,7 +387,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
 
             assertEquals("{\"started\":true}", pair(binding).toString());
             assertEquals(3, cobalt.connects());
@@ -385,7 +401,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            awaitTrue(() -> text(qrStatus(binding), "problem") != null);
+            awaitGiveUp(binding);
 
             assertIsOk(PUT("/api/channels/whatsapp/bindings/" + binding.id, "application/json", "{\"enabled\": false}"));
 
@@ -402,7 +418,9 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
                 e -> (e.message() + " ").contains("binding " + binding.id + " "),
                 seen -> {
                     withCobalt(cobalt, () -> WhatsAppCobaltRunner.register(binding));
-                    awaitTrue(() -> seen.stream().anyMatch(e -> e.message().contains("skipped in test mode")));
+                    AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
+                            seen.stream().anyMatch(e -> e.message().contains("skipped in test mode")),
+                            "the retry never reached the stand-in's end: " + seen));
                 });
 
         assertEquals(1, cobalt.connects());
@@ -419,7 +437,7 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
 
         var warnings = warningsFor(binding, () -> withCobalt(cobalt, () -> {
             WhatsAppCobaltRunner.register(binding);
-            idle(3 * TIMEOUT_MS);
+            throughoutTheTimeout(() -> assertEquals(1, cobalt.connects()));
         }));
 
         assertEquals(List.of(), warnings);
@@ -590,20 +608,24 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         }
     }
 
-    private static void awaitTrue(BooleanSupplier condition) {
-        long deadline = System.nanoTime() + 10_000_000_000L;
-        while (!condition.getAsBoolean()) {
-            assertTrue(System.nanoTime() < deadline, "the condition never held within 10 s");
-            idle(25);
-        }
+    private static void awaitConnects(FakeCobalt cobalt, int connects) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(connects, cobalt.connects()));
     }
 
-    private static void idle(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
+    /** Until the panel shows the give-up, which ends a pairing whose retry got no code either. */
+    private void awaitGiveUp(WhatsAppBinding binding) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertEquals(NO_CODE, text(qrStatus(binding), "problem")));
+    }
+
+    /** {@link #throughout} three pairing timeouts, long enough for one to fire. */
+    private static void throughoutTheTimeout(ThrowingRunnable invariant) {
+        throughout(Duration.ofMillis(3 * TIMEOUT_MS), invariant);
+    }
+
+    /** Waits out {@code window}, with {@code invariant} holding at each check in it. */
+    private static void throughout(Duration window, ThrowingRunnable invariant) {
+        AwaitFixture.await().pollInterval(Duration.ofMillis(50)).during(window).atMost(window.plusSeconds(5))
+                .untilAsserted(invariant);
     }
 }
