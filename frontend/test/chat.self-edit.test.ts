@@ -229,6 +229,7 @@ describe('Chat page — a coding run waiting to edit JClaw', () => {
 // jsdom lays nothing out, so the chat column and its parts report the heights Chromium measured (the JF-716 review
 // driver): a 49 px chat header, a 154 px message box and jira's one-question form, whose footer takes two rows at
 // 844 × 390, where the docked outline narrows the column, and one at 1440 × 900.
+interface Layout { column: number, parts: Record<string, number> }
 const PARTS = {
   'chat-header': 49,
   'chat-composer': 154,
@@ -245,14 +246,13 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
   })
 
   /** Lays the chat column out as Chromium did: the viewport less the 56 px top bar, and the parts in it. */
-  function layOut({ column, parts }: typeof SIDEWAYS) {
-    const heights: Record<string, number> = parts
+  function layOut({ column, parts }: Layout) {
     const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!
     const client = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
       configurable: true,
       get(this: HTMLElement) {
-        return this.style.display === 'none' ? 0 : heights[this.dataset.testid ?? ''] ?? 0
+        return this.style.display === 'none' ? 0 : parts[this.dataset.testid ?? ''] ?? 0
       },
     })
     Object.defineProperty(Element.prototype, 'clientHeight', {
@@ -270,7 +270,11 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
   const DRAFT = 'Also check the WhatsApp page for the same clipping.'
 
   /** The operator is typing the next message when jira's question arrives on the bus. */
-  async function askWhileTyping(size: typeof SIDEWAYS) {
+  async function askWhileTyping(
+    size: Layout,
+    before?: () => void,
+    settled?: (c: VueWrapper) => Promise<void>,
+  ) {
     layOut(size)
     serveConversation(5, [USER] as Array<{ id: number }>)
     const c = await mountSuspended(Chat, { attachTo: document.body })
@@ -280,7 +284,12 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
     const input = c.find('#chat-message-input')
     await input.setValue(DRAFT)
     ;(input.element as HTMLTextAreaElement).focus()
-    emitBus('mcp.elicitation', elicitation('f1'))
+    if (before) {
+      before()
+      await settled?.(c)
+    }
+    // Raised at 06:21, before the prompt's request: the older question docks first (D26).
+    emitBus('mcp.elicitation', elicitation('f1', { expiresAt: '2026-12-05T06:26:00Z' }))
     await vi.waitFor(() => expect(dock(c).find('[data-testid="mcp-elicitation"]').exists()).toBe(true))
     await flushPromises()
     return { c, input: input.element as HTMLTextAreaElement }
@@ -329,5 +338,44 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
     expect(composer(c).style.display).toBe('')
     expect(input.value).toBe(DRAFT)
     await vi.waitFor(() => expect(document.activeElement, 'focus goes back to the message box').toBe(input))
+  })
+
+  // A 30-line message: the heading block is its 36 px above the message and 600 px of message.
+  const LONG_MESSAGE = { ...DESKTOP, parts: { ...DESKTOP.parts, 'mcp-elicitation-head': 636, 'mcp-elicitation-message': 600 } }
+
+  it('leaves the message box in view on a desktop for a long message, counting two lines of it', async () => {
+    const { c, input } = await askWhileTyping(LONG_MESSAGE)
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('normal'))
+    expect(composer(c).style.display).toBe('')
+    const style = (dock(c).element as HTMLElement).style
+    expect([style.minHeight, style.maxHeight]).toEqual(['206px', 'min(50dvh, 593px)'])
+    expect((c.find('[data-testid="mcp-elicitation"]').element as HTMLElement).style.minHeight, 'the dock scrolls the rest')
+      .toBe('766px')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('leaves the message box in view on a desktop for a first field taller than its region', async () => {
+    const { c } = await askWhileTyping({ ...DESKTOP, parts: { ...DESKTOP.parts, 'mcp-elicitation-field-project': 618 } })
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('normal'))
+    expect(composer(c).style.display).toBe('')
+    expect((dock(c).element as HTMLElement).style.minHeight).toBe(`${56 + 320 + 47 + 8 + 2 + 8}px`)
+  })
+
+  it('pads the dock\'s foot by the form\'s sticky footer, so Tab scrolls a field\'s ring clear of it', async () => {
+    const { c } = await askWhileTyping(SIDEWAYS)
+    await vi.waitFor(() => expect((dock(c).element as HTMLElement).style.scrollPaddingBottom).toBe(`${85 + 8}px`))
+  })
+
+  it('moves focus to the heading, not a field, when an older question takes the place of a prompt short mode focused', async () => {
+    // The prompt's floor, its heading block and 70 px of the rest, is past the room the message box leaves.
+    const { c } = await askWhileTyping({ ...SIDEWAYS, parts: { ...SIDEWAYS.parts, 'self-edit-approval-head': 150 } }, () => {
+      emitBus('codingrun.jclawedit', editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' }))
+    }, async (c) => {
+      await vi.waitFor(() => expect(document.activeElement).toBe(c.find('[data-testid="self-edit-approval-details"]').element))
+    })
+    await vi.waitFor(() => expect(dock(c).attributes('data-fit')).toBe('short'))
+    await flushPromises()
+    expect(document.activeElement, 'never a field the operator\'s next keys would fill')
+      .toBe(c.find('[data-testid="mcp-elicitation"] h2').element)
   })
 })

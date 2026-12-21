@@ -315,7 +315,10 @@ describe('McpElicitationForm — answering', () => {
 // jsdom lays nothing out, so each part of the form reports the height Chromium measured for it at 1440 × 900 (the JF-716
 // review driver): the heading block with a one-line message, a labelled field and the footer on one row. The error and
 // a field's problem are a 16 px line of text-xs under their pt-2 and mt-1.
-const HEAD = 56
+const LINE = 20
+// The heading block's pt-3, the heading's line and the space-y-1 above the message.
+const HEAD_ABOVE_MESSAGE = 12 + LINE + 4
+const HEAD = HEAD_ABOVE_MESSAGE + LINE
 const FIELD = 49
 const PROBLEM = 20
 const ERROR = 24
@@ -328,17 +331,19 @@ const AFTER_TEXT = 12
 const FRAME = 2 + 8
 
 let restoreOffsetHeight: (() => void) | null = null
-function layOut() {
+function layOut({ message = LINE, field = FIELD }: { message?: number, field?: number } = {}) {
   const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!
   Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
     get(this: HTMLElement) {
       const id = this.dataset.testid ?? ''
-      if (id === 'mcp-elicitation-head') return HEAD
+      if (id === 'mcp-elicitation-head') return HEAD_ABOVE_MESSAGE + message
+      if (id === 'mcp-elicitation-message') return message
       if (id === 'mcp-elicitation-foot') return FOOT
       if (id === 'mcp-elicitation-error') return ERROR
       if (id.startsWith('mcp-elicitation-field-')) {
-        return FIELD + (this.querySelector('[data-testid="mcp-elicitation-problem"]') ? PROBLEM : 0)
+        const first = this.parentElement?.firstElementChild === this
+        return (first ? field : FIELD) + (this.querySelector('[data-testid="mcp-elicitation-problem"]') ? PROBLEM : 0)
       }
       return 0
     },
@@ -403,6 +408,63 @@ describe('McpElicitationForm — the floor it keeps in the dock (D21)', () => {
     expect(component.find('[data-testid="mcp-elicitation-field-summary"] [data-testid="mcp-elicitation-problem"]').text())
       .toBe('Required.')
     expect(component.emitted('floor')).toEqual([[186]])
+  })
+
+  const sectionMin = (component: Awaited<ReturnType<typeof mountForm>>) =>
+    (component.find('[data-testid="mcp-elicitation"]').element as HTMLElement).style.minHeight
+
+  // max-h-80: a first field taller than its region scrolls there, so the region's 320 px is all of it the dock can show.
+  it('counts no more of a tall first field than its scrolling region shows', async () => {
+    restoreOffsetHeight?.()
+    layOut({ field: 600 })
+    const component = await mountForm(question('f7', 5, { requestedSchema: twoFields }))
+    expect(HEAD + 320 + FOOT + AFTER_FIELDS + FRAME).toBe(441)
+    expect(component.emitted('floor')).toEqual([[441]])
+    expect(sectionMin(component), 'no empty space under a form that cannot grow that tall').toBe('441px')
+  })
+
+  it('counts a first field that just fills its region whole, and one a pixel taller no further', async () => {
+    restoreOffsetHeight?.()
+    layOut({ field: 320 - FIELDS_PAD })
+    const fills = await mountForm(question('f8', 5, { requestedSchema: twoFields }))
+    restoreOffsetHeight?.()
+    layOut({ field: 320 - FIELDS_PAD + 1 })
+    const over = await mountForm(question('f9', 5, { requestedSchema: twoFields }))
+    restoreOffsetHeight?.()
+    layOut({ field: 320 - FIELDS_PAD - 1 })
+    const under = await mountForm(question('f10', 5, { requestedSchema: twoFields }))
+    expect([under, fills, over].map(c => c.emitted('floor'))).toEqual([[[440]], [[441]], [[441]]])
+  })
+
+  it('counts two lines of a long message toward the dock, and holds its section to the whole heading', async () => {
+    restoreOffsetHeight?.()
+    layOut({ message: 30 * LINE })
+    const component = await mountForm(question('f11', 5, { requestedSchema: twoFields }))
+    expect(component.emitted('floor')).toEqual([[HEAD_ABOVE_MESSAGE + 2 * LINE + FIELDS_PAD + FIELD + FOOT + AFTER_FIELDS + FRAME]])
+    expect(component.emitted('floor')).toEqual([[206]])
+    expect(sectionMin(component), 'the heading scrolls away with the dock, never over the fields').toBe('766px')
+  })
+
+  it('counts a two-line message whole, and only two lines of one a pixel taller', async () => {
+    restoreOffsetHeight?.()
+    layOut({ message: 2 * LINE })
+    const two = await mountForm(question('f12', 5, { requestedSchema: twoFields }))
+    restoreOffsetHeight?.()
+    layOut({ message: 2 * LINE + 1 })
+    const over = await mountForm(question('f13', 5, { requestedSchema: twoFields }))
+    expect([two, over].map(c => [c.emitted('floor'), sectionMin(c)])).toEqual([[[[206]], '206px'], [[[206]], '207px']])
+  })
+
+  it('asks the dock to keep a focused control clear of its sticky footer, ring included', async () => {
+    const component = await mountForm(question('f14', 5, { requestedSchema: twoFields }))
+    expect(component.emitted('clearance')).toEqual([[FOOT + 8]])
+  })
+
+  it('keeps its three answers together, so a narrow footer wraps them as one row under the deadline', async () => {
+    const component = await mountForm(question('f15', 5, { requestedSchema: twoFields }))
+    const answers = component.find('[data-testid="mcp-elicitation-answers"]')
+    expect(answers.findAll('button').map(b => b.text())).toEqual(['Cancel', 'Decline', 'Submit'])
+    expect(answers.element.parentElement?.dataset.testid).toBe('mcp-elicitation-foot')
   })
 
   it('takes focus on its heading, which answers nothing, so keys typed next cannot submit it', async () => {

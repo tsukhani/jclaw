@@ -16,8 +16,13 @@ import {
 
 const props = defineProps<{ elicitation: McpElicitation }>()
 const emit = defineEmits<{
-  /** The height the dock must leave the form: its heading, its first field and its answers (D21). */
+  /** The height the dock must leave the form: heading, two lines of message, first field and answers (D21). */
   floor: [px: number]
+  /**
+   * The scroll padding the dock needs at its foot while it scrolls, so a control Tab reaches stops above the sticky
+   * footer with its ring whole (WCAG 2.4.11, technique C43).
+   */
+  clearance: [px: number]
   done: [id: string]
 }>()
 
@@ -83,11 +88,21 @@ async function send(action: 'accept' | 'decline' | 'cancel') {
 // As SelfEditApprovalPrompt's floor: CSS cannot state it, since the card must be min-h-0 to shrink at all, and a column
 // flexbox's automatic minimum in Chromium is its whole content. A later field scrolls in the fields region.
 const head = ref<HTMLElement | null>(null)
+const messageEl = ref<HTMLElement | null>(null)
 const fieldsEl = ref<HTMLElement | null>(null)
 const errorEl = ref<HTMLElement | null>(null)
 const foot = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
-const floor = ref<number | null>(null)
+// The section's min-height counts the whole heading, which cannot shrink: a lower section would let it run over the
+// fields.
+const minimum = ref<number | null>(null)
+let floor: number | null = null
+let clearance: number | null = null
+// max-h-80: the fields region scrolls a taller first field, so no more of it can show.
+const FIELDS_MAX = 320
+// Two lines of text-sm. The server's message has no length limit, and the dock scrolls the rest of it away with the
+// heading, so a long one cannot hide the message box on a desktop.
+const MESSAGE_FLOOR = 40
 // The fields region's pb-1 keeps a focused field's ring inside its clip, so what follows it gives those 4 px back.
 const footGap = computed(() => (fields.value.length && !formError.value ? 8 : 12))
 const firstField = () => (fieldsEl.value?.firstElementChild ?? null) as HTMLElement | null
@@ -96,11 +111,20 @@ function measureFloor() {
   const field = firstField()
   const error = errorEl.value?.offsetHeight ?? 0
   // 16: the fields region's pt-3 and pb-1; then the footer's margin; 2: the card's borders; 8: the section's pb-2.
-  const px = head.value.offsetHeight + (field ? 16 + field.offsetHeight : 0) + error
+  const least = head.value.offsetHeight + (field ? Math.min(16 + field.offsetHeight, FIELDS_MAX) : 0) + error
     + foot.value.offsetHeight + footGap.value + 2 + 8
-  if (px !== floor.value) {
-    floor.value = px
+  const message = messageEl.value?.offsetHeight ?? 0
+  const px = least - message + Math.min(message, MESSAGE_FLOOR)
+  minimum.value = least
+  if (px !== floor) {
+    floor = px
     emit('floor', px)
+  }
+  // 8: the ring's 2 px offset and 2 px width, and 4 px clear of the footer's top border.
+  const pad = foot.value.offsetHeight + 8
+  if (pad !== clearance) {
+    clearance = pad
+    emit('clearance', pad)
   }
 }
 
@@ -140,7 +164,7 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
   <section
     data-testid="mcp-elicitation"
     class="mx-auto w-full max-w-3xl px-4 pb-2 min-h-0 flex flex-col"
-    :style="floor ? { minHeight: `${floor}px` } : undefined"
+    :style="minimum ? { minHeight: `${minimum}px` } : undefined"
     :aria-labelledby="`${uid}-title`"
   >
     <p
@@ -175,6 +199,7 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
         </h2>
         <p
           v-if="elicitation.message"
+          ref="messageEl"
           data-testid="mcp-elicitation-message"
           class="text-fg-strong whitespace-pre-wrap break-words"
         >
@@ -334,34 +359,40 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
           v-if="deadline"
           class="mr-auto text-xs text-fg-muted"
         >If you do not answer by {{ deadline }}, the request is cancelled.</span>
-        <button
-          type="button"
-          data-testid="mcp-elicitation-cancel"
-          class="px-3 py-1.5 text-xs text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-40"
-          :disabled="loading"
-          @click="send('cancel')"
+        <!-- One group, so a footer too narrow for one row puts all three under the deadline. -->
+        <div
+          data-testid="mcp-elicitation-answers"
+          class="flex items-center gap-2"
         >
-          Cancel
-        </button>
-        <button
-          type="button"
-          data-testid="mcp-elicitation-decline"
-          class="px-3 py-1.5 text-xs border border-border text-fg-strong hover:bg-muted transition-colors disabled:opacity-40"
-          :disabled="loading"
-          @click="send('decline')"
-        >
-          Decline
-        </button>
-        <button
-          type="submit"
-          data-testid="mcp-elicitation-submit"
-          class="px-3 py-1.5 text-xs border transition-colors disabled:opacity-40 bg-emerald-50 dark:bg-emerald-950/40
-                 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300
-                 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
-          :disabled="loading"
-        >
-          Submit
-        </button>
+          <button
+            type="button"
+            data-testid="mcp-elicitation-cancel"
+            class="px-3 py-1.5 text-xs text-fg-muted hover:text-fg-strong transition-colors disabled:opacity-40"
+            :disabled="loading"
+            @click="send('cancel')"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            data-testid="mcp-elicitation-decline"
+            class="px-3 py-1.5 text-xs border border-border text-fg-strong hover:bg-muted transition-colors disabled:opacity-40"
+            :disabled="loading"
+            @click="send('decline')"
+          >
+            Decline
+          </button>
+          <button
+            type="submit"
+            data-testid="mcp-elicitation-submit"
+            class="px-3 py-1.5 text-xs border transition-colors disabled:opacity-40 bg-emerald-50 dark:bg-emerald-950/40
+                   border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300
+                   hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+            :disabled="loading"
+          >
+            Submit
+          </button>
+        </div>
       </div>
     </form>
   </section>

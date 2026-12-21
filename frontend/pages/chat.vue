@@ -1276,9 +1276,8 @@ const formatAttachmentSize = formatSize
 // D21: what gives way above the composer while a question waits, so its text and answers stay on screen.
 const dockEl = ref<HTMLElement | null>(null)
 const questionFloor = ref(0)
-watch(() => dockQuestion.value?.id, () => {
-  questionFloor.value = 0
-})
+// An elicitation's sticky footer, which Tab must scroll a field clear of where the dock scrolls (WCAG 2.4.11).
+const questionClearance = ref(0)
 const dockFit = useDockFit({
   floor: questionFloor,
   hostEl: chatShell.host,
@@ -1298,6 +1297,7 @@ const dockStyle = computed(() => {
   return {
     minHeight: dockMin ? `${dockMin}px` : undefined,
     maxHeight,
+    scrollPaddingBottom: questionClearance.value ? `${questionClearance.value}px` : undefined,
   }
 })
 
@@ -1328,10 +1328,15 @@ function onDocumentFocusIn(e: FocusEvent) {
 onMounted(() => document.addEventListener('focusin', onDocumentFocusIn))
 onBeforeUnmount(() => document.removeEventListener('focusin', onDocumentFocusIn))
 watch(() => dockQuestion.value?.id, () => {
+  // Read before the floor goes, which lifts short mode in this render. Where the message box was hidden, the next
+  // question takes focus as short mode gives it, never in a field: the operator may still be typing.
+  const composerHidden = dockFit.value.short
+  questionFloor.value = 0
+  questionClearance.value = 0
   const active = document.activeElement
   if (!focusInQuestion || (active && active !== document.body && !questionRoot()?.contains(active))) return
   nextTick(() => {
-    if (!focusDockQuestion()) focusInput()
+    if (!focusDockQuestion(composerHidden)) focusInput()
   })
 }, { flush: 'pre' })
 // Only once short mode has hidden what held focus, the message box: a fit that leaves it on screen leaves focus where
@@ -1873,6 +1878,7 @@ function exportConversation() {
             :key="dockElicitation.id"
             :elicitation="dockElicitation"
             @floor="questionFloor = $event"
+            @clearance="questionClearance = $event"
             @done="dropMcpElicitation"
           />
           <SelfEditApprovalPrompt
