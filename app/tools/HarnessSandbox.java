@@ -2026,11 +2026,11 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Makes each folder {@code lock} pins that is not there yet, empty, for {@link #mainFenceLinuxArgv} to bind onto
-     * itself. bwrap resolves every bind's source before it makes anything, so it refuses a missing one even after a
-     * {@code --dir}; a {@code --bind-try} would skip it, and a fenced command then renamed the folder bwrap made for the
-     * locked path inside and wrote that path afresh where it was (both measured on bubblewrap 0.11.1). Shallowest
-     * first, as the pins come, so each folder's parent is there by its turn.
+     * Makes each folder {@code lock} pins that is not there yet, empty, for {@link #mainFenceLinuxArgv} or a confined
+     * run's {@link #linuxArgv} to bind onto itself. bwrap resolves every bind's source before it makes anything, so it
+     * refuses a missing one even after a {@code --dir}; a {@code --bind-try} would skip it, and a fenced command then
+     * renamed the folder bwrap made for the locked path inside and wrote that path afresh where it was (both measured
+     * on bubblewrap 0.11.1). Shallowest first, as the pins come, so each folder's parent is there by its turn.
      *
      * @throws SandboxUnavailableException naming the folder where one cannot be made
      */
@@ -2049,8 +2049,8 @@ public final class HarnessSandbox {
     }
 
     private static SandboxUnavailableException pinnedFolderRefusal(Path folder, IOException e) {
-        return new SandboxUnavailableException(("the fence cannot make %s, a folder it keeps in place above a loosened"
-                + " MCP server's program: %s").formatted(folder, e));
+        return new SandboxUnavailableException(("the sandbox cannot make %s, a folder it keeps in place above a"
+                + " loosened MCP server's program: %s").formatted(folder, e));
     }
 
     /**
@@ -3741,11 +3741,12 @@ public final class HarnessSandbox {
 
     /**
      * The part of {@code lock} a run {@link #linuxArgv} confines to {@code writeRoot} could change, and so binds (JF-791):
-     * the paths inside the write root, the one folder it writes on the host, and each folder there it pins but the write
-     * root itself, already a mount point. Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a path
-     * at, in or holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path in a
-     * read-only allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder it
-     * is not bound back beneath. Public so a test can pin it on any host.
+     * the paths at or inside the write root, the one folder it writes on the host, and each folder there it pins but the
+     * write root itself, already a mount point. A locked write root stays locked, and the run then cannot write its own
+     * output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a path at, in or
+     * holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path in a read-only
+     * allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder it is not
+     * bound back beneath. Public so a test can pin it on any host.
      */
     public static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, List<String> allowances, String home,
                                                 List<Path> hidden) {

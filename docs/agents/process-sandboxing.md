@@ -1038,16 +1038,18 @@ behind the coding-run fence is locked as the Main Agent's commands are (JF-1241)
 too (JF-791): `ShellExecTool` passes `LoosenedServerPrograms.current()` to `wrapKeyConfinedShell` and
 `wrapCustomAgentShell`. On macOS their profile takes every locked path and pinned folder after its write grants, the
 fence's rules, since besides the workspace they write the shared temp folders. On Linux the workspace is the one folder
-they write on the host, so `HarnessSandbox.confinedLinuxLock` keeps what lies inside it but the workspace itself, a
-mount point already, a path at, in or holding a hidden folder there, which a bind from the host would show, and a path
-in a read-only allowance, such as a custom agent's built-in skills; each pinned folder is bound onto itself right after
-the workspace's bind, made first where missing, and each path bound read-only after the hidden folders, by its shape as
-on the fence. A custom agent's `skills/` pin goes ahead of a program pin inside it (`pinSkillsFolder`), which a later
-bind of `skills/` would hide. On macOS 27.3, and in the arm64 dev image (bubblewrap 0.11.1, uid 1000, the shipped
-`seccomp-bwrap.json`), a confined command could then neither append to, replace, remove nor hard-link a loosened
-server's script in its workspace, nor rename the script's folder, and it wrote a file beside it; a missing folder above
-a locked path there left it starting, and it could neither move that folder nor make it, which on Linux the wrap had
-made.
+they write on the host, so `HarnessSandbox.confinedLinuxLock` keeps what lies inside it, the workspace itself too, but
+leaves out of the pinned folders the workspace, a mount point already, and out of both a path at, in or holding a hidden
+folder there, which a bind from the host would show, and a path in a read-only allowance, such as a custom agent's
+built-in skills; each pinned folder is bound onto itself right after the workspace's bind, made first where missing,
+and each path bound read-only after the hidden folders, by its shape as on the fence. A locked path that is the
+workspace, the installation of a server whose command is `<workspace>/bin/x`, stays locked on both hosts, so the
+agent's commands cannot open their own output file in `.exec` and each fails (JF-1332). A custom agent's `skills/` pin
+goes ahead of a program pin inside it (`pinSkillsFolder`), which a later bind of `skills/` would hide. On macOS 27.3,
+and in the arm64 dev image (bubblewrap 0.11.1, uid 1000, the shipped `seccomp-bwrap.json`), a confined command could
+then neither append to, replace, remove nor hard-link a loosened server's script in its workspace, nor rename the
+script's folder, and it wrote a file beside it; a missing folder above a locked path there left it starting, and it
+could neither move that folder nor make it, which on Linux the wrap had made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, or for a confined run
 before JF-791.

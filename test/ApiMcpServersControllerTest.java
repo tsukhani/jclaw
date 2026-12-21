@@ -41,10 +41,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -52,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -2230,21 +2233,24 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     /**
      * JF-791: a custom agent's commands take the program lock too, so a process one left running started without what
      * a later save locks, as one the Main Agent's commands left did. The save that loosens a server is refused, naming
-     * each process with the agent whose commands left it, the Main Agent's first whichever started first, and goes
-     * through once they are stopped.
+     * each process with the agent whose commands left it, the Main Agent's first and the rest by name, whichever
+     * started or was made first, and goes through once they are stopped.
      */
     @Test
     void aSaveThatLoosensAServerIsRefusedWhileACustomAgentsCommandLeftAProcessRunning() throws Exception {
         login();
         mainAgentId();
         var helper = "jf791-helper";
+        var auditor = "jf791-auditor";
         Tx.run(() -> services.AgentService.create(helper, "openrouter", "gpt-4.1"));
+        Tx.run(() -> services.AgentService.create(auditor, "openrouter", "gpt-4.1"));
         var allowlist = Tx.run(() -> ConfigService.get("shell.allowlist"));
         Tx.run(() -> ConfigService.set("shell.allowlist", "sleep,echo"));
         var added = "{\"name\":\"added\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"/bin/true\","
                 + "\"runUnfenced\":true}";
         var helpers = startedBy(helper, "sleep 4791 & echo started", "4791");
         ProcessHandle mains = null;
+        ProcessHandle auditors = null;
         try {
             assertRefused("409 conflict MCP server 'added' is not saved: the commands of agent 'jf791-helper' left "
                     + label(helpers) + " running, which started behind a fence that does not keep what this save would"
@@ -2258,12 +2264,22 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     + " started behind a fence that does not keep what this save would let the server start from"
                     + " changing, so they could still change it. Stop them under Running in the background in Settings"
                     + " > Shell Execution, then save again.", POST("/api/mcp-servers", "application/json", added));
+
+            auditors = startedBy(auditor, "sleep 4793 & echo started", "4793");
+            assertRefused("409 conflict MCP server 'added' is not saved: the Main Agent's commands left " + label(mains)
+                    + " running, the commands of agent 'jf791-auditor' left " + label(auditors) + " running and the"
+                    + " commands of agent 'jf791-helper' left " + label(helpers) + " running, which started behind a"
+                    + " fence that does not keep what this save would let the server start from changing, so they"
+                    + " could still change it. Stop them under Running in the background in Settings > Shell"
+                    + " Execution, then save again.", POST("/api/mcp-servers", "application/json", added));
             assertNull(Tx.run(() -> McpServer.findByName("added")), "a refused save adds nothing");
         } finally {
             stopTheMainAgents(helpers);
             if (mains != null) stopTheMainAgents(mains);
+            if (auditors != null) stopTheMainAgents(auditors);
             restoreAllowlist(allowlist);
             services.SkillPromotionService.deleteRecursive(services.AgentService.workspacePath(helper));
+            services.SkillPromotionService.deleteRecursive(services.AgentService.workspacePath(auditor));
         }
         created(added);
     }
@@ -2359,33 +2375,28 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     }
 
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as the Main Agent's, started it. */
-    private static ProcessHandle startedByTheMainAgent(String command, String seconds) throws InterruptedException {
+    private static ProcessHandle startedByTheMainAgent(String command, String seconds) {
         return startedBy(models.Agent.MAIN_AGENT_NAME, command, seconds);
     }
 
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as agent {@code agent}'s, started it. */
-    private static ProcessHandle startedBy(String agent, String command, String seconds) throws InterruptedException {
+    private static ProcessHandle startedBy(String agent, String command, String seconds) {
         var args = new JsonObject();
         args.addProperty("command", command);
         Tx.run(() -> ToolContext.withScope(null, null, () -> new ShellExecTool().execute(args.toString(),
                 models.Agent.findByName(agent))));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var found = ProcessHandle.allProcesses()
-                    .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
-                            && h.info().arguments().map(a -> List.of(a).equals(List.of(seconds))).orElse(false))
-                    .findFirst();
-            if (found.isPresent()) return found.get();
-            Thread.sleep(50);
-        }
-        throw new AssertionError(command + " never started sleep " + seconds);
+        return await(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
+                .until(() -> ProcessHandle.allProcesses()
+                        .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)
+                                && h.info().arguments().map(a -> List.of(a).equals(List.of(seconds))).orElse(false))
+                        .findFirst(), Optional::isPresent)
+                .orElseThrow();
     }
 
     /** Stops {@code process} and what it started, as the operator's Stop does, then waits for it to be gone. */
-    private static void stopTheMainAgents(ProcessHandle process) throws InterruptedException {
+    private static void stopTheMainAgents(ProcessHandle process) {
         BackgroundProcesses.terminate(process);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (process.isAlive() && System.nanoTime() < deadline) Thread.sleep(50);
+        await("pid " + process.pid() + " stopping").atMost(Duration.ofSeconds(10)).until(() -> !process.isAlive());
     }
 
     /** {@code response} as {@code "<status> <code> <message>"}, or its status and body where it carries no refusal. */
