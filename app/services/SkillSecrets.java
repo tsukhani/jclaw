@@ -50,8 +50,10 @@ public final class SkillSecrets {
     private static final int MAX_HOST_CHARS = 253;
     public static final String LOG_CATEGORY = "skill";
 
+    /** The most characters a secret's name holds. */
+    static final int NAME_MAX = 64;
     /** An environment-variable name, since the shell receives each secret under its name. */
-    static final Pattern NAME = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
+    static final Pattern NAME = Pattern.compile("[A-Z][A-Z0-9_]{0," + (NAME_MAX - 1) + "}");
     // Possessive: every label before the last ends in a dot, so giving one back never helps a match (java:S5998).
     private static final Pattern HOST_NAME = Pattern.compile(
             "(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");

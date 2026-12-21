@@ -1714,7 +1714,11 @@ public final class SkillVaultConverter {
          */
         private String numbered(String name) {
             for (int n = nextNumber.getOrDefault(name, 2); ; n++) {
-                var candidate = SkillValueFiles.valid(name + "_" + n, "");
+                var suffix = "_" + n;
+                // The name gives way to the number: a NAME_n too long for a name fell back to one name for every n,
+                // so a third value never found a free one.
+                int keep = Math.min(name.length(), SkillSecrets.NAME_MAX - suffix.length());
+                var candidate = SkillValueFiles.valid(name.substring(0, keep) + suffix, "");
                 if (!taken(candidate)) {
                     nextNumber.put(name, n);
                     return candidate;

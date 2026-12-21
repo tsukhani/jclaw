@@ -1326,6 +1326,40 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(skillMd, written(converted).get("SKILL.md"));
     }
 
+    /**
+     * A value numbered under a name with no room left for its number keeps the number and loses the name's end, so a
+     * name of 64 characters takes a third value, and one of 62 an eleventh: when the number did not fit, every number
+     * gave the same fallback name and the conversion never returned.
+     */
+    @Test
+    void aNameWithNoRoomForItsNumberIsCutSoEachValueGetsItsOwnName() throws Exception {
+        var full = "A".repeat(55) + "_PASSWORD";
+        var roomFor9 = "B".repeat(53) + "_PASSWORD";
+
+        assertEquals(List.of(full, full.substring(0, 62) + "_2"), namesOfDifferentValuesUnder(full, 2));
+        assertEquals(List.of(full, full.substring(0, 62) + "_2", full.substring(0, 62) + "_3"),
+                namesOfDifferentValuesUnder(full, 3));
+        var fitting = java.util.stream.Stream.concat(java.util.stream.Stream.of(roomFor9),
+                java.util.stream.IntStream.rangeClosed(2, 9).mapToObj(n -> roomFor9 + "_" + n)).toList();
+        var tenth = roomFor9.substring(0, 61) + "_10";
+        assertEquals(java.util.stream.Stream.concat(fitting.stream(), java.util.stream.Stream.of(tenth)).toList(),
+                namesOfDifferentValuesUnder(roomFor9, 10));
+        assertEquals(java.util.stream.Stream.concat(fitting.stream(),
+                java.util.stream.Stream.of(tenth, roomFor9.substring(0, 61) + "_11")).toList(),
+                namesOfDifferentValuesUnder(roomFor9, 11));
+    }
+
+    /** The names declared for {@code count} different values of {@code key}, one values file each; fails, not hangs. */
+    private List<String> namesOfDifferentValuesUnder(String key, int count) {
+        var files = java.util.stream.IntStream.rangeClosed(1, count).boxed()
+                .flatMap(n -> java.util.stream.Stream.of("credentials/v%02d.env".formatted(n), key + "=Tr0ub4dor3x" + n + "q\n"));
+        var pathsAndTexts = java.util.stream.Stream.concat(java.util.stream.Stream.of("SKILL.md", HEAD), files)
+                .toArray(String[]::new);
+        var c = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10),
+                () -> conversionOf(pathsAndTexts));
+        return c.declared().stream().map(Declared::name).toList();
+    }
+
     /** The conversion of a fresh skill folder holding {@code pathsAndTexts}, for a test that converts two. */
     private SkillVaultConverter.Conversion conversionOf(String... pathsAndTexts) throws Exception {
         SkillPromotionService.deleteRecursive(root.resolve("probe"));
