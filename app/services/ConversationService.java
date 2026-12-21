@@ -660,16 +660,21 @@ public class ConversationService {
         markFailsForTest = fail;
     }
 
+    /** What {@link #recountMessages} did: the conversations whose count it checked, and how many of those it corrected. */
+    public record MessageRecount(long checked, int corrected) {}
+
     /**
      * Sets each conversation's stored message count to its rows wherever the two differ, in the caller's transaction.
      *
-     * @return how many counts it corrected: none once every count is right
+     * @return every conversation checked, and the counts corrected: none once every count is right
      */
-    public static int recountMessages() {
-        return JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = "
+    public static MessageRecount recountMessages() {
+        long checked = JPA.em().createQuery("SELECT COUNT(c) FROM Conversation c", Long.class).getSingleResult();
+        int corrected = JPA.em().createQuery("UPDATE Conversation c SET c.messageCount = "
                         + "(SELECT COUNT(m) FROM Message m WHERE m.conversation = c) "
                         + "WHERE c.messageCount <> (SELECT COUNT(m) FROM Message m WHERE m.conversation = c)")
                 .executeUpdate();
+        return new MessageRecount(checked, corrected);
     }
 
     /**

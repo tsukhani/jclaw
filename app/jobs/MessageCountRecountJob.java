@@ -5,8 +5,13 @@ import play.jobs.Job;
 import play.jobs.OnApplicationStart;
 import play.libs.F;
 import services.ConversationService;
+import services.ConversationService.MessageRecount;
 import services.EventLogger;
 import services.Tx;
+import utils.AotTraining;
+
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * JF-1075: set each conversation's stored message count to its rows at boot. Counts saved before every append, delete
@@ -23,17 +28,23 @@ public class MessageCountRecountJob extends Job<Void> {
         if (Play.runningInTestMode()) {
             return;
         }
-        recountUnlessSettled(ConversationService::recountMessages);
+        recountUnlessSettled(ConversationService::recountMessages, AotTraining.thisJvm());
     }
 
     /**
      * {@link #recount}, unless the last stop marked the counts settled: then it deletes the mark, in the caller's
-     * transaction, and recounts nothing. No mark means a crash, a kill, a stop that left a count owed, the first start
-     * of a build that writes it, or a database restored from a backup taken while JClaw ran.
+     * transaction, recounts nothing and logs that it skipped. No mark means a crash, a kill, a stop that left a count
+     * owed, the first start of a build that writes it, or a database restored from a backup taken while JClaw ran.
+     * {@code trainingRun} marks the line as the AOT cache's training run's, which runs this job on the same database
+     * before the real start.
      */
-    public static void recountUnlessSettled(F.Function0<Integer> recount) {
-        if (settled()) return;
-        recount(recount);
+    public static void recountUnlessSettled(F.Function0<MessageRecount> recount, boolean trainingRun) {
+        if (settled()) {
+            EventLogger.info("system", "The message counts were marked settled at the last stop, so none were recounted"
+                    + trainingRunNote(trainingRun));
+            return;
+        }
+        recount(recount, trainingRun);
     }
 
     private static boolean settled() {
@@ -47,17 +58,25 @@ public class MessageCountRecountJob extends Job<Void> {
     }
 
     /**
-     * Runs {@code recount} in a transaction and logs how many counts it corrected. A failure is logged and not thrown:
-     * a wrong count misleads only the Conversations list, so it must not stop the boot.
+     * Runs {@code recount} in a transaction and logs how many conversations it checked, how many counts it corrected
+     * and how long it took. A failure is logged and not thrown: a wrong count misleads only the Conversations list, so
+     * it must not stop the boot.
      */
-    public static void recount(F.Function0<Integer> recount) {
+    public static void recount(F.Function0<MessageRecount> recount, boolean trainingRun) {
         try {
-            int corrected = Tx.run(recount);
-            if (corrected > 0) {
-                EventLogger.info("system", "Corrected the message count of %d conversation(s)".formatted(corrected));
-            }
+            long start = System.nanoTime();
+            var done = Tx.run(recount);
+            long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            EventLogger.info("system", String.format(Locale.ROOT,
+                    "Recounted the message counts of %,d %s in %d ms and corrected %,d%s", done.checked(),
+                    done.checked() == 1 ? "conversation" : "conversations", ms, done.corrected(),
+                    trainingRunNote(trainingRun)));
         } catch (RuntimeException e) {
             EventLogger.warn("system", "Message count recount failed: %s".formatted(e.getMessage()));
         }
+    }
+
+    private static String trainingRunNote(boolean trainingRun) {
+        return trainingRun ? " (AOT training run)" : "";
     }
 }

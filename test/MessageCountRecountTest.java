@@ -16,6 +16,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import tools.JclawEditRecords;
+import utils.AotTraining;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -59,7 +60,8 @@ class MessageCountRecountTest extends FunctionalTest {
         assertNull(mark());
 
         var logged = EventLogger.captureForTest(() -> assertEquals(1, boot(), "recount queries run"));
-        assertEquals(List.of("INFO Corrected the message count of 1 conversation(s)"), systemLines(logged));
+        assertEquals(List.of("INFO Recounted the message counts of 1 conversation in <n> ms and corrected 1"),
+                systemLines(logged));
         assertEquals(List.of(2), stored(id));
     }
 
@@ -144,7 +146,8 @@ class MessageCountRecountTest extends FunctionalTest {
 
         var logged = EventLogger.captureForTest(() -> assertEquals(0, boot(), "recount queries run"));
 
-        assertEquals(List.of(), systemLines(logged));
+        assertEquals(List.of("INFO The message counts were marked settled at the last stop, so none were recounted"),
+                systemLines(logged));
         assertNull(mark());
         assertEquals(List.of(9), stored(id));
     }
@@ -173,7 +176,7 @@ class MessageCountRecountTest extends FunctionalTest {
 
         assertEquals(List.of("WARN The mark that the message counts are settled was not read or deleted, so they are "
                         + "recounted: java.lang.IllegalStateException: the mark was not read (test)",
-                "INFO Corrected the message count of 1 conversation(s)"), systemLines(logged));
+                "INFO Recounted the message counts of 1 conversation in <n> ms and corrected 1"), systemLines(logged));
         assertEquals(List.of(1), stored(id));
     }
 
@@ -255,31 +258,79 @@ class MessageCountRecountTest extends FunctionalTest {
         store(drifted, 30);
         store(emptied, 5);
 
-        assertEquals(2, (int) Tx.run(ConversationService::recountMessages));
+        assertEquals(2, Tx.run(ConversationService::recountMessages).corrected());
         assertEquals(List.of(3, 0, 2), stored(drifted, emptied, right));
 
-        assertEquals(0, (int) Tx.run(ConversationService::recountMessages));
+        assertEquals(0, Tx.run(ConversationService::recountMessages).corrected());
         assertEquals(List.of(3, 0, 2), stored(drifted, emptied, right));
     }
 
     @Test
-    void theBootRecountLogsHowManyCountsItCorrected() {
-        long drifted = conversation(agent(), 1);
+    void aRecountLogsTheConversationsItCheckedHowManyCountsItCorrectedAndHowLongItTook() {
+        long agentId = agent();
+        long drifted = conversation(agentId, 1);
+        long emptied = conversation(agentId, 0);
+        long right = conversation(agentId, 2);
         store(drifted, 9);
+        store(emptied, 4);
 
         var logged = EventLogger.captureForTest(MessageCountRecountTest::bootRecount);
 
-        assertEquals(List.of("INFO Corrected the message count of 1 conversation(s)"), systemLines(logged));
-        assertEquals(List.of(1), stored(drifted));
-        assertEquals(List.of(), systemLines(EventLogger.captureForTest(MessageCountRecountTest::bootRecount)),
-                "nothing left to correct");
+        assertEquals(List.of("INFO Recounted the message counts of 3 conversations in <n> ms and corrected 2"),
+                systemLines(logged));
+        assertEquals(List.of(1, 0, 2), stored(drifted, emptied, right));
+    }
+
+    @Test
+    void aRecountThatFindsEveryCountRightLogsThatItCorrectedNone() {
+        long agentId = agent();
+        conversation(agentId, 1);
+        conversation(agentId, 2);
+
+        var logged = EventLogger.captureForTest(MessageCountRecountTest::bootRecount);
+
+        assertEquals(List.of("INFO Recounted the message counts of 2 conversations in <n> ms and corrected 0"),
+                systemLines(logged));
+    }
+
+    @Test
+    void aRecountOfThousandsOfConversationsGroupsTheirDigits() {
+        var logged = EventLogger.captureForTest(() -> MessageCountRecountJob.recount(
+                () -> new ConversationService.MessageRecount(1835, 1160), false));
+
+        assertEquals(List.of("INFO Recounted the message counts of 1,835 conversations in <n> ms and corrected 1,160"),
+                systemLines(logged));
+    }
+
+    @Test
+    void anAotTrainingRunSaysSoInTheLineOfASkipAndOfARecount() {
+        long id = conversation(agent(), 1);
+        ConversationService.sealMessageCounts();
+
+        var skipped = EventLogger.captureForTest(() -> assertEquals(0, boot(true), "recount queries run"));
+        store(id, 7);
+        var recounted = EventLogger.captureForTest(() -> assertEquals(1, boot(true), "recount queries run"));
+
+        assertEquals(List.of("INFO The message counts were marked settled at the last stop, so none were recounted "
+                + "(AOT training run)"), systemLines(skipped));
+        assertEquals(List.of("INFO Recounted the message counts of 1 conversation in <n> ms and corrected 1 "
+                + "(AOT training run)"), systemLines(recounted));
+    }
+
+    @Test
+    void theBootTellsTheRecountWhetherThisJvmIsTheAotTrainingRun() {
+        var boot = ArchitectureTest.APP_CLASSES.get(MessageCountRecountJob.class).getMethod("doJob");
+
+        assertEquals(List.of("thisJvm"), boot.getMethodCallsFromSelf().stream()
+                .filter(call -> call.getTargetOwner().isEquivalentTo(AotTraining.class))
+                .map(call -> call.getTarget().getName()).toList());
     }
 
     @Test
     void aRecountThatFailsIsLoggedAndTheBootGoesOn() {
         var logged = EventLogger.captureForTest(() -> MessageCountRecountJob.recount(() -> {
             throw new IllegalStateException("the database is unavailable");
-        }));
+        }, false));
 
         assertEquals(List.of("WARN Message count recount failed: the database is unavailable"), systemLines(logged));
     }
@@ -308,16 +359,20 @@ class MessageCountRecountTest extends FunctionalTest {
     }
 
     private static void bootRecount() {
-        MessageCountRecountJob.recount(ConversationService::recountMessages);
+        MessageCountRecountJob.recount(ConversationService::recountMessages, false);
+    }
+
+    private static int boot() {
+        return boot(false);
     }
 
     /** The start job's step in a transaction, as the job runs it; how many recount queries it ran. */
-    private static int boot() {
+    private static int boot(boolean trainingRun) {
         var recounts = new AtomicInteger();
         Tx.run(() -> MessageCountRecountJob.recountUnlessSettled(() -> {
             recounts.incrementAndGet();
             return ConversationService.recountMessages();
-        }));
+        }, trainingRun));
         return recounts.get();
     }
 
@@ -381,8 +436,9 @@ class MessageCountRecountTest extends FunctionalTest {
         return out;
     }
 
+    /** Each system line as its level and message, with a recount's time in whole milliseconds shown as {@code <n>}. */
     private static List<String> systemLines(List<EventLogger.Captured> logged) {
-        return logged.stream().filter(e -> "system".equals(e.category())).map(e -> e.level() + " " + e.message())
-                .toList();
+        return logged.stream().filter(e -> "system".equals(e.category()))
+                .map(e -> e.level() + " " + e.message().replaceFirst(" in \\d+ ms ", " in <n> ms ")).toList();
     }
 }
