@@ -617,6 +617,11 @@ public final class HarnessSandbox {
      */
     public static List<String> wrap(List<String> argv, @Nullable File writeRoot, List<String> allowances,
                                     String configKey, boolean trustedOrigin) {
+        return wrap(argv, writeRoot, allowances, configKey, trustedOrigin, ProgramLock.NONE);
+    }
+
+    private static List<String> wrap(List<String> argv, @Nullable File writeRoot, List<String> allowances,
+                                     String configKey, boolean trustedOrigin, ProgramLock programs) {
         if (!appliesTo(configKey, trustedOrigin)) return argv;
         if (writeRoot == null) {
             throw new SandboxUnavailableException(
@@ -625,12 +630,12 @@ public final class HarnessSandbox {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("mac") || os.contains("darwin")) {
             requireBinary(SANDBOX_EXEC, configKey);
-            return macos(argv, writeRoot, allowances, configKey);
+            return macos(argv, writeRoot, allowances, configKey, programs);
         }
         if (os.contains("linux")) {
             requireBinary(BWRAP, configKey);
             return linuxArgv(argv, writeRoot, withTrustFolder(allowances), configKey,
-                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids());
+                    linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids(), programs);
         }
         throw new SandboxUnavailableException(
                 ("%s is enabled but this platform (%s) has no supported sandbox "
@@ -652,6 +657,16 @@ public final class HarnessSandbox {
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment) {
+        return wrapCustomAgentShell(argv, writeRoot, environment, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #wrapCustomAgentShell(List, File, Map)} with {@code programs} locked against the command (JF-791): on macOS
+     * every path, as the fence locks it; on Linux those inside the write root ({@link #confinedLinuxLock}), each folder
+     * it pins there made first ({@link #makeMissingPinnedFolders}).
+     */
+    public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment,
+                                                     ProgramLock programs) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return new ConfinedShell(argv, Map.copyOf(environment));
         if (override.unavailableReason() != null) throw new SandboxUnavailableException(override.unavailableReason());
@@ -664,16 +679,18 @@ public final class HarnessSandbox {
         if (ready.mechanism().equals(BWRAP)) {
             var readOnly = new ArrayList<>(extraReads);
             readOnly.addAll(builtInSkillFolders(writeRoot));
+            var allowances = withTrustFolder(readOnly);
+            var present = linuxHiddenRoots(ownSecretFolders(), hidden);
+            makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, home, present));
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), writeRoot,
-                    withTrustFolder(readOnly), home, linuxHiddenRoots(ownSecretFolders(), hidden),
-                    deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, linuxOwnRuntimeHere(pathEnv), confinedRunPids()),
-                    writeRoot)), inside.environment());
+                    allowances, home, present, deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT,
+                    linuxOwnRuntimeHere(pathEnv), confinedRunPids(), programs), writeRoot)), inside.environment());
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
-        var profile = customAgentMacosProfile(writeRoot, home, hidden,
-                deniesNetwork(SHELL_SANDBOX_KEY), homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp));
+        var profile = customAgentMacosProfile(writeRoot, home, hidden, deniesNetwork(SHELL_SANDBOX_KEY),
+                homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp), programs);
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
         out.addAll(argv);
         var started = new LinkedHashMap<>(environment);
@@ -694,10 +711,19 @@ public final class HarnessSandbox {
      */
     public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
                                                      Map<String, String> environment) {
+        return wrapKeyConfinedShell(argv, writeRoot, trustedOrigin, environment, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #wrapKeyConfinedShell(List, File, boolean, Map)} with {@code programs} locked against the command as
+     * {@link #wrapCustomAgentShell(List, File, Map, ProgramLock)} locks them (JF-791).
+     */
+    public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
+                                                     Map<String, String> environment, ProgramLock programs) {
         var inside = appliesTo(SHELL_SANDBOX_KEY, trustedOrigin) && onLinux()
                 ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
                 : new FencedStart(argv, Map.copyOf(environment));
-        return new ConfinedShell(wrap(inside.argv(), writeRoot, List.of(), SHELL_SANDBOX_KEY, trustedOrigin),
+        return new ConfinedShell(wrap(inside.argv(), writeRoot, List.of(), SHELL_SANDBOX_KEY, trustedOrigin, programs),
                 inside.environment());
     }
 
@@ -863,7 +889,8 @@ public final class HarnessSandbox {
     }
 
     /**
-     * What a loosened stdio MCP server's start runs, locked for the processes behind the Main Agent's fence (JF-731):
+     * What a loosened stdio MCP server's start runs, locked for the processes behind the Main Agent's fence (JF-731) and
+     * for the {@code exec} runs confined to a workspace (JF-791):
      * while a server runs without the fence, may read files in JClaw's own folders or may open apps, a command that
      * changed its program would have that program do what the operator let the server do, at its next start.
      * {@code mcp.LoosenedServerPrograms} finds the paths, canonical, as Seatbelt and bwrap match them.
@@ -1970,15 +1997,7 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--bind", reopened.toString(), reopened.toString()));
         }
-        for (var l : fence.programs().locked()) {
-            var p = l.path().toString();
-            out.addAll(switch (l.shape()) {
-                case PRESENT -> List.of("--ro-bind", p, p);
-                case LINK, ABSENT -> List.<String>of();
-                case MISSING_FILE -> List.of("--ro-bind", "/dev/null", p);
-                case MISSING_FOLDER -> List.of("--tmpfs", p, "--remount-ro", p);
-            });
-        }
+        for (var l : fence.programs().locked()) out.addAll(lockedMount(l));
         for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
@@ -2952,7 +2971,8 @@ public final class HarnessSandbox {
         }
     }
 
-    private static List<String> macos(List<String> argv, File session, List<String> allowances, String configKey) {
+    private static List<String> macos(List<String> argv, File session, List<String> allowances, String configKey,
+                                      ProgramLock programs) {
         var home = System.getProperty("user.home", "");
         // Only a harness declares sockets: the Main Agent's confined shell gets none (the operator's ruling, JF-682).
         var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances, home) : List.<Path>of();
@@ -2965,7 +2985,7 @@ public final class HarnessSandbox {
         }
         var attach = denyNetwork ? null : newAttachFolder(folders);
         var profile = keyConfinedMacosProfile(session, allowances, home, SandboxHiddenRoots.confined(), denyNetwork,
-                sockets, folders, attach, ProcessHandle.current().pid());
+                sockets, folders, attach, ProcessHandle.current().pid(), programs);
         return sandboxExec(profile + macTrustFolderReadOnly(), attach, argv);
     }
 
@@ -3263,6 +3283,19 @@ public final class HarnessSandbox {
     public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
                                                  boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
                                                  @Nullable String attachName, long jvmPid) {
+        return keyConfinedMacosProfile(writeRoot, allowances, home, hidden, denyNetwork, declaredSockets, folders,
+                attachName, jvmPid, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #keyConfinedMacosProfile(File, List, String, List, boolean, List, MacUserFolders, String, long)} with
+     * {@code programs} locked after its write grants, as the Main Agent's fence locks them ({@link #macProgramLock}):
+     * every path, since besides the write root the run writes the shared temp folders (JF-791).
+     */
+    @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
+    public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
+                                                 boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
+                                                 @Nullable String attachName, long jvmPid, ProgramLock programs) {
         var unnameable = macFolderRejection(folders);
         if (unnameable != null) throw new SandboxUnavailableException(unnameable);
         if ((attachName == null) != denyNetwork || (attachName != null && !MAC_RUN_FOLDER_NAME.matcher(attachName).matches())) {
@@ -3283,8 +3316,8 @@ public final class HarnessSandbox {
                 sb.append("))\n");
             }
         }
-        return sb.append(MAC_DENY_SCREEN_FOLDERS).append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE)
-                .append(macDenyOwnJvmAttach(jvmPid)).toString();
+        return sb.append(macProgramLock(programs)).append(MAC_DENY_SCREEN_FOLDERS).append(MAC_DENY_LAUNCH_SERVICES)
+                .append(MAC_DENY_SIGNALS_OUTSIDE).append(macDenyOwnJvmAttach(jvmPid)).toString();
     }
 
     /** Why {@link #keyConfinedMacosProfile}'s rules cannot name one of {@code folders}, or null when they name each. */
@@ -3390,12 +3423,23 @@ public final class HarnessSandbox {
      */
     public static String customAgentMacosProfile(File writeRoot, String home, List<Path> hidden,
                                                  boolean denyNetwork, List<String> homeReads, String ownTemp) {
+        return customAgentMacosProfile(writeRoot, home, hidden, denyNetwork, homeReads, ownTemp, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #customAgentMacosProfile(File, String, List, boolean, List, String)} with {@code programs} locked after
+     * its write grants, as {@link #keyConfinedMacosProfile(File, List, String, List, boolean, List, MacUserFolders,
+     * String, long, ProgramLock)} locks them (JF-791).
+     */
+    public static String customAgentMacosProfile(File writeRoot, String home, List<Path> hidden, boolean denyNetwork,
+                                                 List<String> homeReads, String ownTemp, ProgramLock programs) {
         var sockets = denyNetwork ? "" : MAC_DENY_UNIX_SOCKETS
                 + socketAllow("subpath", writeRoot.getAbsolutePath())
                 + socketAllow("subpath", ownTemp)
                 + socketAllow("path-literal", MAC_MDNS_SOCKET);
         return macosProfile(writeRoot, List.of(), home, hidden, denyNetwork, homeReads)
                 + sockets + sharedTempStaysInPlace(writeRoot.getAbsolutePath(), ownTemp) + builtInSkillsReadOnly(writeRoot)
+                + macProgramLock(programs)
                 + MAC_DENY_SCREEN_FOLDERS + MAC_DENY_LAUNCH_SERVICES + MAC_DENY_SIGNALS_OUTSIDE + MAC_DENY_JVM_ATTACH;
     }
 
@@ -3411,15 +3455,19 @@ public final class HarnessSandbox {
 
     /**
      * {@code bwrapArgv} with the write root's {@code skills/} bound onto itself just before the built-in skills'
-     * read-only binds. The kernel renames or removes no mount point, so the run cannot move {@code skills/} aside: that
-     * carried the read-only binds along and left the built-in names free for a folder of the run's own the next time
-     * (measured in the container image).
+     * read-only binds, or before a folder a program lock pins in it ({@link #confinedLinuxLock}) where that comes first,
+     * since a bind of {@code skills/} after it would hide it. The kernel renames or removes no mount point, so the run
+     * cannot move {@code skills/} aside: that carried the read-only binds along and left the built-in names free for a
+     * folder of the run's own the next time (measured in the container image).
      */
     public static List<String> pinSkillsFolder(List<String> bwrapArgv, File writeRoot) {
         var skills = SandboxHiddenRoots.canonical(writeRoot.toPath()).resolve("skills").toString();
         var first = builtInSkillFolders(writeRoot).getFirst();
         for (int i = 0; i + 1 < bwrapArgv.size(); i++) {
-            if ("--ro-bind-try".equals(bwrapArgv.get(i)) && first.equals(bwrapArgv.get(i + 1))) {
+            var flag = bwrapArgv.get(i);
+            var path = bwrapArgv.get(i + 1);
+            if (("--ro-bind-try".equals(flag) && first.equals(path))
+                    || ("--bind".equals(flag) && (path.equals(skills) || path.startsWith(skills + "/")))) {
                 var out = new ArrayList<>(bwrapArgv);
                 out.addAll(i, List.of("--bind-try", skills, skills));
                 return List.copyOf(out);
@@ -3537,9 +3585,20 @@ public final class HarnessSandbox {
      */
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
                                          List<String> ownRuntime, LinuxPids pids) {
-        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, System.getProperty("user.home", ""),
-                linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined()), deniesNetwork(configKey), RUNS_AS_ROOT,
-                ownRuntime, pids));
+        return linuxArgv(argv, writeRoot, allowances, configKey, ownRuntime, pids, ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #linuxArgv(List, File, List, String, List, LinuxPids)} with {@code programs} locked inside the write root
+     * ({@link #confinedLinuxLock}), each folder it pins there made first ({@link #makeMissingPinnedFolders}).
+     */
+    private static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
+                                          List<String> ownRuntime, LinuxPids pids, ProgramLock programs) {
+        var home = System.getProperty("user.home", "");
+        var hidden = linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined());
+        makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, home, hidden));
+        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, home, hidden, deniesNetwork(configKey),
+                RUNS_AS_ROOT, ownRuntime, pids, programs));
     }
 
     /**
@@ -3631,6 +3690,23 @@ public final class HarnessSandbox {
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String home,
                                          List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime,
                                          LinuxPids pids) {
+        return linuxArgv(argv, writeRoot, allowances, home, hidden, denyNetwork, asRoot, ownRuntime, pids,
+                ProgramLock.NONE);
+    }
+
+    /**
+     * {@link #linuxArgv(List, File, List, String, List, boolean, boolean, List, LinuxPids)} with the part of
+     * {@code programs} the run could change locked ({@link #confinedLinuxLock}, JF-791), as
+     * {@link #mainFenceLinuxArgv} locks it: each pinned folder bound onto itself right after the write root's bind, so
+     * after the one bind from the host above it and ahead of every mount inside it, outermost first; and each locked
+     * path bound read-only after the folders reopened beneath a hidden one, a missing file as {@code /dev/null} and a
+     * missing folder as an empty read-only tmpfs, before the {@code $HOME} secrets are hidden again.
+     */
+    @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
+    public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String home,
+                                         List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime,
+                                         LinuxPids pids, ProgramLock programs) {
+        var lock = confinedLinuxLock(programs, writeRoot, allowances, home, hidden);
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         if (denyNetwork) out.add("--unshare-net");
@@ -3647,6 +3723,8 @@ public final class HarnessSandbox {
         var reopened = new ArrayList<String>();
         // rebind the write root read-write over the read-only root
         addBind(out, reopened, "--bind", writeRoot.getAbsolutePath(), hidden);
+        var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden) != null ? reopened : out;
+        for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin));
         for (var a : allowances) {
             addBind(out, reopened, "--ro-bind-try", absHome(home, a), hidden);
         }
@@ -3655,9 +3733,46 @@ public final class HarnessSandbox {
             out.add(root.toString());
         }
         out.addAll(reopened);
+        for (var l : lock.locked()) out.addAll(lockedMount(l));
         out.addAll(homeSecretMasks(allowances, home));
         out.addAll(argv);
         return List.copyOf(out);
+    }
+
+    /**
+     * The part of {@code lock} a run {@link #linuxArgv} confines to {@code writeRoot} could change, and so binds (JF-791):
+     * the paths inside the write root, the one folder it writes on the host, and each folder there it pins but the write
+     * root itself, already a mount point. Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a path
+     * at, in or holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path in a
+     * read-only allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder it
+     * is not bound back beneath. Public so a test can pin it on any host.
+     */
+    public static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, List<String> allowances, String home,
+                                                List<Path> hidden) {
+        if (lock.locked().isEmpty() && lock.pinned().isEmpty()) return lock;
+        var root = SandboxHiddenRoots.canonical(writeRoot.toPath());
+        if (hidden.stream().anyMatch(root::startsWith) && SandboxHiddenRoots.beneath(root.toString(), hidden) == null) {
+            return new ProgramLock(List.of(), List.of(), lock.ownCaches());
+        }
+        var hiddenInside = hidden.stream().filter(h -> h.startsWith(root)).toList();
+        var readOnly = allowances.stream().map(a -> SandboxHiddenRoots.canonical(absHome(home, a))).toList();
+        var locked = lock.locked().stream().filter(l -> l.path().startsWith(root)
+                && hiddenInside.stream().noneMatch(h -> l.path().startsWith(h) || h.startsWith(l.path()))
+                && readOnly.stream().noneMatch(l.path()::startsWith)).toList();
+        var pinned = lock.pinned().stream().filter(p -> p.startsWith(root) && !p.equals(root)
+                && hiddenInside.stream().noneMatch(p::startsWith) && readOnly.stream().noneMatch(p::startsWith)).toList();
+        return new ProgramLock(locked, pinned, lock.ownCaches());
+    }
+
+    /** The mount that makes {@code locked} read-only on Linux ({@link LockedPath}): none for a link or an absent path. */
+    private static List<String> lockedMount(LockedPath locked) {
+        var p = locked.path().toString();
+        return switch (locked.shape()) {
+            case PRESENT -> List.of("--ro-bind", p, p);
+            case LINK, ABSENT -> List.of();
+            case MISSING_FILE -> List.of("--ro-bind", "/dev/null", p);
+            case MISSING_FOLDER -> List.of("--tmpfs", p, "--remount-ro", p);
+        };
     }
 
     /**

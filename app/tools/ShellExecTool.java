@@ -824,7 +824,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 + "\" 2>&1\n" + command;
         var shell = List.of("/bin/sh", "-c", script);
         var environment = new LinkedHashMap<>(env);
-        var programs = confinement == Confinement.FENCE ? LoosenedServerPrograms.current() : HarnessSandbox.ProgramLock.NONE;
+        var programs = LoosenedServerPrograms.current();
         // The fence leaves the home folder writable, so a fenced command keeps the operator's caches unless a loosened
         // server's start runs from them (JF-731).
         if (confinement != Confinement.FENCE) {
@@ -844,8 +844,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
             started = fenced.environment();
         } else {
             var confined = confinement == Confinement.CUSTOM_AGENT
-                    ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), environment)
-                    : HarnessSandbox.wrapKeyConfinedShell(shell, workspace.toFile(), trustedOrigin, environment);
+                    ? HarnessSandbox.wrapCustomAgentShell(shell, workspace.toFile(), environment, programs)
+                    : HarnessSandbox.wrapKeyConfinedShell(shell, workspace.toFile(), trustedOrigin, environment, programs);
             argv = confined.argv();
             started = confined.env();
         }

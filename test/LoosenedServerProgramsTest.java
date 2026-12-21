@@ -1571,6 +1571,136 @@ class LoosenedServerProgramsTest extends UnitTest {
                 List.of()));
     }
 
+    // ===== the Main Agent's commands under shell.sandbox, and a custom agent's (JF-791) =====
+
+    /** An agent's workspace, a confined run's write root. */
+    private static final Path WORKSPACE = Path.of("/srv/jclaw/workspace/main");
+
+    /** {@link #SAMPLE} in Seatbelt rules, as the Main Agent's fence writes them. */
+    private static final String SAMPLE_MAC_RULES = """
+            (deny file-write* file-link (subpath "/home/op/.nvm/versions/node/v24"))
+            (deny file-write* file-link (subpath "/home/op/bin/server.js"))
+            (deny file-write* file-link (subpath "/home/op/.local/bin/npx"))
+            (deny file-write* file-link (subpath "/home/op/.npm"))
+            (deny file-write* file-link (subpath "/srv/jclaw/workspace/main/server.js"))
+            (deny file-write-create file-write-unlink (literal "/home/op/.local"))
+            (deny file-write-create file-write-unlink (literal "/home/op/.local/bin"))
+            (deny file-write-create file-write-unlink (literal "/srv/jclaw/workspace/main"))
+            """;
+
+    /** The rule a confined profile follows its write grants and socket rules with. */
+    private static final String SCREEN_FOLDERS = """
+            (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+            """;
+
+    /**
+     * On macOS a run {@code shell.sandbox} confines, and a custom agent's, may write the shared temp folders besides its
+     * workspace, so it gets every locked path and pinned folder, as the fence does, after its write grants.
+     */
+    @Test
+    void theConfinedMacProfilesLockEveryPathAndPinEachFolderAfterTheirWriteGrants() {
+        var hidden = List.of(Path.of("/srv/jclaw/data"));
+        var folders = new HarnessSandbox.MacUserFolders(Path.of("/private/var/folders/x1/y.z/0"),
+                Path.of("/private/var/folders/x1/y.z/T"), Path.of("/private/var/folders/x1/y.z/C"));
+        var attach = "jclaw-00000000000000ff";
+        var keyConfined = HarnessSandbox.keyConfinedMacosProfile(WORKSPACE.toFile(), List.of(), "/h/op", hidden, false,
+                List.of(), folders, attach, 4242L);
+        assertEquals(keyConfined.replace(SCREEN_FOLDERS, SAMPLE_MAC_RULES + SCREEN_FOLDERS),
+                HarnessSandbox.keyConfinedMacosProfile(WORKSPACE.toFile(), List.of(), "/h/op", hidden, false, List.of(),
+                        folders, attach, 4242L, SAMPLE));
+
+        var ownTemp = "/private/var/folders/x1/y.z/T/jclaw-0a1b2c3d";
+        var custom = HarnessSandbox.customAgentMacosProfile(WORKSPACE.toFile(), "/h/op", hidden, false, List.of(), ownTemp);
+        assertEquals(custom.replace(SCREEN_FOLDERS, SAMPLE_MAC_RULES + SCREEN_FOLDERS),
+                HarnessSandbox.customAgentMacosProfile(WORKSPACE.toFile(), "/h/op", hidden, false, List.of(), ownTemp,
+                        SAMPLE));
+    }
+
+    /**
+     * On Linux a confined run writes on the host only in its workspace, so only what lies there is locked: each pinned
+     * folder bound onto itself right after the workspace's bind, ahead of the hidden folders' tmpfs, and each path bound
+     * read-only after them, by its shape. The workspace itself is a mount point already, and a path outside it is
+     * neither writable nor, under the empty home folder, to be shown.
+     */
+    @Test
+    void aConfinedRunsLinuxArgvPinsFoldersInItsWorkspaceAfterItsBindAndLocksPathsThereLast() {
+        var lock = new ProgramLock(List.of(present(Path.of("/srv/opt/node/bin/node")),
+                present(WORKSPACE.resolve("srv/server.js")), new LockedPath(WORKSPACE.resolve("srv/link.js"), Shape.LINK),
+                new LockedPath(WORKSPACE.resolve(".npmrc"), Shape.MISSING_FILE),
+                new LockedPath(WORKSPACE.resolve("node_modules"), Shape.ABSENT),
+                new LockedPath(WORKSPACE.resolve(".npm"), Shape.MISSING_FOLDER),
+                present(Path.of("/srv/jclaw/workspace/other/server.js"))),
+                List.of(Path.of("/srv/opt"), Path.of("/srv/jclaw/workspace"), WORKSPACE, WORKSPACE.resolve("srv"),
+                        WORKSPACE.resolve("srv/lib")), true);
+        var main = WORKSPACE.toString();
+
+        assertEquals(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--proc", "/proc",
+                        "--tmpfs", "/h/op",
+                        "--bind", main, main,
+                        "--bind", main + "/srv", main + "/srv",
+                        "--bind", main + "/srv/lib", main + "/srv/lib",
+                        "--tmpfs", "/srv/jclaw/data",
+                        "--ro-bind", main + "/srv/server.js", main + "/srv/server.js",
+                        "--ro-bind", "/dev/null", main + "/.npmrc",
+                        "--tmpfs", main + "/.npm", "--remount-ro", main + "/.npm",
+                        "true"),
+                HarnessSandbox.linuxArgv(List.of("true"), WORKSPACE.toFile(), List.of(), "/h/op",
+                        List.of(Path.of("/srv/jclaw/data")), false, false, List.of(), HarnessSandbox.LinuxPids.SHARED,
+                        lock));
+    }
+
+    /**
+     * A custom agent's workspace is bound back beneath the hidden workspaces folder, after its tmpfs, so its pins
+     * follow it there, and its {@code skills/} is bound onto itself ahead of a pin inside it, which that bind would
+     * otherwise hide. A path in a built-in skill, read-only already, is left as it is.
+     */
+    @Test
+    void aCustomAgentsPinsFollowItsWorkspaceBoundBackAndItsSkillsFolderGoesFirst() {
+        var agent = Path.of("/srv/jclaw/workspace/a");
+        var skills = agent.resolve("skills").toString();
+        var builtIn = HarnessSandbox.builtInSkillFolders(agent.toFile());
+        var lock = new ProgramLock(List.of(present(agent.resolve("skills/mine/server.js")),
+                present(agent.resolve("skills/jclaw-api/tool.js"))),
+                List.of(Path.of("/srv/jclaw/workspace"), agent, agent.resolve("skills"), agent.resolve("skills/mine"),
+                        agent.resolve("skills/jclaw-api/x")), true);
+
+        var argv = HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn,
+                "/h/op", List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/workspace")), false, false, List.of(),
+                HarnessSandbox.LinuxPids.SHARED, lock), agent.toFile());
+
+        var expected = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
+                "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/workspace",
+                "--bind", agent.toString(), agent.toString(),
+                "--bind-try", skills, skills,
+                "--bind", skills, skills,
+                "--bind", skills + "/mine", skills + "/mine"));
+        for (var folder : builtIn) expected.addAll(List.of("--ro-bind-try", folder, folder));
+        expected.addAll(List.of("--ro-bind", skills + "/mine/server.js", skills + "/mine/server.js", "true"));
+        assertEquals(expected, argv);
+    }
+
+    /**
+     * Left out of a confined run's lock on Linux, where a bind from the host would show what its sandbox hides: a path
+     * in, or holding, a hidden folder inside the workspace, and a pin in one; and the whole lock where a hidden folder is
+     * the workspace itself.
+     */
+    @Test
+    void aConfinedRunLocksNothingInsideAFolderItsSandboxHides() {
+        var secret = WORKSPACE.resolve(".secret");
+        var lock = new ProgramLock(List.of(present(WORKSPACE.resolve("server.js")), present(secret.resolve("x.js")),
+                present(WORKSPACE)),
+                List.of(WORKSPACE.resolve("srv"), secret.resolve("y")), false);
+
+        assertEquals(new ProgramLock(List.of(present(WORKSPACE.resolve("server.js"))), List.of(WORKSPACE.resolve("srv")),
+                false), HarnessSandbox.confinedLinuxLock(lock, WORKSPACE.toFile(), List.of(), "/h/op", List.of(secret)));
+        assertEquals(new ProgramLock(List.of(), List.of(), false),
+                HarnessSandbox.confinedLinuxLock(lock, WORKSPACE.toFile(), List.of(), "/h/op", List.of(WORKSPACE)));
+        assertEquals(new ProgramLock(List.of(present(WORKSPACE.resolve("server.js")), present(secret.resolve("x.js")),
+                        present(WORKSPACE)), List.of(WORKSPACE.resolve("srv"), secret.resolve("y")), false),
+                HarnessSandbox.confinedLinuxLock(lock, WORKSPACE.toFile(), List.of(), "/h/op", List.of()),
+                "with nothing hidden, everything in the workspace is locked");
+    }
+
     /** With nothing locked the fence is the one it was before JF-731, on both hosts. */
     @Test
     void anEmptyLockChangesNeitherTheProfileNorTheArgv() {

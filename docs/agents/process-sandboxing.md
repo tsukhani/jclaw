@@ -1028,12 +1028,23 @@ were refused, in both. With uv 0.9.9, a request after the program uv runs was th
 did not change uv's pick. `UV_PYTHON` counts only where no `env` stands in
 front, whose assignments, `-u` and `-i` may change it. An option ahead of the request that those tables do not know
 refuses the save as well, naming it, since past it uv's own words cannot be told from its program's; the modes are read
-as one, since clap refused another mode's option. Outside this lock by settings of their
-own: ACP coding-harness runs that `subagent.acp.sandbox` confines, whose write root is their own folder; and the Main
-Agent's commands under `shell.sandbox` and a custom agent's, whose write root is their workspace, where a server's
-script may sit (JF-791). A coding run behind the coding-run fence is locked as the Main Agent's commands are (JF-1241).
-`LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profile and the argv;
-`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731.
+as one, since clap refused another mode's option. Outside this lock by a setting of its
+own: ACP coding-harness runs that `subagent.acp.sandbox` confines, whose write root is their own folder. A coding run
+behind the coding-run fence is locked as the Main Agent's commands are (JF-1241). The Main Agent's commands under
+`shell.sandbox` and a custom agent's write only their workspace, where a server's script may sit, so they get the lock
+too (JF-791): `ShellExecTool` passes `LoosenedServerPrograms.current()` to `wrapKeyConfinedShell` and
+`wrapCustomAgentShell`. On macOS their profile takes every locked path and pinned folder after its write grants, the
+fence's rules, since besides the workspace they write the shared temp folders. On Linux the workspace is the one folder
+they write on the host, so `HarnessSandbox.confinedLinuxLock` keeps what lies inside it but the workspace itself, a
+mount point already, a path at, in or holding a hidden folder there, which a bind from the host would show, and a path
+in a read-only allowance, such as a custom agent's built-in skills; each pinned folder is bound onto itself right after
+the workspace's bind, made first where missing, and each path bound read-only after the hidden folders, by its shape as
+on the fence. A custom agent's `skills/` pin goes ahead of a program pin inside it (`pinSkillsFolder`), which a later
+bind of `skills/` would hide. On macOS 27.3 a confined command could then neither append to, replace, remove nor
+hard-link a loosened server's script in its workspace, nor rename the script's folder, and it wrote a file beside it.
+`LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
+`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, or for a confined run
+before JF-791.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
 host with tmux.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.

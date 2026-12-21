@@ -453,6 +453,70 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals(ownUvData().resolve("tools").toString(), printenv("UV_TOOL_DIR"));
     }
 
+    // ===== the Main Agent's commands under shell.sandbox, and a custom agent's =====
+
+    /**
+     * Under {@code shell.sandbox} the Main Agent's commands run confined to its workspace, not behind the fence, and a
+     * loosened server's script can sit in that workspace: the confined run locks it as the fence does (JF-791).
+     */
+    @Test
+    void underShellSandboxTheMainAgentsCommandCannotChangeAScriptInItsWorkspace() throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertConfinedRunCannotChangeTheScript(main(), AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+    }
+
+    /** A custom agent's commands run confined to its own workspace, where a loosened server's script can sit (JF-791). */
+    @Test
+    void aCustomAgentsCommandCannotChangeAScriptInItsWorkspace() throws IOException {
+        assumeWorkingSandbox();
+        var custom = new Agent();
+        custom.id = Long.MAX_VALUE - 1;
+        custom.name = "jf791-" + UUID.randomUUID().toString().substring(0, 8);
+        var workspace = remember(AgentService.workspacePath(custom.name));
+        remember(HarnessSandbox.customAgentTempDir(workspace.toFile()));
+        assertConfinedRunCannotChangeTheScript(custom, workspace);
+    }
+
+    /**
+     * {@code who}'s command, confined to {@code workspace}, can neither append to, replace, remove nor hard-link a
+     * loosened server's script there, nor rename its folder, while a file beside it is written; and once no server is
+     * loosened, the script is the command's to change.
+     */
+    private void assertConfinedRunCannotChangeTheScript(Agent who, Path workspace) throws IOException {
+        ConfigService.set("shell.allowlist", "echo,mv,ln,rm");
+        var folder = remember(SandboxHiddenRoots.canonical(Files.createDirectories(workspace)).resolve("jf791-"
+                + UUID.randomUUID()));
+        var serverJs = executable(folder.resolve("srv/server.sh"));
+        var row = seed(Loosening.RUN_UNFENCED, serverJs.toString(), List.of(), Map.of());
+
+        var append = run(who, "echo changed >> " + serverJs);
+        assertNotEquals(0, append.get("exitCode").getAsInt(), append.toString());
+        var replacement = Files.writeString(folder.resolve("replacement.sh"), "#!/bin/sh\necho planted\n");
+        var replace = run(who, "mv " + replacement + " " + serverJs);
+        assertNotEquals(0, replace.get("exitCode").getAsInt(), replace.toString());
+        var remove = run(who, "rm -f " + serverJs);
+        assertNotEquals(0, remove.get("exitCode").getAsInt(), remove.toString());
+        var linked = run(who, "ln " + serverJs + " " + folder.resolve("hard-link"));
+        assertNotEquals(0, linked.get("exitCode").getAsInt(), linked.toString());
+        var renamed = run(who, "mv " + serverJs.getParent() + " " + folder.resolve("srv2"));
+        assertNotEquals(0, renamed.get("exitCode").getAsInt(), renamed.toString());
+        assertEquals(ORIGINAL, Files.readString(serverJs));
+        assertFalse(Files.exists(folder.resolve("hard-link"), LinkOption.NOFOLLOW_LINKS), "a hard link would write it");
+        assertFalse(Files.exists(folder.resolve("srv2"), LinkOption.NOFOLLOW_LINKS), "the script's folder moved away");
+
+        var beside = run(who, "echo notes >> " + folder.resolve("srv/notes.txt"));
+        assertEquals(0, beside.get("exitCode").getAsInt(), "the folder around the script stays writable: " + beside);
+        assertEquals("notes\n", Files.readString(folder.resolve("srv/notes.txt")));
+
+        Tx.run(() -> {
+            McpServer.delete("id = ?1", row.id);
+        });
+        var unlocked = run(who, "echo changed >> " + serverJs);
+        assertEquals(0, unlocked.get("exitCode").getAsInt(), "with no server loosened nothing is locked: " + unlocked);
+        assertEquals(ORIGINAL + "changed\n", Files.readString(serverJs));
+    }
+
     // ===== a stdio server the operator has not loosened =====
 
     @Test
@@ -1016,9 +1080,13 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     private JsonObject run(String command) {
+        return run(main(), command);
+    }
+
+    private JsonObject run(Agent who, String command) {
         var args = new JsonObject();
         args.addProperty("command", command);
-        return JsonParser.parseString(shell.execute(args.toString(), main())).getAsJsonObject();
+        return JsonParser.parseString(shell.execute(args.toString(), who)).getAsJsonObject();
     }
 
     private String printenv(String name) {

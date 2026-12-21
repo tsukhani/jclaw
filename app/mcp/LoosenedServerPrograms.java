@@ -46,7 +46,8 @@ import java.util.stream.Stream;
  * the server run its code, at the next start, with what the operator let the server do (measured on macOS and Linux).
  * The operator's ruling (JF-731, 2026-12-07) locks them for every process behind the Main Agent's fence: its commands,
  * a stdio server the operator has not loosened, which the Main Agent can start with a command of its own, and a loosened
- * server still behind the fence, for every other loosened server's program; and every agent tool that writes a path
+ * server still behind the fence, for every other loosened server's program; the commands {@code shell.sandbox} confines
+ * and a custom agent's lock them too, where they could write them (JF-791); and every agent tool that writes a path
  * the model picks refuses them ({@link #refusesWrite}).
  *
  * <p>Locked: the command and each interpreter a {@code #!} line names, as the server's {@code PATH} finds them (for a
