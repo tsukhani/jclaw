@@ -85,7 +85,8 @@ public final class ParallelToolExecutor {
                                                BooleanSupplier cancelled,
                                                @Nullable AtomicBoolean turnCancel,
                                                @Nullable Consumer<String> onStatus,
-                                               @Nullable Set<String> offeredTools) {
+                                               @Nullable Set<String> offeredTools,
+                                               @Nullable Boolean readOutsideBefore) {
         var rawName = toolCall.function().name();
         var rawArgs = toolCall.function().arguments();
         // JCLAW-281: when the model invokes a server-level mcp_<server> handle
@@ -119,11 +120,7 @@ public final class ParallelToolExecutor {
         }
         // JF-136: the model reads the whole conversation, so once outside text is in it, persona-file edits wait.
         // Only noted here: this may be a call's own thread, whose write would wait on the row the turn holds.
-        // JF-719: the mark from before the call goes with it. A noted conversation answers from memory, so this reads
-        // the row at most once per conversation.
-        Boolean readOutsideBefore = null;
         if (conversationId != null && ToolRegistry.readsOutsideContent(rawName, rawArgs, agent)) {
-            readOutsideBefore = ConversationService.hasReadOutsideContent(conversationId);
             ConversationService.noteReadOutsideContent(conversationId);
         }
         // JCLAW-170: use the rich-output path so search-style tools can emit a
@@ -252,17 +249,22 @@ public final class ParallelToolExecutor {
         else if (subagentRun != null) turnCancel = subagentRun.stopFlag();
         else turnCancel = fireCancel;
 
+        // JF-719: the model wrote every call of the round before it read any result, so text a call sends into another
+        // conversation carries the mark as it stood before the round: read once here, ahead of any call's note.
+        Boolean readOutsideBefore = conversationId == null ? null
+                : ConversationService.hasReadOutsideContent(conversationId);
+
         ToolRegistry.ToolResult[] results = new ToolRegistry.ToolResult[n];
 
         try (var _ = forwardKill(subagentRun, isCancelled)) {
             if (n == 1) {
                 if (turnCancel == null || !turnCancel.get()) {
                     results[0] = runToolCall(toolCalls.getFirst(), agent, conversationId, requestId, taskRunId,
-                            cancelled, turnCancel, onStatus, offeredTools);
+                            cancelled, turnCancel, onStatus, offeredTools, readOutsideBefore);
                 }
             } else {
                 dispatchMultiToolCalls(toolCalls, agent, conversationId, requestId, taskRunId, results, onStatus,
-                        turnCancel, cancelled, offeredTools);
+                        turnCancel, cancelled, offeredTools, readOutsideBefore);
             }
         }
         if (conversationId != null) {
@@ -318,7 +320,8 @@ public final class ParallelToolExecutor {
                                                @Nullable Consumer<String> onStatus,
                                                @Nullable AtomicBoolean isCancelled,
                                                BooleanSupplier cancelled,
-                                               @Nullable Set<String> offeredTools) {
+                                               @Nullable Set<String> offeredTools,
+                                               @Nullable Boolean readOutsideBefore) {
         var unsafeGroups = new LinkedHashMap<String, List<Integer>>();
         var safeCalls = new ArrayList<Integer>();
         for (int i = 0; i < toolCalls.size(); i++) {
@@ -334,7 +337,7 @@ public final class ParallelToolExecutor {
         int workUnits = safeCalls.size() + unsafeGroups.size();
         var latch = new CountDownLatch(workUnits);
         var ctx = new DispatchContext(toolCalls, agent, conversationId, requestId, taskRunId, onStatus, isCancelled,
-                cancelled, latch, offeredTools);
+                cancelled, latch, offeredTools, readOutsideBefore);
         // JCLAW-882: the work-unit threads below inherit nothing, so an LLM call
         // a tool makes on its own (a subagent's bootstrap summary, a memory
         // rerank) would dispatch unbound and go uncounted. Hand each unit the
@@ -374,7 +377,8 @@ public final class ParallelToolExecutor {
     /**
      * Fixed environment for one multi-call dispatch phase: the batch under
      * execution plus the status callback, cancellation flag, the stop signal
-     * each tool reads, and completion latch. Threaded identically through every
+     * each tool reads, the round's outside-content mark from before it began,
+     * and completion latch. Threaded identically through every
      * work unit; the shared result sink and the per-unit selector ({@code int}
      * index or group) are passed separately.
      */
@@ -382,7 +386,8 @@ public final class ParallelToolExecutor {
                                    @Nullable Long conversationId, @Nullable Long requestId,
                                    @Nullable Long taskRunId, @Nullable Consumer<String> onStatus,
                                    @Nullable AtomicBoolean isCancelled, BooleanSupplier cancelled,
-                                   CountDownLatch latch, @Nullable Set<String> offeredTools) {}
+                                   CountDownLatch latch, @Nullable Set<String> offeredTools,
+                                   @Nullable Boolean readOutsideBefore) {}
 
     /** Body of one parallel-safe work unit: dispatch a single call. */
     private static void runSafeCall(DispatchContext ctx, ToolRegistry.ToolResult[] results, int i) {
@@ -390,7 +395,7 @@ public final class ParallelToolExecutor {
             if (ctx.isCancelled() instanceof AtomicBoolean stop && stop.get()) return;
             results[i] = runToolCallSafely(
                     ctx.toolCalls().get(i), ctx.agent(), ctx.conversationId(), ctx.requestId(), ctx.taskRunId(),
-                    ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
+                    ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools(), ctx.readOutsideBefore());
         } finally {
             ctx.latch().countDown();
         }
@@ -431,7 +436,7 @@ public final class ParallelToolExecutor {
         if (ctx.isCancelled() instanceof AtomicBoolean stop && stop.get()) return;
         results[idx] = runToolCallSafely(
                 ctx.toolCalls().get(idx), ctx.agent(), ctx.conversationId(), ctx.requestId(), ctx.taskRunId(),
-                ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools());
+                ctx.cancelled(), ctx.isCancelled(), ctx.onStatus(), ctx.offeredTools(), ctx.readOutsideBefore());
     }
 
     /** One virtual thread per read, carrying the group thread's turn and subagent bindings as each call's own does. */
@@ -461,10 +466,11 @@ public final class ParallelToolExecutor {
                                                              BooleanSupplier cancelled,
                                                              @Nullable AtomicBoolean turnCancel,
                                                              @Nullable Consumer<String> onStatus,
-                                                             @Nullable Set<String> offeredTools) {
+                                                             @Nullable Set<String> offeredTools,
+                                                             @Nullable Boolean readOutsideBefore) {
         try {
             return runToolCall(tc, agent, conversationId, requestId, taskRunId, cancelled, turnCancel, onStatus,
-                    offeredTools);
+                    offeredTools, readOutsideBefore);
         } catch (Exception e) {
             EventLogger.error("tool", agent.name, null,
                     "Tool '%s' threw: %s"

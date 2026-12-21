@@ -8,6 +8,7 @@ import models.Conversation;
 import models.PersonaFileVersion.Source;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
@@ -305,7 +306,7 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallSeesItsConversationsMarkAsItStoodBeforeTheCallAndAFireCountsAsHavingReadOutsideContent() {
+    void aCallSeesItsConversationsMarkAsItStoodBeforeItsRoundAndAFireCountsAsHavingReadOutsideContent() {
         ToolRegistryFixture.canonicalForTest();
         try {
             var seen = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
@@ -321,6 +322,28 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
             seen.add(ToolContext.withScope(null, 42L, ToolContext::readOutsideBeforeCall));
 
             assertEquals(List.of(false, false, true, true, true), seen);
+        } finally {
+            ToolRegistryFixture.release();
+        }
+    }
+
+    // One tool's calls share a serialization group, so the round runs them one after the other, the first noting first.
+    @Test
+    void everyCallOfOneRoundSeesTheMarkAsItStoodBeforeTheRoundBegan() {
+        ToolRegistryFixture.canonicalForTest();
+        try {
+            var seen = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+            ToolRegistry.publish(List.of(markProbe("edits_probe_fetch", true, seen)));
+            var agent = newAgent("edits-one-round");
+            var conversation = conversation(agent, "web", null);
+            // Committed, as a chat is before its turn: each call of a round runs on a thread and transaction of its own.
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
+
+            runRound(agent, conversation, "edits_probe_fetch", "edits_probe_fetch", "edits_probe_fetch");
+            runRound(agent, conversation, "edits_probe_fetch");
+
+            assertEquals(List.of(false, false, false, true), seen);
         } finally {
             ToolRegistryFixture.release();
         }
@@ -401,6 +424,15 @@ class PersonaFileEditsTest extends TransactionalUnitTest {
         ParallelToolExecutor.executeToolsParallel(List.of(new ToolCall("c1", "function", new FunctionCall(tool, args))),
                 agent, conversationId, new ArrayList<>(), null, null, null, new AtomicBoolean(false),
                 new agents.ConversationSink(conversation), null);
+    }
+
+    /** One tool round of argument-less calls to {@code tools}, in that order. */
+    private static void runRound(Agent agent, Long conversationId, String... tools) {
+        var conversation = (Conversation) Tx.run(() -> ConversationService.findById(conversationId));
+        var calls = new ArrayList<ToolCall>();
+        for (var tool : tools) calls.add(new ToolCall("c" + calls.size(), "function", new FunctionCall(tool, "{}")));
+        ParallelToolExecutor.executeToolsParallel(calls, agent, conversationId, new ArrayList<>(), null, null, null,
+                new AtomicBoolean(false), new agents.ConversationSink(conversation), null);
     }
 
     private static ToolRegistry.Tool outsideTool() {

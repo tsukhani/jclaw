@@ -38,8 +38,8 @@ public final class ToolContext {
      * ({@link AgentExecutionSink#requestId}), null when it names none; {@code cancel} reads the turn's stop signals
      * (Stop in chat, a subagent kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag,
      * which {@link #onCancel} registers against; {@code toolCallId} is the model's id for the call being dispatched;
-     * {@code readOutsideBefore} is the conversation's outside-content mark as it stood before the dispatch marked it
-     * for this call, null when the dispatch marked nothing ({@link #readOutsideBeforeCall}).
+     * {@code readOutsideBefore} is the conversation's outside-content mark as it stood before the call's tool round
+     * began, null outside a round in a conversation ({@link #readOutsideBeforeCall}).
      */
     public record Scope(@Nullable Long conversationId, @Nullable Long requestId, @Nullable Long taskRunId,
                         @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
@@ -135,9 +135,9 @@ public final class ToolContext {
 
     /**
      * Whether text this call writes into another conversation, a child's task or a send to a running child, brings
-     * outside content there (JF-719): its conversation's mark as it stood before the dispatch marked it for this call,
-     * since the model wrote the call's arguments before reading its result. True with no conversation: a task fire's
-     * or an eval capture's own reads are never marked, so nothing shows that it read none.
+     * outside content there (JF-719): its conversation's mark as it stood before the call's tool round began, since
+     * the model wrote every call of a round before reading any of their results. True with no conversation: a task
+     * fire's or an eval capture's own reads are never marked, so nothing shows that it read none.
      */
     public static boolean readOutsideBeforeCall() {
         var s = SCOPE.get();

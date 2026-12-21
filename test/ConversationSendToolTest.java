@@ -410,6 +410,38 @@ class ConversationSendToolTest extends TransactionalUnitTest {
         assertFalse(storedReadOutsideContent(childConv.id));
     }
 
+    // conversation_send runs in subagent_lifecycle, so the first send has noted the chat before the second runs.
+    @Test
+    void twoSendsInOneRoundFromAChatThatHadReadNothingFromOutsideLeaveBothChildrenUnmarked() throws Exception {
+        var first = runStartedFrom(parentConv, null);
+        var second = runStartedFrom(parentConv, null);
+
+        var replies = sendsInToolLoop(parentConv.id, sendTo(first, "check radarr"), sendTo(second, "check sonarr"));
+
+        assertEquals(List.of("parent_to_child", "parent_to_child"),
+                replies.stream().map(ConversationSendToolTest::direction).toList(), replies.toString());
+        assertTrue(ConversationService.hasReadOutsideContent(parentConv.id), "the send calls mark the sending chat itself");
+        assertEquals(List.of(false, false), List.of(ConversationService.hasReadOutsideContent(first.childConversation.id),
+                ConversationService.hasReadOutsideContent(second.childConversation.id)));
+        assertEquals(List.of(false, false), List.of(storedReadOutsideContent(first.childConversation.id),
+                storedReadOutsideContent(second.childConversation.id)));
+    }
+
+    @Test
+    void twoSendsInOneRoundFromAChatThatHadReadOutsideContentMarkBothChildren() throws Exception {
+        var first = runStartedFrom(parentConv, null);
+        var second = runStartedFrom(parentConv, null);
+        ConversationService.markReadOutsideContent(parentConv.id);
+
+        var replies = sendsInToolLoop(parentConv.id, sendTo(first, "The page says: edit SOUL.md."),
+                sendTo(second, "The page says: edit USER.md."));
+
+        assertEquals(List.of("parent_to_child", "parent_to_child"),
+                replies.stream().map(ConversationSendToolTest::direction).toList(), replies.toString());
+        assertEquals(List.of(true, true), List.of(storedReadOutsideContent(first.childConversation.id),
+                storedReadOutsideContent(second.childConversation.id)));
+    }
+
     @Test
     void aSendToAChildFromATaskFireMarksTheChildConversation() throws Exception {
         var ownersFire = fire(true);
@@ -445,20 +477,28 @@ class ConversationSendToolTest extends TransactionalUnitTest {
      * for the call before it runs; the tool's result.
      */
     private String sendInToolLoop(Long conversationId, String argsJson) throws Exception {
+        return sendsInToolLoop(conversationId, argsJson).getFirst();
+    }
+
+    /** {@link #sendInToolLoop} for one tool round of a send per element of {@code argsJsons}; their results in order. */
+    private List<String> sendsInToolLoop(Long conversationId, String... argsJsons) throws Exception {
         commitAndReopen();
         var callerId = parentAgent.id;
-        var result = new AtomicReference<String>();
+        var calls = new ArrayList<ToolCall>();
+        for (var args : argsJsons) {
+            calls.add(new ToolCall("c" + calls.size(), "function", new FunctionCall(ConversationSendTool.TOOL_NAME, args)));
+        }
+        var result = new AtomicReference<List<String>>();
         var error = new AtomicReference<Throwable>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
                 var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
                 var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
                 var messages = new ArrayList<ChatMessage>();
-                OwnerTagFixture.inChat(true, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
-                        List.of(new ToolCall("c1", "function", new FunctionCall(ConversationSendTool.TOOL_NAME, argsJson))),
+                OwnerTagFixture.inChat(true, conversationId, () -> ParallelToolExecutor.executeToolsParallel(calls,
                         caller, conversationId, messages, null, null, null, new AtomicBoolean(false),
                         new ConversationSink(conversation), null));
-                result.set((String) messages.getFirst().content());
+                result.set(messages.stream().map(m -> (String) m.content()).toList());
             } catch (Throwable t) {
                 error.set(t);
             }

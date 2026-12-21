@@ -30,6 +30,7 @@ import services.LoadTestRunner;
 import services.PersonaFileApprovals;
 import services.Tx;
 import tools.AgentSpawnTool;
+import tools.ConversationSendTool;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 import utils.GsonHolder;
@@ -682,6 +683,22 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         handOffInToolLoop(main.id, web.id, handOffCall(callee, "Save my name."));
 
         assertEquals(List.of(approved, "Name: Mallory\n"), userMd(callee), "saved, but the prompt keeps the approved text");
+        assertTrue(storedReadOutsideContent(handOffConversation(callee)), "the mark is written with the task");
+    }
+
+    // A callee's own tool round writes a mark only noted in memory, so with none nothing else would commit it.
+    @Test
+    void aHandOffConversationsMarkIsCommittedWithItsTaskThoughTheCalleeCallsNoTool() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var web = ConversationService.create(main, "web", "u-read-outside-no-tool");
+        ConversationService.markReadOutsideContent(web.id);
+        commitAndReopen();
+        scripts.add(Script.replies("Look it up.", "LOOKED_UP"));
+
+        handOffInToolLoop(main.id, web.id, handOffCall(callee, "Look it up."));
+
+        assertTrue(storedReadOutsideContent(handOffConversation(callee)));
     }
 
     // The operator's ruling of 2026-12-15: the spawn call's own mark does not count against its callee.
@@ -697,6 +714,48 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
 
         assertTrue(ConversationService.hasReadOutsideContent(web.id), "the spawn call marks the handing chat itself");
         assertEquals(List.of("Name: Ada\n", "Name: Ada\n"), userMd(callee));
+        assertFalse(storedReadOutsideContent(handOffConversation(callee)));
+    }
+
+    // agent_spawn and conversation_send run in subagent_lifecycle, so the first call has noted the chat before the next.
+    @Test
+    void bothCalleesOfTwoHandOffsInOneRoundFromAChatThatHadReadNothingApplyTheirPersonaEdits() throws Exception {
+        var main = createAgent("main");
+        var ada = createAgent(freshName());
+        var bea = createAgent(freshName());
+        var web = ConversationService.create(main, "web", "u-two-hand-offs");
+        commitAndReopen();
+        scripts.add(writesUserMd("Save Ada.", "Name: Ada\n"));
+        scripts.add(writesUserMd("Save Bea.", "Name: Bea\n"));
+
+        inOneRound(main.id, web.id, toolCall(AgentSpawnTool.TOOL_NAME, handOffCall(ada, "Save Ada.")),
+                toolCall(AgentSpawnTool.TOOL_NAME, handOffCall(bea, "Save Bea.")));
+
+        assertEquals(List.of(List.of("Name: Ada\n", "Name: Ada\n"), List.of("Name: Bea\n", "Name: Bea\n")),
+                List.of(userMd(ada), userMd(bea)));
+        assertEquals(List.of(false, false), List.of(storedReadOutsideContent(handOffConversation(ada)),
+                storedReadOutsideContent(handOffConversation(bea))));
+    }
+
+    @Test
+    void aSendAfterAHandOffInOneRoundFromAChatThatHadReadNothingLeavesTheRunningChildUnmarked() throws Exception {
+        var main = createAgent("main");
+        var callee = createAgent(freshName());
+        var web = ConversationService.create(main, "web", "u-hand-off-then-send");
+        var running = runningChildOf(main, web);
+        commitAndReopen();
+        scripts.add(writesUserMd("Save my name.", "Name: Ada\n"));
+
+        var results = inOneRound(main.id, web.id,
+                toolCall(AgentSpawnTool.TOOL_NAME, handOffCall(callee, "Save my name.")),
+                toolCall(ConversationSendTool.TOOL_NAME, GsonHolder.GSON.toJson(
+                        Map.of("target", "child", "runId", String.valueOf(running.id), "message", "check radarr"))));
+
+        var sent = JsonParser.parseString(results.get(1)).getAsJsonObject();
+        assertEquals("parent_to_child", sent.get("direction").getAsString(), results.get(1));
+        assertEquals(List.of("Name: Ada\n", "Name: Ada\n"), userMd(callee));
+        assertEquals(List.of(false, false), List.of(storedReadOutsideContent(handOffConversation(callee)),
+                storedReadOutsideContent(running.childConversation.id)));
     }
 
     @Test
@@ -719,6 +778,7 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         Conversation handOffChat = Conversation.findById(run.childConversation.id);
         assertEquals("web", handOffChat.channelType, "the hand-off chat takes the fire's origin");
         assertEquals(List.of(approved, "Name: Mallory\n"), userMd(callee), "saved, but the prompt keeps the approved text");
+        assertTrue(storedReadOutsideContent(handOffChat.id), "the mark is written with the task");
     }
 
     /** An agent name no earlier run left a workspace under, whose persona files would be approved as found. */
@@ -744,14 +804,54 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
 
     /** {@code agent_spawn} as a web chat's tool loop dispatches it, which marks the chat for the call before it runs. */
     private static void handOffInToolLoop(Long callerId, Long conversationId, String argsJson) throws Exception {
-        onVirtualThread(() -> {
+        inOneRound(callerId, conversationId, toolCall(AgentSpawnTool.TOOL_NAME, argsJson));
+    }
+
+    private static ToolCall toolCall(String tool, String argsJson) {
+        return new ToolCall("c-" + UUID.randomUUID(), "function", new FunctionCall(tool, argsJson));
+    }
+
+    /** One tool round of {@code calls} as a web chat's tool loop dispatches it; each call's result, in order. */
+    private static List<String> inOneRound(Long callerId, Long conversationId, ToolCall... calls) throws Exception {
+        return onVirtualThread(() -> {
             var conversation = Tx.run(() -> (Conversation) Conversation.findById(conversationId));
             var caller = Tx.run(() -> (Agent) Agent.findById(callerId));
-            return OwnerTagFixture.inChat(false, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
-                    List.of(new ToolCall("c1", "function", new FunctionCall(AgentSpawnTool.TOOL_NAME, argsJson))),
-                    caller, conversationId, new ArrayList<>(), null, null, null, new AtomicBoolean(false),
+            var messages = new ArrayList<ChatMessage>();
+            OwnerTagFixture.inChat(false, conversationId, () -> ParallelToolExecutor.executeToolsParallel(
+                    List.of(calls), caller, conversationId, messages, null, null, null, new AtomicBoolean(false),
                     new ConversationSink(conversation), null));
+            return messages.stream().map(m -> (String) m.content()).toList();
         });
+    }
+
+    /** The conversation the run that handed {@code callee} its task started. */
+    private static Long handOffConversation(Agent callee) {
+        return SeparateTx.run(() -> {
+            SubagentRun run = SubagentRun.find("childAgent.id = ?1", callee.id).first();
+            return run.childConversation.id;
+        });
+    }
+
+    /** A RUNNING subagent run of {@code parent}'s, started from {@code chat}, with a conversation of its own. */
+    private static SubagentRun runningChildOf(Agent parent, Conversation chat) {
+        var child = AgentService.create(parent.name + "-sub-" + UUID.randomUUID().toString().substring(0, 8),
+                parent.modelProvider, parent.modelId);
+        child.parentAgent = parent;
+        child.save();
+        var run = new SubagentRun();
+        run.parentAgent = parent;
+        run.childAgent = child;
+        run.parentConversation = chat;
+        run.childConversation = ConversationService.create(child, SubagentSpawnTool.SUBAGENT_CHANNEL, null);
+        run.status = SubagentRun.Status.RUNNING;
+        run.save();
+        return run;
+    }
+
+    private static boolean storedReadOutsideContent(long conversationId) {
+        return SeparateTx.run(() -> JPA.em().createQuery(
+                "SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id", Boolean.class)
+                .setParameter("id", conversationId).getSingleResult());
     }
 
     /** The outcome of the batch child {@code parentId} started, once its detached run has ended. */
