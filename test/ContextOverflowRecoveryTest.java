@@ -6,6 +6,7 @@ import agents.CurrentTimeInjector;
 import agents.ToolCallLoopRunner;
 import agents.ToolResultPruner;
 import agents.TurnFrames;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
@@ -22,31 +23,41 @@ import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
 import models.Message;
+import models.MessageAttachment;
 import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
+import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
+import services.EventLogger;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
 import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * A provider's refusal of a request longer than its context window: the fallback first, then one
@@ -655,6 +666,40 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 "the fallback is sent the list the primary refused, untrimmed");
     }
 
+    @Test
+    void aFirstStreamedRoundWhosePictureFileIsGoneNeverReachesTheFallbackAndIsResentTrimmedToThePrimary()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var picture = new AtomicReference<Path>();
+        var primary = serve("primary", calls, () -> delete(picture.get()), refusal(), text("Answer after trimming."));
+        var secondary = serve("fallback", calls, text("never sent"));
+        var primaryName = register("primary", primary, ",\"supportsVision\":true,\"supportsAudio\":true");
+        // A fallback that takes the picture but not the voice note beside it is sent that question rebuilt, which
+        // reads the picture's file again.
+        var fallbackName = register("fallback", secondary, ",\"supportsVision\":true");
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+        picture.set(attachPictureAndVoiceNoteToTheOldestQuestion(convo));
+        var notBuilt = "The request for %s / %s could not be built, so it is not asked: Failed to read attachment bytes: %s"
+                .formatted(fallbackName, MODEL, picture.get());
+
+        var turn = new AtomicReference<Harness>();
+        var builds = EventLogger.captureMatchingForTest(e -> e.message().startsWith("The request for " + fallbackName),
+                _ -> {
+                    turn.set(stream(convo));
+                    await().atMost(Duration.ofSeconds(60)).until(() -> turn.get().terminated.getCount() == 0);
+                });
+
+        var harness = turn.get();
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after trimming.", harness.completed.get());
+        assertEquals(List.of("text", "image_url", "input_audio"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of(notBuilt, notBuilt), builds.stream().map(EventLogger.Captured::message).toList(),
+                "the call's failover and then the recovery each fail to build the fallback's request");
+        assertEquals(List.of("primary", "primary"), calls, "the fallback is never asked");
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(1)));
+    }
+
     // ─── the trim itself ─────────────────────────────────────────────────────
 
     @Test
@@ -907,12 +952,19 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private ScriptedLlm serve(String label, List<String> calls, Reply... replies) throws IOException {
+        return serve(label, calls, () -> {}, replies);
+    }
+
+    /** {@link #serve} that runs {@code onRequest} once each request has arrived, before it is answered. */
+    private ScriptedLlm serve(String label, List<String> calls, Runnable onRequest, Reply... replies)
+            throws IOException {
         var bodies = new CopyOnWriteArrayList<String>();
         var next = new AtomicInteger();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
             bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             calls.add(label);
+            onRequest.run();
             var reply = replies[Math.min(next.getAndIncrement(), replies.length - 1)];
             if (reply.status() == 200 && reply.body().startsWith("data: ")) {
                 var frames = reply.body().getBytes(StandardCharsets.UTF_8);
@@ -950,13 +1002,18 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private String register(String label, ScriptedLlm llm) {
+        return register(label, llm, "");
+    }
+
+    /** {@link #register(String, ScriptedLlm)} for a model listed with {@code capabilities}, JSON members led by a comma. */
+    private String register(String label, ScriptedLlm llm, String capabilities) {
         var name = "jf127-" + label + "-" + System.nanoTime();
         providers.add(name);
         registered.add(name);
         ConfigService.set("provider." + name + ".baseUrl", llm.baseUrl());
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
-        ConfigService.set("provider." + name + ".models",
-                "[{\"id\":\"" + MODEL + "\",\"name\":\"Test\",\"contextWindow\":" + WINDOW + ",\"maxTokens\":4096}]");
+        ConfigService.set("provider." + name + ".models", "[{\"id\":\"" + MODEL + "\",\"name\":\"Test\",\"contextWindow\":"
+                + WINDOW + ",\"maxTokens\":4096" + capabilities + "}]");
         ProviderRegistry.refresh();
         return name;
     }
@@ -1000,6 +1057,55 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         return convo;
+    }
+
+    /** Stores a captioned picture and a transcribed voice note on {@code convo}'s oldest question; returns the picture. */
+    private static Path attachPictureAndVoiceNoteToTheOldestQuestion(Conversation convo) throws IOException {
+        Message question = Message.find("conversation.id = ?1 ORDER BY id", convo.id).first();
+        var picture = attach(question, MessageAttachment.KIND_IMAGE, "image/png", "png");
+        attach(question, MessageAttachment.KIND_AUDIO, "audio/mp3", "mp3");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        return picture;
+    }
+
+    private static Path attach(Message question, String kind, String mimeType, String extension) throws IOException {
+        var agentName = question.conversation.agent.name;
+        var uuid = UUID.randomUUID().toString();
+        var relative = "attachments/" + question.conversation.id + "/" + uuid + "." + extension;
+        var file = AgentService.acquireWorkspacePath(agentName, relative);
+        Files.createDirectories(file.getParent());
+        Files.write(file, new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
+        var att = new MessageAttachment();
+        att.message = question;
+        att.uuid = uuid;
+        att.kind = kind;
+        att.mimeType = mimeType;
+        att.originalFilename = "media." + extension;
+        att.storagePath = agentName + "/" + relative;
+        att.sizeBytes = 8L;
+        if (MessageAttachment.KIND_IMAGE.equals(kind)) att.caption = "A red bicycle by the harbor wall.";
+        else att.transcript = "Meet me at the harbor at noon.";
+        att.save();
+        return file;
+    }
+
+    private static void delete(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The types of the parts the request's first user message carried. */
+    private static List<String> firstQuestionParts(String body) {
+        var question = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages").asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .filter(m -> MessageRole.USER.value.equals(m.get("role").getAsString()))
+                .findFirst().orElseThrow(() -> new AssertionError("the request sent no user message: " + body));
+        return question.getAsJsonArray("content").asList().stream()
+                .map(part -> part.getAsJsonObject().get("type").getAsString()).toList();
     }
 
     /**
