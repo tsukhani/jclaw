@@ -47,6 +47,7 @@ import services.ModelOverrideResolver;
 import services.SideThreads;
 import services.TimezoneResolver;
 import services.Tx;
+import services.WaitingQuestions;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
 import tools.CheckListTool;
@@ -126,6 +127,13 @@ public class ApiConversationsController extends Controller {
                                            + "coding and task runs running, scrape jobs waiting or running; paused and "
                                            + "interrupted scrape jobs are left out")
                                    int backgroundGoing,
+                                   @Schema(description = "How many questions wait on the operator in it: coding runs "
+                                           + "asking to edit JClaw's own files and MCP servers' forms; absent while "
+                                           + "none waits")
+                                   Integer questionsWaiting,
+                                   @Schema(description = "When the soonest of those questions lapses unanswered "
+                                           + "(ISO-8601); absent while none waits")
+                                   String waitingUntil,
                                    @Schema(description = "Only on GET /api/conversations/{id}")
                                    List<ConversationLinks.LinkView> links) {}
 
@@ -533,7 +541,7 @@ public class ApiConversationsController extends Controller {
                     var perRow = rowsByConversation.getOrDefault(c.id, new long[] {0L, 0L});
                     return conversationToMap(c, counts.getOrDefault(c.id, 0L), perRow[0], perRow[1],
                             parents.get(c.id), tags.getOrDefault(c.id, List.of()), linkCounts.getOrDefault(c.id, 0L),
-                            going.getOrDefault(c.id, 0));
+                            going.getOrDefault(c.id, 0), WaitingQuestions.in(c.id));
                 })
                 .toList();
     }
@@ -1822,7 +1830,8 @@ public class ApiConversationsController extends Controller {
     private static Map<String, Object> conversationToMap(Conversation c, long compactionCount, long messageRowCount,
                                                          long userPromptCount,
                                                          SideConversations.@Nullable Parent sideOf, List<String> tags,
-                                                         long linkCount, int backgroundGoing) {
+                                                         long linkCount, int backgroundGoing,
+                                                         WaitingQuestions.@Nullable Waiting waiting) {
         var map = new HashMap<String, Object>();
         map.put("id", c.id);
         map.put(AGENT_ID, c.agent.id);
@@ -1873,6 +1882,10 @@ public class ApiConversationsController extends Controller {
         var runningSince = ConversationQueue.runningSince(c.id);
         if (runningSince != null) map.put("runningSince", runningSince.toString());
         map.put("backgroundGoing", backgroundGoing);
+        if (waiting != null) {
+            map.put("questionsWaiting", waiting.count());
+            map.put("waitingUntil", waiting.until().toString());
+        }
         return map;
     }
 

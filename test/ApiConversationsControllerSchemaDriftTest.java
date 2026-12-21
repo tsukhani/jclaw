@@ -9,6 +9,7 @@ import models.Message;
 import models.MessageAttachment;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.WaitingQuestions;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
@@ -147,9 +148,12 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
 
         Map<String, Object> emitted = invoke("conversationToMap",
                 new Class<?>[]{Conversation.class, long.class, long.class, long.class, SideConversations.Parent.class,
-                        List.class, long.class, int.class},
-                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false), List.of("launch"), 3L, 1);
+                        List.class, long.class, int.class, WaitingQuestions.Waiting.class},
+                conv, 2L, 9L, 5L, new SideConversations.Parent(9L, "the parent", false), List.of("launch"), 3L, 1,
+                new WaitingQuestions.Waiting(2, Instant.parse("2026-12-21T09:00:00Z")));
 
+        assertEquals(2, emitted.get("questionsWaiting"), "the waiting keys are among those checked");
+        assertEquals("2026-12-21T09:00:00Z", emitted.get("waitingUntil"));
         var allowed = componentNames(ConversationView.class);
         assertTrue(allowed.containsAll(emitted.keySet()),
                 "map keys not documented in ConversationView @Schema record: "
