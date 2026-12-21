@@ -1653,6 +1653,7 @@ public final class SkillVaultConverter {
         private final Map<String, String> nameOf = new HashMap<>();
         private final LinkedHashMap<String, Declared> added = new LinkedHashMap<>();
         private final Map<String, Integer> nextNumber = new HashMap<>();
+        private final Set<String> unnamedNames = new HashSet<>();
 
         Book(Set<String> existing) {
             this.existing = existing;
@@ -1660,8 +1661,9 @@ public final class SkillVaultConverter {
 
         /**
          * Declare a value a values file holds under {@code name}; returns the name it is declared under. An
-         * {@code unnamed} value, a whole file whose own name is a value, shares its name only with its own value, as a
-         * key found in place does: a placeholder there is still that file's own.
+         * {@code unnamed} value, a whole file whose own name is a value, is named for its shape or else
+         * {@link SkillKeyFinder#UNNAMED}, not by its file, so that name shares no declaration but one of the same value:
+         * not one SKILL.md already has, nor a placeholder declared before or after it.
          */
         String declare(String name, String value, String origin, boolean unnamed) {
             var v = value.strip();
@@ -1669,7 +1671,9 @@ public final class SkillVaultConverter {
             boolean real = unnamed || SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
             if (taken(name)) {
                 var prior = valueOf.get(name);
-                if (prior == null || !real || prior.equals(v)) {
+                boolean shares = (unnamed || unnamedNames.contains(name)) ? v.equals(prior)
+                        : prior == null || !real || prior.equals(v);
+                if (shares) {
                     if (real) remember(name, v);
                     return name;
                 }
@@ -1677,6 +1681,7 @@ public final class SkillVaultConverter {
             }
             added.put(name, new Declared(name, SkillValueFiles.isSetting(name, v) ? SETTING : SECRET, origin));
             if (real) remember(name, v);
+            if (unnamed) unnamedNames.add(name);
             return name;
         }
 

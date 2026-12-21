@@ -1218,6 +1218,72 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * The name a whole file named by a value takes is its own: a placeholder declared under it earlier, which no value
+     * fills, does not take that file's value, nor does a placeholder found later take the name it was given.
+     */
+    @Test
+    void aWholeFileNamedByAValueSharesItsNameWithNoOtherFilesPlaceholder() throws Exception {
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var nameToken = "ghp_" + "Zq8RtY2uVw4xKp6sLm0nBc3dFg5hJk7aQe1W";
+        var valueToken = "ghp_" + "Mn4bV7cX1zLk9jH3gF6dS2aP8oI5uY0tR4eW";
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/.env", "SECRET=changeme\n",
+                "credentials/" + uuid + ".txt", "Xk9mP2vL7qRt\n",
+                "credentials/" + nameToken + ".txt", valueToken + "\n",
+                "prod.env", "GITHUB_TOKEN=your-token-here\n");
+
+        var c = SkillVaultConverter.convert(dir).conversion();
+
+        var masked = "credentials/[redacted]";
+        assertEquals(List.of(new Declared("SECRET", SECRET, "credentials/.env (SECRET)"),
+                new Declared("SECRET_2", SECRET, masked + " (the whole file)"),
+                new Declared("GITHUB_TOKEN", SECRET, masked + " (the whole file)"),
+                new Declared("GITHUB_TOKEN_2", SECRET, "prod.env (GITHUB_TOKEN)")), c.declared());
+        assertEquals(List.of(new ValueFile("credentials/.env", "removed", List.of("SECRET"), null),
+                new ValueFile(masked, "removed", List.of("SECRET_2"), null),
+                new ValueFile(masked, "removed", List.of("GITHUB_TOKEN"), null),
+                new ValueFile("prod.env", "removed", List.of("GITHUB_TOKEN_2"), null)), c.valueFiles());
+    }
+
+    /**
+     * A whole file named by a value never takes a name SKILL.md already declares, since that declaration is another
+     * value's, while its keys do, as any file's keys do; a file of them holding nothing, and one outside credentials/,
+     * are shown masked too.
+     */
+    @Test
+    void aWholeFileNamedByAValueTakesNoNameSkillMdAlreadyDeclares() throws Exception {
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var emptyUuid = "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d";
+        var envUuid = "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a";
+        var nameToken = "ghp_" + "Zq8RtY2uVw4xKp6sLm0nBc3dFg5hJk7aQe1W";
+        var declared = HEAD + SECTION + "SECRET=   # the webhook's signing secret\nAPI_KEY=   # the API key\n```\n";
+        var dir = skill("SKILL.md", declared,
+                "credentials/" + uuid + ".txt", "Xk9mP2vL7qRt\n",
+                "credentials/" + emptyUuid + ".txt", "\n",
+                "credentials/" + nameToken + ".json", "{\"api_key\": \"Qw3rTy7uIo9pAs2dFg4hJk6l\"}",
+                envUuid + ".env", "DB_PASSWORD=Xr7mK2pQ9vLt\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var masked = "credentials/[redacted]";
+        assertEquals(List.of(new Declared("SECRET_2", SECRET, masked + " (the whole file)"),
+                new Declared("DB_PASSWORD", SECRET, "[redacted] (DB_PASSWORD)")), c.declared());
+        assertEquals(List.of(new ValueFile(masked, "removed", List.of("SECRET_2"), null),
+                new ValueFile(masked, "removed-undeclared", List.of(), "it holds no value"),
+                new ValueFile(masked, "removed-already-declared", List.of("API_KEY"), null),
+                new ValueFile("[redacted]", "removed", List.of("DB_PASSWORD"), null)), c.valueFiles());
+        var skillMd = HEAD + SECTION + "SECRET=   # the webhook's signing secret\nAPI_KEY=   # the API key\n"
+                + "SECRET_2=   # From credentials/[redacted] (the whole file)\n"
+                + "DB_PASSWORD=   # From [redacted] (DB_PASSWORD)\n```\n";
+        assertEquals(Map.of("SKILL.md", skillMd), written(converted));
+        var shown = (utils.GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(java.util.Locale.ROOT);
+        for (var part : List.of("3F2C8A1E", "7A6B5C4D", "5D4C3B2A", "ZQ8RTY2UVW4XKP6SLM0NBC3DFG5HJK7AQE1W")) {
+            assertFalse(shown.contains(part), part + " in " + shown);
+        }
+    }
+
+    /**
      * A webhook's address is the credential, so one beside a webhook's name is a value whatever its token looks like,
      * and so is an address beside a name ending in a credential's word; an endpoint such as token_uri and a
      * placeholder address are not (comment 17471).
