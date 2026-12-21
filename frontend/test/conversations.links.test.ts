@@ -243,10 +243,9 @@ describe('Conversations — the Linked groups view', () => {
   it('pages the Not linked rows from linked=false, pinned ones included, and asks for no pinned section', async () => {
     await mountList('/conversations?view=groups')
 
-    expect(listQueries).toHaveLength(1)
-    expect(listQueries[0]!.linked).toBe('false')
-    expect(listQueries[0]!.pinned).toBeUndefined()
-    expect(listQueries[0]!.offset).toBe('0')
+    // The other read is Not linked's running rows, which the page counts waiting rows in and does not draw (JF-715).
+    expect(listQueries.map(q => `${q.linked}/${q.pinned}/${q.active}/${q.offset}`).sort())
+      .toEqual(['false/undefined/true/undefined', 'false/undefined/undefined/0'])
   })
 
   it('collapses a group from its header and opens it again', async () => {
@@ -273,7 +272,8 @@ describe('Conversations — the Linked groups view', () => {
     await flushPromises()
 
     expect(groupQueries.map(q => [q.tag, q.channel])).toEqual([['launch', 'web']])
-    expect(listQueries.map(q => [q.tag, q.channel, q.linked])).toEqual([['launch', 'web', 'false']])
+    expect(listQueries.map(q => [q.tag, q.channel, q.linked, q.active]).sort())
+      .toEqual([['launch', 'web', 'false', undefined], ['launch', 'web', 'false', 'true']])
   })
 
   it('offers no Delete all, whose count would be the Not linked rows alone', async () => {

@@ -277,6 +277,10 @@ export interface Conversation {
   runningSince?: string
   /** How many items of its background work are going: runs running, scrape jobs waiting or running (JF-1193). */
   backgroundGoing?: number
+  /** JF-715: how many questions wait on the operator in it, self-edit requests and MCP forms alike. Absent → 0. */
+  questionsWaiting?: number
+  /** JF-715: when the soonest of those questions lapses unanswered (ISO-8601); absent while none waits. */
+  waitingUntil?: string
 }
 
 /** One summary stored for a conversation's older messages (GET /api/conversations/{id}/compactions). */

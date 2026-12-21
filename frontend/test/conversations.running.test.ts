@@ -315,7 +315,7 @@ describe('Conversations — following turns as they start and end', () => {
 })
 
 describe('Conversations — the Linked groups view', () => {
-  it('keeps a running conversation, or one with background work, in its group with its badge, and asks for no Running section', async () => {
+  it('keeps a running conversation, or one with background work, in its group with its badge, and draws no Running section', async () => {
     server.groups = [{
       label: 'Launch', size: 2, lastActivity: '2026-12-16T04:00:00Z',
       conversations: [runningRow(7, 'Launch plan'), row(9, 'Launch retro', { backgroundGoing: 1 })],
@@ -326,6 +326,7 @@ describe('Conversations — the Linked groups view', () => {
 
     expect(page.find('[data-testid="running-conversations"]').exists()).toBe(false)
     expect(rows(page, 'conversation-group')).toEqual(['Launch plan | Running 1:05', 'Launch retro | 1 in background'])
-    expect(queries.map(q => `${q.linked}/${q.pinned}/${q.active}`)).toEqual(['false/undefined/undefined'])
+    // Not linked's running rows are read for its waiting count (JF-715), and drawn nowhere.
+    expect(queries.map(q => `${q.linked}/${q.pinned}/${q.active}`).sort()).toEqual(['false/undefined/true', 'false/undefined/undefined'])
   })
 })

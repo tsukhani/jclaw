@@ -12,6 +12,7 @@ import { normalizeTag } from '~/utils/conversation-tags'
 import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationRunningBadge from '~/components/ConversationRunningBadge.vue'
 import ConversationBackgroundBadge from '~/components/ConversationBackgroundBadge.vue'
+import ConversationWaitingBadge from '~/components/ConversationWaitingBadge.vue'
 import {
   ChatBubbleLeftRightIcon,
   ChevronRightIcon,
@@ -68,6 +69,9 @@ const pinnedConversations = ref<Conversation[]>([])
 // own half (active=true / false), so a turn (JF-1189) or background work (JF-1193) starting or ending moves its row.
 const RUNNING_LIMIT = 500 // the list endpoint's largest page
 const runningConversations = ref<Conversation[]>([])
+// The groups view draws no Running section, but reads its unlinked half without drawing it, so Not linked can count the
+// rows waiting on the operator on every page (D13).
+const unlinkedActive = ref<Conversation[]>([])
 
 // Surfaces the pin cap's 409 (and any other failed row action) as a dismissible
 // line rather than a silent no-op.
@@ -229,20 +233,26 @@ async function loadPinned() {
   }
 }
 
-/** The Running section: every conversation the filters reach that a turn is running in or whose background work is going, pinned or not. */
+/**
+ * The Running section: every conversation the filters reach that a turn is running in or whose background work is going,
+ * pinned or not. In the groups view, the unlinked ones alone, into {@link unlinkedActive}.
+ */
 const runningLoads = useLatestRequest()
 async function loadRunning() {
   const request = runningLoads.begin()
-  if (filterAgentId.value === null || view.value === 'groups') {
-    runningConversations.value = []
-    return
-  }
+  const groupsView = view.value === 'groups'
+  if (groupsView || filterAgentId.value === null) runningConversations.value = []
+  if (!groupsView || filterAgentId.value === null) unlinkedActive.value = []
+  if (filterAgentId.value === null) return
   const params = filterParams()
   params.set('active', 'true')
   params.set('limit', String(RUNNING_LIMIT))
+  if (groupsView) params.set('linked', 'false')
   try {
     const rows = await $fetch<Conversation[]>(`/api/conversations?${params.toString()}`) ?? []
-    if (runningLoads.isCurrent(request)) runningConversations.value = rows
+    if (!runningLoads.isCurrent(request)) return
+    if (groupsView) unlinkedActive.value = rows
+    else runningConversations.value = rows
   }
   catch {
     // The rows last read stay: the other sections leave running conversations out, so clearing them would hide them
@@ -293,6 +303,53 @@ function toggleGroup(group: ConversationGroup) {
 /** Refetch every section — every mutation can move a row between them. */
 async function reload() {
   await Promise.all([load(), loadPinned(), loadRunning(), loadGroups()])
+  noteWaiting(false)
+}
+
+const isWaiting = (c: Conversation) => (c.questionsWaiting ?? 0) > 0
+// The heading counts count conversations, not questions, as the mark does.
+const runningWaiting = computed(() => runningConversations.value.filter(isWaiting).length)
+function groupWaiting(group: ConversationGroup): number {
+  return group.conversations.filter(isWaiting).length
+}
+const unlinkedWaitingText = computed(() => {
+  const shown = new Set(conversations.value.map(c => c.id))
+  const waiting = new Set([...unlinkedActive.value, ...conversations.value].filter(isWaiting).map(c => c.id))
+  const elsewhere = [...waiting].filter(id => !shown.has(id)).length
+  if (!elsewhere) return waiting.size ? `${waiting.size} waiting for you` : ''
+  return elsewhere === waiting.size
+    ? `${waiting.size} waiting for you, not on this page`
+    : `${waiting.size} waiting for you, ${elsewhere} not on this page`
+})
+
+// The page's polite status says when a conversation gains or loses the mark while the page is open. Only a live refresh
+// speaks: a load for a filter, sort, page or view changes what the page shows, not what waits, so it compares every row
+// the page has read, drawn or not, and sets the comparison again in silence.
+const waitingAnnouncement = ref('')
+const ANNOUNCE_REWRITE_MS = 150
+let waitingSeen = new Map<number, string>()
+let unspoken: string[] = []
+let announceTimer: ReturnType<typeof setTimeout> | undefined
+function noteWaiting(speak: boolean) {
+  const rows = [...runningConversations.value, ...pinnedConversations.value, ...conversations.value,
+    ...groups.value.flatMap(g => g.conversations), ...unlinkedActive.value]
+  const now = new Map(rows.filter(isWaiting).map(c => [c.id, c.preview || 'Untitled'] as const))
+  const before = waitingSeen
+  waitingSeen = now
+  if (!speak) return
+  const lines = [
+    ...[...before].filter(([id]) => !now.has(id)).map(([, title]) => `“${title}” no longer waits for you.`),
+    ...[...now].filter(([id]) => !before.has(id)).map(([, title]) => `A question waits for you in “${title}”.`),
+  ]
+  if (!lines.length) return
+  unspoken.push(...lines)
+  // A polite region whose new text equals its old text is not read again, so each message first empties it.
+  waitingAnnouncement.value = ''
+  clearTimeout(announceTimer)
+  announceTimer = setTimeout(() => {
+    waitingAnnouncement.value = unspoken.join(' ')
+    unspoken = []
+  }, ANNOUNCE_REWRITE_MS)
 }
 
 // A turn or background work starting or ending anywhere moves its row between Running and the rest. No event's payload
@@ -315,6 +372,7 @@ async function refreshLive() {
   }
   liveRefreshOwed = false
   await Promise.all([load({ silent: true }), loadPinned(), loadRunning(), loadGroups({ silent: true })])
+  noteWaiting(true)
   // A selected row that moved to Running is out of sight, so Delete must not take it.
   const shown = new Set(conversations.value.map(c => c.id))
   if ([...selectedIds.value].some(id => !shown.has(id))) {
@@ -329,9 +387,17 @@ watch([renamingId, taggingId], ([renaming, tagging]) => {
 const { onEvent, onOpen } = useEventBus()
 onEvent('conversation.busy', scheduleLiveRefresh)
 onEvent('conversation.background_work', scheduleLiveRefresh)
+// A question asked or closed anywhere adds or takes away its conversation's mark. Each registry changes its map before
+// it publishes, so the read already counts the change.
+for (const type of ['codingrun.jclawedit', 'codingrun.jclawedit.closed', 'mcp.elicitation', 'mcp.elicitation.closed']) {
+  onEvent(type, scheduleLiveRefresh)
+}
 // The bus replays nothing, so a turn that started or ended while it was down is read here.
 onOpen(scheduleLiveRefresh)
-onUnmounted(() => clearTimeout(liveRefresh))
+onUnmounted(() => {
+  clearTimeout(liveRefresh)
+  clearTimeout(announceTimer)
+})
 
 // Rows keyed by conversation, so a refresh that moves rows leaves the keyboard on the same conversation.
 const conversationRowId = (c: Conversation) => String(c.id)
@@ -749,7 +815,9 @@ const columns: DataTableColumn<Conversation>[] = [
           }, 'subagent'),
         )
       }
+      // Waiting leads: the one badge that asks the operator for something.
       const badges = [
+        ...(isWaiting(convo) ? [h(ConversationWaitingBadge, { count: convo.questionsWaiting ?? 0, until: convo.waitingUntil })] : []),
         ...(convo.running ? [h(ConversationRunningBadge, { since: convo.runningSince })] : []),
         ...(convo.backgroundGoing ? [h(ConversationBackgroundBadge, { count: convo.backgroundGoing })] : []),
       ]
@@ -764,7 +832,7 @@ const columns: DataTableColumn<Conversation>[] = [
       // row with both badges pushed Actions past the edge of a 1400 px window.
       const nameLine = badges.length
         ? h('span', { class: 'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1' },
-            [name, h('span', { class: 'inline-flex items-center gap-1.5' }, badges)])
+            [name, h('span', { class: 'inline-flex flex-wrap items-center gap-1.5' }, badges)])
         : name
       const editing = taggingId.value === convo.id
       if (!convo.tags?.length && !editing) return nameLine
@@ -1002,6 +1070,15 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
       </div>
     </div>
 
+    <!-- Outside every v-if, so the region is in the page before its first message. -->
+    <p
+      class="sr-only"
+      role="status"
+      data-testid="waiting-status"
+    >
+      {{ waitingAnnouncement }}
+    </p>
+
     <!-- Empty-state landing: zero conversations AND no active filters.
          Hides the filter / table / pagination chrome to give a focused
          first-run nudge toward starting a chat. The "no rows after a
@@ -1079,12 +1156,26 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         class="mb-4 bg-surface-elevated border border-border"
       >
         <div class="flex items-center justify-between px-4 py-2 border-b border-border">
-          <h2 class="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-fg-muted">
+          <!-- The count sits inside the heading, so a screen reader's heading list says it without entering the table. -->
+          <h2 class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium uppercase tracking-wide text-fg-muted">
+            <span class="inline-flex items-center gap-1.5">
+              <span
+                class="h-1.5 w-1.5 rounded-full bg-blue-500 motion-safe:animate-pulse"
+                aria-hidden="true"
+              />
+              Running
+            </span>
+            <!-- The "·" wraps with the count, so a narrow heading never ends a line on it. -->
             <span
-              class="h-1.5 w-1.5 rounded-full bg-blue-500 motion-safe:animate-pulse"
-              aria-hidden="true"
-            />
-            Running
+              v-if="runningWaiting"
+              class="inline-flex items-center gap-1.5"
+            >
+              <span aria-hidden="true">·</span>
+              <span
+                class="text-amber-800 dark:text-amber-300"
+                data-testid="running-waiting"
+              >{{ runningWaiting }} waiting for you</span>
+            </span>
           </h2>
           <span
             class="text-xs text-fg-muted"
@@ -1150,10 +1241,27 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
                   :class="collapsedGroups.has(groupKey(group)) ? '' : 'rotate-90'"
                   aria-hidden="true"
                 />
-                <span
-                  class="truncate text-sm font-medium text-fg-strong"
-                  data-testid="group-label"
-                >{{ group.label || 'Untitled' }}</span>
+                <!-- A collapsed group draws no rows, so its heading is what says a member waits. The count wraps under the
+                     label where both do not fit, so the label keeps its width. -->
+                <span class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                  <span
+                    class="max-w-full truncate text-sm font-medium text-fg-strong"
+                    data-testid="group-label"
+                  >{{ group.label || 'Untitled' }}</span>
+                  <span
+                    v-if="groupWaiting(group)"
+                    class="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium"
+                  >
+                    <span
+                      class="text-fg-muted"
+                      aria-hidden="true"
+                    >·</span>
+                    <span
+                      class="text-amber-800 dark:text-amber-300"
+                      data-testid="group-waiting"
+                    >{{ groupWaiting(group) }} waiting for you</span>
+                  </span>
+                </span>
               </span>
               <span
                 class="shrink-0 text-xs text-fg-muted"
@@ -1184,8 +1292,27 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           v-if="view === 'groups' || pinnedConversations.length || runningConversations.length"
           class="px-4 py-2 border-b border-border"
         >
-          <h2 class="text-xs font-medium uppercase tracking-wide text-fg-muted">
-            {{ view === 'groups' ? 'Not linked' : 'All conversations' }}
+          <h2
+            v-if="view === 'groups'"
+            class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-medium uppercase tracking-wide text-fg-muted"
+          >
+            Not linked
+            <span
+              v-if="unlinkedWaitingText"
+              class="inline-flex items-center gap-1.5"
+            >
+              <span aria-hidden="true">·</span>
+              <span
+                class="text-amber-800 dark:text-amber-300"
+                data-testid="unlinked-waiting"
+              >{{ unlinkedWaitingText }}</span>
+            </span>
+          </h2>
+          <h2
+            v-else
+            class="text-xs font-medium uppercase tracking-wide text-fg-muted"
+          >
+            All conversations
           </h2>
         </div>
         <DataTable
