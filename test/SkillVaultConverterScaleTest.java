@@ -23,8 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static services.SkillVaultConverter.SECRET;
 
 /**
- * Converting a file that holds thousands of values (JF-795): the time grows in proportion to their count, and each
- * value is named, numbered and given its line as {@code SkillVaultConverterTest} pins for a few.
+ * Converting a file that holds thousands of values (JF-795): eight times the values take at most twice eight times as
+ * long, and each value is named, numbered and given its line as {@code SkillVaultConverterTest} pins for a few.
  */
 class SkillVaultConverterScaleTest extends UnitTest {
 
@@ -33,10 +33,21 @@ class SkillVaultConverterScaleTest extends UnitTest {
             + " agent that uses it. An agent cannot.\n\n```secrets\n";
     private static final String PEM = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----";
     private static final int VALUES = 30_000;
+    private static final int FEWER = VALUES / 8;
     private static final int MAX_DECLARED = 32;
     /**
-     * About 40 times the 0.5 to 0.9 s 30,000 values take on a developer's Mac, and under a third of the 97 to 110 s
-     * they took when each value reread the file before it.
+     * Twice the eightfold growth a time proportional to the values gives. On a developer's Mac, going from 3,750 values
+     * to 30,000 took 7.7 to 8.4 times as long, 8.6 to 10.8 with every core busy, and 28 to 64 times with any one of these
+     * reverted to rereading the file for each value: numbering a name, relining, a value's line, a URL password's
+     * {@code ://} lookback, an element's overlap check (elements only). A ratio, unlike a time limit, does not let a
+     * regression pass on a faster host.
+     */
+    private static final double MAX_GROWTH = 16;
+    /** Each size converts this often and its fastest run counts, so a pause from other work on the host is not counted. */
+    private static final int RUNS = 3;
+    /**
+     * One conversion's bound, so a converter that rereads for every value fails in seconds rather than minutes: with
+     * numbering a name reverted, 30,000 values took 70 s.
      */
     private static final Duration LIMIT = Duration.ofSeconds(30);
 
@@ -53,7 +64,11 @@ class SkillVaultConverterScaleTest extends UnitTest {
     }
 
     private Path skill(String... pathsAndTexts) throws Exception {
-        var dir = root.resolve("probe");
+        return skillIn(root, pathsAndTexts);
+    }
+
+    private static Path skillIn(Path parent, String... pathsAndTexts) throws Exception {
+        var dir = parent.resolve("probe");
         for (int i = 0; i < pathsAndTexts.length; i += 2) {
             var file = dir.resolve(pathsAndTexts[i]);
             Files.createDirectories(file.getParent());
@@ -82,7 +97,48 @@ class SkillVaultConverterScaleTest extends UnitTest {
     }
 
     private static String lines(IntFunction<String> line) {
-        return IntStream.rangeClosed(1, VALUES).mapToObj(line).collect(Collectors.joining());
+        return lines(VALUES, line);
+    }
+
+    private static String lines(int count, IntFunction<String> line) {
+        return IntStream.rangeClosed(1, count).mapToObj(line).collect(Collectors.joining());
+    }
+
+    private record Timed(SkillVaultConverter.Converted converted, long nanos) {}
+
+    private static Timed timed(Path dir) {
+        return assertTimeoutPreemptively(LIMIT, () -> {
+            long start = System.nanoTime();
+            var converted = SkillVaultConverter.convert(dir);
+            return new Timed(converted, System.nanoTime() - start);
+        });
+    }
+
+    /**
+     * Converts a skill whose {@code path} holds {@link #FEWER} values and one whose {@code path} holds {@link #VALUES},
+     * in turn after a conversion that warms the JIT, asserts the second took at most {@link #MAX_GROWTH} times as long
+     * as the first, and gives the second's result.
+     */
+    private SkillVaultConverter.Converted convertedInTimeProportionalToItsValues(String path, IntFunction<String> text)
+            throws Exception {
+        var fewer = skillIn(root.resolve("fewer"), "SKILL.md", HEAD, path, text.apply(FEWER));
+        var all = skillIn(root.resolve("all"), "SKILL.md", HEAD, path, text.apply(VALUES));
+        timed(fewer);
+        long fewerNanos = Long.MAX_VALUE;
+        long allNanos = Long.MAX_VALUE;
+        SkillVaultConverter.Converted converted = null;
+        for (int run = 0; run < RUNS; run++) {
+            fewerNanos = Math.min(fewerNanos, timed(fewer).nanos());
+            var timed = timed(all);
+            allNanos = Math.min(allNanos, timed.nanos());
+            converted = timed.converted();
+        }
+        double growth = (double) allNanos / fewerNanos;
+        long fewerMs = fewerNanos / 1_000_000;
+        long allMs = allNanos / 1_000_000;
+        assertTrue(growth <= MAX_GROWTH, () -> "%,d values took %d ms and %,d took %d ms, %.1f times as long: over %.0f"
+                .formatted(FEWER, fewerMs, VALUES, allMs, growth, MAX_GROWTH));
+        return converted;
     }
 
     /**
@@ -106,23 +162,20 @@ class SkillVaultConverterScaleTest extends UnitTest {
     }
 
     @Test
-    void thirtyThousandPasswordElementsInOneXmlFileConvertInSecondsEachUnderItsOwnNumber() throws Exception {
+    void passwordElementsInOneXmlFileConvertInTimeProportionalToTheirCountEachUnderItsOwnNumber() throws Exception {
         var xml = "<?xml version=\"1.0\"?>\n<config>\n%s</config>\n";
-        var dir = skill("SKILL.md", HEAD,
-                "tools/data.xml", xml.formatted(lines(i -> "  <password>" + value(i) + "</password>\n")));
 
-        var converted = assertTimeoutPreemptively(LIMIT, () -> SkillVaultConverter.convert(dir));
+        var converted = convertedInTimeProportionalToItsValues("tools/data.xml",
+                count -> xml.formatted(lines(count, i -> "  <password>" + value(i) + "</password>\n")));
 
         assertConvertedWithEveryValueNumbered(converted, "tools/data.xml",
                 xml.formatted(lines(i -> "  <password>$" + password(i) + "</password>\n")));
     }
 
     @Test
-    void thirtyThousandPasswordLinesInOneDocumentConvertInSecondsEachUnderItsOwnNumber() throws Exception {
-        var dir = skill("SKILL.md", HEAD,
-                "references/notes.md", "# Notes\n\n" + lines(i -> "password=" + value(i) + "\n"));
-
-        var converted = assertTimeoutPreemptively(LIMIT, () -> SkillVaultConverter.convert(dir));
+    void passwordLinesInOneDocumentConvertInTimeProportionalToTheirCountEachUnderItsOwnNumber() throws Exception {
+        var converted = convertedInTimeProportionalToItsValues("references/notes.md",
+                count -> "# Notes\n\n" + lines(count, i -> "password=" + value(i) + "\n"));
 
         assertConvertedWithEveryValueNumbered(converted, "references/notes.md",
                 "# Notes\n\n" + lines(i -> "password=$" + password(i) + "\n"));
