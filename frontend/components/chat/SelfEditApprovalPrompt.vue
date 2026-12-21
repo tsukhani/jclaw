@@ -444,14 +444,6 @@ defineExpose({
           leaves its changes uncommitted for you to review.
         </p>
         <p
-          v-else-if="!request.sourceCheckout"
-          data-testid="self-edit-approval-developer-path"
-          class="pt-1 text-xs text-fg-muted"
-        >
-          JClaw here is an installed bundle, not a source checkout, so a run that edits it always gets this fence. Review
-          what it changed before you restart JClaw.
-        </p>
-        <p
           v-else
           data-testid="self-edit-approval-developer-path"
           class="pt-1 text-xs text-fg-muted"

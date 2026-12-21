@@ -109,14 +109,6 @@ describe('SelfEditApprovalPrompt — what the operator is asked', () => {
       + 'you to review.')
   })
 
-  it('on an installed bundle, says no setting gives the run a developer\'s reach and asks for a review before a restart',
-    async () => {
-      const c = await mountPrompt(editRequest({ sourceCheckout: false }))
-      expect(text(c, 'developer-path')).toBe(
-        'JClaw here is an installed bundle, not a source checkout, so a run that edits it always gets this fence. '
-        + 'Review what it changed before you restart JClaw.')
-    })
-
   it('counts the request among its turn\'s once the turn has raised more than one', async () => {
     const c = await mountPrompt(editRequest({ ordinal: 2 }), 2)
     expect(text(c, 'count')).toBe('Request 2 of 2')

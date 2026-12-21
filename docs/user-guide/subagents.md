@@ -238,10 +238,10 @@ JClaw also never asks in three more cases. On Linux, the run's sandbox cannot st
 
 What the run can reach depends on **acp.sandbox** in Settings › Coding when you approve it and when it starts:
 
-- When JClaw runs from a source checkout (a Git clone) and **acp.sandbox** is *Off*, the default, or *Untrusted channels only*, the run works on JClaw as a developer does. It can read and change everything in JClaw's folder, `.git/`, `.claude/`, the agents' workspaces, `tmp/` and the build folders included, and everything outside it that your account can write. Only JClaw's `data/`, `certs/` and `logs/` folders, its backups and the folders where it keeps skill and MCP server credentials stay hidden. So in a source checkout the run can make a worktree, build JClaw, run its tests and commit, as a developer's session does.
+- When **acp.sandbox** is *Off*, the default, or *Untrusted channels only*, the run works on JClaw as a developer does. It can read and change everything in JClaw's folder, `.git/`, `.claude/`, the agents' workspaces, `tmp/` and the build folders included, and everything outside it that your account can write. Only JClaw's `data/`, `certs/` and `logs/` folders, its backups and the folders where it keeps skill and MCP server credentials stay hidden. So the run can make a worktree, build JClaw, run its tests and commit, as a developer's session does.
 - With **acp.sandbox** set to *Every run*, a stricter fence keeps the run's changes uncommitted for you to review, as described below.
 
-In a source checkout, the run gets the developer's reach only when **acp.sandbox** was not *Every run* both when you approved it and when it starts. If you set it to *Every run* while a request waits, or change it from *Every run* after you approved one asked under the stricter fence, the run starts behind the stricter fence.
+The run gets the developer's reach only when **acp.sandbox** was not *Every run* both when you approved it and when it starts. If you set it to *Every run* while a request waits, or change it from *Every run* after you approved one asked under the stricter fence, the run starts behind the stricter fence.
 
 When JClaw asks, a prompt docks above the message box, headed **Approve a coding run that edits JClaw**. It states the fence the run would get. With the developer's reach, **Can write** names everything in JClaw's folder except the hidden folders, flags those whose changes reach past the run (`.git/`, `.githooks/` and `.claude/`, which your own Git commands and Claude Code sessions run hooks from, `conf/`, `lib/` and `precompiled/`, which JClaw loads when it next starts, and the agents' workspaces), and says it can write outside JClaw's folder too. With the stricter fence, the prompt shows:
 
@@ -265,7 +265,7 @@ Each request leaves a record in the conversation, which says what came of it:
 - **Lapsed**: nothing started, because you did not answer in time, the turn stopped, or JClaw restarted before you answered.
 - **Not asked**: JClaw did not ask you, for one of the reasons above. The record says which.
 
-With **acp.sandbox** set to *Every run*, a run you approve here leaves its changes uncommitted for you to review. To have it work on JClaw as a developer does, in a worktree with its build, tests and commits, run JClaw from a source checkout, set **acp.sandbox** in Settings › Coding to *Off* and ask again: see [Sandboxing coding runs](/guide#subagents-sandboxing-coding-runs-opt-in). The prompt and the agent both tell you so.
+With **acp.sandbox** set to *Every run*, a run you approve here leaves its changes uncommitted for you to review. To have it work on JClaw as a developer does, in a worktree with its build, tests and commits, set **acp.sandbox** in Settings › Coding to *Off* and ask again: see [Sandboxing coding runs](/guide#subagents-sandboxing-coding-runs-opt-in). The prompt and the agent both tell you so.
 
 ## Handing work to another agent: agent_spawn {#agent-spawn}
 

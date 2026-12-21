@@ -680,7 +680,7 @@ which JClaw loads at its next start; no request gets that far there, as `refusal
 JF-1102). Otherwise it is `forDeveloper()`, whose `developer` flag sends
 the run behind `wrapCodingRunFence` (above) in the checkout: only `SandboxHiddenRoots.secrets()` hidden, nothing read-only,
 so the run works on JClaw as a developer's session does (the operator's rulings of 2026-12-18), and the approval prompt
-states that fence (`JclawEditApprovals.Request.developer`; `sourceCheckout` words its note for a bundle), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
+states that fence (`JclawEditApprovals.Request.developer`), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
 `lib/`, `precompiled/` and the workspace root under _Used outside this run_. `JclawEditFence.launching` picks the
 fence at the start: the developer's only where the approved fence and the current one both are, else the strict one
 keeping what the approved one kept, so a setting turned on while the request waits, or off after a strict approval,
