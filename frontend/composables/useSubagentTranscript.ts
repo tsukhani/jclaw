@@ -10,9 +10,7 @@ import {
   type Ref,
   type ShallowRef,
 } from 'vue'
-import { useAttachmentDeletions } from '~/composables/useAttachmentDeletions'
 import { useEventBus } from '~/composables/useEventBus'
-import { markAttachmentsDeleted } from '~/utils/attachment-deletions'
 import { fetchConversationMessages, fetchMessagesAfter, NEW_ROWS_LOOKBACK_MS } from '~/utils/conversation-messages'
 import { reconcileWindow } from '~/utils/message-reconcile'
 import type { Message } from '~/types/api'
@@ -24,8 +22,7 @@ import type { SubagentRunStatus } from '~/utils/subagent-status'
  * event naming its child conversation (JF-208). While the run is RUNNING, a lookback read follows such a read by at
  * most {@link LOOKBACK_READ_PERIOD_MS}: it shows a row that committed below one already shown, no more than {@link
  * NEW_ROWS_LOOKBACK_MS} after its save, and any change the server made to a row that recent. Each read that brings rows
- * hydrates the whole transcript again, so every call and attachment shows on the row a reload shows it on. An
- * attachment deleted in any view shows deleted at once, on whichever row holds it (useAttachmentDeletions, JF-934).
+ * hydrates the whole transcript again, so every call and attachment shows on the row a reload shows it on.
  */
 export interface UseSubagentTranscript {
   messages: ShallowRef<Message[]>
@@ -189,11 +186,6 @@ export function useSubagentTranscript(
   // Rows saved while the bus was away, a late commit among them.
   bus.onOpen(() => {
     if (running()) void read('lookback')
-  })
-  useAttachmentDeletions(() => childConversationId, (uuids) => {
-    if (!markAttachmentsDeleted(entry.messages.value, uuids)) return
-    triggerRef(entry.messages)
-    entry.revision.value++
   })
 
   watch(() => toValue(status), (now, was) => {
