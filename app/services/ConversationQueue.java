@@ -557,7 +557,7 @@ public class ConversationQueue {
 
     /**
      * {@link #tryAcquire} that returns the ownership generation the caller must pass to
-     * {@link #drain(Long, long)} / {@link #releaseOwnership(Long, long)}, for a message sent on its conversation's own
+     * {@link #drainTurn} / {@link #releaseOwnership(Long, long)}, for a message sent on its conversation's own
      * channel.
      *
      * @param ownerCancel the turn's own cancel flag, which {@link #stop} flips; null registers a fresh one, which
@@ -1187,8 +1187,8 @@ public class ConversationQueue {
     }
 
     /**
-     * Under the state lock, once a stop has set its turn's flag: hold the conversation for the stop's notice and owed
-     * marker, else hand it to the next queued message, else free it.
+     * Under the state lock, once a stop has set its turn's flag: hold the conversation for what the stop owes or a
+     * restart, else hand it to the next queued message, else free it.
      */
     private static StopRelease releaseAfterStop(QueueState state, @Nullable String channelType, boolean noticeOwed,
                                                 boolean markerOwed, long stoppedGeneration) {
@@ -1589,7 +1589,7 @@ public class ConversationQueue {
      * When this method hands messages on, the {@code processing} flag STAYS
      * {@code true} — the caller inherits ownership of the conversation queue
      * and is responsible for releasing it (via {@link #releaseOwnership},
-     * or by re-entering {@code drain} after their run completes; the re-entry
+     * or by re-entering {@code drainTurn} after their run completes; the re-entry
      * will find nothing runnable and clear the flag itself).
      *
      * <p>Keeping ownership atomic across the pop closes a prior race where a
@@ -1743,13 +1743,13 @@ public class ConversationQueue {
 
     /**
      * Release queue ownership explicitly. Callers that received a non-empty
-     * result from {@link #drain} must either call this on completion or
-     * re-invoke {@code drain} (which releases ownership automatically when
+     * result from {@link #drainTurn} must either call this on completion or
+     * re-invoke {@code drainTurn} (which releases ownership automatically when
      * nothing runnable waits).
      *
      * <p>This is the fail-safe exit path for drained-message processors —
-     * their {@code finally} block calls this to guarantee {@code processing}
-     * flips back to false even when the run throws an exception that
+     * their {@code finally} block calls this to guarantee the turn gives up
+     * the conversation even when the run throws an exception that
      * short-circuits the normal re-drain.
      */
     public static void releaseOwnership(Long conversationId, long generation) {
