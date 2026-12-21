@@ -1,6 +1,6 @@
 ---
 name: quality
-description: Seven-pass source-quality sweep of app/ — trim verbose/redundant comments, normalize British spellings to American, remove provably-dead code, modernize to Java 25 idiom, replace inline fully-qualified names with imports, drop unused dependencies, and retire config keys no code reads — each behavior-preserving, applied in an isolated worktree, and gated on spotlessApply + compile + the full test suite. Destructive passes (dead code, deps, config keys) present evidence and confirm before removing.
+description: Seven-pass source-quality sweep of app/ (the modernize pass also covers test/) — trim verbose/redundant comments, normalize British spellings to American, remove provably-dead code, modernize to Java 25 idiom, replace inline fully-qualified names with imports, drop unused dependencies, and retire config keys no code reads — each behavior-preserving, applied in an isolated worktree, and gated on spotlessApply + compile + the full test suite. Destructive passes (dead code, deps, config keys) present evidence and confirm before removing.
 category: Quality
 tags: [quality, refactor, cleanup, dead-code, java25, modernization, imports, dependencies, comments, spelling, worktree]
 argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | deps | configkeys] [path-scope]"
@@ -8,20 +8,20 @@ argument-hint: "[empty | comments | spelling | deadcode | modernize | imports | 
 
 **Code Quality Sweep Workflow**
 
-Run up to seven behavior-preserving cleanup passes over JClaw's production Java: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** replace inline fully-qualified names with imports, **(6)** remove dependencies that are *provably* unused, and **(7)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, imports, deps) — a full `./gradlew test --rerun`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
+Run up to seven behavior-preserving cleanup passes over JClaw's production Java, and for the modernize pass its test Java too: **(1)** trim verbose/redundant comments, **(2)** normalize British spellings to American, **(3)** remove code that is *provably* dead, **(4)** modernize stale syntax to idiomatic Java 25, **(5)** replace inline fully-qualified names with imports, **(6)** remove dependencies that are *provably* unused, and **(7)** retire Config DB rows no code reads. Every pass runs in an **isolated git worktree**, is validated with `./gradlew spotlessApply && ./gradlew compileJava compileTestJava` and — for the passes that change behavior surface (spelling's identifier renames, dead code, modernization, imports, deps) — a full `./gradlew test --rerun`, and lands as its **own commit**. Nothing is pushed. Use `/usr/bin/git` for every git invocation (project convention).
 
 The bias throughout is **conservatism**: this codebase already scored A-/A on Clean Code and Imports & Idiom in the JCLAW-717 audit — its comments are largely intentional "why"s, its idiom is already broadly Java-25, and its deps are lean. So the job is to find the genuine residue, not to churn healthy code. **When in doubt, leave it and report it** rather than change it.
 
 **Arguments** — `$ARGUMENTS` may be:
-- *(empty)* → all seven passes in order (comments → spelling → dead code → modernize → imports → deps → config keys), scoped to `app/`.
+- *(empty)* → all seven passes in order (comments → spelling → dead code → modernize → imports → deps → config keys), scoped to `app/`, except the modernize pass, which covers `app/` and `test/`.
 - a pass word — `comments` | `spelling` | `deadcode` | `modernize` | `imports` | `deps` | `configkeys` → run only that pass.
-- an optional **path scope** as the last token (e.g. `deadcode app/services`, `modernize app/tools/TaskTool.java`, or just `app/channels` to sweep that subtree). Defaults to `app/`.
+- an optional **path scope** as the last token (e.g. `deadcode app/services`, `modernize app/tools/TaskTool.java`, or just `app/channels` to sweep that subtree). Defaults to `app/`, and to `app/` plus `test/` for the modernize pass; a path under `test/` is a scope for `modernize` alone.
 
 **Scope & the deps pass.** The comments, spelling, dead-code, modernize, and imports passes honor the path scope. The **deps pass (Phase 6) is whole-tree by nature** — it analyzes `build.gradle.kts` against usage everywhere — so it runs **only when the scope is the full production tree**: an empty/default run, or an explicit `app/` / `app`. A narrower subtree scope (`app/utils`, a single file, …) runs passes 1–5 and **skips Phase 6 with a one-line note** pointing the user at `/quality deps`. Naming the pass explicitly (`/quality deps`) always analyzes the whole tree, ignoring any trailing path. The **config keys pass (Phase 7)** is whole-tree for the same reason, and follows the same rule: `/quality configkeys` runs it, a narrower scope skips it with a one-line note.
 
 Reject anything else with a clear message; do not guess.
 
-**Always out of scope** (never touch): the vendored `app/com/aspose/**` blob, anything under `precompiled/` or generated, `conf/routes` semantics (read it, don't rewrite it), and the entire `frontend/` tree. The `test/` tree is read (to prove usage) and only edited when a pass legitimately requires it (e.g. a test referencing code you're modernizing), or when the spelling pass renames an identifier declared there.
+**Always out of scope** (never touch): the vendored `app/com/aspose/**` blob, anything under `precompiled/` or generated, `conf/routes` semantics (read it, don't rewrite it), and the entire `frontend/` tree. The `test/` tree is read (to prove usage) and only edited when a pass legitimately requires it (e.g. a test referencing code you're modernizing), when the spelling pass renames an identifier declared there, or by the modernize pass, whose scope includes it.
 
 ---
 
@@ -33,7 +33,7 @@ Reject anything else with a clear message; do not guess.
    ```
    The `post-checkout` hook runs `init-worktree`, which seeds `certs/.env` with its secret. The suite runs on Gradle's test task, which binds a free port in each of its JVMs, so it shares no port with a run in another checkout.
    Do all work in `../jclaw-quality`. Establish a green baseline first (`cd ../jclaw-quality && ./gradlew test --rerun`, after the pre-run checks in AGENTS.md) so any later red is attributable to the sweep, not a pre-existing flake.
-2. Resolve the **scope set**: the `.java` files under the path argument (default `app/`), minus the always-out-of-scope paths above. Report the file count so the run's breadth is visible.
+2. Resolve the **scope set**: the `.java` files under the path argument (default `app/`, and `app/` plus `test/` for the modernize pass), minus the always-out-of-scope paths above. Report the file count so the run's breadth is visible.
 
 ---
 
@@ -120,7 +120,7 @@ Goal: remove code **definitely** not in use. The standard is *proof of non-use*,
 
 **Phase 4 — Modernize to Java 25 idiom**
 
-Goal: upgrade stale syntax to modern Java 25, behavior-preserving. This codebase is *already* broadly modern (records, sealed hierarchies, arrow-switch, text blocks, `var`, pattern-`instanceof`, `_` are pervasive) — so target the **residue**, and never re-churn code that's already idiomatic.
+Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-preserving. This codebase is *already* broadly modern (records, sealed hierarchies, arrow-switch, text blocks, `var`, pattern-`instanceof`, `_` are pervasive) — so target the **residue**, and never re-churn code that's already idiomatic. Measured 2026-12-21: arrow `switch` cases outnumbered colon cases 1,373 to 7 in `app/` and 282 to 21 in `test/`, and of about 3,300 multi-line for-each loops, about 360 had a body a stream replaces outright.
 
 13. **Modernization targets** (apply only where it's a clear, behavior-preserving win):
     - Anonymous inner classes → lambdas / method refs (mind the Play `Model` finder trap: `S1612` method refs on finders bind to `GenericModel` and break at runtime — keep those as lambdas).
@@ -130,12 +130,19 @@ Goal: upgrade stale syntax to modern Java 25, behavior-preserving. This codebase
     - Explicit generic types → `var` where the RHS makes the type obvious (don't `var` where it hurts readability).
     - JDK helpers over hand-rolled equivalents: `Math.clamp`, `HashMap.newHashMap`, `List/Map.of`, `String.isBlank`/`strip`, `Optional` at internal boundaries (the JCLAW-705 convention), Sequenced-Collection accessors, `StringBuilder.isEmpty()`.
     - Interface constants/utility classes → `record`s / `sealed` where a real closed hierarchy or value carrier is hiding in old class-based code.
+    - **Loops that only transform → streams.** A loop whose whole body adds or puts one value into one collection (with or without an `if`), tests one condition and returns, or folds into one counter or total becomes a stream: `filter`/`map` with `toList()`, `anyMatch`/`allMatch`/`noneMatch`/`findFirst`, `count`, `mapToInt(…).sum()`, `Collectors.joining`, `groupingBy` or `toMap`. Keep what the loop promised: `toList()` is unmodifiable, so use `Collectors.toCollection(ArrayList::new)` when a caller adds to the result; `toMap` throws on a duplicate key where `put` kept the last, so pass a merge function; and `toMap` and `groupingBy` build a `HashMap` unless given `LinkedHashMap::new`, so pass it where the order mattered.
+    - **Loops that stay loops.** Keep a for-each loop whose body does I/O, logs, saves or has another side effect, updates more than one thing, returns early after a side effect, throws a checked exception, changes the collection it walks, or runs on a hot path a measurement names. A stream there reads worse and allocates more, and style earns no extra memory or CPU. Never turn a side-effecting loop into `forEach`.
+    - `if`/`else if` chains that all test one value or type → a `switch` with patterns and `when` guards.
+    - Explicit `Iterator` loops → for-each, or `removeIf` for a loop that removes as it walks.
+    - A map's get, check and put → `computeIfAbsent`, `merge` or `getOrDefault`.
+    - In `test/`, a modernization changes how a test reads, never what it checks: the same assertions on the same values.
     Do **not**: introduce virtual threads (opt-in, config-gated — out of scope here), change public API shapes, or "modernize" purely for style where the old form is equally clear.
 14. Apply per file, `./gradlew compileJava compileTestJava` frequently (catch a bad rewrite early), then across the scope `./gradlew spotlessApply` and `./gradlew test --rerun` — a modernization that changes a test outcome changed behavior and must be reverted. Commit:
     ```
     refactor(app): modernize to Java 25 idiom
+    refactor(test): modernize to Java 25 idiom
     ```
-    Report the transformations by kind and count.
+    One commit for `app/`, one for `test/`. Report the transformations by kind and count, the loops turned into streams apart from those kept, with the reason for each kept kind.
 
 ---
 
@@ -260,5 +267,5 @@ Goal: a Config DB row no code reads is retired through `services.ConfigKeyCatalo
 - **The spelling pass changes spelling, nothing else.** Comments, Javadoc and identifiers, with every reference renamed — except the `cancelled` family (JDK vocabulary), overrides of JDK or library methods, and names that are a wire or storage contract (`models`, Gson-serialized fields, controller actions and their parameters, reflective lookups). Never string literals (tests assert on them, config keys persist), and never bundled with re-hyphenation, rewrapping, or grammar edits. Match an explicit word list, never an `-ise`/`-our`/`-re` suffix regex.
 - **Config rows retire through `ConfigKeyCatalog.RETIRED` only**, never by SQL or the config API, and the live database is read for key names alone: never print a value.
 - **Preserve the "why".** Keep threat-model, perf, framework-quirk, and `JCLAW-xxx`-anchored comments even when terse trimming is tempting; only *what*-restating and dead-commented code go.
-- **Don't over-modernize.** No virtual-thread introduction, no public-API reshaping, no style-only rewrites of already-idiomatic code, and keep the known Java-25 traps in mind (`S1612` method-refs on Play finders stay lambdas).
+- **Don't over-modernize.** No virtual-thread introduction, no public-API reshaping, no style-only rewrites of already-idiomatic code, no stream for a loop whose body does more than transform, and keep the known Java-25 traps in mind (`S1612` method-refs on Play finders stay lambdas).
 - One commit per pass, each independently revertable. Never run an interactive `jshell` to "probe" — it blocks on stdin and orphans; use `./gradlew compileJava`.
