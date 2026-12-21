@@ -96,7 +96,7 @@ sidecar's `uv run serve.py`, so a test has a sidecar fail, hang or come up while
 a test drives a run against a stand-in ACP agent or down the `claude -p` path whatever this host has installed;
 process-wide, since the run starts on a thread of its own, and `clearLaunchCommandsForTest` undoes it (JF-1249).
 `BackgroundProcesses.callWithLsofForTest` runs another program in place of macOS's
-`lsof`, so a test has the listing of what the Main Agent's commands left running fail to start or outlast its timeout
+`lsof`, so a test has the listing of what agents' commands left running fail to start or outlast its timeout
 (JF-799). `DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest` sets how many rows a search index rebuild
 reads a query and reports each query's row count, so a test sees a rebuild page through a table of a few rows (JF-899).
 `CompressionMetrics.callWithRebuildProbeForTest` reports each read of the compression rollup's reconcile, once its query

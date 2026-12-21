@@ -14,10 +14,12 @@ import utils.SubprocessEnv;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Every stdio MCP server starts behind the Main Agent's fence (JF-396): JClaw's own folders hidden, its program files
@@ -180,30 +182,43 @@ public final class McpServerFence {
     }
 
     /**
-     * Why the operator's save that {@link #loosens} server {@code name} is refused, or null: the Main Agent's commands
-     * left a process running, such as a background command or a tmux server, which started behind a fence that did not
-     * lock what the save does, so it could still change it. The operator ruled (JF-799) that the save waits until they
-     * stop each, so each is named. Where the listing cannot be whole, lsof failing to start or outlasting its timeout,
+     * Why the operator's save that {@link #loosens} server {@code name} is refused, or null: an agent's commands left a
+     * process running, such as a background command or a tmux server, which started behind a sandbox that did not lock
+     * what the save does, so it could still change it. The operator ruled (JF-799) that the save waits until they stop
+     * each, so each is named with the agent whose commands left it, the Main Agent's first. Every root agent counts, as
+     * a subagent works in its root's workspace: the Main Agent's commands under {@code shell.sandbox} and a custom
+     * agent's take the lock too (JF-791), and on macOS they also write the shared temp folders, so a lock outside their
+     * workspace binds them as well. Where the listing cannot be whole, lsof failing to start or outlasting its timeout,
      * the save is refused too, as it could miss one.
      */
     public static @Nullable String runningProcessesRefusal(String name) {
-        var main = Agent.findByName(Agent.MAIN_AGENT_NAME);
-        if (main == null) return null;
-        var running = BackgroundProcesses.listWhole(List.of(main));
+        var agents = new ArrayList<Agent>();
+        for (Object agent : Agent.find("parentAgent is null").fetch()) agents.add((Agent) agent);
+        var running = BackgroundProcesses.listWhole(agents);
         if (running == null) {
-            return ("MCP server '%s' is not saved: JClaw could not list the programs the Main Agent's commands left"
-                    + " running, and one that started behind a fence that does not keep what this save would let the"
-                    + " server start from changing could still change it. Save again in a moment.").formatted(name);
+            return ("MCP server '%s' is not saved: JClaw could not list the programs agents' commands left running, and"
+                    + " one that started behind a fence that does not keep what this save would let the server start"
+                    + " from changing could still change it. Save again in a moment.").formatted(name);
         }
         if (running.isEmpty()) return null;
-        var labels = running.stream().map(entry -> entry.label(PROCESS_LABEL_CHARS)).toList();
-        var one = labels.size() == 1;
-        return ("MCP server '%s' is not saved: the Main Agent's commands left %s running, which started behind a fence"
-                + " that does not keep what this save would let the server start from changing, so %s could still change"
-                + " it. Stop %s under Running in the background in Settings > Shell Execution, then save again.")
-                .formatted(name, one ? labels.getFirst()
-                                : String.join(", ", labels.subList(0, labels.size() - 1)) + " and " + labels.getLast(),
-                        one ? "it" : "they", one ? "it" : "them");
+        var byAgent = new TreeMap<String, List<String>>(Comparator.comparing((String agent) -> !agent.equals(
+                Agent.MAIN_AGENT_NAME)).thenComparing(Comparator.naturalOrder()));
+        for (var entry : running) {
+            byAgent.computeIfAbsent(entry.agentName(), _ -> new ArrayList<>()).add(entry.label(PROCESS_LABEL_CHARS));
+        }
+        var left = byAgent.entrySet().stream().map(e -> "%s left %s running".formatted(
+                e.getKey().equals(Agent.MAIN_AGENT_NAME) ? "the Main Agent's commands"
+                        : "the commands of agent '%s'".formatted(e.getKey()), listed(e.getValue()))).toList();
+        var one = running.size() == 1;
+        return ("MCP server '%s' is not saved: %s, which started behind a fence that does not keep what this save would"
+                + " let the server start from changing, so %s could still change it. Stop %s under Running in the"
+                + " background in Settings > Shell Execution, then save again.")
+                .formatted(name, listed(left), one ? "it" : "they", one ? "it" : "them");
+    }
+
+    private static String listed(List<String> items) {
+        return items.size() == 1 ? items.getFirst()
+                : String.join(", ", items.subList(0, items.size() - 1)) + " and " + items.getLast();
     }
 
     /** {@code paths} as stored: stripped, blank ones left out, each once, in the order given. */

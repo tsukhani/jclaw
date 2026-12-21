@@ -986,13 +986,16 @@ as `-S`. The operator accepted as
 open (2026-12-08), under their rule of gating only what is cheap to reach and escalates, the cases that each need their
 own server settings or a narrow moment: a shell given a command line, or uv started, by a program other than `env`,
 such as `npx -c`, `npm exec --call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox
-sh`, where the lock reads that program and the shell, not the line. A process the Main Agent's commands left running started
-behind a fence that did not lock what a later save does, so it could still change it: a save that loosens a server, or
-changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming each such process while one runs
-(`McpServerFence.runningProcessesRefusal`), for the operator to stop it under Settings > Shell Execution first. They are
-the processes `BackgroundProcesses` lists for the Main Agent's workspace, each holding an exec output file on descriptor
-4; a tmux server its command started is one, since tmux 3.6 kept the descriptor while the session's own program did not
-(measured in the dev image), and that program is the server's child, which Stop ends with it. A process that closed the
+sh`, where the lock reads that program and the shell, not the line. A process an agent's commands left running started
+behind a sandbox that did not lock what a later save does, so it could still change it: a save that loosens a server, or
+changes how a loosened one starts (`McpServerFence.loosens`), is a 409 naming each such process with the agent whose
+commands left it, the Main Agent's first, while one runs (`McpServerFence.runningProcessesRefusal`), for the operator to
+stop it under Settings > Shell Execution first. They are the processes `BackgroundProcesses` lists for every root
+agent's workspace, a subagent working in its root's, each holding an exec output file on descriptor 4: the Main Agent's
+fenced commands, its commands under `shell.sandbox` and a custom agent's all take the lock (JF-731, JF-791), and on macOS
+the last two also write the shared temp folders, so a lock outside their workspace binds them too. A tmux server a
+command started is one, since tmux 3.6 kept the descriptor while the session's own program did not (measured in the dev
+image), and that program is the server's child, which Stop ends with it. A process that closed the
 descriptor, or whose output file a command deleted, is not found, as anywhere that listing is used, which the operator
 accepted as open. On macOS the
 holders come from lsof, and where lsof does not start or outlasts its 10 s the save is refused as well, since the
@@ -1040,13 +1043,16 @@ mount point already, a path at, in or holding a hidden folder there, which a bin
 in a read-only allowance, such as a custom agent's built-in skills; each pinned folder is bound onto itself right after
 the workspace's bind, made first where missing, and each path bound read-only after the hidden folders, by its shape as
 on the fence. A custom agent's `skills/` pin goes ahead of a program pin inside it (`pinSkillsFolder`), which a later
-bind of `skills/` would hide. On macOS 27.3 a confined command could then neither append to, replace, remove nor
-hard-link a loosened server's script in its workspace, nor rename the script's folder, and it wrote a file beside it.
+bind of `skills/` would hide. On macOS 27.3, and in the arm64 dev image (bubblewrap 0.11.1, uid 1000, the shipped
+`seccomp-bwrap.json`), a confined command could then neither append to, replace, remove nor hard-link a loosened
+server's script in its workspace, nor rename the script's folder, and it wrote a file beside it; a missing folder above
+a locked path there left it starting, and it could neither move that folder nor make it, which on Linux the wrap had
+made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
 `LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, or for a confined run
 before JF-791.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
-host with tmux.
+host with tmux, and the refusal naming a custom agent's process, which failed before JF-791.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
 `McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run
 on the host; `SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server

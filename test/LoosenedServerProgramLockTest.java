@@ -479,6 +479,59 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * A folder above a locked path in the workspace that is not there yet, as a runner's settings folder is before its
+     * first run, leaves the Main Agent's commands under {@code shell.sandbox} starting, and it stays in place (JF-791).
+     */
+    @Test
+    void underShellSandboxAMissingFolderAboveALockedPathInTheWorkspaceLeavesCommandsStartingAndStaysInPlace()
+            throws IOException {
+        assumeWorkingSandbox();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertMissingPinnedFolderStaysInPlace(main(), AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+    }
+
+    /** As the test above, for a custom agent's commands in its own workspace (JF-791). */
+    @Test
+    void aMissingFolderAboveALockedPathInACustomAgentsWorkspaceLeavesItsCommandsStartingAndStaysInPlace()
+            throws IOException {
+        assumeWorkingSandbox();
+        var custom = new Agent();
+        custom.id = Long.MAX_VALUE - 1;
+        custom.name = "jf791-" + UUID.randomUUID().toString().substring(0, 8);
+        var workspace = remember(AgentService.workspacePath(custom.name));
+        remember(HarnessSandbox.customAgentTempDir(workspace.toFile()));
+        assertMissingPinnedFolderStaysInPlace(custom, workspace);
+    }
+
+    /**
+     * {@code who}'s command, confined to {@code workspace}, starts while a loosened server's settings folder there is
+     * missing, and can neither move it away nor make it a folder of its own with the locked path in it: on Linux the wrap
+     * makes it, empty, and binds it onto itself, since bwrap refuses a missing bind source; on macOS it stays unmade.
+     */
+    private void assertMissingPinnedFolderStaysInPlace(Agent who, Path workspace) throws IOException {
+        ConfigService.set("shell.allowlist", "echo,mv,mkdir");
+        var folder = remember(SandboxHiddenRoots.canonical(Files.createDirectories(workspace)).resolve("jf791-"
+                + UUID.randomUUID()));
+        executable(folder.resolve("uv/bin/uvx"));
+        var config = folder.resolve("config");
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp"), Map.of("PATH", folder.resolve("uv/bin").toString(),
+                "XDG_CACHE_HOME", folder.resolve("cache").toString(), "XDG_DATA_HOME", folder.resolve("data").toString(),
+                "XDG_CONFIG_HOME", config.toString()));
+        var moved = folder.resolve("moved");
+        var planted = config.resolve("uv/planted");
+
+        var out = run(who, "echo started; (mv " + config + " " + moved + " && echo moved || echo kept; mkdir " + config
+                + " && echo made || echo unmade; mkdir -p " + planted.getParent() + " && echo x > " + planted
+                + " && echo planted || echo refused) 2>/dev/null");
+
+        assertEquals("started\nkept\nunmade\nrefused", out.get("output").getAsString().strip(), out.toString());
+        assertFalse(Files.exists(moved, LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(planted, LinkOption.NOFOLLOW_LINKS));
+        assertEquals(onLinux(), Files.isDirectory(config, LinkOption.NOFOLLOW_LINKS),
+                "on Linux the wrap makes the folder, on macOS it stays unmade");
+    }
+
+    /**
      * {@code who}'s command, confined to {@code workspace}, can neither append to, replace, remove nor hard-link a
      * loosened server's script there, nor rename its folder, while a file beside it is written; and once no server is
      * loosened, the script is the command's to change.
@@ -487,21 +540,21 @@ class LoosenedServerProgramLockTest extends UnitTest {
         ConfigService.set("shell.allowlist", "echo,mv,ln,rm");
         var folder = remember(SandboxHiddenRoots.canonical(Files.createDirectories(workspace)).resolve("jf791-"
                 + UUID.randomUUID()));
-        var serverJs = executable(folder.resolve("srv/server.sh"));
-        var row = seed(Loosening.RUN_UNFENCED, serverJs.toString(), List.of(), Map.of());
+        var serverScript = executable(folder.resolve("srv/server.sh"));
+        var row = seed(Loosening.RUN_UNFENCED, serverScript.toString(), List.of(), Map.of());
 
-        var append = run(who, "echo changed >> " + serverJs);
+        var append = run(who, "echo changed >> " + serverScript);
         assertNotEquals(0, append.get("exitCode").getAsInt(), append.toString());
         var replacement = Files.writeString(folder.resolve("replacement.sh"), "#!/bin/sh\necho planted\n");
-        var replace = run(who, "mv " + replacement + " " + serverJs);
+        var replace = run(who, "mv " + replacement + " " + serverScript);
         assertNotEquals(0, replace.get("exitCode").getAsInt(), replace.toString());
-        var remove = run(who, "rm -f " + serverJs);
+        var remove = run(who, "rm -f " + serverScript);
         assertNotEquals(0, remove.get("exitCode").getAsInt(), remove.toString());
-        var linked = run(who, "ln " + serverJs + " " + folder.resolve("hard-link"));
+        var linked = run(who, "ln " + serverScript + " " + folder.resolve("hard-link"));
         assertNotEquals(0, linked.get("exitCode").getAsInt(), linked.toString());
-        var renamed = run(who, "mv " + serverJs.getParent() + " " + folder.resolve("srv2"));
+        var renamed = run(who, "mv " + serverScript.getParent() + " " + folder.resolve("srv2"));
         assertNotEquals(0, renamed.get("exitCode").getAsInt(), renamed.toString());
-        assertEquals(ORIGINAL, Files.readString(serverJs));
+        assertEquals(ORIGINAL, Files.readString(serverScript));
         assertFalse(Files.exists(folder.resolve("hard-link"), LinkOption.NOFOLLOW_LINKS), "a hard link would write it");
         assertFalse(Files.exists(folder.resolve("srv2"), LinkOption.NOFOLLOW_LINKS), "the script's folder moved away");
 
@@ -512,9 +565,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
         Tx.run(() -> {
             McpServer.delete("id = ?1", row.id);
         });
-        var unlocked = run(who, "echo changed >> " + serverJs);
+        var unlocked = run(who, "echo changed >> " + serverScript);
         assertEquals(0, unlocked.get("exitCode").getAsInt(), "with no server loosened nothing is locked: " + unlocked);
-        assertEquals(ORIGINAL + "changed\n", Files.readString(serverJs));
+        assertEquals(ORIGINAL + "changed\n", Files.readString(serverScript));
     }
 
     // ===== a stdio server the operator has not loosened =====
