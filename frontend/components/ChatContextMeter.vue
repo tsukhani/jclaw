@@ -9,6 +9,7 @@ import {
   Popover, PopoverContent, PopoverTrigger,
 } from '~/components/ui/popover'
 import BilledCostChip from '~/components/BilledCostChip.vue'
+import CostAmount from '~/components/CostAmount.vue'
 import type { BilledSplit } from '~/utils/usage-cost'
 
 const props = defineProps<{
@@ -33,7 +34,7 @@ const props = defineProps<{
   summarizedSinceReply?: boolean
   /** Running conversation cost string (e.g. "$0.0041"); omitted when pricing is absent. */
   costLabel?: string | null
-  /** Hover tooltip on the cost row — the per-component breakdown. */
+  /** The cost's breakdown, which its amount shows in a tip on hover, focus and tap. */
   costTooltip?: string | null
   /** How the cost divides between bills and estimates, for the chip beside it. */
   costSplit?: BilledSplit | null
@@ -139,8 +140,10 @@ function onTriggerBlur() {
   if (!leaving) open.value = false
 }
 
-// The cost chip's tip lies outside the card, so the pointer crossing onto it leaves the card: the card waits for the tip.
-let costTipOpen = false
+// The cost's and its chip's tips lie outside the card, so the pointer crossing onto one leaves the card: the card waits
+// for both, each on its own flag, since one tip closes as the other opens.
+const tipOpen = { amount: false, chip: false }
+const anyTipOpen = () => tipOpen.amount || tipOpen.chip
 let pointerInCard = false
 let focusInCard = false
 // The tip closes after the pointer has come back onto the meter, so its close must not take the card from under it.
@@ -152,12 +155,13 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 function closeSoon() {
   clearTimeout(closeTimer)
   closeTimer = setTimeout(() => {
-    if (!costTipOpen && !pointerOnTrigger) open.value = false
+    if (!anyTipOpen() && !pointerOnTrigger) open.value = false
   }, CARD_CLOSE_DELAY_MS)
 }
 onBeforeUnmount(() => clearTimeout(closeTimer))
 
-// Only a card the keyboard opened takes focus, onto its cost chip; one the pointer opened leaves it in the message box.
+// Only a card the keyboard opened takes focus, onto its cost, or its cost chip when the cost has no breakdown; one
+// the pointer opened leaves it in the message box.
 let openedByKeyboard = false
 let returningToTrigger = false
 function openForPointer() {
@@ -175,8 +179,8 @@ function onOpenAutoFocus(event: Event) {
   if (!openedByKeyboard) event.preventDefault()
 }
 
-// The card is portaled to the page's end, so focus leaving it returns to the meter, from where Tab goes on, and the
-// meter's focus must not reopen it.
+// The card is portaled to the page's end, so Tab steps through its own stops and, past either end, returns focus to the
+// meter, from where Tab goes on, and the meter's focus must not reopen it.
 function returnFocusToTrigger() {
   returningToTrigger = true
   triggerButton.value?.focus()
@@ -185,7 +189,12 @@ function returnFocusToTrigger() {
 function onCardTab(event: KeyboardEvent) {
   if (event.key !== 'Tab') return
   event.preventDefault()
-  returnFocusToTrigger()
+  // reka's focus scope would find focus already on the next stop and loop it back to the first.
+  event.stopPropagation()
+  const stops = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('button')]
+  const next = stops[stops.indexOf(event.target as HTMLElement) + (event.shiftKey ? -1 : 1)]
+  if (next) next.focus()
+  else returnFocusToTrigger()
 }
 
 // Closed by the pointer leaving, the primitive focuses the trigger, whose focus handler reopens the card: it stuck
@@ -207,9 +216,9 @@ function onCardFocus(inside: boolean) {
   focusInCard = inside
   open.value = inside
 }
-function onCostTip(tipOpen: boolean) {
-  costTipOpen = tipOpen
-  if (!tipOpen && !pointerInCard && !focusInCard) closeSoon()
+function onTip(tip: keyof typeof tipOpen, shown: boolean) {
+  tipOpen[tip] = shown
+  if (!anyTipOpen() && !pointerInCard && !focusInCard) closeSoon()
 }
 </script>
 
@@ -392,18 +401,22 @@ function onCostTip(tipOpen: boolean) {
               <div
                 v-if="costLabel != null"
                 class="flex items-baseline justify-between gap-4 leading-5"
-                :title="costTooltip ?? undefined"
               >
                 <dt class="text-muted-foreground">
                   Cost
                 </dt>
                 <dd class="inline-flex items-baseline gap-1.5">
-                  <span class="tabular-nums">{{ costLabel }}</span>
+                  <CostAmount
+                    :breakdown="costTooltip ?? ''"
+                    @tip-open="onTip('amount', $event)"
+                  >
+                    <span class="tabular-nums">{{ costLabel }}</span>
+                  </CostAmount>
                   <BilledCostChip
                     v-if="costSplit"
                     :split="costSplit"
                     aggregate
-                    @tip-open="onCostTip"
+                    @tip-open="onTip('chip', $event)"
                   />
                 </dd>
               </div>

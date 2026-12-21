@@ -38,6 +38,7 @@ import { useScrollRegion } from '~/composables/useScrollRegion'
 import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
+import CostAmount from '~/components/CostAmount.vue'
 import ChatAttachmentChip from '~/components/chat/ChatAttachmentChip.vue'
 import ChatAudioAttachment from '~/components/chat/ChatAudioAttachment.vue'
 import ChatGeneratedImage from '~/components/chat/ChatGeneratedImage.vue'
@@ -200,13 +201,16 @@ function speedLabel(tokensPerSecond: number | null): string {
 const USAGE_CARD_CLOSE_DELAY_MS = 200
 let usageCardCloseTimer: ReturnType<typeof setTimeout> | undefined
 
-// The cost chip's tip lies outside the card, so the pointer crossing onto it leaves the card: the card waits for the tip.
-let costTipOpen = false
+// The cost's and its chip's tips lie outside the card, so the pointer crossing onto one leaves the card: the card waits
+// for both, each on its own flag, since one tip closes as the other opens.
+const tipOpen = { amount: false, chip: false }
+const anyTipOpen = () => tipOpen.amount || tipOpen.chip
 let pointerInCard = false
 let focusInCard = false
 // The tip closes after the pointer has come back onto the pill, so its close must not take the card from under it.
 let pointerOnPill = false
-// Only a card the keyboard opened takes focus, onto its cost chip; one the pointer opened leaves it in the message box.
+// Only a card the keyboard opened takes focus, onto its cost, or its cost chip when the cost has no breakdown; one
+// the pointer opened leaves it in the message box.
 let openedByKeyboard = false
 const usagePill = ref<HTMLButtonElement | null>(null)
 let returningToPill = false
@@ -232,7 +236,7 @@ function hideUsageCardSoon() {
   const key = props.msg.id ?? props.msg._key ?? null
   // The hover key is the transcript's: by now it may name another reply's card, which this one must not close.
   usageCardCloseTimer = setTimeout(() => {
-    if (props.tokStatsHoverKey === key && !costTipOpen && !pointerOnPill) emit('set-tok-stats-hover-key', null)
+    if (props.tokStatsHoverKey === key && !anyTipOpen() && !pointerOnPill) emit('set-tok-stats-hover-key', null)
   }, USAGE_CARD_CLOSE_DELAY_MS)
 }
 
@@ -254,17 +258,17 @@ function onCardFocus(inside: boolean) {
   else emit('set-tok-stats-hover-key', null)
 }
 
-function onCostTip(open: boolean) {
-  costTipOpen = open
-  if (!open && !pointerInCard && !focusInCard) hideUsageCardSoon()
+function onTip(tip: keyof typeof tipOpen, open: boolean) {
+  tipOpen[tip] = open
+  if (!anyTipOpen() && !pointerInCard && !focusInCard) hideUsageCardSoon()
 }
 
 function onCardOpenAutoFocus(e: Event) {
   if (!openedByKeyboard) e.preventDefault()
 }
 
-// The card is portaled to the page's end, so focus leaving it returns to its pill, from where Tab goes on, and the
-// pill's focus must not reopen it.
+// The card is portaled to the page's end, so Tab steps through its own stops and, past either end, returns focus to its
+// pill, from where Tab goes on, and the pill's focus must not reopen it.
 function returnFocusToPill() {
   returningToPill = true
   usagePill.value?.focus()
@@ -274,7 +278,12 @@ function returnFocusToPill() {
 function onCardTab(e: KeyboardEvent) {
   if (e.key !== 'Tab') return
   e.preventDefault()
-  returnFocusToPill()
+  // reka's focus scope would find focus already on the next stop and loop it back to the first.
+  e.stopPropagation()
+  const stops = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('button')]
+  const next = stops[stops.indexOf(e.target as HTMLElement) + (e.shiftKey ? -1 : 1)]
+  if (next) next.focus()
+  else returnFocusToPill()
 }
 
 function onCardCloseAutoFocus(e: Event) {
@@ -1057,16 +1066,20 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                     <div
                       v-if="formatUsageCost(msg.usage)"
                       class="flex items-baseline justify-between gap-4 leading-5"
-                      :title="formatUsageCostTooltip(msg.usage) ?? undefined"
                     >
                       <dt class="text-muted-foreground">
                         Cost
                       </dt>
                       <dd class="inline-flex items-baseline gap-1.5">
-                        <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ formatUsageCost(msg.usage) }}</span>
+                        <CostAmount
+                          :breakdown="formatUsageCostTooltip(msg.usage)"
+                          @tip-open="onTip('amount', $event)"
+                        >
+                          <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ formatUsageCost(msg.usage) }}</span>
+                        </CostAmount>
                         <BilledCostChip
                           :split="billedSplitOf([msg.usage])"
-                          @tip-open="onCostTip"
+                          @tip-open="onTip('chip', $event)"
                         />
                       </dd>
                     </div>

@@ -3,8 +3,10 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import axe from 'axe-core'
 import ChatContextMeter from '~/components/ChatContextMeter.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
-import { billedSplitOf } from '~/utils/usage-cost'
+import CostAmount from '~/components/CostAmount.vue'
+import { billedSplitOf, type BilledSplit } from '~/utils/usage-cost'
 import { loadPopoverContent } from './popover-content'
+import { until } from './until'
 
 /**
  * JCLAW-314 — ChatContextMeter coverage.
@@ -500,6 +502,198 @@ describe('ChatContextMeter — trigger button interactions', () => {
     const { trigger } = await openCard({ promptTokens: 200, completionTokens: 0, contextWindow: 100_000 })
     expect(text('context-percent')).toBe('0.2% full')
     await closeCard(trigger)
+  })
+})
+
+describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF-1319)', () => {
+  const costSplit = billedSplitOf([{ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
+    modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
+  const BREAKDOWN = '$0.0500 billed\nopenrouter/openrouter/auto: $0.0500 / 1 turn'
+  const CHIP_TIP = '$0.0500 billed\nBilled by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.'
+  const amount = () => document.body.querySelector<HTMLButtonElement>('[data-testid="cost-breakdown-trigger"]')
+  const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')
+  const content = () => document.body.querySelector('[data-slot="popover-content"]')!
+  const tips = () => [...document.body.querySelectorAll('[role="tooltip"]')].map(t => t.textContent)
+  const onlyTip = (shown: string) => tips().length === 1 && tips()[0] === shown
+  const costRow = () => [...document.body.querySelectorAll('dl > div')]
+    .find(row => row.querySelector('dt')?.textContent?.trim() === 'Cost')!
+  const tab = (el: Element, shiftKey = false) =>
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+
+  async function mountMeter(costTooltip: string | null, split: BilledSplit | null = costSplit) {
+    const component = await mountSuspended(ChatContextMeter, {
+      props: { promptTokens: 100, completionTokens: 50, contextWindow: 50_000, costLabel: '$0.0500', costTooltip,
+        costSplit: split, turnCount: 1 },
+      attachTo: document.body,
+    })
+    const trigger = component.find('button')
+    return { component, trigger, triggerEl: trigger.element as HTMLButtonElement }
+  }
+
+  it('opens from the keyboard onto its cost, whose tip shows the breakdown, and puts it in no title', async () => {
+    const { component, triggerEl } = await mountMeter(BREAKDOWN)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === amount() && tips().length > 0)
+      expect(tips()).toEqual([BREAKDOWN])
+      expect(costRow().hasAttribute('title')).toBe(false)
+      const shown = amount()!.querySelector('span')!
+      expect([shown.textContent, shown.className]).toEqual(['$0.0500', 'tabular-nums'])
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('Tabs from the cost to its chip, and from the chip back to the meter, closing the card', async () => {
+    const { component, triggerEl } = await mountMeter(BREAKDOWN)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === amount())
+
+      tab(amount()!)
+      await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+
+      tab(chip()!)
+      await until(() => document.activeElement === triggerEl && text('context-summary') === undefined)
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('steps back on Shift+Tab, from the chip to the cost and from the cost to the meter, closing the card', async () => {
+    const { component, triggerEl } = await mountMeter(BREAKDOWN)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === amount())
+      tab(amount()!)
+      await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+
+      tab(chip()!, true)
+      await until(() => document.activeElement === amount() && onlyTip(BREAKDOWN))
+
+      tab(amount()!, true)
+      await until(() => document.activeElement === triggerEl && text('context-summary') === undefined)
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('opens the breakdown on a tap and closes it on the next, leaving the card open', async () => {
+    const { component, trigger } = await mountMeter(BREAKDOWN)
+    const tap = () => amount()!.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
+    try {
+      await trigger.trigger('mouseenter')
+      tap()
+      await until(() => tips().length > 0)
+      expect(tips()).toEqual([BREAKDOWN])
+
+      tap()
+      await until(() => tips().length === 0)
+      expect(text('context-summary')).toBeDefined()
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('closes the breakdown on Escape, leaving focus on the cost and the card open', async () => {
+    const { component, triggerEl } = await mountMeter(BREAKDOWN)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === amount() && tips().length > 0)
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => tips().length === 0)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(document.activeElement).toBe(amount())
+      expect(text('context-summary')).toBeDefined()
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it.each([[''], [null]])('shows a cost with no breakdown (%j) as plain text, with no tab stop and no tip', async (costTooltip) => {
+    const { component, triggerEl } = await mountMeter(costTooltip)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === chip())
+      expect(amount()).toBeNull()
+      expect([...content().querySelectorAll('button')]).toEqual([chip()])
+      expect(rows().Cost).toBe('$0.0500billed')
+      expect(costRow().hasAttribute('title')).toBe(false)
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  it('hands focus back to the meter on Tab from a cost with no chip beside it', async () => {
+    const { component, triggerEl } = await mountMeter(BREAKDOWN, null)
+    try {
+      triggerEl.focus()
+      await until(() => document.activeElement === amount())
+      expect(chip()).toBeNull()
+
+      tab(amount()!)
+      await until(() => document.activeElement === triggerEl && text('context-summary') === undefined)
+    }
+    finally {
+      component.unmount()
+    }
+  })
+
+  // One tip closes as the other opens, so either may report last.
+  it.each([['cost', 'chip'], ['chip', 'cost']] as const)(
+    'stays open while either tip is: the %s\'s closing leaves it open for the %s\'s',
+    async (first, second) => {
+      const { component, trigger } = await mountMeter(BREAKDOWN)
+      try {
+        await trigger.trigger('mouseenter')
+        await trigger.trigger('mouseleave')
+        content().dispatchEvent(new MouseEvent('mouseenter'))
+        const tipOf = { cost: component.findComponent(CostAmount), chip: component.findComponent(BilledCostChip) }
+        tipOf[second].vm.$emit('tip-open', true)
+        tipOf[first].vm.$emit('tip-open', true)
+        content().dispatchEvent(new MouseEvent('mouseleave'))
+        tipOf[first].vm.$emit('tip-open', false)
+        await new Promise(resolve => setTimeout(resolve, 300))
+        expect(text('context-summary')).toBeDefined()
+
+        tipOf[second].vm.$emit('tip-open', false)
+        await until(() => text('context-summary') === undefined)
+      }
+      finally {
+        component.unmount()
+      }
+    },
+  )
+
+  it('closes as ever on the pointer leaving after the card closed under the cost\'s open tip', async () => {
+    const { component, trigger, triggerEl } = await mountMeter(BREAKDOWN)
+    const next = document.createElement('button')
+    document.body.appendChild(next)
+    try {
+      await trigger.trigger('mouseenter')
+      amount()!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await until(() => tips().length > 0)
+      // Focus elsewhere closes the card, with the tip the pointer opened still open in it.
+      triggerEl.focus()
+      next.focus()
+      await until(() => text('context-summary') === undefined)
+
+      await trigger.trigger('mouseenter')
+      expect(text('context-summary')).toBeDefined()
+      await trigger.trigger('mouseleave')
+      await until(() => text('context-summary') === undefined)
+    }
+    finally {
+      component.unmount()
+      next.remove()
+    }
   })
 })
 

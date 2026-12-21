@@ -1,11 +1,14 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
+import CostAmount from '~/components/CostAmount.vue'
 import type { Message } from '~/types/api'
 import type { HostGroup, MessageUsage } from '~/utils/usage-cost'
 import { renderMarkdownStreaming } from '~/utils/chat-markdown'
 import { loadPopoverContent } from './popover-content'
+import { until } from './until'
 
 function msg(o: Partial<Message> = {}): Message {
   return { id: 1, role: 'assistant', content: 'hello', createdAt: '2026-07-10T00:00:00Z', ...o } as Message
@@ -612,8 +615,23 @@ describe('ChatMessage usage card', () => {
   })
 
   const servedBy = () => document.body.querySelector('[data-testid="usage-card"] [data-testid="served-by"]')?.textContent?.trim()
-  const costTip = () => [...document.body.querySelectorAll('[data-testid="usage-card"] dl > div')]
-    .find(row => row.querySelector('dt')?.textContent?.trim() === 'Cost')?.getAttribute('title')
+  const amount = () => document.body.querySelector<HTMLButtonElement>('[data-testid="usage-card"] [data-testid="cost-breakdown-trigger"]')
+  const costRow = () => [...document.body.querySelectorAll('[data-testid="usage-card"] dl > div')]
+    .find(row => row.querySelector('dt')?.textContent?.trim() === 'Cost')!
+  // `listed` at its list price, which a bill beside it leaves unchanged.
+  const LISTED_BREAKDOWN = 'Input: $0.100000 (1,000,000 × $0.1/M) · Output: $0.000000 (300 × $0/M)'
+
+  async function focusAmount() {
+    amount()!.focus()
+    amount()!.dispatchEvent(new FocusEvent('focus'))
+    await until(() => tipText() !== undefined)
+  }
+
+  /** The cost's breakdown, read from the tip its amount opens on keyboard focus. */
+  async function costTip() {
+    await focusAmount()
+    return tipText()
+  }
 
   it('names the OpenRouter host that served a turn priced at it, which shows no chip (JF-1269)', async () => {
     const { c, rows } = await openCard(43, { ...listed, costUsd: 0.24, servedBy: ['Together (together)'],
@@ -622,7 +640,7 @@ describe('ChatMessage usage card', () => {
     expect(rows.Cost).toBe('$0.2400')
     expect(chip()).toBeNull()
     expect(servedBy()).toBe('Served by Together (together), 2.4× the listed price')
-    expect(costTip()).toBe('Input: $0.240000 (1,000,000 × $0.24/M) · Output: $0.000000 (300 × $0/M)')
+    expect(await costTip()).toBe('Input: $0.240000 (1,000,000 × $0.24/M) · Output: $0.000000 (300 × $0/M)')
     c.unmount()
   })
 
@@ -639,9 +657,154 @@ describe('ChatMessage usage card', () => {
     expect(rows.Cost).toBe('$0.1201')
     expect(chip()).toBeNull()
     expect(servedBy()).toBe('Served by Cohere (cohere/fp8) and Relace (relace), 1.2× the listed price')
-    expect(costTip()).toBe('Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M) · Output: $0.000050 (100 × $0.5/M)\n'
+    expect(await costTip()).toBe('Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M) · Output: $0.000050 (100 × $0.5/M)\n'
       + 'Relace (relace): Input: $0.070000 (500,000 × $0.14/M) · Output: $0.000080 (200 × $0.4/M)')
     c.unmount()
+  })
+
+  /** A reply whose hover key the test feeds back in as chat.vue does, so its card really opens and closes. */
+  async function mountLive(id: number, usage: MessageUsage) {
+    const c = await mountSuspended(ChatMessage, {
+      props: props(msg({ id, usage }), {
+        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
+      }),
+      attachTo: document.body,
+    })
+    const pill = c.findAll('button').find(b => /tok\/s$/.test(b.text()))!
+    return { c, pill, pillEl: pill.element as HTMLButtonElement }
+  }
+  const usageCard = () => document.body.querySelector('[data-testid="usage-card"]')
+  const cardContent = () => document.body.querySelector('[data-slot="popover-content"]')!
+  const tipTexts = () => [...document.body.querySelectorAll('[role="tooltip"]')].map(t => t.textContent)
+  const onlyTip = (text: string) => tipTexts().length === 1 && tipTexts()[0] === text
+  const tab = (el: Element, shiftKey = false) =>
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+  const CHIP_TIP = 'Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)'
+
+  it('shows the cost\'s breakdown in a tip when its amount takes keyboard focus, and in no title (JF-1319)', async () => {
+    const { c } = await openCard(50, listed)
+
+    expect(costRow().hasAttribute('title')).toBe(false)
+    expect(amount()!.getAttribute('type')).toBe('button')
+    const shown = amount()!.querySelector('span')!
+    expect([shown.textContent, shown.className]).toEqual(['$0.1000', 'tabular-nums text-amber-700 dark:text-amber-400'])
+    expect(await costTip()).toBe(LISTED_BREAKDOWN)
+    c.unmount()
+  })
+
+  it('opens the cost\'s breakdown on a tap and closes it on the next, doing nothing else', async () => {
+    const { c } = await openCard(51, listed)
+    const tap = () => amount()!.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
+
+    tap()
+    await until(() => tipTexts().length > 0)
+    expect(tipTexts()).toEqual([LISTED_BREAKDOWN])
+
+    tap()
+    await until(() => tipTexts().length === 0)
+    expect(usageCard()).not.toBeNull()
+    expect(c.emitted('set-tok-stats-hover-key')).toBeUndefined()
+    c.unmount()
+  })
+
+  it('closes the cost\'s breakdown on Escape, leaving focus on the amount and the card open', async () => {
+    const { c, pill } = await mountLive(52, listed)
+    try {
+      await pill.trigger('mouseenter')
+      await focusAmount()
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => tipText() === undefined)
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(document.activeElement).toBe(amount())
+      expect(usageCard()).not.toBeNull()
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('shows a cost with no breakdown as plain text, with no tab stop and no tip', async () => {
+    const { promptPrice: _p, completionPrice: _c, ...unlisted } = listed
+    const { c, rows } = await openCard(53, { ...unlisted, modelId: 'openrouter/auto', costUsd: 0.0141256 })
+
+    expect(rows.Cost).toBe('$0.0141billed')
+    expect(amount()).toBeNull()
+    expect([...usageCard()!.querySelectorAll('button')]).toEqual([chip()])
+    expect(costRow().hasAttribute('title')).toBe(false)
+    c.unmount()
+  })
+
+  it('stays open while the cost\'s tip is, though the pointer has left the card for the tip, and closes after it', async () => {
+    const { c, pill } = await mountLive(54, listed)
+    try {
+      await pill.trigger('mouseenter')
+      await pill.trigger('mouseleave')
+      cardContent().dispatchEvent(new MouseEvent('mouseenter'))
+      amount()!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await until(() => tipText() !== undefined)
+      expect(tipText()).toBe(LISTED_BREAKDOWN)
+
+      cardContent().dispatchEvent(new MouseEvent('mouseleave'))
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(usageCard()).not.toBeNull()
+
+      amount()!.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      // reka starts watching the pointer for its exit from the tip once it has drawn the path to it.
+      await nextTick()
+      document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 900, clientY: 900, pointerType: 'mouse' }))
+      await until(() => tipText() === undefined)
+      await until(() => usageCard() === null)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  // One tip closes as the other opens, so either may report last.
+  it.each([['cost', 'chip'], ['chip', 'cost']] as const)(
+    'stays open while either tip is: the %s\'s closing leaves it open for the %s\'s',
+    async (first, second) => {
+      const { c, pill } = await mountLive(55, { ...listed, costUsd: 0.118 })
+      try {
+        await pill.trigger('mouseenter')
+        await pill.trigger('mouseleave')
+        cardContent().dispatchEvent(new MouseEvent('mouseenter'))
+        const tips = { cost: c.findComponent(CostAmount), chip: c.findComponent(BilledCostChip) }
+        tips[second].vm.$emit('tip-open', true)
+        tips[first].vm.$emit('tip-open', true)
+        cardContent().dispatchEvent(new MouseEvent('mouseleave'))
+        tips[first].vm.$emit('tip-open', false)
+        await new Promise(resolve => setTimeout(resolve, 300))
+        expect(usageCard()).not.toBeNull()
+
+        tips[second].vm.$emit('tip-open', false)
+        await until(() => usageCard() === null)
+      }
+      finally {
+        c.unmount()
+      }
+    },
+  )
+
+  it('closes as ever on the pointer leaving after another reply\'s card took over under the cost\'s open tip', async () => {
+    const { c, pill } = await mountLive(56, listed)
+    try {
+      await pill.trigger('mouseenter')
+      amount()!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+      await until(() => tipText() !== undefined)
+      // The transcript's one hover key moves to another reply, which closes this card with its tip still open.
+      await c.setProps({ tokStatsHoverKey: 99 })
+      await until(() => usageCard() === null)
+
+      await pill.trigger('mouseenter')
+      expect(usageCard()).not.toBeNull()
+      await pill.trigger('mouseleave')
+      await until(() => usageCard() === null)
+    }
+    finally {
+      c.unmount()
+    }
   })
 
   it('stays open when the pointer comes back onto the pill from the chip\'s tip, and closes once it leaves the pill', async () => {
@@ -767,25 +930,51 @@ describe('ChatMessage usage card', () => {
     }
   })
 
-  it('opens from the keyboard onto its chip, and hands focus back to the pill on Tab without reopening', async () => {
-    const c = await mountSuspended(ChatMessage, {
-      props: props(msg({ id: 48, usage: { ...listed, costUsd: 0.118 } }), {
-        'onSet-tok-stats-hover-key': (key: number | null) => { void c.setProps({ tokStatsHoverKey: key }) },
-      }),
-      attachTo: document.body,
-    })
-    const trigger = c.findAll('button').find(b => b.text() === '300.0 tok/s')!
-    const card = () => document.body.querySelector('[data-testid="usage-card"]')
+  it('opens from the keyboard onto its cost, Tabs on to the chip, and hands focus back to the pill past it without reopening', async () => {
+    const { c, pillEl } = await mountLive(48, { ...listed, costUsd: 0.118 })
     try {
-      ;(trigger.element as HTMLButtonElement).focus()
-      await new Promise(resolve => setTimeout(resolve, 50))
-      expect(document.activeElement).toBe(chip())
-      expect(tipText()).toBe('Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
+      pillEl.focus()
+      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
 
-      chip()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
-      await new Promise(resolve => setTimeout(resolve, 50))
-      expect(document.activeElement).toBe(trigger.element)
-      expect(card()).toBeNull()
+      tab(amount()!)
+      await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+
+      tab(chip()!)
+      await until(() => document.activeElement === pillEl && usageCard() === null)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('steps back on Shift+Tab, from the chip to the cost and from the cost to the pill without reopening', async () => {
+    const { c, pillEl } = await mountLive(57, { ...listed, costUsd: 0.118 })
+    try {
+      pillEl.focus()
+      await until(() => document.activeElement === amount())
+      tab(amount()!)
+      await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+
+      tab(chip()!, true)
+      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
+
+      tab(amount()!, true)
+      await until(() => document.activeElement === pillEl && usageCard() === null)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('hands focus back to the pill on Tab from a cost with no chip beside it', async () => {
+    const { c, pillEl } = await mountLive(58, listed)
+    try {
+      pillEl.focus()
+      await until(() => document.activeElement === amount())
+      expect(chip()).toBeNull()
+
+      tab(amount()!)
+      await until(() => document.activeElement === pillEl && usageCard() === null)
     }
     finally {
       c.unmount()
