@@ -317,7 +317,8 @@ function toggleGroup(group: ConversationGroup) {
  */
 async function reload({ newScope = false, moved }: { newScope?: boolean, moved?: number } = {}) {
   if (newScope) readScope++
-  await settle([load(), loadPinned(), loadRunning(), loadGroups()], moved)
+  if (moved !== undefined) movedSinceTaken.add(moved)
+  await settle([load(), loadPinned(), loadRunning(), loadGroups()])
 }
 
 const isWaiting = (c: Conversation) => (c.questionsWaiting ?? 0) > 0
@@ -337,42 +338,52 @@ const unlinkedWaitingText = computed(() => {
 })
 
 // The page's polite status says when a conversation gains or loses the mark while the page is open. It compares every
-// row the page has read, drawn or not, before and after a refresh. A filter, sort, page or view change starts a new
-// scope, since it changes what the page reads, not what waits (D7): the first set read in a scope is taken in silence.
+// row the page has read, drawn or not, before and after a live refresh, and only a live refresh speaks (D7). A filter,
+// sort, page or view change starts a new scope, since it changes what the page reads, not what waits: the first set read
+// in a scope is taken in silence. A star, pin, rename or tag reload leaves the set as it was, so the live refresh that a
+// question's own event brings says what changed meanwhile.
 const waitingAnnouncement = ref('')
 const ANNOUNCE_REWRITE_MS = 150
 let readScope = 0
 let seenScope = -1
 let waitingSeen = new Map<number, string>()
+// True from a live refresh's reads until a set is taken: a reload that overtakes the refresh, or follows one that failed,
+// lands in its place and says what it would have.
+let liveRefreshUnsaid = false
+// Rows a star, pin, rename or tag edit may have taken out of the filter's reach since the set was last taken: absent,
+// such a row says nothing of whether it still waits. A live refresh can overtake the edit's reload, so they are kept
+// until the next set is taken, not only for that reload.
+const movedSinceTaken = new Set<number>()
 let unspoken: string[] = []
 let announceTimer: ReturnType<typeof setTimeout> | undefined
 
-/** Waits for a refresh's reads, then compares the waiting set if every one of them landed in the scope it began in. */
-async function settle(reads: Array<Promise<boolean>>, moved?: number) {
+/** Waits for a refresh's reads, then takes the waiting set if every one of them landed in the scope it began in. */
+async function settle(reads: Array<Promise<boolean>>) {
   const scope = readScope
   const landed = (await Promise.all(reads)).every(Boolean)
   // A failed or overtaken read leaves an older read's rows, or none, and a refresh begun before a scope change read the
-  // old scope: compared, either would say a question that still waits no longer does. The next refresh that lands
+  // old scope: compared, either would say a question that still waits no longer does. The next live refresh that lands
   // compares against the last set taken.
-  if (landed && scope === readScope) noteWaiting(scope, moved)
+  if (landed && scope === readScope && (scope !== seenScope || liveRefreshUnsaid)) noteWaiting(scope)
 }
 
-function noteWaiting(scope: number, moved?: number) {
+function noteWaiting(scope: number) {
   const rows = [...runningConversations.value, ...pinnedConversations.value, ...conversations.value,
     ...groups.value.flatMap(g => g.conversations), ...unlinkedActive.value]
+  const read = new Set(rows.map(c => c.id))
   const now = new Map(rows.filter(isWaiting).map(c => [c.id, c.preview || 'Untitled'] as const))
-  const before = waitingSeen
+  const left = [...waitingSeen].filter(([id]) => !now.has(id) && (read.has(id) || !movedSinceTaken.has(id)))
+  const arrived = [...now].filter(([id]) => !waitingSeen.has(id))
   waitingSeen = now
+  movedSinceTaken.clear()
+  liveRefreshUnsaid = false
   if (scope !== seenScope) {
     seenScope = scope
     return
   }
-  // A star, rename or tag edit that took its row out of the filter's reach says nothing of whether it waits.
-  const outOfReach = moved !== undefined && !rows.some(c => c.id === moved)
   const lines = [
-    ...[...before].filter(([id]) => !now.has(id) && !(outOfReach && id === moved))
-      .map(([, title]) => `“${title}” no longer waits for you.`),
-    ...[...now].filter(([id]) => !before.has(id)).map(([, title]) => `A question waits for you in “${title}”.`),
+    ...left.map(([, title]) => `“${title}” no longer waits for you.`),
+    ...arrived.map(([, title]) => `A question waits for you in “${title}”.`),
   ]
   if (!lines.length) return
   unspoken.push(...lines)
@@ -404,6 +415,7 @@ async function refreshLive() {
     return
   }
   liveRefreshOwed = false
+  liveRefreshUnsaid = true
   await settle([load({ silent: true }), loadPinned(), loadRunning(), loadGroups({ silent: true })])
   // A selected row that moved to Running is out of sight, so Delete must not take it.
   const shown = new Set(conversations.value.map(c => c.id))

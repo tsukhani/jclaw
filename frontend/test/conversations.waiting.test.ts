@@ -282,11 +282,19 @@ describe('Conversations — following questions as they are asked and closed', (
     await heard(page, '“Telegram poller retry” no longer waits for you. A question waits for you in “Book the dentist”. '
     + 'A question waits for you in “Untitled”.')
     holdTimers()
+    // The same words written again would leave the same text, but emptying and rewriting the region reads them again.
+    const status = page.find('[data-testid="waiting-status"]').element
+    const written: string[] = []
+    const writes = new MutationObserver(() => written.push(status.textContent ?? ''))
+    writes.observe(status, { childList: true, characterData: true, subtree: true })
 
     await refreshedBy('conversation.busy', { conversationId: 301, busy: true })
 
     expect(await statusOnceRewritten(page)).toBe('“Telegram poller retry” no longer waits for you. A question waits for you in '
       + '“Book the dentist”. A question waits for you in “Untitled”.')
+    await flushPromises()
+    writes.disconnect()
+    expect(written).toEqual([])
   })
 
   it('says nothing when a filter hides a waiting row, nor at the next refresh, which finds it still waiting', async () => {
@@ -366,15 +374,40 @@ describe('Conversations — following questions as they are asked and closed', (
     expect(await statusOnceRewritten(page)).toBe('A question waits for you in “Book the dentist”.')
   })
 
-  it('says a question asked while a star\'s reload reads the lists', async () => {
+  it('says nothing at a star\'s reload that reads a question asked meanwhile, and says it at the refresh its event brings',
+    async () => {
+      server.running = [runningRow(302, 'Telegram poller retry'), runningRow(303, 'Book the dentist')]
+      registerEndpoint('/api/conversations/303/star', { method: 'PUT', handler: () => ({ starred: true }) })
+      const page = await mountPage()
+      holdTimers()
+
+      server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', { starred: true })]
+      await page.findAll('[data-testid="running-conversations"] [data-testid="star-toggle"]')[1]!.trigger('click')
+      await vi.waitFor(() => expect(marks(page)).toHaveLength(1))
+
+      expect(await statusOnceRewritten(page)).toBe('')
+      await refreshedBy('mcp.elicitation', { conversationId: 302 })
+      expect(await statusOnceRewritten(page)).toBe('A question waits for you in “Telegram poller retry”.')
+    })
+
+  it('says a question asked while a live refresh reads, when a star\'s reload overtakes that refresh', async () => {
     server.running = [runningRow(302, 'Telegram poller retry'), runningRow(303, 'Book the dentist')]
     registerEndpoint('/api/conversations/303/star', { method: 'PUT', handler: () => ({ starred: true }) })
     const page = await mountPage()
+    server.holding = true
 
+    server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist')]
+    emitBus('mcp.elicitation', { conversationId: 302 })
+    await vi.waitFor(() => expect(server.held).toHaveLength(3))
     server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', { starred: true })]
     await page.findAll('[data-testid="running-conversations"] [data-testid="star-toggle"]')[1]!.trigger('click')
+    await vi.waitFor(() => expect(server.held).toHaveLength(6))
+    holdTimers()
+    server.holding = false
+    for (const read of server.held.splice(0)) read.release()
+    await vi.waitFor(() => expect(marks(page)).toHaveLength(1))
 
-    await heard(page, 'A question waits for you in “Telegram poller retry”.')
+    expect(await statusOnceRewritten(page)).toBe('A question waits for you in “Telegram poller retry”.')
   })
 
   it('says nothing when unstarring a waiting row takes it out of a starred filter, nor of a later refresh', async () => {
@@ -397,6 +430,70 @@ describe('Conversations — following questions as they are asked and closed', (
     await refreshedBy('conversation.busy', { conversationId: 303, busy: true })
     expect(await statusOnceRewritten(page)).toBe('')
   })
+
+  async function starredOnly(running: Conversation[]) {
+    server.running = running
+    for (const id of [302, 303]) {
+      registerEndpoint(`/api/conversations/${id}/star`, { method: 'DELETE', handler: () => ({ starred: false }) })
+    }
+    const page = await mountPage()
+    await filterBy(page, 'starred:true')
+    await vi.waitFor(() => expect(queries.some(q => q.starred === 'true')).toBe(true))
+    await flushPromises()
+    return page
+  }
+
+  const unstar = (page: Page, title: string) => page.findAll('[data-testid="running-conversations"] tbody tr')
+    .find((tr: DOMWrapper<Element>) => tr.find('[data-testid="conversation-title"]').text() === title)!
+    .find('[data-testid="star-toggle"]').trigger('click')
+
+  it('says nothing when a live refresh overtakes the reload that follows unstarring a waiting row out of a starred filter',
+    async () => {
+      const page = await starredOnly([
+        runningRow(302, 'Telegram poller retry', { ...waiting(1), starred: true }),
+        runningRow(303, 'Book the dentist', { starred: true }),
+      ])
+      server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', { starred: true })]
+      server.holding = true
+
+      await unstar(page, 'Telegram poller retry')
+      await vi.waitFor(() => expect(server.held).toHaveLength(3))
+      emitBus('conversation.busy', { conversationId: 999, busy: true })
+      await vi.waitFor(() => expect(server.held).toHaveLength(6))
+      holdTimers()
+      server.holding = false
+      for (const read of server.held.splice(0)) read.release()
+      await vi.waitFor(() => expect(titles(page, '[data-testid="running-conversations"]')).toEqual(['Book the dentist']))
+
+      expect(await statusOnceRewritten(page)).toBe('')
+      await refreshedBy('conversation.busy', { conversationId: 303, busy: false })
+      expect(await statusOnceRewritten(page)).toBe('')
+    })
+
+  it('says nothing when two waiting rows are unstarred out of a starred filter, the second reload overtaking the first',
+    async () => {
+      const page = await starredOnly([
+        runningRow(302, 'Telegram poller retry', { ...waiting(1), starred: true }),
+        runningRow(303, 'Book the dentist', { ...waiting(1), starred: true }),
+        runningRow(304, 'Sonar findings', { starred: true }),
+      ])
+      server.running = [runningRow(302, 'Telegram poller retry', waiting(1)), runningRow(303, 'Book the dentist', waiting(1)),
+        runningRow(304, 'Sonar findings', { starred: true })]
+      server.holding = true
+
+      await unstar(page, 'Telegram poller retry')
+      await vi.waitFor(() => expect(server.held).toHaveLength(3))
+      await unstar(page, 'Book the dentist')
+      await vi.waitFor(() => expect(server.held).toHaveLength(6))
+      holdTimers()
+      server.holding = false
+      for (const read of server.held.splice(0)) read.release()
+      await vi.waitFor(() => expect(titles(page, '[data-testid="running-conversations"]')).toEqual(['Sonar findings']))
+
+      expect(await statusOnceRewritten(page)).toBe('')
+      await refreshedBy('conversation.busy', { conversationId: 304, busy: false })
+      expect(await statusOnceRewritten(page)).toBe('')
+    })
 })
 
 describe('Conversations — the Linked groups view', () => {
