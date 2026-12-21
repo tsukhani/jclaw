@@ -1185,8 +1185,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * switch is invisible. The primary's breaker turning the call away goes to the fallback before any token exists
      * (JCLAW-1182), and so does an admitted call that fails before its first delta, such as a refused connection, a
      * 5xx or a timeout (JF-801). Once a delta has reached the reader, another provider cannot silently take over:
-     * re-answering from the top duplicates visible output, so the failure ends the call. A call its caller canceled
-     * ends with its cancellation, which no other provider is asked to replace.
+     * re-answering from the top duplicates visible output, so the failure ends the call. A canceled call asks no other
+     * provider, and ends in its cancellation or the primary's failure.
      *
      * <p>The admission is taken once and handed to whichever provider runs it, so asking whether
      * the primary is open never spends the HALF_OPEN probe the question would otherwise cost. The

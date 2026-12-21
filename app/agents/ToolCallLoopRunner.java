@@ -1152,9 +1152,9 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * {@code acc}, unless it ended in the primary's refusal for length while the agent's fallback is another model:
-     * then {@code messages} on the fallback, or null when the turn was canceled while waiting, or {@code acc} when
-     * the fallback's request cannot be built. The call takes that refusal to the fallback itself and ends in the
+     * {@code acc}, unless it ended in the primary's refusal for length while the agent's fallback is on another
+     * provider: then {@code messages} on the fallback, or null when the turn was canceled while waiting, or {@code acc}
+     * when the fallback's request cannot be built. The call takes that refusal to the fallback itself and ends in the
      * fallback's failure, so it ends in the primary's only when that failover sent nothing, as when the fallback's
      * request could not be built ({@link LlmProvider.Fallback#request}). The request is built once more here, so the
      * fallback is asked only when the first build failed for a passing cause, such as a database error.

@@ -32,8 +32,8 @@ function scrollAddress(e: KeyboardEvent, by: number) {
     info
   >
     <template #content>
-      <!-- A 2,048-character address, the longest ScrapeJob.url holds, is 1,254 px of tip. The 1.25rem is the tip's own
-           padding, border and gap (ChatShellTip). -->
+      <!-- A 2,048-character address, the longest ScrapeJob.url holds, is 1,254 px of tip. The 1.25rem covers the tip's
+           own padding, border and gap (ChatShellTip). -->
       <div
         ref="addressBox"
         data-testid="chat-background-address"

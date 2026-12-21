@@ -1,9 +1,10 @@
 import { vi } from 'vitest'
 
-// Polyfills for DOM APIs that jsdom (the Vitest `domEnvironment`) does not
-// implement but the app calls at runtime. happy-dom shipped these; after the
-// migration to jsdom we provide minimal stubs here so component mounts don't
-// crash on environment gaps unrelated to what each test asserts.
+// Stubs for DOM APIs that jsdom (the Vitest `domEnvironment`) lacks or that
+// tests need answered their own way, and that the app calls at runtime.
+// happy-dom shipped these; after the migration to jsdom we provide minimal
+// stubs here so component mounts don't crash on environment gaps unrelated to
+// what each test asserts.
 
 // matchMedia — used by useTheme (prefers-color-scheme + prefers-reduced-motion)
 // and the login/setup-password pages. Reports no match (light theme, motion
