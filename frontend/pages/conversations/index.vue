@@ -339,9 +339,9 @@ const unlinkedWaitingText = computed(() => {
 
 // The page's polite status says when a conversation gains or loses the mark while the page is open. It compares every
 // row the page has read, drawn or not, before and after a live refresh, and only a live refresh speaks (D7). A filter,
-// sort, page or view change starts a new scope, since it changes what the page reads, not what waits: the first set read
-// in a scope is taken in silence. A star, pin, rename or tag reload leaves the set as it was, so the live refresh that a
-// question's own event brings says what changed meanwhile.
+// sort or view change starts a new scope, since it changes what the page reads, not what waits: the first set read in a
+// scope is taken in silence. A page turn, and a star, pin, rename or tag reload, leave the set as it was, so the live
+// refresh that a question's own event brings says what changed meanwhile.
 const waitingAnnouncement = ref('')
 const ANNOUNCE_REWRITE_MS = 150
 let readScope = 0
@@ -357,6 +357,8 @@ const movedSinceTaken = new Set<number>()
 let unspoken: string[] = []
 let announceTimer: ReturnType<typeof setTimeout> | undefined
 
+const comparisonOwed = () => readScope !== seenScope || liveRefreshUnsaid
+
 /** Waits for a refresh's reads, then takes the waiting set if every one of them landed in the scope it began in. */
 async function settle(reads: Array<Promise<boolean>>) {
   const scope = readScope
@@ -364,7 +366,7 @@ async function settle(reads: Array<Promise<boolean>>) {
   // A failed or overtaken read leaves an older read's rows, or none, and a refresh begun before a scope change read the
   // old scope: compared, either would say a question that still waits no longer does. The next live refresh that lands
   // compares against the last set taken.
-  if (landed && scope === readScope && (scope !== seenScope || liveRefreshUnsaid)) noteWaiting(scope)
+  if (landed && scope === readScope && comparisonOwed()) noteWaiting(scope)
 }
 
 function noteWaiting(scope: number) {
@@ -509,12 +511,14 @@ function exportAllConversations() {
   URL.revokeObjectURL(url)
 }
 
-function goto(p: number) {
+// A page turn reads the paged list alone, which holds no waiting row that the Running or unlinked active read lacks: a
+// question waits only on a running turn. Its read can overtake a live refresh's, which then says nothing, so a comparison
+// still owed once it lands goes to one more live refresh, which reads every section.
+async function goto(p: number) {
   if (p < 1 || p > totalPages.value || p === page.value) return
   page.value = p
   selectedIds.value = new Set()
-  readScope++
-  void settle([load()])
+  if (await load() && comparisonOwed()) scheduleLiveRefresh()
 }
 
 const selectedConvo = ref<Conversation | null>(null)
