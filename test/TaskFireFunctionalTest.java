@@ -64,8 +64,7 @@ class TaskFireFunctionalTest extends TransactionalUnitTest {
     private int port;
 
     @BeforeEach
-    void setup() throws Exception {
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
