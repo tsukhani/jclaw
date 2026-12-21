@@ -3,6 +3,7 @@ import jobs.BreakerOutageRestoreJob;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import mcp.McpConnectionManager;
+import models.Agent;
 import models.McpServer;
 import models.Message;
 import models.Task;
@@ -37,11 +38,18 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * JCLAW-1279: what reaches the operator's alert channel when unattended work fails, and what does
@@ -1603,15 +1611,17 @@ class OperatorAlertsTest extends UnitTest {
 
     @Test
     void theDestinationMustBeAChannelWithATarget() {
+        UnaryOperator<String> refusal = got -> "alerts.delivery must be channel:target, with a channel of telegram,"
+                + " slack, whatsapp or web (got '" + got + "').";
         assertNull(OperatorAlerts.rejectionFor("telegram:123456"));
         assertNull(OperatorAlerts.rejectionFor("slack:C0123"));
         assertNull(OperatorAlerts.rejectionFor(""), "blank turns alerts off");
-        assertNotNull(OperatorAlerts.rejectionFor("telegram"));
-        assertNotNull(OperatorAlerts.rejectionFor("telegram:"));
-        assertNotNull(OperatorAlerts.rejectionFor("pigeon:42"));
-        assertNotNull(OperatorAlerts.rejectionFor("tool:send_gmail_message"));
+        assertEquals(refusal.apply("telegram"), OperatorAlerts.rejectionFor("telegram"));
+        assertEquals(refusal.apply("telegram:"), OperatorAlerts.rejectionFor("telegram:"));
+        assertEquals(refusal.apply("pigeon:42"), OperatorAlerts.rejectionFor("pigeon:42"));
+        assertEquals(refusal.apply("tool:send_gmail_message"), OperatorAlerts.rejectionFor("tool:send_gmail_message"));
 
-        assertNotNull(ConfigService.setWithSideEffects(OperatorAlerts.KEY, "pigeon:42"));
+        assertEquals(refusal.apply("pigeon:42"), ConfigService.setWithSideEffects(OperatorAlerts.KEY, "pigeon:42"));
         assertNull(ConfigService.get(OperatorAlerts.KEY), "a refused destination is not stored");
     }
 
@@ -1823,9 +1833,140 @@ class OperatorAlertsTest extends UnitTest {
                 () -> result[0] = OperatorAlerts.deliver(agent, spec, new OperatorAlerts.Sent("JClaw alert: test", false)));
 
         assertFalse(result[0].ok(), "the agent has no Telegram binding");
-        var logged = events.stream()
-                .filter(e -> e.category().equals(OperatorAlerts.CATEGORY) && e.message().contains(spec)).count();
-        assertEquals(1, logged);
+        assertEquals(List.of("WARN OPERATOR_ALERT Operator alert not delivered to " + spec + ": " + result[0].reason()),
+                alertLines(events));
+    }
+
+    @Test
+    void aDispatchThatThrowsIsReturnedAsAFailureAndLogged() {
+        var unsaved = new Agent();
+        unsaved.name = "alerts-unsaved-" + System.nanoTime();
+        var spec = "web:latest";
+        var text = "JClaw alert: test";
+        var thrown = assertThrows(RuntimeException.class,
+                () -> Tx.run(() -> DeliveryDispatcher.dispatchOwnText(unsaved, spec, text)),
+                "control: the conversation lookup refuses an agent that was never saved");
+        var reason = String.valueOf(thrown.getMessage());
+
+        var result = new AtomicReference<DeliveryDispatcher.DispatchResult>();
+        var events = EventLogger.captureForTest(
+                () -> result.set(OperatorAlerts.deliver(unsaved, spec, new OperatorAlerts.Sent(text, false))));
+
+        assertEquals(DeliveryDispatcher.DispatchResult.failedDelivery(reason), result.get());
+        assertEquals(List.of("WARN OPERATOR_ALERT Operator alert not delivered to " + spec + ": " + reason),
+                alertLines(events));
+    }
+
+    @Test
+    void anAlertSentThroughTheDestinationLandsInMainsConversationAndMarksItOnlyForOutsideText() {
+        var main = Tx.run(ConversationTagToolTest::mainAgent);
+        var task = new Task();
+        task.name = "alerts-delivered-" + System.nanoTime();
+
+        // The destination is process-global, so an alert another thread sends inside the window lands in the same
+        // conversation: a window that saw one is retried rather than judged.
+        var landed = Stream.generate(() -> landedAlone(main, task))
+                .limit(5)
+                .flatMap(Optional::stream)
+                .findFirst()
+                .orElseGet(() -> fail("another thread sent an alert inside each of five windows"));
+
+        var credentials = OperatorAlerts.unreadableCredentialsAlert(2);
+        assertEquals(List.of(credentials), landed.afterFirst());
+        assertFalse(landed.markedAfterFirst(), "JClaw's own text leaves the conversation unmarked");
+        assertEquals(List.of(credentials, OperatorAlerts.cutOffAlert(task.name, "helper")), landed.afterBoth());
+        assertTrue(landed.markedAfterBoth(), "a task alert names what an agent named");
+    }
+
+    /** A web conversation of main's, and whether it was marked, once the first alert landed and once both had. */
+    private record Landed(List<String> afterFirst, boolean markedAfterFirst, List<String> afterBoth,
+                          boolean markedAfterBoth) {}
+
+    /**
+     * The unreadable-credentials alert, then {@code task}'s cut-off alert, sent through the destination to a new web
+     * conversation of {@code main}'s; empty when an alert of another thread's was sent meanwhile.
+     */
+    private static Optional<Landed> landedAlone(Agent main, Task task) {
+        var conversation = Tx.run(() -> ConversationService.create(main, "web", "admin"));
+        var landed = new AtomicReference<Landed>();
+        var sent = OperatorAlerts.captureSentForTest(() -> {
+            ConfigService.set(OperatorAlerts.KEY, "web:" + conversation.id);
+            try {
+                OperatorAlerts.onUnreadableCredentials(2);
+                var first = contentsOnceItHolds(conversation.id, OperatorAlerts.unreadableCredentialsAlert(2));
+                var markedAfterFirst = storedReadOutsideContent(conversation.id);
+                OperatorAlerts.onTaskCutOff(task, "helper");
+                var both = contentsOnceItHolds(conversation.id, OperatorAlerts.cutOffAlert(task.name, "helper"));
+                landed.set(new Landed(first, markedAfterFirst, both, storedReadOutsideContent(conversation.id)));
+            } finally {
+                ConfigService.delete(OperatorAlerts.KEY);
+            }
+        });
+        return sent.size() == 2 ? Optional.of(landed.get()) : Optional.empty();
+    }
+
+    /** The conversation's contents once one of its messages is {@code text}; the send delivers on a thread of its own. */
+    private static List<String> contentsOnceItHolds(long conversationId, String text) {
+        return await().atMost(Duration.ofSeconds(10)).until(() -> contents(conversationId), held -> held.contains(text));
+    }
+
+    @Test
+    void aRecordThatCannotBeRestoredIsLoggedAndTheOthersAndTheEventStillGoOn() {
+        var gone = provider();
+        var live = provider();
+        var goneName = LlmResilience.breakerName(gone);
+        var liveName = LlmResilience.breakerName(live);
+        var goneSubject = "LLM provider '" + gone + "'";
+        sentNaming("alerts-llm-", () -> {
+            failThrice(LlmResilience.breakerFor(gone));
+            failThrice(LlmResilience.breakerFor(live));
+        });
+        assertEquals(goneSubject, record(goneName), "control: the outage was announced");
+        ConfigService.delete("provider." + gone + ".baseUrl");
+        ConfigService.delete("provider." + gone + ".apiKey");
+        ProviderRegistry.refresh();
+        var name = breaker();
+
+        var alert = new AtomicReference<String>();
+        var events = new ArrayList<EventLogger.Captured>();
+        // Every restore takes this lock: held from the restart, it keeps another thread's breaker event or dependency
+        // check from restoring the records before this event does, with writes that work.
+        synchronized (OperatorAlerts.class) {
+            restart(goneName);
+            restart(liveName);
+            withRecordWritesFailing(() -> events.addAll(EventLogger.captureForTest(
+                    () -> alert.set(OperatorAlerts.breakerAlert(name, SUBJECT, trip())))));
+        }
+
+        assertEquals("JClaw alert: " + BreakerAlarms.describe(SUBJECT, trip()), alert.get());
+        assertEquals(List.of("WARN OPERATOR_ALERT The record of " + goneName + "'s outage was not restored:"
+                        + " java.lang.IllegalStateException: the record was not deleted (test)", notSaved(name)),
+                alertLines(events));
+        assertTrue(OperatorAlerts.outageAnnounced(liveName), "the other record was still restored");
+        assertFalse(OperatorAlerts.outageAnnounced(goneName));
+        assertEquals(goneSubject, record(goneName), "the delete that failed left the record standing");
+    }
+
+    @Test
+    void aFailedOrCutOffOccurrenceSaysWhenItRunsAgainInTheTasksOwnTimeZone() {
+        var task = new Task();
+        task.name = "alerts-zone-" + System.nanoTime();
+        task.timezone = "America/New_York";
+        var next = Instant.parse("2026-12-25T14:00:00Z");
+        // The zone's short name follows the JVM's locale: EST under en-US, GMT-05:00 under en-MY.
+        var at = "2026-12-25 09:00 " + DateTimeFormatter.ofPattern("z").format(next.atZone(ZoneId.of(task.timezone)));
+
+        var sent = sentNaming(task.name, () -> {
+            OperatorAlerts.onOccurrenceFailed(task, "helper", "retries exhausted", "read timed out", next);
+            OperatorAlerts.onOccurrenceCutOff(task, "helper", next);
+        });
+
+        assertEquals(List.of(
+                new OperatorAlerts.Sent("JClaw alert: task '" + task.name + "' (agent helper) failed (retries"
+                        + " exhausted): read timed out. It runs again at " + at + ".", true),
+                new OperatorAlerts.Sent("JClaw alert: task '" + task.name + "' (agent helper) was cut off when JClaw"
+                        + " stopped, before its run finished. That run is not repeated, so nothing it already did"
+                        + " happens twice. It runs again at " + at + ".", true)), sent);
     }
 
     private static List<String> contents(long conversationId) {
