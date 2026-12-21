@@ -408,6 +408,32 @@ describe('Chat page — an MCP server\'s question on a short screen (JF-716)', (
     expect(input.value).toBe(DRAFT)
   })
 
+  it('moves focus to the heading, not back to the message box, when the operator moved within the prompt that an older question that fits beside it displaces', async () => {
+    const { c, input } = await askWhileTyping({ ...DESKTOP, parts: { ...DESKTOP.parts, 'self-edit-approval-head': 600 } }, () => {
+      emitBus('codingrun.jclawedit', editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' }))
+    }, async (c) => {
+      await vi.waitFor(() => expect(document.activeElement).toBe(c.find('[data-testid="self-edit-approval-details"]').element))
+      ;(c.find('[data-testid="self-edit-approval-decline"]').element as HTMLButtonElement).focus()
+    })
+    await vi.waitFor(() => expect((dock(c).element as HTMLElement).style.minHeight).toBe(`${DESKTOP.floor}px`))
+    await flushPromises()
+    expect(dock(c).attributes('data-fit')).toBe('normal')
+    expect(composer(c).style.display).toBe('')
+    expect(document.activeElement, 'the operator took focus from where short mode put it').toBe(c.find('[data-testid="mcp-elicitation"] h2').element)
+    expect(input.value).toBe(DRAFT)
+  })
+
+  it('drops the form\'s scroll padding from the dock once an approval request that waited behind it docks', async () => {
+    const { c } = await askWhileTyping(SIDEWAYS, () => {
+      emitBus('codingrun.jclawedit', editRequest({ recordId: 2, raisedAt: '2026-12-05T06:22:00Z' }))
+    })
+    await vi.waitFor(() => expect((dock(c).element as HTMLElement).style.scrollPaddingBottom).toBe(`${85 + 8}px`))
+    emitBus('mcp.elicitation.closed', { id: 'f1', conversationId: 5, action: 'cancel' })
+    await vi.waitFor(() => expect(dock(c).find('[data-testid="self-edit-approval"]').exists()).toBe(true))
+    await flushPromises()
+    expect((dock(c).element as HTMLElement).style.scrollPaddingBottom).toBe('')
+  })
+
   const PROJECTS = {
     type: 'object',
     properties: { project: { type: 'string', title: 'Project', oneOf: [{ const: 'JF', title: 'JClaw (JF)' }, { const: 'OPS', title: 'Operations (OPS)' }] } },

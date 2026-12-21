@@ -68,8 +68,9 @@ async function settle() {
 }
 
 // The sticky footer keeps Submit in view over the field it refuses, and a problem line is no live region: focus goes to
-// the first field with a problem, whose aria-describedby reads it out, and the dock's scroll-padding-bottom keeps the
-// line clear of the footer.
+// the first field with a problem, and the dock's scroll-padding-bottom keeps the line clear of the footer. A field's
+// aria-describedby reads the problem out; a list of choices links it from its fieldset, not from its first box, so it
+// is heard only where the screen reader reads a group's description as focus enters the group.
 async function showProblem() {
   await settle()
   const box = fieldsEl.value?.children[fields.value.findIndex(f => problems.value[f.key])]

@@ -17,7 +17,11 @@ export const LOOSE_FIT: DockFit = { pad: true, short: false, dockMin: 0, dockMax
 const TRANSCRIPT_PADDING = 48
 
 export interface DockFitInput {
-  /** The question's floor (its fixed parts and 3rem of details), or 0 when no question with a floor is open. */
+  /**
+   * The question's floor, what it must keep on screen: the approval prompt's fixed parts and 48 px of details, or an
+   * MCP form's heading with two lines of its message, its first field and its answers. 0 while no question is
+   * open, and until the open one reports its floor.
+   */
   floor: number
   /** The column's height less the header, the notices and the message box: what the transcript and the dock share. */
   room: number
@@ -26,7 +30,7 @@ export interface DockFitInput {
 }
 
 /**
- * What gives way to a question, in order: the details down to their floor, while the transcript keeps the 48 px its
+ * What gives way to a question, in order: the question down to its floor, while the transcript keeps the 48 px its
  * padding takes, so the progress line stays whole; then the transcript's padding; below that short mode, where the
  * question takes the whole height under the header.
  */
