@@ -168,7 +168,7 @@ Exit 0 printed a selection; exit 2 means there were no compiled classes, or git 
 ## playwright-chromium.mjs
 
 ```bash
-node bin/playwright-chromium.mjs   # Playwright 1.65.2's Chromium 1255 is installed in ~/Library/Caches/ms-playwright
+node bin/playwright-chromium.mjs   # Playwright 1.66.0's Chromium 1259 is installed in ~/Library/Caches/ms-playwright
 ```
 
 `./jclaw.sh test` turns the live-browser tests on only when this exits 0 (JF-452). The pinned revisions come from
