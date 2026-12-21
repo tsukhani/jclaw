@@ -87,6 +87,21 @@ class ToolApprovalGrantTest extends UnitTest {
         assertEquals(List.of(), grants(-1L));
     }
 
+    @Test
+    void aGrantCoversOnlyItsOwnTool() {
+        var agentId = newAgent();
+        var other = "grant_other_tool";
+
+        Tx.run(() -> { ToolApprovalGrant.upsert(Agent.findById(agentId), TOOL, "telegram", "555"); return null; });
+
+        assertEquals(List.of(true, false), Tx.run(() -> List.of(
+                ToolApprovalGrant.exists(agentId, TOOL), ToolApprovalGrant.exists(agentId, other))),
+                "the agent's other tool is not granted");
+        Tx.run(() -> { ToolApprovalGrant.upsert(Agent.findById(agentId), other, "slack", "C-SECOND"); return null; });
+        assertEquals(List.of(other + " slack C-SECOND", TOOL + " telegram 555"), grants(agentId),
+                "a grant on a second tool is a row of its own");
+    }
+
     private static Long newAgent() {
         return Tx.run(() -> AgentService.create("grant-race-" + System.nanoTime(), "openrouter", "gpt-4.1").id);
     }

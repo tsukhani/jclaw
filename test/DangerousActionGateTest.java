@@ -308,6 +308,23 @@ class DangerousActionGateTest extends UnitTest {
                 "a standing grant proceeds even under the deny policy, with no prompt");
     }
 
+    @Test
+    void aStandingGrantOnOneToolLeavesTheAgentsOtherDangerousToolsGated() {
+        ConfigService.set(DangerousActionGate.CFG_OFF_CHANNEL_POLICY, "deny");
+        try {
+            var agent = unboundAgent("gate-grant-one-tool");
+            var convId = webConvId(agent);
+            Tx.run(() -> { ToolApprovalGrant.upsert(agent, DANGEROUS_TOOL, "telegram", TG_USER); return null; });
+
+            assertEquals(List.of(Decision.PROCEED, Decision.ABORT), List.of(
+                    DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, "{\"command\":\"ls\"}"),
+                    DangerousActionGate.guard(agent, convId, JCLAW_API, MUTATION_ARGS)),
+                    "the grant on danger_tool lets it through; jclaw_api, never granted, meets the deny policy");
+        } finally {
+            ConfigService.delete(DangerousActionGate.CFG_OFF_CHANNEL_POLICY);
+        }
+    }
+
     // ── JCLAW-709: tool.approval.offChannelPolicy=ask confirms on the bound
     //    Telegram DM even for a web-origin dangerous tool. ──
     @Test

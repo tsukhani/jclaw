@@ -5,12 +5,18 @@ import agents.DangerousActionGate;
 import agents.ParallelToolExecutor;
 import agents.ToolContext;
 import agents.ToolRegistry;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonSyntaxException;
 import jakarta.persistence.EntityManager;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
+import mcp.McpServerTool;
 import models.Agent;
 import models.Conversation;
+import models.MessageAttachment;
+import models.VideoGenerationJob;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -280,6 +286,43 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
         assertEquals(List.of("Error executing tool 'boom': boom"), contents(messages));
     }
 
+    /** A tool whose outside-content check throws, which runToolCall reaches before executeRich's own catch. */
+    private static ToolRegistry.Tool outsideCheckThrows(String toolName, boolean parallelSafe) {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return toolName; }
+            @Override public String description() { return "Fails its outside-content check for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public boolean parallelSafe() { return parallelSafe; }
+            @Override public boolean readsOutsideContent(String argsJson, Agent agent) {
+                throw new IllegalStateException("bad args");
+            }
+            @Override public String execute(String argsJson, Agent agent) { return "ran " + toolName; }
+        };
+    }
+
+    @Test
+    void aCallThatThrowsBeforeItsToolRunsGetsAnErrorResultAndTheCallsAfterItStillRun() throws Exception {
+        ToolRegistry.publish(List.of(outsideCheckThrows("check_throws", false),
+                outsideCheckThrows("check_throws_safe", true), sleepTool("slow_b", false), sleepTool("safe_x", true)));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var messages = new ArrayList<ChatMessage>();
+
+        invokeParallel(List.of(
+                        new ToolCall("c1", "function", new FunctionCall("check_throws", "{}")),
+                        new ToolCall("c2", "function", new FunctionCall("check_throws", "{}")),
+                        new ToolCall("c3", "function", new FunctionCall("slow_b", "{}")),
+                        new ToolCall("c4", "function", new FunctionCall("check_throws_safe", "{}")),
+                        new ToolCall("c5", "function", new FunctionCall("safe_x", "{}"))),
+                agent, ids[1], messages, new AtomicBoolean(false));
+
+        assertEquals(List.of("c1", "c2", "c3", "c4", "c5"), messages.stream().map(ChatMessage::toolCallId).toList());
+        assertEquals(List.of("Error executing tool: bad args", "Error executing tool: bad args", "ok-from-slow_b",
+                "Error executing tool: bad args", "ok-from-safe_x"), contents(messages));
+    }
+
     @Test
     void differentToolsRunInParallel() throws Exception {
         // Three calls to three different tools — each lands in its own
@@ -466,17 +509,25 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     void singleToolSkipsParallelOverhead() throws Exception {
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
-
-        var calls = List.<ToolCall>of(
-                new ToolCall("solo", "function", new FunctionCall("slow_a", "{}")));
+        var ranOn = new AtomicReference<Thread>();
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
+            @Override public String name() { return "thread_probe"; }
+            @Override public String description() { return "Records the thread it runs on, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent a) {
+                ranOn.set(Thread.currentThread());
+                return "ok";
+            }
+        }));
         var messages = new ArrayList<ChatMessage>();
 
-        invokeParallel(calls, agent, ids[1], messages, new AtomicBoolean(false));
+        invokeParallel(List.of(new ToolCall("solo", "function", new FunctionCall("thread_probe", "{}"))),
+                agent, ids[1], messages, new AtomicBoolean(false));
 
-        assertEquals(1, messages.size());
-        assertEquals("solo", messages.getFirst().toolCallId());
-        // Peak concurrency should be 1 — no spurious virtual thread fan-out.
-        assertEquals(1, peakConcurrency.get());
+        assertSame(Thread.currentThread(), ranOn.get(), "a lone call runs on the caller's thread, not a work unit's");
+        assertEquals(List.of("solo"), messages.stream().map(ChatMessage::toolCallId).toList());
     }
 
     @Test
@@ -783,21 +834,65 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void cancellationSkipsRemainingTools() throws Exception {
+    void aBatchStoppedBeforeItStartsRunsNoCall() throws Exception {
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
-
-        var cancelled = new AtomicBoolean(true); // already canceled
-        var calls = List.of(
-                new ToolCall("x", "function", new FunctionCall("slow_a", "{}")),
-                new ToolCall("y", "function", new FunctionCall("slow_b", "{}")));
         var messages = new ArrayList<ChatMessage>();
 
-        invokeParallel(calls, agent, ids[1], messages, cancelled);
+        // A serial group and a parallel-safe call each check the flag before starting: the sync loop dispatches a round
+        // without checking it, and a parallel-safe call can be an MCP or jclaw_api write.
+        invokeParallel(List.of(
+                        new ToolCall("x", "function", new FunctionCall("slow_a", "{}")),
+                        new ToolCall("s1", "function", new FunctionCall("safe_x", "{}")),
+                        new ToolCall("y", "function", new FunctionCall("slow_b", "{}")),
+                        new ToolCall("s2", "function", new FunctionCall("safe_y", "{}"))),
+                agent, ids[1], messages, new AtomicBoolean(true));
 
-        // With isCancelled true going in, no tool should have run.
-        assertEquals(0, peakConcurrency.get());
-        assertEquals(0, messages.size());
+        assertEquals(List.of(), executionOrder);
+        assertEquals(List.of(), messages);
+    }
+
+    @Test
+    void aSingleCallOfAStoppedTurnDoesNotRun() throws Exception {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var messages = new ArrayList<ChatMessage>();
+
+        invokeParallel(List.of(new ToolCall("solo", "function", new FunctionCall("slow_a", "{}"))),
+                agent, ids[1], messages, new AtomicBoolean(true));
+
+        assertEquals(List.of(), executionOrder);
+        assertEquals(List.of(), messages);
+    }
+
+    @Test
+    void aStopDuringASerialGroupSkipsTheGroupsLaterCalls() throws Exception {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var cancelled = new AtomicBoolean();
+        ToolRegistry.publish(List.of(sleepTool("slow_a", false), new ToolRegistry.Tool() {
+            @Override public String name() { return "stop_turn"; }
+            @Override public String description() { return "Stops the turn from inside slow_a's group, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String serializationGroup() { return "slow_a"; }
+            @Override public String execute(String argsJson, Agent a) {
+                executionOrder.add("stop_turn:start");
+                cancelled.set(true);
+                return "stopped";
+            }
+        }));
+        var messages = new ArrayList<ChatMessage>();
+
+        invokeParallel(List.of(
+                        new ToolCall("stop", "function", new FunctionCall("stop_turn", "{}")),
+                        new ToolCall("a1", "function", new FunctionCall("slow_a", "{}")),
+                        new ToolCall("a2", "function", new FunctionCall("slow_a", "{}"))),
+                agent, ids[1], messages, cancelled);
+
+        assertEquals(List.of("stop_turn:start"), executionOrder);
+        assertEquals(List.of("stopped"), contents(messages));
     }
 
     /** Records which JPA EntityManager each persisted write ran under. Play binds
@@ -928,6 +1023,83 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 "the handle refuses a blank read alone as a read, so the log names a read");
         assertEquals(List.of("mcp_serpapi read", "5"), mcpDisplay("mcp_serpapi", "{\"read\":5}"),
                 "and a read that is not a string");
+        assertEquals(List.of("mcp_x", "{\"tool\":"), mcpDisplay("mcp_x", "{\"tool\":"),
+                "truncated arguments are logged as the model sent them");
+    }
+
+    @Test
+    void aLoneMcpCallWithTruncatedArgumentsGetsTheMalformedArgumentsResult() {
+        var server = new McpServerTool("trunc-" + System.nanoTime());
+        ToolRegistry.publish(List.of(server));
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conv = (Conversation) Tx.run(() -> ConversationService.findById(ids[1]));
+        var args = "{\"tool\":\"search\",\"args\":{\"q\":\"ab";
+        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(args)).getMessage();
+        var messages = new ArrayList<ChatMessage>();
+
+        ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("t1", "function", new FunctionCall(server.name(), args))),
+                agent, ids[1], messages, null, null, null, new AtomicBoolean(false), new ConversationSink(conv), null);
+
+        assertEquals(List.of(("Error: Tool '%s' received malformed arguments (likely truncated by the model's output "
+                + "token limit). Try breaking the task into smaller steps — for example, write large files in multiple "
+                + "smaller operations instead of one big call. Parse error: %s").formatted(server.name(), parseError)),
+                contents(messages));
+    }
+
+    @Test
+    void aVideoJobResultIsSavedAsAPlaceholderThatTheLiveFrameCarries() {
+        long[] ids = seedAgentAndConversation();
+        var agent = (Agent) Agent.findById(ids[0]);
+        var conv = (Conversation) Tx.run(() -> ConversationService.findById(ids[1]));
+        var job = new VideoGenerationJob();
+        job.provider = "replicate";
+        job.state = VideoGenerationJob.State.RUNNING;
+        job.providerJobId = "pred-parallel";
+        job.save();
+        long jobId = job.id;
+        ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
+            @Override public String name() { return "submit_video"; }
+            @Override public String description() { return "Submits a video job, for the test."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public ToolRegistry.ToolResult executeRich(String argsJson, Agent a) {
+                return ToolRegistry.ToolResult.withVideoJob("submitted", jobId, null);
+            }
+            @Override public String execute(String argsJson, Agent a) { return "submitted"; }
+        }));
+        var frames = new ArrayList<AgentRunner.ToolCallEvent>();
+
+        ParallelToolExecutor.executeToolsParallel(
+                List.of(new ToolCall("v1", "function", new FunctionCall("submit_video", "{}"))),
+                agent, ids[1], new ArrayList<>(), null, frames::add, null, new AtomicBoolean(false),
+                new ConversationSink(conv), null);
+        JPA.em().flush();
+        JPA.em().clear();
+
+        List<MessageAttachment> saved = MessageAttachment.find("message.conversation.id = ?1", ids[1]).fetch();
+        assertEquals(List.of("assistant VIDEO 0 " + jobId), saved.stream()
+                        .map(a -> a.message.role + " " + a.kind + " " + a.sizeBytes + " " + a.generationJobId).toList(),
+                "one zero-byte placeholder linked to the job, on the assistant row that called the tool");
+        var placeholder = saved.getFirst().uuid;
+        assertEquals(List.of(List.of(placeholder + " VIDEO " + jobId)),
+                frames.stream().map(f -> frameAttachments(f.generatedAttachmentsJson())).toList(),
+                "the live frame carries the placeholder, which starts the chat's progress poll");
+        assertEquals(List.of(List.of(placeholder)),
+                frames.stream().map(AgentRunner.ToolCallEvent::generatedAttachmentUuids).toList());
+        assertEquals(ids[1], ((VideoGenerationJob) VideoGenerationJob.findById(jobId)).conversation.id);
+    }
+
+    /** Each attachment of a frame's {@code generatedAttachmentsJson} as "uuid kind job", none when it carries none. */
+    private static List<String> frameAttachments(String json) {
+        if (json == null) return List.of();
+        return JsonParser.parseString(json).getAsJsonArray().asList().stream()
+                .map(JsonElement::getAsJsonObject)
+                .map(o -> o.get("uuid").getAsString() + " " + o.get("kind").getAsString() + " "
+                        + o.get("generationJobId").getAsLong())
+                .toList();
     }
 
     // --- the turn's stop signal reaches the tool (JCLAW-1274) ---------------------------------
