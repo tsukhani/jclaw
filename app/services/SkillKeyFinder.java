@@ -99,15 +99,17 @@ final class SkillKeyFinder {
      * is a character of the tag.
      */
     private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
-            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+'|\\\\\"[^\"\\\\<]*+\\\\\"|\\\\'[^'\\\\<]*+\\\\'"
-            + "|`\"[^\"`<]*+`\")|[=\"'])*+)?+>");
+            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+'|\\\\\"(?:[^\"\\\\<]|\\\\[^\"<])*+\\\\\""
+            + "|\\\\'(?:[^'\\\\<]|\\\\[^'<])*+\\\\'|`\"(?:[^\"`<]|`[^\"<])*+`\")|[=\"'])*+)?+>");
     /**
      * An attribute, its value in quotes or in the escaped quotes of a script's string, as Java's {@code \"} and
-     * PowerShell's {@code `"} are. A quote written twice, as a C# verbatim string escapes one, is not read
-     * (JF-1334): XML's {@code key=""} is an empty value.
+     * PowerShell's {@code `"} are; there any other escape, as a backslash's {@code \\}, is part of the value. A quote
+     * written twice, as a C# verbatim string escapes one, is not read (JF-1334): XML's {@code key=""} is an empty
+     * value.
      */
     private static final Pattern ATTRIBUTE = Pattern.compile("([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+"
-            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"([^\"\\\\]*+)\\\\\"|\\\\'([^'\\\\]*+)\\\\'|`\"([^\"`]*+)`\")");
+            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"((?:[^\"\\\\]|\\\\[^\"])*+)\\\\\""
+            + "|\\\\'((?:[^'\\\\]|\\\\[^'])*+)\\\\'|`\"((?:[^\"`]|`[^\"])*+)`\")");
     private static final String KEY = "key";
     private static final String NAME = "name";
     private static final String VALUE = "value";
@@ -418,8 +420,8 @@ final class SkillKeyFinder {
      * names no credential, as Spring's {@code <property name="password" value="…"/>} and .NET's
      * {@code <add key="ApiKey" value="…"/>} do; with no {@code value} attribute a {@code key} names its element's
      * text, as a Properties file's {@code <entry key="db.password">} does, and a {@code name} a {@code <property>}'s,
-     * as Hibernate's does, or Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name
-     * names a resource whose text is mostly a label, as Android's
+     * as Hibernate's does, or Jetty's {@code <Set>}'s, {@code <Arg>}'s or {@code <Put>}'s. Any other element's name,
+     * XAML's {@code x:Key} among them, names a resource whose text is mostly a label, as Android's
      * {@code <string name="prompt_password">Password</string>} is, though it may hold a key, as
      * {@code <string name="maps_api_key">} can.
      */
@@ -464,14 +466,18 @@ final class SkillKeyFinder {
 
     /**
      * Where the value of the {@code tag}'s first {@code key}, {@code name} and {@code value} attribute is, by name. A
-     * namespace's prefix is not the name, as Android's {@code android:name} and {@code android:value} write them.
+     * namespace's prefix is not the name, as Android's {@code android:name} and {@code android:value} write them, but a
+     * prefixed {@code key}, as XAML's {@code x:Key}, names a resource, not a Properties entry, so it counts as a
+     * {@code name}.
      */
     private static Map<String, Span> attributes(String text, Matcher tag) {
         var out = new HashMap<String, Span>();
         var a = ATTRIBUTE.matcher(text).region(tag.start(3), tag.end(3));
         while (a.find()) {
             var qualified = a.group(1);
-            var attribute = qualified.substring(qualified.lastIndexOf(':') + 1).toLowerCase(Locale.ROOT);
+            int colon = qualified.lastIndexOf(':');
+            var local = qualified.substring(colon + 1).toLowerCase(Locale.ROOT);
+            var attribute = colon >= 0 && local.equals(KEY) ? NAME : local;
             int group = IntStream.rangeClosed(2, a.groupCount()).filter(g -> a.start(g) >= 0).findFirst().orElseThrow();
             if (attribute.equals(KEY) || attribute.equals(NAME) || attribute.equals(VALUE)) {
                 out.putIfAbsent(attribute, new Span(a.start(group), a.end(group)));

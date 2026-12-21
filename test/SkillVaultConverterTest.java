@@ -1801,6 +1801,31 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A {@code key} with a namespace prefix names a resource as a {@code name} does, as XAML's {@code x:Key} names a
+     * WPF dictionary's string: such a string is mostly a label, as an Android string is, so it stays with no check,
+     * and it is read only when it reads as a key. A Properties file's {@code <entry key>} has no prefix.
+     */
+    @Test
+    void aPrefixedKeyNamesAResourcesTextAsANameDoesSoAXamlLabelStays() throws Exception {
+        var strings = "<ResourceDictionary xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\""
+                + " xmlns:sys=\"clr-namespace:System;assembly=mscorlib\">\n"
+                + "  <sys:String x:Key=\"Password\">Mot de passe</sys:String>\n"
+                + "  <sys:String x:Key=\"ApiKey\">Cle API du compte</sys:String>\n"
+                + "  <sys:String x:Key=\"MapsApiKey\">%s</sys:String>\n</ResourceDictionary>\n";
+        var dir = skill("SKILL.md", HEAD, "tools/Strings.fr.xaml", strings.formatted("Tr0ub4dor3xaml"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("MAPS_API_KEY", SECRET, "tools/Strings.fr.xaml (line 4)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/Strings.fr.xaml", "keys-replaced", List.of("MAPS_API_KEY"), null)),
+                c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "MAPS_API_KEY=   # From tools/Strings.fr.xaml (line 4)\n```\n",
+                "tools/Strings.fr.xaml", strings.formatted("$MAPS_API_KEY")), written(converted));
+    }
+
+    /**
      * An attribute's value reads as an element's text does wherever it is: a script's code between two literals
      * stays and its literal value is replaced, a document's description of several words stays and its one word is
      * replaced, and a template's value of several words stays with a check line naming the file.
@@ -2039,8 +2064,9 @@ class SkillVaultConverterTest extends UnitTest {
      * The text an {@code <entry key>}, a {@code <prop key>} or a {@code <property name>} names for a credential, and
      * the {@code value} attribute beside such a name on any element, as Spring's {@code <constructor-arg>} and Log4j's
      * {@code <param>} hold one, is a value whatever its words, as an element's own name makes its text one in an XML
-     * file: a passphrase of plain words is replaced, and a bare word, which no key is, gets a check. A Java message bundle of Properties entries in a translations folder, named for its locale, reads as a
-     * translation, so its label stays and a check names it.
+     * file: a passphrase of plain words is replaced, and a bare word, which no key is, gets a check. A Java message
+     * bundle of Properties entries in a translations folder, named for its locale, reads as a translation, so its
+     * label stays and a check names it.
      */
     @Test
     void aValueAnAttributeNamesIsAValueWhateverItsWords() throws Exception {
@@ -2171,6 +2197,41 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/Client.java", java.formatted("$API_KEY", "$CLIENT_SECRET"),
                 "tools/beans.js", js.formatted("$PASSWORD", "$DB_PASSWORD"),
                 "tools/setup.ps1", powershell.formatted("$API_TOKEN", "$SIGNING_SECRET")), written(converted));
+    }
+
+    /**
+     * A value in escaped quotes may hold an escape of its own, as Java's {@code \\} writes a backslash, JSON's
+     * {@code \/} a slash and PowerShell's {@code ``} a backtick: the value runs to the escaped quote that closes it, a
+     * {@code >} after the escape included, so it is replaced whole.
+     */
+    @Test
+    void anEscapeInsideAValueInEscapedQuotesIsPartOfTheValue() throws Exception {
+        var java = "class Client {\n    static final String CONFIG = \"<add key=\\\"ApiKey\\\" value=\\\"%s\\\"/>\";\n"
+                + "    static final String CLIENT = \"<add key=\\\"ClientSecret\\\" value=\\\"%s\\\"/>\";\n}\n";
+        var js = "const BEANS = '<property name=\\'password\\' value=\\'%s\\'/>';\n";
+        var powershell = "$config = \"<add key=`\"ApiToken`\" value=`\"%s`\"/>\"\n";
+        var dir = skill("SKILL.md", HEAD,
+                "tools/Client.java", java.formatted("Tr0ub\\\\4dor3java", "Tr0ub\\\\4dor3>cs"),
+                "tools/beans.js", js.formatted("Tr0ub\\/4dor3>js"),
+                "tools/setup.ps1", powershell.formatted("Tr0ub``4dor3>ps"));
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/Client.java (line 2)"),
+                new Declared("CLIENT_SECRET", SECRET, "tools/Client.java (line 3)"),
+                new Declared("PASSWORD", SECRET, "tools/beans.js (line 1)"),
+                new Declared("API_TOKEN", SECRET, "tools/setup.ps1 (line 1)")), c.declared());
+        assertEquals(List.of(Check.keysReplaced("tools/beans.js", List.of("PASSWORD")),
+                Check.keysReplaced("tools/setup.ps1", List.of("API_TOKEN"))), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "API_KEY=   # From tools/Client.java (line 2)\n"
+                + "CLIENT_SECRET=   # From tools/Client.java (line 3)\n"
+                + "PASSWORD=   # From tools/beans.js (line 1)\n"
+                + "API_TOKEN=   # From tools/setup.ps1 (line 1)\n```\n",
+                "tools/Client.java", java.formatted("$API_KEY", "$CLIENT_SECRET"),
+                "tools/beans.js", js.formatted("$PASSWORD"),
+                "tools/setup.ps1", powershell.formatted("$API_TOKEN")), written(converted));
     }
 
     /**
