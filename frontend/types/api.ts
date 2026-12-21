@@ -439,7 +439,7 @@ export type JclawEditRecordState = 'pending' | 'approved' | 'start_failed' | 'de
 // A type, not an interface, so it fits Message.metadata's Record<string, unknown>.
 export type JclawEditRecordMetadata = {
   state: JclawEditRecordState
-  /** Why it lapsed ({@code deadline}, {@code stopped}, {@code restart}) or was not asked ({@code outside_content}, {@code sandbox}, {@code not_web_chat}, {@code linux}, {@code dev_mode}). */
+  /** Why it lapsed ({@code deadline}, {@code stopped}, {@code restart}) or was not asked ({@code outside_content}, {@code sandbox}, {@code not_web_chat}, {@code linux}, {@code dev_mode}, {@code not_git_checkout}). */
   reason?: string
   /** Why an approved run did not start, in the operator's words; or why no sandbox starts. */
   detail?: string

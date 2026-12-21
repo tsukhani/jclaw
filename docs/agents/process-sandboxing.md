@@ -676,7 +676,8 @@ the checkout (`Play.applicationPath`), not a session folder. While the key confi
 `JclawEditFence.current` is `strict()`, described below, and so it is on a bundle install, whatever the key says
 (`developersFenceApplies`, which takes a folder with a `.git`, file or directory, for a source checkout): a bundle has no
 repository or source, so a developer's fence there would buy the run nothing but writes to `lib/` and `precompiled/`,
-which JClaw loads at its next start. Otherwise it is `forDeveloper()`, whose `developer` flag sends
+which JClaw loads at its next start; no request gets that far there, as `refusalHere` refuses it first (below,
+JF-1102). Otherwise it is `forDeveloper()`, whose `developer` flag sends
 the run behind `wrapCodingRunFence` (above) in the checkout: only `SandboxHiddenRoots.secrets()` hidden, nothing read-only,
 so the run works on JClaw as a developer's session does (the operator's rulings of 2026-12-18), and the approval prompt
 states that fence (`JclawEditApprovals.Request.developer`; `sourceCheckout` words its note for a bundle), flagging `.git/`, `.githooks/`, `.claude/`, `conf/`,
@@ -764,20 +765,28 @@ and an ignored path made meanwhile is kept too.
 `JclawEditSandboxTest` probes it on the host, beside an unconfined control run of the same script, and pins the profile
 text and the bwrap argv on every host; `JclawEditSpawnTest` probes it through the spawn on macOS, in batch and json
 mode, with `subagent.acp.sandbox` on, and a developer's fence with it off.
-Two refusals come before the operator is asked, each with a `not_asked` record whose reason the chat page words
-(`JclawEditApprovals.refusalHere`, the operator's rulings of 2026-12-08, JF-832). On Linux (`HarnessSandbox.jclawEditOnLinux`,
+Three refusals come before the operator is asked, each with a `not_asked` record whose reason the chat page words
+(`JclawEditApprovals.refusalHere`, the operator's rulings of 2026-12-08, JF-832, and of 2026-12-15, JF-1102). On Linux (`HarnessSandbox.jclawEditOnLinux`,
 reason `linux`) the run is refused whatever `subagent.acp.sandbox` says, since the fence there has the two gaps above,
 no rule against a `.git` made below the checkout and a `READ_ONLY` entry that does not exist yet left writable (JF-339
 comment 18431, finding 2), and a harness installed under the home folder, or the Node.js it runs on, cannot start
 inside it, since the run's home folder is an empty tmpfs (JF-830). The bwrap argv above stays, pinned by its tests, for
-when the gaps close. While JClaw runs in DEV mode (reason `dev_mode`), Play reloads changed `app/` classes,
+when the gaps close. Where `Play.applicationPath` holds no `.git` (reason `not_git_checkout`), as on a bundle install,
+the run is refused whatever `subagent.acp.sandbox` says: git shows the operator no diff of its changes, the review the
+approval rests on, the fence keeps only `READ_ONLY` (`JclawEditFence.around`), and a bundle ships no `app/` or
+`frontend/` source (`.distignore`), so the run could change only what runs: `sidecar/`, `jclaw.sh`, `framework/` or a
+program at the bundle root, which `jclaw.sh` puts first on `PATH`. A `.git` file, as in a worktree, counts, as
+`isSourceCheckout` takes it, and `Approval.recheck` checks again, so a `.git` gone while the request waits fails the
+run; a test stands in for the folder with `JclawEditApprovals.callWithApplicationFolderForTest`, as the test runner's
+checkout always has one. While JClaw runs in DEV mode (reason `dev_mode`), Play reloads changed `app/` classes,
 `conf/routes` and templates at the next request, so an approved edit would run inside JClaw, with its secrets, before
 the operator read the diff. The check reads `Play.mode` when the request is made, not a setting: every reload Play
 makes is gated on DEV mode, and a precompiled start (`-Dprecompiled=true`, as `jclaw.sh start`, a bundle and the
 operator's instance make) runs in PROD, which `Play.init` forces. The refusal names DEV mode and says a production
-start allows the run. Both come before the refusals a turn draws (not the web chat, outside content read), whose
-advice could not help on such a host, and Linux before DEV mode, since a production start would not change it. So
-these runs need macOS and JClaw in production mode. Production mode stops Play's reloads only: a sidecar
+start allows the run. All three come before the refusals a turn draws (not the web chat, outside content read), whose
+advice could not help on such a host: Linux first, which neither a git checkout nor a production start would change,
+then the folder, which a production start would not. So these runs need macOS, a git checkout and JClaw in production
+mode. Production mode stops Play's reloads only: a sidecar
 (`LocalSidecarDaemon`) that starts after an approved run starts from the `sidecar/` folder the run could write, which
 is neither `READ_ONLY` nor listed as used outside the run, so edited sidecar code can run before the operator reads
 the diff in either mode. The test runner starts JClaw in DEV, so a test that asks binds

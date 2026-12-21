@@ -55,9 +55,11 @@ import java.util.regex.Pattern;
  * watches may ask, and only while its conversation has read no outside content, since outside text could have written
  * the request; the run is always confined ({@link HarnessSandbox#wrapJclawEdit}), so a host where no sandbox starts is
  * refused too, and so are Linux, whose sandbox has gaps, and JClaw in DEV mode, which would load the run's edits before
- * the operator read them (JF-832). The request names the run's task, its harness and the folders it may then write,
- * and waits on its own tool call alone; a decline, no answer by its deadline, or the turn ending starts nothing. It is
- * this registry's own question, so {@code tool.approval.offChannelPolicy} and standing tool grants never answer it.
+ * the operator read them (JF-832), and a folder that is not a git checkout, as a bundle install's, where git can show
+ * the operator no diff of the run's changes (JF-1102). The request names the run's task, its harness and the folders
+ * it may then write, and waits on its own tool call alone; a decline, no answer by its deadline, or the turn ending
+ * starts nothing. It is this registry's own question, so {@code tool.approval.offChannelPolicy} and standing tool
+ * grants never answer it.
  *
  * <p>Each request, and each refusal of an operator's turn elsewhere, leaves a record in the transcript
  * ({@link JclawEditRecords}). The waiting requests are in memory: a restart drops them with the calls behind them, and
@@ -110,6 +112,7 @@ public final class JclawEditApprovals {
 
     private static final ScopedValue<Duration> WAIT_OVERRIDE = ScopedValue.newInstance();
     private static final ScopedValue<Play.Mode> MODE_OVERRIDE = ScopedValue.newInstance();
+    private static final ScopedValue<Path> FOLDER_OVERRIDE = ScopedValue.newInstance();
     private static final ConcurrentHashMap<String, Waiting> WAITING = new ConcurrentHashMap<>();
     private static final AtomicLong ORDER = new AtomicLong();
     /** Each turn's requests, numbered in the order its calls raise them, under a key the records carry. */
@@ -303,6 +306,10 @@ public final class JclawEditApprovals {
                 if (limit.startsWith("parent agent")) return new Failure(limit, name + " was deleted");
                 return new Failure(limit, name + " is already as deep as Settings › Subagents allows subagents to go");
             }
+            if (!inGitCheckout()) {
+                return new Failure("JClaw's folder is no longer a git checkout, so git cannot show the operator what the"
+                        + " run changed.", "JClaw's folder is no longer a Git checkout");
+            }
             var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
             if (unconfined != null) {
                 return new Failure("its sandbox cannot start here: " + unconfined + ".",
@@ -318,9 +325,9 @@ public final class JclawEditApprovals {
      * Null when the turn on this thread may ask the operator to approve {@code spawning}'s edit of JClaw's own files,
      * else what the agent is told; nothing is asked or started then. A turn that is not the operator's (a subagent's,
      * a task's, a channel guest's) is told why and leaves no record. Linux ({@link HarnessSandbox#jclawEditOnLinux}),
-     * JClaw in DEV mode, the operator's own turn elsewhere than the web chat, a conversation that read outside content
-     * and a host where no sandbox starts each leave a {@code not_asked} record, in that order, so the operator sees why
-     * nothing was asked.
+     * JClaw's folder not being a git checkout, JClaw in DEV mode, the operator's own turn elsewhere than the web chat, a
+     * conversation that read outside content and a host where no sandbox starts each leave a {@code not_asked} record,
+     * in that order, so the operator sees why nothing was asked.
      */
     static @Nullable String refusalHere(Agent spawning, String task) {
         if (spawning.parentAgent != null || SubagentRegistry.inSubagentTurn()) return unasked(spawning, "it is a subagent's turn");
@@ -339,7 +346,8 @@ public final class JclawEditApprovals {
             return unasked(spawning, "it is not the operator's own turn");
         }
         // The host's refusals come before the turn's, whose advice (the web chat, a new conversation) could not help
-        // here; Linux before DEV mode, since a production start, which DEV mode's refusal names, would not help there.
+        // here; each before those whose advice would not help it: Linux first, which neither a git checkout nor a
+        // production start changes, then the folder, which a production start, DEV mode's advice, does not.
         if (HarnessSandbox.jclawEditOnLinux()) {
             notAsked(conversationId, spawning, task, JclawEditRecords.LINUX, null, null);
             EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
@@ -349,6 +357,15 @@ public final class JclawEditApprovals {
                     + " only read while that path does not exist yet, and a coding harness, or the Node.js it runs on,"
                     + " cannot start inside it when installed under the home folder. The operator was not asked, and no"
                     + " coding run started.";
+        }
+        if (!inGitCheckout()) {
+            notAsked(conversationId, spawning, task, JclawEditRecords.NOT_GIT_CHECKOUT, null, null);
+            EventLogger.info(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
+                    "Refused a coding run that would edit JClaw's own files: JClaw's folder is not a git checkout");
+            return "Error: JClaw's folder is not a git checkout, as on an installed bundle, so git cannot show the"
+                    + " operator what the run changed, and a bundle holds no source code to fix, only the files JClaw"
+                    + " runs. JClaw runs a coding run that edits its own files only from a git checkout. The operator was"
+                    + " not asked, and no coding run started.";
         }
         if (loadsEditedCode()) {
             notAsked(conversationId, spawning, task, JclawEditRecords.DEV_MODE, null, null);
@@ -552,6 +569,16 @@ public final class JclawEditApprovals {
     }
 
     /**
+     * Whether JClaw's folder is a git checkout, where git shows the operator the run's changes as a diff, the review an
+     * approval rests on. With no {@code .git}, as on a bundle install, the fence keeps only its fixed list
+     * ({@link HarnessSandbox.JclawEditFence#around}), and there is no source to fix, only what JClaw runs.
+     */
+    private static boolean inGitCheckout() {
+        var folder = FOLDER_OVERRIDE.isBound() ? FOLDER_OVERRIDE.get() : Play.applicationPath.toPath();
+        return HarnessSandbox.JclawEditFence.isSourceCheckout(folder);
+    }
+
+    /**
      * The state the harness the run would start declares ({@link HarnessAdapter#sandboxAllowances}), all of it, though
      * the one-shot batch mode starts it without: the prompt may name more than the run writes, never less.
      */
@@ -657,6 +684,15 @@ public final class JclawEditApprovals {
      */
     public static <T> T callWithPlayModeForTest(Play.Mode mode, Supplier<T> body) {
         return ScopedValue.where(MODE_OVERRIDE, mode).call(body::get);
+    }
+
+    /**
+     * Test seam: JClaw's folder is taken to be {@code folder} where a request to edit JClaw's own files checks that it
+     * is a git checkout, while {@code body} runs on this thread, in place of {@code Play.applicationPath}, which is the
+     * test runner's checkout. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T> T callWithApplicationFolderForTest(Path folder, Supplier<T> body) {
+        return ScopedValue.where(FOLDER_OVERRIDE, folder).call(body::get);
     }
 
     /** Closes the request {@code id} with {@code action}; false when it was closed already. */

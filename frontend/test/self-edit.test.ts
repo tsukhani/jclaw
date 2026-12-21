@@ -139,7 +139,7 @@ describe('recordView — the transcript record of each outcome', () => {
       .toBe('This turn came through the API, where no one is watching to answer. JClaw asks about runs like this only in the web chat.')
   })
 
-  it('reads the refusals where JClaw never asks: on Linux, and in DEV mode with how to allow the run', () => {
+  it('reads the refusals where JClaw never asks: on Linux, and in DEV mode or outside a Git checkout with how to allow the run', () => {
     const notAsked = (reason: string) => recordView(meta({ state: 'not_asked', reason }), NOT_HELD, BEFORE)
     expect(notAsked('linux')).toEqual({
       label: 'Not asked',
@@ -156,6 +156,14 @@ describe('recordView — the transcript record of each outcome', () => {
       line: 'JClaw is running in DEV mode, where it loads changed code at the next request, so the run\'s edits would'
         + ' run before you read them. Start JClaw in production mode (./jclaw.sh start, without --dev) to allow runs'
         + ' like this. Nothing started.',
+    })
+    expect(notAsked('not_git_checkout')).toEqual({
+      label: 'Not asked',
+      tone: 'refused',
+      icon: 'refused',
+      line: 'JClaw\'s folder is not a Git checkout, as on an installed bundle, so Git cannot show you what the run'
+        + ' changed, and a bundle holds no source code to fix. Run JClaw from a Git clone to allow runs like this.'
+        + ' Nothing started.',
     })
   })
 })
@@ -183,6 +191,8 @@ describe('outcomeAnnouncement — what the dock\'s status says', () => {
       .toBe('JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.')
     expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'dev_mode' })))
       .toBe('JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.')
+    expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'not_git_checkout' })))
+      .toBe('JClaw did not ask: its folder is not a Git checkout. Run it from a Git clone to allow this run. Nothing started.')
   })
 })
 

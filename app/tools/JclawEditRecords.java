@@ -49,13 +49,14 @@ public final class JclawEditRecords {
     public static final String RESTART = "restart";
     /**
      * Why a request was not asked: the conversation read outside content, no sandbox starts, not the web chat, JClaw
-     * runs on Linux or JClaw runs in DEV mode.
+     * runs on Linux, JClaw runs in DEV mode or JClaw's folder is not a git checkout.
      */
     public static final String OUTSIDE_CONTENT = "outside_content";
     public static final String SANDBOX = "sandbox";
     public static final String NOT_WEB_CHAT = "not_web_chat";
     public static final String LINUX = "linux";
     public static final String DEV_MODE = "dev_mode";
+    public static final String NOT_GIT_CHECKOUT = "not_git_checkout";
 
     static final String FIELD_STATE = "state";
     static final String FIELD_REASON = "reason";
@@ -184,6 +185,7 @@ public final class JclawEditRecords {
                 case SANDBOX -> "the coding-run sandbox cannot start on this computer.";
                 case LINUX -> "JClaw does not run one on Linux, where its sandbox has gaps.";
                 case DEV_MODE -> "JClaw runs in DEV mode, which would load the run's edits before the operator read them.";
+                case NOT_GIT_CHECKOUT -> "JClaw's folder is not a git checkout, so git cannot show what the run changed.";
                 default -> "JClaw asks only in its web chat.";
             };
             default -> "A request for " + subject + ".";

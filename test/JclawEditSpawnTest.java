@@ -41,6 +41,8 @@ import utils.AppClock;
 import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -69,7 +71,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-339: a coding run that edits JClaw's own files starts only once the operator approves it in the web chat, only a
  * turn of the operator's own web chat can ask, the approved run starts in the checkout inside its sandbox, and the
- * transcript keeps a record of each request and of what came of it. JF-832: none is asked on Linux or in DEV mode.
+ * transcript keeps a record of each request and of what came of it. JF-832: none is asked on Linux or in DEV mode,
+ * and JF-1102: none where JClaw's folder is not a git checkout.
  */
 class JclawEditSpawnTest extends UnitTest {
 
@@ -876,8 +879,8 @@ class JclawEditSpawnTest extends UnitTest {
     /**
      * The operator's ruling of 2026-12-08 (JF-339 comment 18431, finding 2): the Linux fence has no rule against a
      * {@code .git} made in the checkout, a read-only entry that does not exist yet stays writable, and a harness under
-     * the home folder cannot start in it (JF-830). Linux is named before DEV mode, which a production start would not
-     * change there.
+     * the home folder cannot start in it (JF-830). Linux is named before a folder that is not a git checkout and DEV
+     * mode, which neither a git checkout nor a production start would change there.
      */
     @Test
     @EnabledOnOs(value = OS.LINUX, disabledReason = "JF-832: the refusal is Linux's; on macOS"
@@ -901,8 +904,96 @@ class JclawEditSpawnTest extends UnitTest {
             var read = chat("web");
             ConversationService.markReadOutsideContent(read.conversationId());
             assertNotAsked(read, Play.Mode.PROD, turn(read, new AtomicBoolean()), ON_LINUX, "linux", null);
+            var bundled = chat("web");
+            assertNotAsked(bundled, Play.Mode.PROD, inFolder(bundle(), turn(bundled, new AtomicBoolean())), ON_LINUX,
+                    "linux", null);
         } finally {
             ConfigService.delete(HarnessSandbox.ACP_SANDBOX_KEY);
+        }
+    }
+
+    // ==================== JF-1102: where JClaw's folder is not a git checkout ====================
+
+    private static final String NOT_A_GIT_CHECKOUT = "Error: JClaw's folder is not a git checkout, as on an installed"
+            + " bundle, so git cannot show the operator what the run changed, and a bundle holds no source code to fix,"
+            + " only the files JClaw runs. JClaw runs a coding run that edits its own files only from a git checkout."
+            + " The operator was not asked, and no coding run started.";
+    private static final String NOT_A_GIT_CHECKOUT_LINE = "JClaw did not ask the operator to approve a coding run that"
+            + " edits JClaw's own files: JClaw's folder is not a git checkout, so git cannot show what the run changed.";
+
+    /** A folder laid out as a bundle install is, with no {@code .git}: what JClaw loads and runs, and no source. */
+    private Path bundle() throws Exception {
+        var bundle = Files.createDirectories(dir.resolve("bundle"));
+        for (var d : List.of("lib", "precompiled", "sidecar", "framework")) Files.createDirectories(bundle.resolve(d));
+        Files.writeString(bundle.resolve("jclaw.sh"), "#!/bin/sh\n");
+        return bundle;
+    }
+
+    /** {@code scope} with JClaw's folder taken to be {@code folder} where a request checks it is a git checkout. */
+    private static Scope inFolder(Path folder, Scope scope) {
+        return body -> JclawEditApprovals.callWithApplicationFolderForTest(folder, () -> scope.around(body));
+    }
+
+    /**
+     * The operator's decision of 2026-12-15 on JF-884 (7c): with no {@code .git}, as on a bundle install, git can show
+     * the operator no diff of what an approved run changed, and a bundle holds no source to fix, only what JClaw runs.
+     */
+    @Test
+    void whereJclawsFolderIsNotAGitCheckoutARequestIsRefusedBeforeAskingWhateverTheCodingRunSandboxSays()
+            throws Exception {
+        var bundle = bundle();
+        for (var sandbox : List.of("false", "true")) {
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
+            var chat = chat("web");
+            assertNotAsked(chat, inFolder(bundle, turn(chat, new AtomicBoolean())), NOT_A_GIT_CHECKOUT,
+                    "not_git_checkout", null);
+            assertEquals(List.of(NOT_A_GIT_CHECKOUT_LINE), recordLines(chat.conversationId()), sandbox);
+        }
+        var empty = Files.createDirectories(dir.resolve("empty"));
+        var chat = chat("web");
+        assertNotAsked(chat, inFolder(empty, turn(chat, new AtomicBoolean())), NOT_A_GIT_CHECKOUT, "not_git_checkout",
+                null);
+    }
+
+    /**
+     * A refusal the host makes comes before one the turn makes, and the folder before DEV mode, whose production start
+     * would not change it.
+     */
+    @Test
+    void outsideAGitCheckoutTheOperatorsTurnElsewhereAConversationThatReadOutsideContentAndDevModeAreRefusedForTheFolder()
+            throws Exception {
+        var bundle = bundle();
+        var telegram = chat("telegram");
+        assertNotAsked(telegram, inFolder(bundle, body -> OwnerTagFixture.inChat(true, telegram.conversationId(),
+                () -> turn(telegram, new AtomicBoolean()).around(body))), NOT_A_GIT_CHECKOUT, "not_git_checkout", null);
+        var read = chat("web");
+        ConversationService.markReadOutsideContent(read.conversationId());
+        assertNotAsked(read, inFolder(bundle, turn(read, new AtomicBoolean())), NOT_A_GIT_CHECKOUT, "not_git_checkout",
+                null);
+        var dev = chat("web");
+        assertNotAsked(dev, Play.Mode.DEV, inFolder(bundle, turn(dev, new AtomicBoolean())), NOT_A_GIT_CHECKOUT,
+                "not_git_checkout", null);
+    }
+
+    /**
+     * A clone's {@code .git} folder and a worktree's {@code .git} file each make a git checkout, as the fence's own
+     * test does ({@link HarnessSandbox.JclawEditFence#isSourceCheckout}), and the test runner's checkout is one too.
+     */
+    @Test
+    void aFolderWhoseGitIsAFolderOrAWorktreesFileIsAGitCheckoutAndTheOperatorIsAsked() throws Exception {
+        var clone = Files.createDirectories(dir.resolve("clone/.git")).getParent();
+        var worktree = Files.createDirectories(dir.resolve("worktree"));
+        Files.writeString(worktree.resolve(".git"), "gitdir: " + dir.resolve("clone/.git/worktrees/w") + "\n");
+        assertTrue(Files.exists(checkout().resolve(".git"), LinkOption.NOFOLLOW_LINKS), "the runner's is a checkout");
+        for (var folder : Arrays.asList(clone, worktree, null)) {
+            var chat = chat("web");
+            Scope scope = folder == null ? turn(chat, new AtomicBoolean()) : inFolder(folder, turn(chat, new AtomicBoolean()));
+            var reply = spawn(chat, EDIT, scope);
+            var request = awaitRequest(chat.conversationId());
+            assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()), String.valueOf(folder));
+            answer(request.id(), "decline");
+            reply.get(10, TimeUnit.SECONDS);
+            assertNothingStarted(chat);
         }
     }
 
@@ -914,7 +1005,13 @@ class JclawEditSpawnTest extends UnitTest {
      */
     private void assertApprovedButNotStarted(Chat chat, Runnable change, String forAgent, String forOperator)
             throws Exception {
-        var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+        assertApprovedButNotStarted(chat, turn(chat, new AtomicBoolean()), change, forAgent, forOperator);
+    }
+
+    /** As above, with the spawn made inside {@code scope}. */
+    private void assertApprovedButNotStarted(Chat chat, Scope scope, Runnable change, String forAgent,
+                                             String forOperator) throws Exception {
+        var reply = spawn(chat, EDIT, scope);
         var request = awaitRequest(chat.conversationId());
         change.run();
         assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
@@ -933,6 +1030,22 @@ class JclawEditSpawnTest extends UnitTest {
                         HarnessSandbox.CustomAgentOverride.unavailable("no sandbox on this host (test)")),
                 "its sandbox cannot start here: no sandbox on this host (test).",
                 "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
+        assertEquals(0L, runsStartedBy(chat));
+    }
+
+    @Test
+    void aFolderThatStoppedBeingAGitCheckoutWhileTheRequestWaitedStartsNothing() throws Exception {
+        var worktree = Files.createDirectories(dir.resolve("worktree"));
+        var git = Files.writeString(worktree.resolve(".git"), "gitdir: /nowhere\n");
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, inFolder(worktree, turn(chat, new AtomicBoolean())), () -> {
+                    try {
+                        Files.delete(git);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }, "JClaw's folder is no longer a git checkout, so git cannot show the operator what the run changed.",
+                "JClaw's folder is no longer a Git checkout");
         assertEquals(0L, runsStartedBy(chat));
     }
 

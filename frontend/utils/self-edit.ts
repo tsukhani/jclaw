@@ -174,6 +174,10 @@ function notAskedLine(meta: JclawEditRecordMetadata): string {
       return 'JClaw is running in DEV mode, where it loads changed code at the next request, so the run\'s edits would'
         + ' run before you read them. Start JClaw in production mode (./jclaw.sh start, without --dev) to allow runs'
         + ' like this. Nothing started.'
+    case 'not_git_checkout':
+      return 'JClaw\'s folder is not a Git checkout, as on an installed bundle, so Git cannot show you what the run'
+        + ' changed, and a bundle holds no source code to fix. Run JClaw from a Git clone to allow runs like this.'
+        + ' Nothing started.'
     default:
       return 'This conversation has read outside content, so JClaw will not ask here. Start a new conversation to ask again.'
   }
@@ -209,6 +213,9 @@ export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | nul
       }
       if (meta.reason === 'dev_mode') {
         return 'JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.'
+      }
+      if (meta.reason === 'not_git_checkout') {
+        return 'JClaw did not ask: its folder is not a Git checkout. Run it from a Git clone to allow this run. Nothing started.'
       }
       return 'JClaw did not ask: this conversation has read outside content. Nothing started.'
     default:
