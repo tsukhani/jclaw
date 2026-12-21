@@ -167,7 +167,22 @@ async function refreshedBy(type: string, data: unknown, sections = ['false/false
   await flushPromises()
 }
 
+// What a screen reader reads: the text without its aria-hidden parts, spaces collapsed, no space before a comma.
+function spoken(el: Element): string {
+  const copy = el.cloneNode(true) as Element
+  copy.querySelectorAll('[aria-hidden="true"]').forEach(n => n.remove())
+  return (copy.textContent ?? '').replace(/\s+/g, ' ').replace(/ ,/g, ',').trim()
+}
+
 describe('Conversations — the mark on a waiting row', () => {
+  it('gives a screen reader a pause between Running and its count', async () => {
+    server.running = [runningRow(302, 'Telegram poller retry', waiting(1))]
+
+    const page = await mountPage()
+
+    expect(spoken(page.find('[data-testid="running-waiting"]').element.closest('h2')!)).toBe('Running, 1 waiting for you')
+  })
+
   it('marks the conversation where a question waits, ahead of its Running badge, and counts it in Running\'s heading', async () => {
     server.running = [runningRow(301, 'Sonar findings'), runningRow(302, 'Telegram poller retry', waiting(1))]
 
@@ -575,6 +590,20 @@ describe('Conversations — the Linked groups view', () => {
 
     expect(rows(page, '[data-testid="conversation-group"]')).toEqual(['Release checklist', 'Sonar findings | Running 1:05'])
     expect(groupHeadings(page)).toEqual(['Release checklist | - | true', 'Telegram poller drops updates | 1 waiting for you | false'])
+  })
+
+  it('gives a screen reader a pause between each heading\'s title and its counts', async () => {
+    server.groups = [release(), poller()]
+    server.unlinkedActive = [runningRow(303, 'Book the dentist', waiting(1))]
+    server.pages = { 0: [row(401, 'Invoices')] }
+    server.total = 41
+
+    const page = await mountPage('/conversations?view=groups')
+
+    expect(page.findAll('[data-testid="conversation-group"] h2 button').map((b: DOMWrapper<Element>) => spoken(b.element)))
+      .toEqual(['Release checklist, 2 conversations', 'Telegram poller drops updates, 1 waiting for you, 2 conversations'])
+    expect(spoken(page.find('[data-testid="unlinked-waiting"]').element.closest('h2')!))
+      .toBe('Not linked, 1 waiting for you, not on this page')
   })
 
   it('reads the unlinked active rows with the page\'s filters for Not linked\'s count, and draws no Running section', async () => {

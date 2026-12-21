@@ -1219,6 +1219,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
               v-if="runningWaiting"
               class="inline-flex items-center gap-1.5"
             >
+              <span class="sr-only">, </span>
               <span aria-hidden="true">·</span>
               <span
                 class="text-amber-800 dark:text-amber-300"
@@ -1301,6 +1302,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
                     v-if="groupWaiting(group)"
                     class="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium"
                   >
+                    <span class="sr-only">, </span>
                     <span
                       class="text-fg-muted"
                       aria-hidden="true"
@@ -1312,6 +1314,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
                   </span>
                 </span>
               </span>
+              <span class="sr-only">, </span>
               <span
                 class="shrink-0 text-xs text-fg-muted"
                 data-testid="group-size"
@@ -1350,6 +1353,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
               v-if="unlinkedWaitingText"
               class="inline-flex items-center gap-1.5"
             >
+              <span class="sr-only">, </span>
               <span aria-hidden="true">·</span>
               <span
                 class="text-amber-800 dark:text-amber-300"
