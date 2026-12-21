@@ -60,6 +60,8 @@ final class SkillKeyFinder {
     record Found(int start, int end, String value, @Nullable String beside, @Nullable String shape, int line) {}
 
     private static final String MASK = SecretRedactor.MASK;
+    /** What a key is named when neither the name beside it nor its shape names it. */
+    static final String UNNAMED = "SECRET";
     private static final String SHELL_VARIABLE = "\\$\\{?[A-Za-z_]\\w*+}?";
     private static final String MSBUILD_PROPERTY = "\\$\\([A-Za-z_][\\w.]*+\\)?+";
     private static final String WINDOWS_VARIABLE = "%[A-Za-z_]\\w*+%";
@@ -1070,14 +1072,18 @@ final class SkillKeyFinder {
 
     /** The name a value's shape gives it, {@code xoxb-…} giving SLACK_TOKEN; a URL's password is PASSWORD. */
     private static @Nullable String shapeName(String text, int start, String value, Lines lines) {
-        var v = value.strip();
-        for (var shape : SHAPES) {
-            if (shape.pattern().matcher(v).matches()) return shape.name();
-        }
+        var shape = shapeOf(value);
+        if (shape != null) return shape;
         if (start > 3 && text.startsWith("@", start + value.length()) && lines.lastScheme(start) > lines.lastBreak(start)) {
             return "PASSWORD";
         }
         return null;
+    }
+
+    /** The name the shape of {@code value}, the whole of it, gives it, {@code ghp_…} giving GITHUB_TOKEN; else null. */
+    static @Nullable String shapeOf(String value) {
+        var v = value.strip();
+        return SHAPES.stream().filter(s -> s.pattern().matcher(v).matches()).map(Shape::name).findFirst().orElse(null);
     }
 
     /** {@code text} with each found key replaced by {@code $NAME}, {@code names} holding each one's name in order. */

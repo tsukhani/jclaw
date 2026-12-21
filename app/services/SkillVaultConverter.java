@@ -52,7 +52,8 @@ import java.util.stream.IntStream;
  *
  * <p>The converter reads values only to name and classify them. It returns the converted files and a record of what
  * it did, which the Skills page shows and an event carries, so it never holds a value, a masked value or a value's
- * length; and converting logs nothing. {@link #isOldFormat} logs only the type of a failure it meets.
+ * length, and gives a values file whose name is a value as its folder and the redactor's mask; and converting logs
+ * nothing. {@link #isOldFormat} logs only the type of a failure it meets.
  */
 public final class SkillVaultConverter {
 
@@ -795,6 +796,7 @@ public final class SkillVaultConverter {
         /** Declare every value the file holds and remove it; one that cannot be read is removed with a check line. */
         private void readValuesFile(String path) throws IOException {
             var text = text(path);
+            var shown = SkillValueFiles.shown(path);
             if (text == null) {
                 var file = dir.resolve(path);
                 String why;
@@ -809,28 +811,29 @@ public final class SkillVaultConverter {
                     why = "text in an encoding JClaw cannot read";
                     reason = UNREADABLE_ENCODING;
                 }
-                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), why));
-                checks.add(Check.dropped(path, reason));
+                valueFiles.add(new ValueFile(shown, "removed-undeclared", List.of(), why));
+                checks.add(Check.dropped(shown, reason));
                 removed.put(path, List.of());
                 return;
             }
             var values = SkillValueFiles.read(path, text);
             if (values.isEmpty()) {
-                valueFiles.add(new ValueFile(path, "removed-undeclared", List.of(), "it holds no value"));
+                valueFiles.add(new ValueFile(shown, "removed-undeclared", List.of(), "it holds no value"));
                 removed.put(path, List.of());
                 return;
             }
             var names = new LinkedHashSet<String>();
             boolean allExisting = true;
+            boolean unnamed = SkillValueFiles.nameHoldsAValue(path);
             for (var v : values) {
                 var origin = SkillValueFiles.origin(path, v.key());
-                var name = book.declare(v.name(), v.value(), origin);
+                var name = book.declare(v.name(), v.value(), origin, unnamed && v.key() == null);
                 names.add(name);
                 allExisting &= book.existing.contains(name);
             }
             valueFiles.add(allExisting
-                    ? new ValueFile(path, "removed-already-declared", List.copyOf(names), null)
-                    : new ValueFile(path, "removed", List.copyOf(names), null));
+                    ? new ValueFile(shown, "removed-already-declared", List.copyOf(names), null)
+                    : new ValueFile(shown, "removed", List.copyOf(names), null));
             removed.put(path, List.copyOf(names));
         }
 
@@ -1513,7 +1516,9 @@ public final class SkillVaultConverter {
                 var text = rewritten.containsKey(source) ? rewritten.get(source) : text(source);
                 if (text == null) continue;
                 for (var entry : removed.entrySet()) {
-                    if (reads(text, entry.getKey())) checks.add(Check.script(path, entry.getKey(), entry.getValue()));
+                    if (reads(text, entry.getKey())) {
+                        checks.add(Check.script(path, SkillValueFiles.shown(entry.getKey()), entry.getValue()));
+                    }
                 }
                 for (var m : movedPaths) {
                     boolean own = m.getKey().equals(source) || m.getKey().endsWith("/") && source.startsWith(m.getKey());
@@ -1653,11 +1658,15 @@ public final class SkillVaultConverter {
             this.existing = existing;
         }
 
-        /** Declare a value a values file holds under {@code name}; returns the name it is declared under. */
-        String declare(String name, String value, String origin) {
+        /**
+         * Declare a value a values file holds under {@code name}; returns the name it is declared under. An
+         * {@code unnamed} value, a whole file whose own name is a value, shares its name only with its own value, as a
+         * key found in place does: a placeholder there is still that file's own.
+         */
+        String declare(String name, String value, String origin, boolean unnamed) {
             var v = value.strip();
             // In a values file a password of plain words is a value too, so a different key found later gets its own name.
-            boolean real = SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
+            boolean real = unnamed || SkillKeyFinder.holdsAValue(v) || SkillKeyFinder.holdsAnArmoredKey(v);
             if (taken(name)) {
                 var prior = valueOf.get(name);
                 if (prior == null || !real || prior.equals(v)) {
@@ -1677,7 +1686,7 @@ public final class SkillVaultConverter {
             var known = nameOf.get(v);
             if (known != null) return known;
             var label = f.beside() != null ? f.beside() : f.shape();
-            var proposed = SkillValueFiles.valid(label != null ? label : "SECRET", "");
+            var proposed = SkillValueFiles.valid(label != null ? label : SkillKeyFinder.UNNAMED, "");
             if (taken(proposed)) {
                 var prior = valueOf.get(proposed);
                 if (prior != null && !prior.equals(v)) proposed = numbered(proposed);

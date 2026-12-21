@@ -1786,6 +1786,33 @@ class ApiSkillSecretsControllerTest extends FunctionalTest {
         assertEquals(List.of(), keptPaths());
     }
 
+    /**
+     * A kept file named by a token fills each declaration converted from it with the key that declaration names,
+     * though the declaration gives the file only as its folder and the redactor's mask (JF-1103).
+     */
+    @Test
+    void aKeptFileNamedByATokenFillsEachDeclarationConvertedFromIt() throws Exception {
+        var path = "credentials/" + "ghp_" + "Zq8RtY2uVw4xKp6sLm0nBc3dFg5hJk7aQe1W" + ".json";
+        var text = "{\"api_key\": \"" + VALUE + "\", \"region\": \"eu\"}";
+        var lines = convertedDeclarations(path, text);
+        assertEquals("""
+                API_KEY=   # From credentials/[redacted] (api_key)
+                setting REGION=   # From credentials/[redacted] (region)
+                """, lines);
+        declare("demo", lines);
+        var id = keep(path, text);
+
+        assertIsOk(put("API_KEY", "{" + keptJson(id) + ",\"hosts\":[\"api.example.com\"]}"));
+        assertEquals(VALUE, plaintext(stored("API_KEY")), "only the key the declaration names is stored");
+        assertEquals(List.of(path), keptPaths(), "REGION still waits");
+
+        var region = putSetting("REGION", "{" + keptJson(id) + "}");
+        assertIsOk(region);
+        assertEquals("eu", json(region).get("value").getAsString());
+        assertEquals(List.of(), keptPaths(), "each name declared from it has a value");
+        assertEquals("[]", missingOf("demo"));
+    }
+
     /** A declaration naming another file, or a key the kept file no longer holds, reads the file as before. */
     @Test
     void aDeclarationNamingAKeyTheKeptFileLacksReadsTheFileAsBefore() throws Exception {

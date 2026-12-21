@@ -26,8 +26,9 @@ import java.util.regex.Pattern;
  * a top-level JSON or YAML key by the key, prefixed with the file's stem unless the stem is {@code config},
  * {@code credentials} or {@code secrets}, and a file with no plain top-level value (string, number or boolean), or
  * whose key, section or name is itself a value, as one whole value named after the file. A nested key beside plain
- * ones is one value holding its JSON. The values are read only to tell a secret from a setting and one file's value
- * from another's; none is returned to a caller that writes or logs.
+ * ones is one value holding its JSON. A file whose own name is a value names nothing and is shown masked
+ * ({@link #shown}). The values are read only to tell a secret from a setting and one file's value from another's; none
+ * is returned to a caller that writes or logs.
  */
 final class SkillValueFiles {
 
@@ -165,16 +166,16 @@ final class SkillValueFiles {
      * it loses nothing. Empty when the file holds nothing.
      */
     static List<Value> read(String path, String text) {
-        var stem = stem(path);
+        var stem = nameHoldsAValue(path) ? "" : stem(path);
         var stripped = text.strip();
         if (stripped.isEmpty()) return List.of();
         // Its header lines read as NAME: value, but the key is the whole file.
-        if (stripped.startsWith(PUTTY_KEY)) return List.of(new Value(wholeFileName(path), null, stripped));
+        if (stripped.startsWith(PUTTY_KEY)) return List.of(whole(path, stripped));
         if (isJson(path, stripped)) {
             try {
                 var parsed = JsonParser.parseString(stripped);
                 return parsed.isJsonObject() ? objectValues(path, stem, parsed.getAsJsonObject(), stripped)
-                        : List.of(new Value(wholeFileName(path), null, stripped));
+                        : List.of(whole(path, stripped));
             } catch (JsonParseException _) {
                 // read some other way
             }
@@ -189,7 +190,7 @@ final class SkillValueFiles {
                 && parsed.values().stream().noneMatch(v -> keyHoldsAValue(Objects.requireNonNull(v.key())))) {
             return parsed.values();
         }
-        return List.of(new Value(wholeFileName(path), null, stripped));
+        return List.of(whole(path, stripped));
     }
 
     /**
@@ -340,6 +341,22 @@ final class SkillValueFiles {
     }
 
     /**
+     * Whether the file name {@code path} ends in is itself a value, as {@code ghp_….txt} is, by
+     * {@link #keyHoldsAValue}: such a name names none of the file's values, since a name reaches SKILL.md.
+     */
+    static boolean nameHoldsAValue(String path) {
+        return keyHoldsAValue(path.substring(path.lastIndexOf('/') + 1));
+    }
+
+    /**
+     * {@code path} as SKILL.md and a conversion's record give it: a file name that is itself a value is the
+     * redactor's mask, extension and all, since a token can hold a dot, as a JWT does.
+     */
+    static String shown(String path) {
+        return nameHoldsAValue(path) ? path.substring(0, path.lastIndexOf('/') + 1) + SecretRedactor.MASK : path;
+    }
+
+    /**
      * Whether {@code text}, the file at {@code path}, is a file of {@code [section]}s: an INI file, an option file, an
      * inventory or TOML by its extension, or, with none, as Ansible's inventories often are ({@code hosts},
      * {@code production}), one that reads as an INI file setting a variable and opens with a section's header, as
@@ -418,14 +435,10 @@ final class SkillValueFiles {
      * holds a plain value or a key is itself a value. A null is no value, so its key is not declared.
      */
     private static List<Value> objectValues(String path, String stem, JsonObject object, String text) {
-        if (object.keySet().stream().anyMatch(SkillValueFiles::keyHoldsAValue)) {
-            return List.of(new Value(wholeFileName(path), null, text));
-        }
+        if (object.keySet().stream().anyMatch(SkillValueFiles::keyHoldsAValue)) return List.of(whole(path, text));
         var keys = object.entrySet().stream().filter(e -> !e.getValue().isJsonNull()).toList();
         if (keys.isEmpty()) return List.of();
-        if (keys.stream().noneMatch(e -> e.getValue().isJsonPrimitive())) {
-            return List.of(new Value(wholeFileName(path), null, text));
-        }
+        if (keys.stream().noneMatch(e -> e.getValue().isJsonPrimitive())) return List.of(whole(path, text));
         var out = new ArrayList<Value>();
         for (var entry : keys) {
             out.add(new Value(keyName(stem, entry.getKey()), entry.getKey(), valueOf(entry.getValue())));
@@ -617,7 +630,7 @@ final class SkillValueFiles {
      * path, then its key, or {@link #WHOLE_FILE}, in brackets.
      */
     static String origin(String path, @Nullable String key) {
-        return path + " (" + (key == null ? WHOLE_FILE : key) + ")";
+        return shown(path) + " (" + (key == null ? WHOLE_FILE : key) + ")";
     }
 
     /** The key an origin names: null for a whole file. */
@@ -625,19 +638,31 @@ final class SkillValueFiles {
 
     /**
      * The origin a declaration's {@code description} gives in the file at {@code path}, or null when it names another
-     * file or none. The path is matched as written, so one holding a space or a bracket is still the file's.
+     * file or none. The path is matched as {@link #origin} writes it, so one holding a space or a bracket is still the
+     * file's, and one named by a value matches any such file in its folder.
      */
     static @Nullable Origin originIn(String description, String path) {
-        var prefix = FROM + path + " (";
+        var prefix = FROM + shown(path) + " (";
         if (!description.startsWith(prefix) || !description.endsWith(")")) return null;
         var key = description.substring(prefix.length(), description.length() - 1);
         if (key.isEmpty()) return null;
         return new Origin(key.equals(WHOLE_FILE) ? null : key);
     }
 
-    /** A whole-value file's name: its stem as a name, {@code webhook-signing-secret.txt} giving WEBHOOK_SIGNING_SECRET. */
-    static String wholeFileName(String path) {
-        return valid(name(stem(path)), "");
+    /** The file at {@code path}, holding {@code text}, as one value. */
+    private static Value whole(String path, String text) {
+        return new Value(wholeFileName(path, text), null, text);
+    }
+
+    /**
+     * A whole-value file's name: its stem as a name, {@code webhook-signing-secret.txt} giving WEBHOOK_SIGNING_SECRET.
+     * A file whose name is itself a value has its {@code value} named as a key found in place beside such a name is:
+     * by its shape, as GITHUB_TOKEN, else {@link SkillKeyFinder#UNNAMED}.
+     */
+    static String wholeFileName(String path, String value) {
+        if (!nameHoldsAValue(path)) return valid(name(stem(path)), "");
+        var shape = SkillKeyFinder.shapeOf(value);
+        return valid(shape != null ? shape : SkillKeyFinder.UNNAMED, "");
     }
 
     /** {@code text} as a secret name: camel case split, upper case, every other character an underscore. */

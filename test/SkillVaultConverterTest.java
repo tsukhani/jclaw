@@ -1160,6 +1160,64 @@ class SkillVaultConverterTest extends UnitTest {
     }
 
     /**
+     * A values file whose own name is a value, as a token or a UUID used as a file's name is, names nothing: its whole
+     * value is named as a key found in place beside such a name is, by its shape or else SECRET, numbered when another
+     * value holds that name; its keys take no prefix from it; and SKILL.md and the record give it as its folder and
+     * the redactor's mask, a script that reads it and a file that cannot be read alike. A run of letters and digits one
+     * short of a key's still names its file.
+     */
+    @Test
+    void aValuesFileNamedByAValueGivesNoPartOfItsNameToSkillMdOrTheRecord() throws Exception {
+        var nameToken = "ghp_" + "Zq8RtY2uVw4xKp6sLm0nBc3dFg5hJk7aQe1W";
+        var valueToken = "ghp_" + "Mn4bV7cX1zLk9jH3gF6dS2aP8oI5uY0tR4eW";
+        var uuid = "3f2c8a1e-9b4d-4e7a-8c6f-1d2e3f4a5b6c";
+        var binaryUuid = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+        var keyRun = "a1b2c3d4e5f6g7h8i9j0";
+        var nameRun = "k1l2m3n4o5p6q7r8s9t";
+        var dir = skill("SKILL.md", HEAD,
+                "credentials/" + uuid + ".txt", "changeme\n",
+                "credentials/" + binaryUuid + ".bin", "\u0000\u0001\u0002",
+                "credentials/" + keyRun + ".txt", "Xk9mP2vL7qRt\n",
+                "credentials/" + nameToken + ".txt", valueToken + "\n",
+                "credentials/" + nameRun + ".txt", "Wr4nB8cT1zQy\n",
+                "credentials/" + STRIPE_KEY + ".json", "{\"api_key\": \"Qw3rTy7uIo9pAs2dFg4hJk6l\", \"region\": \"eu\"}",
+                "tools/fetch.py", "print(open('" + keyRun + ".txt').read())\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        var masked = "credentials/[redacted]";
+        assertEquals(List.of(new Declared("SECRET", SECRET, masked + " (the whole file)"),
+                new Declared("SECRET_2", SECRET, masked + " (the whole file)"),
+                new Declared("GITHUB_TOKEN", SECRET, masked + " (the whole file)"),
+                new Declared("K1L2M3N4O5P6Q7R8S9T", SECRET, "credentials/" + nameRun + ".txt (the whole file)"),
+                new Declared("API_KEY", SECRET, masked + " (api_key)"),
+                new Declared("REGION", SETTING, masked + " (region)")), c.declared());
+        assertEquals(List.of(new ValueFile(masked, "removed", List.of("SECRET"), null),
+                new ValueFile(masked, "removed-undeclared", List.of(), "a binary file, which JClaw cannot read names from"),
+                new ValueFile(masked, "removed", List.of("SECRET_2"), null),
+                new ValueFile(masked, "removed", List.of("GITHUB_TOKEN"), null),
+                new ValueFile("credentials/" + nameRun + ".txt", "removed", List.of("K1L2M3N4O5P6Q7R8S9T"), null),
+                new ValueFile(masked, "removed", List.of("API_KEY", "REGION"), null)), c.valueFiles());
+        assertEquals(List.of(Check.script("tools/fetch.py", masked, List.of("SECRET_2")),
+                Check.dropped(masked, "JClaw cannot read names from a binary file")), c.checks());
+        var skillMd = HEAD + SECTION
+                + "SECRET=   # From credentials/[redacted] (the whole file)\n"
+                + "SECRET_2=   # From credentials/[redacted] (the whole file)\n"
+                + "GITHUB_TOKEN=   # From credentials/[redacted] (the whole file)\n"
+                + "K1L2M3N4O5P6Q7R8S9T=   # From credentials/" + nameRun + ".txt (the whole file)\n"
+                + "API_KEY=   # From credentials/[redacted] (api_key)\n"
+                + "setting REGION=   # From credentials/[redacted] (region)\n```\n";
+        assertEquals(Map.of("SKILL.md", skillMd, "tools/fetch.py", "print(open('" + keyRun + ".txt').read())\n"),
+                written(converted));
+        var shown = (utils.GsonHolder.GSON.toJson(c) + skillMd).toUpperCase(java.util.Locale.ROOT);
+        for (var part : List.of("ZQ8RTY2UVW4XKP6SLM0NBC3DFG5HJK7AQE1W", "3F2C8A1E", "9E8D7C6B", keyRun.toUpperCase(java.util.Locale.ROOT),
+                "51HXQK2EZVKYLO2C0ABCDEFGH")) {
+            assertFalse(shown.contains(part), part + " in " + shown);
+        }
+    }
+
+    /**
      * A webhook's address is the credential, so one beside a webhook's name is a value whatever its token looks like,
      * and so is an address beside a name ending in a credential's word; an endpoint such as token_uri and a
      * placeholder address are not (comment 17471).
