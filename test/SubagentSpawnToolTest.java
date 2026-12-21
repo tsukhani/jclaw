@@ -31,6 +31,7 @@ import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
 
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -67,7 +68,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     @AfterEach
-    void teardown() throws InterruptedException {
+    void teardown() {
         if (llmServer != null) {
             llmServer.stop(0);
             llmServer = null;
@@ -75,21 +76,14 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         CircuitBreakers.remove(LlmResilience.breakerName("spawn-provider"));
         EventLogger.clear();
         // The registry outlives the class, so every later class in this JVM counts a run left in it, as
-        // ApiSystemControllerTest's restart preflight does (JF-914).
-        var left = awaitRegistryEmpty();
-        left.forEach(SubagentRegistry::unregister);
-        assertEquals(Set.of(), left, "a test unregisters every subagent run it registers");
-    }
-
-    /** A spawned child unregisters in its thread's {@code finally}, which can land just after its test returns. */
-    private static Set<Long> awaitRegistryEmpty() throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        var left = SubagentRegistry.activeRunIds();
-        while (!left.isEmpty() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-            left = SubagentRegistry.activeRunIds();
+        // ApiSystemControllerTest's restart preflight does (JF-914). A spawned child unregisters in its thread's
+        // finally, which can land just after its test returns.
+        try {
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(Set.of(),
+                    SubagentRegistry.activeRunIds(), "a test unregisters every subagent run it registers"));
+        } finally {
+            SubagentRegistry.activeRunIds().forEach(SubagentRegistry::unregister);
         }
-        return left;
     }
 
     @Test
@@ -207,8 +201,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         configureProvider();
         var parent = createAgent("p-chat-inline", "spawn-provider", "test-model");
         var chat = ConversationService.create(parent, "web", "u-chat-inline");
-        Thread.sleep(10);
-        var newer = ConversationService.create(parent, "web", "u-chat-inline-newer");
+        var newer = createUpdatedLater(parent, "u-chat-inline-newer");
         commitAndReopen();
 
         var json = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, chat.id,
@@ -685,18 +678,15 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             + "Calling subagent_yield again will not change that.\"}";
 
     /** Waits until {@code spawner} has recorded {@code n} run ids and then parked, which is the yield after them waiting. */
-    private static void awaitParkedAfter(Thread spawner, java.util.List<?> runIds, int n, long timeoutMillis)
-            throws InterruptedException {
-        var deadline = System.currentTimeMillis() + timeoutMillis;
-        while (System.currentTimeMillis() < deadline) {
-            var state = spawner.getState();
-            if (!spawner.isAlive() || runIds.size() == n
-                    && (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)) {
-                return;
-            }
-            Thread.sleep(20);
-        }
-        fail("the spawner neither spawned " + n + " runs and parked nor ended within " + timeoutMillis + "ms");
+    private static void awaitParkedAfter(Thread spawner, java.util.List<?> runIds, int n, long timeoutMillis) {
+        AwaitFixture.await().atMost(Duration.ofMillis(timeoutMillis)).untilAsserted(() -> assertTrue(
+                !spawner.isAlive() || runIds.size() == n && parked(spawner),
+                "the spawner neither spawned " + n + " runs and parked nor ended"));
+    }
+
+    private static boolean parked(Thread thread) {
+        var state = thread.getState();
+        return state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING;
     }
 
     private String yieldInConversation(Long parentAgentId, Long conversationId, String argsJson) throws Exception {
@@ -1239,9 +1229,11 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         var turn = new java.util.concurrent.atomic.AtomicBoolean(false);
         var outcome = new CompletableFuture<SubagentSpawnTool.SyncRunOutcome>();
         try {
-            Thread.ofVirtual().start(() -> outcome.complete(agents.ToolContext.withScope(null, null, null, turn,
-                    () -> SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id))));
-            Thread.sleep(200);
+            var spawn = Thread.ofVirtual().start(() -> outcome.complete(agents.ToolContext.withScope(null, null, null,
+                    turn, () -> SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id))));
+            // The stop must reach the spawn while it waits on the child's future, not before the wait registers.
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                    Thread.State.TIMED_WAITING, spawn.getState(), "the spawn never waited on its child"));
             agents.TurnCancellation.cancel(turn);
 
             var result = outcome.get(10, java.util.concurrent.TimeUnit.SECONDS);
@@ -1250,15 +1242,8 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             assertTrue(future.isCancelled(), "the child's future was canceled through the registry");
 
             // kill cancels the future before it writes the row, so the outcome can arrive first.
-            SubagentRun row = null;
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (System.nanoTime() < deadline) {
-                JPA.em().clear();
-                row = SubagentRun.findById(run.id);
-                if (row.status == SubagentRun.Status.KILLED) break;
-                Thread.sleep(50);
-            }
-            assertEquals(SubagentRun.Status.KILLED, row.status);
+            awaitTerminalStatus(run.id, SubagentRun.Status.KILLED, 10_000);
+            SubagentRun row = SubagentRun.findById(run.id);
             assertTrue(row.outcome.contains("parent turn was stopped"), row.outcome);
         } finally {
             SubagentRegistry.unregister(run.id);
@@ -1446,6 +1431,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         Thread.ofPlatform().daemon().start(() -> {
             try {
                 for (int i = 0; i < 10; i++) {
+                    // The child's pace: the idle budget runs on the wall clock, so no latch can stand in for it.
                     Thread.sleep(250);
                     SubagentRegistry.touch(runId);
                 }
@@ -1503,6 +1489,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             if (childWorks) helpers.start(() -> {
                 try {
                     for (int i = 0; i < 10; i++) {
+                        // The child's pace: the idle budget runs on the wall clock, so no latch can stand in for it.
                         Thread.sleep(250);
                         SubagentRegistry.touch(child);
                     }
@@ -1568,6 +1555,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             while (!stop.get()) {
                 SubagentRegistry.touch(runId);
                 try {
+                    // The run's pace: the ceiling runs on the wall clock, so no latch can stand in for it.
                     Thread.sleep(100);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
@@ -1724,8 +1712,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
 
         var parent = createAgent("p-calling", "spawn-provider", "test-model");
         var calling = ConversationService.create(parent, "web", "u-calling");
-        Thread.sleep(10);
-        var newer = ConversationService.create(parent, "web", "u-newer");
+        var newer = createUpdatedLater(parent, "u-newer");
         commitAndReopen();
 
         var reply = invokeOnVirtualThreadInConversation(parent.id, calling.id,
@@ -2929,10 +2916,8 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             var parsed = JsonParser.parseString(invokeOnVirtualThreadInConversation(parent.id, conv.id,
                     "{\"task\":\"go\",\"async\":true}", true)).getAsJsonObject();
             awaitTerminalStatus(Long.parseLong(parsed.get("run_id").getAsString()), SubagentRun.Status.COMPLETED, 10_000);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while ((offered.size() < 2 || ConversationQueue.isBusy(conv.id)) && System.nanoTime() < deadline) {
-                Thread.sleep(20);
-            }
+            AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                    .until(() -> offered.size() >= 2 && !ConversationQueue.isBusy(conv.id));
             assertEquals(2, offered.size(), "the child's call, then the parent's woken turn: " + offered);
             assertTrue(offered.get(1).contains(tools.JClawApiTool.TOOL_NAME),
                     "the woken turn is offered the operator-only tool: " + offered.get(1));
@@ -3064,6 +3049,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             try {
                 // Poll the cooperative flag instead of relying on interrupt.
                 while (!services.SubagentRegistry.isCancelled(run.id)) {
+                    // The child's interruptible park between flag checks, where an interrupting kill would show.
                     try { Thread.sleep(20); }
                     catch (InterruptedException _) {
                         observedInterrupt.set(true);
@@ -3377,6 +3363,12 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 content.replace("\"", "\\\""));
     }
 
+    /** A web conversation updated a minute after now, so it stays the agent's most recently updated one. */
+    private static Conversation createUpdatedLater(Agent agent, String peer) {
+        var later = java.time.Clock.fixed(utils.AppClock.now().plusSeconds(60), java.time.ZoneOffset.UTC);
+        return utils.AppClock.callWith(later, () -> ConversationService.create(agent, "web", peer));
+    }
+
     /**
      * JCLAW-270: poll SubagentRun.status until it reaches the expected
      * terminal state, or fail the assertion when the deadline is exceeded.
@@ -3384,33 +3376,23 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
      * VT's committed terminal update rather than a stale snapshot.
      */
     private static void awaitTerminalStatus(Long runId, SubagentRun.Status expected, long timeoutMillis) {
-        var deadline = System.currentTimeMillis() + timeoutMillis;
-        SubagentRun.Status seen = null;
-        while (System.currentTimeMillis() < deadline) {
+        AwaitFixture.await().atMost(Duration.ofMillis(timeoutMillis)).untilAsserted(() -> {
             JPA.em().clear();
             var run = (SubagentRun) SubagentRun.findById(runId);
-            seen = run != null ? run.status : null;
-            if (seen == expected) return;
-            try { Thread.sleep(50); }
-            catch (InterruptedException _) { Thread.currentThread().interrupt(); return; }
-        }
-        fail("SubagentRun " + runId + " did not reach " + expected
-                + " within " + timeoutMillis + "ms (last seen: " + seen + ")");
+            assertEquals(expected, run != null ? run.status : null, "SubagentRun " + runId + "'s status");
+        });
     }
 
     /** The announce commits in its own transaction after the terminal status, so a status wait alone can read before it. */
     private static java.util.List<Message> awaitAnnounces(Long parentConvId, int expected, long timeoutMillis) {
-        var deadline = System.currentTimeMillis() + timeoutMillis;
-        java.util.List<Message> seen = java.util.List.of();
-        while (System.currentTimeMillis() < deadline) {
-            JPA.em().clear();
-            seen = Message.find("conversation = ?1 AND messageKind = ?2",
-                    Conversation.findById(parentConvId), SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
-            if (seen.size() >= expected) return seen;
-            try { Thread.sleep(50); }
-            catch (InterruptedException _) { Thread.currentThread().interrupt(); return seen; }
-        }
-        return seen;
+        return AwaitFixture.await().atMost(Duration.ofMillis(timeoutMillis))
+                .until(() -> announces(parentConvId), seen -> seen.size() >= expected);
+    }
+
+    private static java.util.List<Message> announces(Long parentConvId) {
+        JPA.em().clear();
+        return Message.find("conversation = ?1 AND messageKind = ?2",
+                Conversation.findById(parentConvId), SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).fetch();
     }
 
     @FunctionalInterface
@@ -3444,15 +3426,8 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
      */
     private static java.util.List<EventLogger.Captured> awaitEvents(
             java.util.List<EventLogger.Captured> live, String category, int expected, long timeoutMillis) {
-        var deadline = System.currentTimeMillis() + timeoutMillis;
-        while (true) {
-            var rows = ofCategory(live, category);
-            if (rows.size() >= expected || System.currentTimeMillis() >= deadline) {
-                return rows;
-            }
-            try { Thread.sleep(50); }
-            catch (InterruptedException _) { Thread.currentThread().interrupt(); return rows; }
-        }
+        return AwaitFixture.await().atMost(Duration.ofMillis(timeoutMillis))
+                .until(() -> ofCategory(live, category), rows -> rows.size() >= expected);
     }
 
     private static Long seedTaskRun(Agent agent) {
