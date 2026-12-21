@@ -46,6 +46,7 @@ class OwnAttachListenerTest extends UnitTest {
             public class Jf345Sleeper {
                 public static void main(String[] args) throws Exception {
                     var limit = new Thread(() -> {
+                        // A backstop, not a wait: it ends this throwaway JVM if the test dies before closing its stdin.
                         try { Thread.sleep(120_000); } catch (InterruptedException e) { }
                         Runtime.getRuntime().halt(3);
                     });
@@ -103,11 +104,18 @@ class OwnAttachListenerTest extends UnitTest {
         var process = new ProcessBuilder(command).directory(scratch.toFile()).redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
         started.add(process);
-        for (int i = 0; i < 600 && process.isAlive(); i++) {
-            if (Files.readString(log).startsWith("ready ")) return new Jvm(process, log);
-            Thread.sleep(50);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(!process.isAlive() || Files.readString(log).startsWith("ready "),
+                () -> "the throwaway JVM did not start: " + readLog(log)));
+        if (Files.readString(log).startsWith("ready ")) return new Jvm(process, log);
+        throw new AssertionError("the throwaway JVM ended before it started: " + Files.readString(log));
+    }
+
+    private static String readLog(Path log) {
+        try {
+            return Files.readString(log);
+        } catch (IOException e) {
+            return e.toString();
         }
-        throw new AssertionError("the throwaway JVM did not start: " + Files.readString(log));
     }
 
     /** A socket file no process listens on, as a JVM killed before it could remove its own leaves behind. */
@@ -293,12 +301,8 @@ class OwnAttachListenerTest extends UnitTest {
         }
 
         assertEquals("ready " + jvm.pid(), Files.readString(jvm.log()).strip(), "no SIGQUIT, so no thread dump");
-        var drained = OwnAttachListener.probe(socket);
-        for (int i = 0; i < 200 && drained != Probe.ANSWERS; i++) {
-            Thread.sleep(50);
-            drained = OwnAttachListener.probe(socket);
-        }
-        assertEquals(Probe.ANSWERS, drained, "the listener serves again once its client leaves");
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(Probe.ANSWERS,
+                OwnAttachListener.probe(socket), "the listener serves again once its client leaves"));
     }
 
     @Test
