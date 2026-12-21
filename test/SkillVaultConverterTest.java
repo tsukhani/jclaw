@@ -1485,12 +1485,14 @@ class SkillVaultConverterTest extends UnitTest {
 
     /**
      * A copy numbered as logrotate numbers its copies reads as the file it copies when that file's name counts on its
-     * own: password.txt.1 and .2, a key file's, a config.ini.3 holding a password of plain words and a settings.xml.1
-     * go to the vault as their originals would, and a key store's binary copy is dropped with its check line.
+     * own or is in a format a file of values or keys comes in: password.txt.1 and .2, a key file's, a config.ini.3 and
+     * an app.ini.1 holding a password of plain words and a settings.xml.1 go to the vault as their originals would,
+     * and a key store's binary copy is dropped with its check line.
      */
     @Test
     void aNumberedCopyOfACredentialsFileGoesToTheVaultAsItsOriginalWould() throws Exception {
         var dir = skill("SKILL.md", HEAD,
+                "tools/app.ini.1", "[cache]\npassword = correct horse battery\n[queue]\npassword = Tr0ub4dor3que\n",
                 "tools/config.ini.3",
                 "; INI's comment\n[db]\npassword = correct horse battery\n[replica]\npassword = Tr0ub4dor3rp\n",
                 "tools/deploy.key.1", "Tr0ub4dor3dep\n",
@@ -1503,13 +1505,16 @@ class SkillVaultConverterTest extends UnitTest {
 
         var c = converted.conversion();
         var binary = "a binary file, which JClaw cannot read names from";
-        assertEquals(List.of(new Declared("DB_PASSWORD", SECRET, "tools/config.ini.3 (db.password)"),
+        assertEquals(List.of(new Declared("CACHE_PASSWORD", SECRET, "tools/app.ini.1 (cache.password)"),
+                new Declared("QUEUE_PASSWORD", SECRET, "tools/app.ini.1 (queue.password)"),
+                new Declared("DB_PASSWORD", SECRET, "tools/config.ini.3 (db.password)"),
                 new Declared("REPLICA_PASSWORD", SECRET, "tools/config.ini.3 (replica.password)"),
                 new Declared("DEPLOY_KEY", SECRET, "tools/deploy.key.1 (the whole file)"),
                 new Declared("PASSWORD", SECRET, "tools/password.txt.1 (the whole file)"),
                 new Declared("PASSWORD_2", SECRET, "tools/password.txt.2 (the whole file)"),
                 new Declared("SETTINGS", SECRET, "tools/settings.xml.1 (the whole file)")), c.declared());
         assertEquals(List.of(
+                new ValueFile("tools/app.ini.1", "removed", List.of("CACHE_PASSWORD", "QUEUE_PASSWORD"), null),
                 new ValueFile("tools/client.p12.1", "removed-undeclared", List.of(), binary),
                 new ValueFile("tools/config.ini.3", "removed", List.of("DB_PASSWORD", "REPLICA_PASSWORD"), null),
                 new ValueFile("tools/deploy.key.1", "removed", List.of("DEPLOY_KEY"), null),
@@ -1519,6 +1524,8 @@ class SkillVaultConverterTest extends UnitTest {
         assertEquals(List.of(Check.dropped("tools/client.p12.1", "JClaw cannot read names from a binary file")),
                 c.checks());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION
+                + "CACHE_PASSWORD=   # From tools/app.ini.1 (cache.password)\n"
+                + "QUEUE_PASSWORD=   # From tools/app.ini.1 (queue.password)\n"
                 + "DB_PASSWORD=   # From tools/config.ini.3 (db.password)\n"
                 + "REPLICA_PASSWORD=   # From tools/config.ini.3 (replica.password)\n"
                 + "DEPLOY_KEY=   # From tools/deploy.key.1 (the whole file)\n"
@@ -1552,6 +1559,43 @@ class SkillVaultConverterTest extends UnitTest {
                 "tools/ls.1", manPage,
                 "tools/model.v2", "layers 12\nheads 8\n",
                 "tools/notes.txt.1", "Tr0ub4dor3one\n"), written(converted));
+    }
+
+    /**
+     * A number after a name that does not count stays part of the name, so the file is read under its own: a
+     * guide.md.1 holding only a key is a file of values removed whole, not a Markdown guide kept with the key
+     * replaced in place.
+     */
+    @Test
+    void aNumberedCopyOfANameThatDoesNotCountIsReadUnderItsOwnName() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/guide.md.1", "API_KEY=" + STRIPE_KEY + "\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("API_KEY", SECRET, "tools/guide.md.1 (API_KEY)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/guide.md.1", "removed", List.of("API_KEY"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "API_KEY=   # From tools/guide.md.1 (API_KEY)\n```\n"),
+                written(converted));
+    }
+
+    /**
+     * A man page whose name is a credential's word reads as that credential's file, since its name alone cannot tell
+     * it from a numbered copy of one: passwd.1 goes to the vault as passwd would (JF-790, comment 19519).
+     */
+    @Test
+    void aManPageNamedForACredentialGoesToTheVaultAsTheFileItsNameCopies() throws Exception {
+        var dir = skill("SKILL.md", HEAD, "tools/passwd.1", ".TH PASSWD 1\n.SH NAME\npasswd \\- change user password\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        var c = converted.conversion();
+        assertEquals(List.of(new Declared("PASSWD", SECRET, "tools/passwd.1 (the whole file)")), c.declared());
+        assertEquals(List.of(new ValueFile("tools/passwd.1", "removed", List.of("PASSWD"), null)), c.valueFiles());
+        assertEquals(List.of(), c.checks());
+        assertEquals(Map.of("SKILL.md", HEAD + SECTION + "PASSWD=   # From tools/passwd.1 (the whole file)\n```\n"),
+                written(converted));
     }
 
     /**
