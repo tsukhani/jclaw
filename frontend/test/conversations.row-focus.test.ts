@@ -207,6 +207,23 @@ describe('Conversations — the keyboard\'s row through a live refresh', () => {
     expect(navigateToMock).not.toHaveBeenCalled()
   })
 
+  // The Linked groups view loads no Pinned half, as it draws no Running section, so neither handoff above happens there.
+  it('draws no Pinned table in the Linked groups view, before or after a refresh, so none can empty there', async () => {
+    server.pinned = [row(201, 'Roadmap', { pinned: true })]
+    server.list = [row(101, 'Invoices')]
+    server.groups = [{ label: 'Launch', size: 2, lastActivity: '2026-12-16T04:00:00Z',
+      conversations: [row(7, 'Launch plan'), row(8, 'Launch retro')] }]
+    const page = await mountPage('/conversations?view=groups')
+    expect(page.find('[data-testid="pinned-conversations"]').exists()).toBe(false)
+    expect(titles(page, 'conversation-group')).toEqual(['Launch plan', 'Launch retro'])
+    expect(titles(page, 'conversation-list')).toEqual(['Invoices'])
+
+    server.list = [row(102, 'Receipts'), row(101, 'Invoices')]
+    turnEnded(102)
+    await vi.waitFor(() => expect(titles(page, 'conversation-list')).toEqual(['Receipts', 'Invoices']))
+    expect(page.find('[data-testid="pinned-conversations"]').exists()).toBe(false)
+  })
+
   it('leaves focus on the page when Running empties while nothing has focus', async () => {
     server.running = [poller]
     server.pinned = [row(201, 'Roadmap', { pinned: true })]
