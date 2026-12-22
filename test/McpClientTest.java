@@ -2222,16 +2222,10 @@ class McpClientTest extends UnitTest {
             client.onToolsChanged(_ -> { throw new IllegalStateException("publish failed"); });
             t.deliver(new JsonRpc.Notification("notifications/tools/list_changed", null));
             assertEquals(2, server.refetches.poll(5, TimeUnit.SECONDS));
-            assertEquals(List.of("t2"), waitForNames(client, List.of("t2")));
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("t2"), names(client)));
             t.deliver(new JsonRpc.Notification("notifications/tools/list_changed", null));
             assertEquals(3, server.refetches.poll(5, TimeUnit.SECONDS), "the single-flight flag was released");
         }
-    }
-
-    private static List<String> waitForNames(McpClient client, List<String> expected) throws InterruptedException {
-        var latest = new LinkedBlockingQueue<List<String>>();
-        for (var i = 0; i < 250 && !names(client).equals(expected); i++) latest.poll(20, TimeUnit.MILLISECONDS);
-        return names(client);
     }
 
     @Test
