@@ -787,10 +787,13 @@ const unallocatedSubscriptions = computed(() => {
     .filter(p => p.proRatedFee > 0)
 })
 
-// The subscription table and Combined Total show whenever there is a row to total: a used
-// model, or, unfiltered, a billed subscription.
+// The subscription table shows whenever it has a row: a used model, or, unfiltered, a billed subscription.
 const hasSubscriptionRows = computed(() =>
   subscriptionPerModelAllocated.value.length > 0 || unallocatedSubscriptions.value.length > 0)
+
+// Every section that can follow the subscription strip (Per-token, Free, the subscription table) is one the Combined
+// Total counts, so the view toggle, the strip's bottom line and the Combined Total all show on this one condition.
+const hasCombinedTotal = computed(() => hasPerTokenRows.value || hasSubscriptionRows.value || hasFreeData.value)
 
 // ── Subscription effective rate & break-even (scope C) ─────────────────────
 // Re-express each subscription as a per-token rate so it can be compared
@@ -1109,7 +1112,7 @@ defineExpose({ refresh })
           Chat Cost
         </h2>
         <div
-          v-if="hasPerTokenRows || subscriptionChartRows.length > 0 || hasFreeData"
+          v-if="hasCombinedTotal"
           class="inline-flex items-center border border-border overflow-hidden"
           role="tablist"
           aria-label="Chat cost view"
@@ -1270,17 +1273,13 @@ defineExpose({ refresh })
              activity plus the pro-rated monthly fee. Subscription has no
              per-row cost attribution so this subsection never feeds the
              per-model table or chart below. -->
-        <!-- border-b is only meaningful as a separator from the per-model
-             table / Combined Total below. With both gated on having rows,
-             leaving the border in unconditionally drew a stray line under
-             the chip strip when there were none. Same predicate as the
-             Combined Total wrapper below. -->
+        <!-- The bottom line separates the strip from the sections below it, so it shows only when one
+             does (hasCombinedTotal); drawn unconditionally it left a stray line under the strip. -->
         <div
           v-if="hasSubscriptionSection"
+          data-testid="subscription-strip"
           class="mt-6 mb-6"
-          :class="hasPerTokenRows || hasSubscriptionRows
-            ? 'border-b border-border'
-            : ''"
+          :class="hasCombinedTotal ? 'border-b border-border' : ''"
         >
           <div class="px-4 pt-3 pb-3">
             <div class="text-xs font-medium text-fg-muted uppercase tracking-wide">
@@ -2023,7 +2022,8 @@ defineExpose({ refresh })
              Shown whenever a section has a row to total,
              so a window with no usage still totals what is paid. -->
         <div
-          v-if="hasPerTokenRows || hasSubscriptionRows || hasFreeData"
+          v-if="hasCombinedTotal"
+          data-testid="combined-total"
           class="overflow-x-auto pt-6 bg-muted/50"
         >
           <table class="w-full min-w-[42rem] text-xs table-fixed">

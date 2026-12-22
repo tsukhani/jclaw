@@ -1490,4 +1490,63 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(wrapper.text()).toContain('gpt-4.1')
     expect(orChip.attributes('aria-pressed')).toBe('false')
   })
+
+  describe('the line under the subscription strip (JF-1289)', () => {
+    // A $0 fee keeps the subscription off the table (only a billed fee gets a "no usage" row), so the strip shows
+    // with nothing else below it unless the window has use.
+    const zeroFeeSubscription = { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION' as const, subscriptionMonthlyUsd: 0 }
+    const strip = (w: Awaited<ReturnType<typeof mountSuspended>>) => w.find('[data-testid="subscription-strip"]')
+
+    it('draws the line when the window has only free use, as the Combined Total below it shows', async () => {
+      stubSubscriptionFixture({
+        providers: [zeroFeeSubscription],
+        rows: [{ agentId: 2, channelType: 'whatsapp', usage: {
+          modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp', prompt: 1000, completion: 50, promptPrice: 0, completionPrice: 0,
+        } }],
+      })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="combined-total"]').exists()).toBe(true)
+      expect(strip(wrapper).classes()).toEqual(['mt-6', 'mb-6', 'border-b', 'border-border'])
+    })
+
+    it('draws the line when the window has per-token use', async () => {
+      stubSubscriptionFixture({
+        providers: [zeroFeeSubscription],
+        rows: [{ agentId: 2, channelType: 'web', usage: { modelId: 'gpt-4.1', modelProvider: 'custom-compat' } }],
+      })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="per-token-cost-gpt-4.1"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="combined-total"]').exists()).toBe(true)
+      expect(strip(wrapper).classes()).toEqual(['mt-6', 'mb-6', 'border-b', 'border-border'])
+    })
+
+    it('draws the line when the only row below it is a billed subscription with no use', async () => {
+      stubSubscriptionFixture({
+        providers: [{ name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 }],
+        rows: [],
+      })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(wrapper.findAll('[data-testid="subscription-no-usage-row"]')).toHaveLength(1)
+      expect(wrapper.find('[data-testid="combined-total"]').exists()).toBe(true)
+      expect(strip(wrapper).classes()).toEqual(['mt-6', 'mb-6', 'border-b', 'border-border'])
+    })
+
+    it('draws no line when the window has no use and nothing to total', async () => {
+      stubSubscriptionFixture({ providers: [zeroFeeSubscription], rows: [] })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(strip(wrapper).exists()).toBe(true)
+      expect(wrapper.find('[data-testid="combined-total"]').exists()).toBe(false)
+      expect(strip(wrapper).classes()).toEqual(['mt-6', 'mb-6'])
+    })
+  })
 })
