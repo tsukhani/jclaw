@@ -114,11 +114,10 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         agent = Tx.run(() -> {
             var created = AgentService.create(provider, provider, MODEL);
             created.enabled = true;
@@ -171,7 +170,7 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
         var started = new JsonObject();
         started.addProperty("result", "started");
         assertBody(started, requeue);
-        awaitIdle();
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of(), staged());
         assertEquals(List.of(leaf(sent)), files(AgentService.acquireWorkspacePath(agent.name,
                 "attachments/" + convo.id)));
@@ -196,7 +195,8 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
         unsaved.release();
 
         assertBody(stopped(), stop);
-        awaitIdle();
+        // Until no turn holds the conversation, so its thread writes nothing once the test has ended.
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of(), interrupted());
         assertEquals(List.of(), staged());
         assertEquals(List.of(), messages());
@@ -278,15 +278,8 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
                         Thread.currentThread().interrupt();
                         throw new AssertionError(e);
                     }
-                    var deadline = System.nanoTime() + DROP_WAIT.toNanos();
-                    while (seen.isEmpty() && System.nanoTime() < deadline) {
-                        try {
-                            Thread.sleep(50);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            throw new AssertionError(e);
-                        }
-                    }
+                    AwaitFixture.await().atMost(DROP_WAIT).untilAsserted(() ->
+                            assertFalse(seen.isEmpty(), "the server never logged the drop"));
                 });
     }
 
@@ -430,12 +423,6 @@ class DroppedChatStreamUploadsTest extends FunctionalTest {
         return stopped;
     }
 
-    /** Until no turn holds the conversation, so its thread writes nothing once the test has ended. */
-    private void awaitIdle() throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) Thread.sleep(20);
-        assertFalse(ConversationQueue.isBusy(convo.id), "the turn released its conversation");
-    }
 
     private static void assertBody(JsonObject expected, Http.Response response) {
         assertIsOk(response);

@@ -306,7 +306,8 @@ class DroppedRequestUploadsTest extends FunctionalTest {
 
         assertIsOk(DELETE("/api/conversations/" + convo.id));
 
-        assertEquals(leaves(running), stagedOnceItHolds(convo, leaves(running)));
+        // The files are deleted off the caller's thread.
+        AwaitFixture.await().untilAsserted(() -> assertEquals(leaves(running), staged(convo)));
     }
 
     // ── A request that runs ──
@@ -545,25 +546,6 @@ class DroppedRequestUploadsTest extends FunctionalTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    /**
-     * {@link #staged} once it equals {@code expected}, or as it stands after ten seconds, for files deleted off the
-     * caller's thread.
-     */
-    private static List<String> stagedOnceItHolds(Conversation convo, List<String> expected) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        var now = staged(convo);
-        while (!now.equals(expected) && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-            now = staged(convo);
-        }
-        return now;
     }
 
     private static List<String> leaves(Staged... files) {

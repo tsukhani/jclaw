@@ -51,7 +51,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 /**
@@ -114,8 +113,11 @@ class DrainedTurnStreamingTest extends UnitTest {
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"Drained\",\"contextWindow\":100000,\"maxTokens\":4096}]");
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) ProviderRegistry.refresh();
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        // refresh() returns at once while another thread's refresh runs, and that one may predate these writes.
+        AwaitFixture.await().untilAsserted(() -> {
+            ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -268,12 +270,8 @@ class DrainedTurnStreamingTest extends UnitTest {
 
         var logged = EventLogger.captureMatchingForTest(
                 e -> convo.agent.name.equals(e.agentId()) && "llm".equals(e.category()), _ -> {
-                    try {
-                        runDrained(convo, ASK);
-                        awaitIdle(convo, 2);
-                    } catch (InterruptedException e) {
-                        throw new AssertionError(e);
-                    }
+                    runDrained(convo, ASK);
+                    awaitIdle(convo, 2);
                 });
 
         assertEquals(List.of("Streaming: assembling prompt for conversation id: " + convo.id,
@@ -523,9 +521,11 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     /** Waits until {@code convo} is free with {@code rows} rows saved. */
-    private static void awaitIdle(Conversation convo, int rows) throws InterruptedException {
-        await(() -> !ConversationQueue.isBusy(convo.id) && rows(convo.id).size() == rows,
-                "the conversation is free with " + rows + " rows");
+    private static void awaitIdle(Conversation convo, int rows) {
+        AwaitFixture.await().untilAsserted(() -> {
+            assertFalse(ConversationQueue.isBusy(convo.id), "the conversation's turn never ended");
+            assertEquals(rows, rows(convo.id).size(), "the conversation's saved rows");
+        });
     }
 
     /** The start of the minute a request's clock line names, such as {@code - Now: Monday, 2026-12-14 19:48 (+08:00)}. */
@@ -645,17 +645,8 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     private static void awaitLogged(List<EventLogger.Captured> seen, String message) {
-        try {
-            await(() -> seen.stream().anyMatch(e -> e.message().equals(message)), "logged: " + message);
-        } catch (InterruptedException e) {
-            throw new AssertionError(e);
-        }
-    }
-
-    private static void await(BooleanSupplier done, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(done.getAsBoolean(), "never " + what);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(seen.stream().anyMatch(e -> e.message().equals(message)),
+                () -> "never logged " + message + ", only " + seen));
     }
 
     private Conversation seedConversation(String channelType) {

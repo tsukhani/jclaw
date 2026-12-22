@@ -286,9 +286,10 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
                 TelegramReactionNotifier.handleReaction(agent, botToken, "4242",
                         new ReactionDelta("4242", "private", 7, "4242", "@owner", List.of("👍"), List.of()));
 
-                awaitUntil(() -> requests.get() == 1, "the reaction ran a turn");
+                AwaitFixture.await().untilAsserted(() -> assertEquals(1, requests.get(), "the reaction ran a turn"));
                 var reaction = lastTurn();
-                awaitUntil(() -> telegram.countRequests("sendMessage") == 1, "the reply went to the DM");
+                AwaitFixture.await().untilAsserted(() ->
+                        assertEquals(1, telegram.countRequests("sendMessage"), "the reply went to the DM"));
 
                 assertTrue(reaction.offered().containsAll(OPERATOR_ONLY), reaction.offered().toString());
                 assertTrue(reaction.catalog().containsAll(OPERATOR_ONLY), reaction.catalog().toString());
@@ -377,9 +378,11 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
             var drained = ConversationQueue.drain(conversationId, held);
             assertEquals(1, drained.size(), "the message waits behind the turn");
             QueueDrainOrchestrator.runOwned(conversationId, held, drained);
-            awaitUntil(() -> requests.get() == 1, "the drained message ran one turn");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, requests.get(), "the drained message ran one turn"));
+            // The drained run releases the conversation once its own end finds nothing more queued.
+            AwaitFixture.awaitIdle(conversationId);
         } finally {
-            awaitReleased(conversationId);
+            ConversationQueue.releaseOwnership(conversationId);
         }
 
         var drained = lastTurn();
@@ -727,10 +730,12 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
             var drained = ConversationQueue.drain(conversationId, held);
             assertEquals(senders.length, drained.size(), "every message waits behind the turn, in one drain");
             QueueDrainOrchestrator.runOwned(conversationId, held, drained);
-            awaitUntil(() -> requests.get() == 1, "the drained messages ran one turn");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, requests.get(), "the drained messages ran one turn"));
+            // The drained run releases the conversation once its own end finds nothing more queued.
+            AwaitFixture.awaitIdle(conversationId);
             return lastTurn();
         } finally {
-            awaitReleased(conversationId);
+            ConversationQueue.releaseOwnership(conversationId);
         }
     }
 
@@ -748,21 +753,8 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
         onVirtualThread(() -> agents.BackgroundCompletion.wake(Tx.run(() -> (Agent) Agent.findById(agentId)),
                 Tx.run(() -> (models.Conversation) models.Conversation.findById(conversationId)), notice,
                 ownerInitiated));
-        awaitUntil(() -> requests.get() == 1, "the woken turn called the model");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1, requests.get(), "the woken turn called the model"));
         return lastTurn();
-    }
-
-    private static void awaitUntil(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(condition.getAsBoolean(), what + " within 30s");
-    }
-
-    // The drained run releases the conversation once its own end finds nothing more queued.
-    private static void awaitReleased(Long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) Thread.sleep(20);
-        ConversationQueue.releaseOwnership(conversationId);
     }
 
     private void fire(Set<String> allowedTools) throws Exception {
