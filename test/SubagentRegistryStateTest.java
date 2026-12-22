@@ -101,7 +101,12 @@ class SubagentRegistryStateTest extends UnitTest {
             try (var _ = SubagentRegistry.waitingOn(List.of(middle))) {
                 return SubagentRegistry.callAsRun(middle, () -> {
                     try (var _ = SubagentRegistry.waitingOn(List.of(bottom))) {
-                        Thread.sleep(60);
+                        AwaitFixture.await().untilAsserted(() -> {
+                            assertTrue(SubagentRegistry.nanosSinceActivity(middle) >= SETTLE_NANOS,
+                                    "test precondition: middle has gone quiet");
+                            assertTrue(SubagentRegistry.nanosSinceActivity(top) >= SETTLE_NANOS,
+                                    "test precondition: top has gone quiet");
+                        });
                         SubagentRegistry.touch(bottom);
                         assertTrue(SubagentRegistry.nanosSinceActivity(middle) < SETTLE_NANOS, "middle refreshed");
                         assertTrue(SubagentRegistry.nanosSinceActivity(top) < SETTLE_NANOS, "top refreshed");
@@ -122,7 +127,8 @@ class SubagentRegistryStateTest extends UnitTest {
             }
             return null;
         });
-        Thread.sleep(60);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(SubagentRegistry.nanosSinceActivity(waiter) >= SETTLE_NANOS,
+                "test precondition: the waiter has gone quiet"));
         SubagentRegistry.touch(child);
         assertTrue(SubagentRegistry.nanosSinceActivity(waiter) >= SETTLE_NANOS, "the wait has ended");
     }
@@ -230,7 +236,12 @@ class SubagentRegistryStateTest extends UnitTest {
         assertTrue(SubagentRegistry.scheduleYieldTimeout(id, 1));
 
         SubagentRegistry.unregister(id);
-        Thread.sleep(1_500);  // well past the 1 s budget
+        // The watchdogs share one timer thread, which runs them in deadline order: once a watchdog armed later with
+        // the same budget has fired, the disarmed one would have fired before it.
+        var later = new CompletableFuture<>();
+        assertTrue(SubagentRegistry.scheduleYieldTimeout(reg(707_1015L, later), 1));
+        var fired = assertThrows(ExecutionException.class, () -> later.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(TimeoutException.class, fired.getCause(), "test precondition: the later watchdog fired");
 
         assertFalse(cf.isDone(),
                 "a subagent that returned before its yield budget must leave no armed watchdog");
