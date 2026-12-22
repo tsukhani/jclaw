@@ -44,6 +44,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -108,11 +109,11 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Spawn\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
-            ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        AwaitFixture.await().untilAsserted(() -> {
+            if (ProviderRegistry.get(provider) == null) ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -855,19 +856,12 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
     }
 
     /** The outcome of the batch child {@code parentId} started, once its detached run has ended. */
-    private static String awaitCloneOutcome(Long parentId) throws InterruptedException {
-        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
-            String outcome = SeparateTx.run(() -> {
-                SubagentRun run = SubagentRun.find("parentAgent.id = ?1 AND status = ?2",
-                        parentId, SubagentRun.Status.COMPLETED).first();
-                return run == null ? null : run.outcome;
-            });
-            if (outcome != null) return outcome;
-            Thread.sleep(50);
-        }
-        fail("the batch child did not complete within 30s");
-        return null;
+    private static String awaitCloneOutcome(Long parentId) {
+        return AwaitFixture.await().alias("the batch child's completion").until(() -> SeparateTx.run(() -> {
+            SubagentRun run = SubagentRun.find("parentAgent.id = ?1 AND status = ?2",
+                    parentId, SubagentRun.Status.COMPLETED).first();
+            return run == null ? null : run.outcome;
+        }), Objects::nonNull);
     }
 
     @Test

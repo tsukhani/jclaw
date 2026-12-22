@@ -29,6 +29,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -73,11 +74,11 @@ class AgentSpawnRunsTest extends FunctionalTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Runs\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
-            ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        AwaitFixture.await().untilAsserted(() -> {
+            if (ProviderRegistry.get(provider) == null) ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         var login = POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}");
         assertIsOk(login);
     }
@@ -169,19 +170,12 @@ class AgentSpawnRunsTest extends FunctionalTest {
         return result;
     }
 
-    private static Long awaitRunningRun(Long calleeId) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
-            Long id = Tx.run(() -> {
-                SubagentRun run = SubagentRun.find("childAgent.id = ?1 AND status = ?2",
-                        calleeId, SubagentRun.Status.RUNNING).first();
-                return run == null ? null : run.id;
-            });
-            if (id != null) return id;
-            Thread.sleep(50);
-        }
-        fail("no running hand-off within 30s");
-        return null;
+    private static Long awaitRunningRun(Long calleeId) {
+        return AwaitFixture.await().alias("a running hand-off").until(() -> Tx.run(() -> {
+            SubagentRun run = SubagentRun.find("childAgent.id = ?1 AND status = ?2",
+                    calleeId, SubagentRun.Status.RUNNING).first();
+            return run == null ? null : run.id;
+        }), Objects::nonNull);
     }
 
     private void answer(HttpExchange exchange) throws IOException {

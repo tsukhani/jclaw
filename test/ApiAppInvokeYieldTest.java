@@ -66,11 +66,10 @@ class ApiAppInvokeYieldTest extends FunctionalTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
-            ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        AwaitFixture.await().untilAsserted(() -> {
+            if (ProviderRegistry.get(provider) == null) ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
 
         agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
