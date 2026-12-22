@@ -450,7 +450,7 @@ class ChannelTest extends TransactionalUnitTest {
                 if (++attempts == 1) return SendResult.rateLimited(1L);
                 try {
                     // Real time, not a latch: the retry must outlast the 5 s the old timed wait gave it.
-                    Thread.sleep(5_500L);
+                    SimulatedDelay.of(5_500L);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }

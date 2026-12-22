@@ -1175,7 +1175,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
             // Real time, not a latch: the test reads the wall-clock ttft and stream-body times this pause splits.
-            Thread.sleep(millis);
+            SimulatedDelay.of(millis);
             var out = exchange.getResponseBody();
             out.write(contentChunk(content));
             // Two SSE events whose \n\n separators are the wire format: escapes keep them visible, a text block would not.

@@ -1098,7 +1098,7 @@ class BackgroundWorkTest extends UnitTest {
         public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener, CrawlListener.Resume resume) {
             try {
                 // Real time, not a latch: see PAGE_AFTER_MS.
-                Thread.sleep(PAGE_AFTER_MS);
+                SimulatedDelay.of(PAGE_AFTER_MS);
                 var url = request.url().toString();
                 listener.page(new CrawlListener.Page(url, url, 0, ScrapeRung.PLAIN, ScrapeReason.OK, "# Paged", null));
                 paged.countDown();

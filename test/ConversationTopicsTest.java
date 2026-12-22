@@ -800,7 +800,7 @@ class ConversationTopicsTest extends UnitTest {
             assertTrue(AppClock.callWith(Clock.fixed(startedAt, ZoneOffset.UTC),
                     () -> ConversationTopics.nudge(seeded.conversationId(), true)));
             // Not a wait: the call must take 1.5 s, as its failure is stamped by System.nanoTime run on from its start.
-            Thread.sleep(1_500);
+            SimulatedDelay.of(1_500);
         } finally {
             stub.release();
         }

@@ -1432,7 +1432,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             try {
                 for (int i = 0; i < 10; i++) {
                     // The child's pace: the idle budget runs on the wall clock, so no latch can stand in for it.
-                    Thread.sleep(250);
+                    SimulatedDelay.of(250);
                     SubagentRegistry.touch(runId);
                 }
                 future.complete(new AgentRunner.RunResult("finished after sustained work", null));
@@ -1490,7 +1490,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 try {
                     for (int i = 0; i < 10; i++) {
                         // The child's pace: the idle budget runs on the wall clock, so no latch can stand in for it.
-                        Thread.sleep(250);
+                        SimulatedDelay.of(250);
                         SubagentRegistry.touch(child);
                     }
                     childFuture.complete(new AgentRunner.RunResult("working child", null));
@@ -1556,7 +1556,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 SubagentRegistry.touch(runId);
                 try {
                     // The run's pace: the ceiling runs on the wall clock, so no latch can stand in for it.
-                    Thread.sleep(100);
+                    SimulatedDelay.of(100);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                     return;
@@ -3050,7 +3050,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                 // Poll the cooperative flag instead of relying on interrupt.
                 while (!services.SubagentRegistry.isCancelled(run.id)) {
                     // The child's interruptible park between flag checks, where an interrupting kill would show.
-                    try { Thread.sleep(20); }
+                    try { SimulatedDelay.of(20); }
                     catch (InterruptedException _) {
                         observedInterrupt.set(true);
                         Thread.currentThread().interrupt();
