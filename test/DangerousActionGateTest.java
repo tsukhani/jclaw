@@ -39,6 +39,7 @@ import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -788,26 +789,25 @@ class DangerousActionGateTest extends UnitTest {
 
     /** Poll the mock server until the approval prompt's sendMessage lands, then
      *  pull the approval id out of its inline-keyboard callback_data. */
-    private String awaitPromptAndExtractId() throws InterruptedException {
-        for (int i = 0; i < 200; i++) {
-            // Return the first recorded prompt whose approval id is STILL pending.
+    private String awaitPromptAndExtractId() {
+        var found = new AtomicReference<String>();
+        AwaitFixture.await().untilAsserted(() -> {
+            // Take the first recorded prompt whose approval id is STILL pending.
             // Filtering by isPending INSIDE the stream is essential: a test with two
             // sequential prompts has the resolved first prompt in the list, so a plain
             // findFirst() would keep returning that (never-pending) one. It also closes
             // the race where request() sends the prompt just before registering PENDING.
-            var match = server.requests().stream()
+            found.set(server.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                     .map(r -> CALLBACK_ID.matcher(r.body()))
                     .filter(java.util.regex.Matcher::find)
                     .map(m -> m.group(1))
                     .filter(TelegramApprovalService::isPending)
-                    .findFirst();
-            if (match.isPresent()) {
-                return match.get();
-            }
-            Thread.sleep(10);
-        }
-        throw new AssertionError("approval prompt with callback_data never arrived");
+                    .findFirst()
+                    .orElse(null));
+            assertNotNull(found.get(), "approval prompt with callback_data never arrived");
+        });
+        return found.get();
     }
 
     // --- JCLAW-1353: one operator-turn definition, shared with the standing-grant check ---
