@@ -10,11 +10,18 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 /** JCLAW-637: the /health identity-parsing path. JCLAW-830: the single-flight /
@@ -37,6 +44,28 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /**
+     * Holds the single-flight lock until every worker other than this one that has not yet had its turn waits for it,
+     * so the workers overlap as far as they can. A timeout lands in {@code failed}: on a worker thread it would be lost.
+     */
+    private static void holdUntilTheRestWait(List<Thread> workers, Set<Thread> ran, AtomicReference<Throwable> failed) {
+        var self = Thread.currentThread();
+        try {
+            AwaitFixture.await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals(List.of(), workers.stream()
+                            .filter(t -> t != self && !ran.contains(t) && !waitingForALock(t))
+                            .map(Thread::getName).toList(), "workers not yet waiting for the single-flight lock"));
+        } catch (Throwable t) {
+            failed.compareAndSet(null, t);
+        }
+    }
+
+    /** Whether {@code thread} is parked on a {@link ReentrantLock}, as one waiting for single-flight's lock is. */
+    private static boolean waitingForALock(Thread thread) {
+        var blocker = LockSupport.getBlocker(thread);
+        return blocker != null && blocker.getClass().getEnclosingClass() == ReentrantLock.class;
     }
 
     @Test
@@ -65,6 +94,8 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         var spawns = new AtomicInteger(0);
         var ready = new CountDownLatch(2);
         var go = new CountDownLatch(1);
+        var starters = new ArrayList<Thread>();
+        var holdFailed = new AtomicReference<Throwable>();
 
         Runnable starter = () -> {
             ready.countDown();
@@ -72,23 +103,23 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
             daemon.singleFlight(() -> {
                 if (healthy.get()) return null;       // re-check: in-flight spawn already succeeded
                 spawns.incrementAndGet();             // the single real spawn
-                try {
-                    Thread.sleep(50);                 // widen the overlap window
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
-                }
+                holdUntilTheRestWait(starters, Set.of(), holdFailed);
                 healthy.set(true);
                 return null;
             });
         };
 
-        var t1 = Thread.ofPlatform().start(starter);
-        var t2 = Thread.ofPlatform().start(starter);
+        var t1 = Thread.ofPlatform().unstarted(starter);
+        var t2 = Thread.ofPlatform().unstarted(starter);
+        starters.addAll(List.of(t1, t2));
+        t1.start();
+        t2.start();
         assertTrue(ready.await(2, TimeUnit.SECONDS), "both starters reached the barrier");
         go.countDown();
         t1.join();
         t2.join();
 
+        assertNull(holdFailed.get(), "the second starter waited for the lock while the first spawned");
         assertEquals(1, spawns.get(),
                 "single-flight: the second concurrent starter must wait then no-op, not double-spawn");
     }
@@ -103,28 +134,29 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         var ready = new CountDownLatch(n);
         var go = new CountDownLatch(1);
         var threads = new ArrayList<Thread>();
+        Set<Thread> ran = ConcurrentHashMap.newKeySet();
+        var holdFailed = new AtomicReference<Throwable>();
 
         for (int i = 0; i < n; i++) {
-            threads.add(Thread.ofPlatform().start(() -> {
+            threads.add(Thread.ofPlatform().unstarted(() -> {
                 ready.countDown();
                 awaitUninterruptibly(go);
                 daemon.singleFlight(() -> {
                     int c = inside.incrementAndGet();
                     maxConcurrent.accumulateAndGet(c, Math::max);
-                    try {
-                        Thread.sleep(5);
-                    } catch (InterruptedException _) {
-                        Thread.currentThread().interrupt();
-                    }
+                    holdUntilTheRestWait(threads, ran, holdFailed);
+                    ran.add(Thread.currentThread());
                     inside.decrementAndGet();
                     return null;
                 });
             }));
         }
+        threads.forEach(Thread::start);
         assertTrue(ready.await(2, TimeUnit.SECONDS), "all workers reached the barrier");
         go.countDown();
         for (var t : threads) t.join();
 
+        assertNull(holdFailed.get(), "each worker waited for the lock while another held it");
         assertEquals(1, maxConcurrent.get(),
                 "single-flight must serialize: never two spawn bodies at once");
     }
@@ -291,24 +323,21 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
         new ProcessBuilder("/bin/sh", "-c",
                 "/bin/sh -c 'sleep 60; exit 0' serve.py --port %d --cache-dir %s &"
                         .formatted(port, cacheDir)).start().waitFor();
-        for (int i = 0; i < 60; i++) {
+        var found = new AtomicReference<ProcessHandle>();
+        AwaitFixture.await().atMost(Duration.ofSeconds(6)).untilAsserted(() -> {
             // Require the child too: the shell forks it a moment after exec, and it stands in
             // for the python listener that actually holds the socket.
-            var found = matching(port, cacheDir)
+            found.set(matching(port, cacheDir)
                     .filter(h -> h.descendants().findAny().isPresent())
-                    .findFirst();
-            if (found.isPresent()) return found.get();
-            Thread.sleep(100);
-        }
-        throw new IllegalStateException("ownerless sidecar fixture never appeared");
+                    .findFirst().orElse(null));
+            assertNotNull(found.get(), "ownerless sidecar fixture never appeared");
+        });
+        return found.get();
     }
 
     /** A kill is asynchronous; wait for it rather than racing it. */
-    private static boolean awaitDead(ProcessHandle h) throws InterruptedException {
-        for (int i = 0; i < 50 && h.isAlive(); i++) {
-            Thread.sleep(100);
-        }
-        return !h.isAlive();
+    private static void awaitDead(ProcessHandle h, String message) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertFalse(h.isAlive(), message));
     }
 
     private static Stream<ProcessHandle> matching(int port, String cacheDir) {
@@ -333,9 +362,9 @@ class LocalSidecarDaemonHealthTest extends UnitTest {
             assertTrue(new LocalSidecarDaemon(configOnPort(port)).reapOrphanedSquatter(),
                     "an ownerless, unresponsive sidecar on our port must be reaped");
 
-            assertTrue(awaitDead(orphan), "the ownerless sidecar must be dead");
+            awaitDead(orphan, "the ownerless sidecar must be dead");
             for (var d : descendants) {
-                assertTrue(awaitDead(d), "descendants hold the socket and must die too: pid " + d.pid());
+                awaitDead(d, "descendants hold the socket and must die too: pid " + d.pid());
             }
         } finally {
             if (orphan != null) orphan.destroyForcibly();
