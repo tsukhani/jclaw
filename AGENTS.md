@@ -134,7 +134,7 @@ Each guide holds one subsystem's rules with their reasons, and only the agent wo
 
 ## graphify
 
-Optional codebase knowledge graph in `graphify-out/`, local to each clone and gitignored. When the user types `/graphify`, use the installed graphify skill or instructions before anything else. It answers structural questions about a symbol you can already name, so get the name with one grep first. After modifying code, run `GRAPHIFY_NO_BACKUP=1 graphify update .`. Which command to use, and its traps: [graphify](docs/agents/graphify.md).
+When the user types `/graphify`, use the installed graphify skill before anything else, and after modifying code run `GRAPHIFY_NO_BACKUP=1 graphify update .`; which command to use, and its traps: [graphify](docs/agents/graphify.md).
 
 ## Behavioral Guidelines
 
@@ -199,7 +199,7 @@ for (var p : printers) { ... }
 
 ### 5. Commit Messages Are Public
 
-`/deploy` pushes to both remotes, and the GitHub mirror (`github.com/tsukhani/jclaw`) is public, so commit bodies, tags and release notes are published. Write them factually (what changed, why, what was verified), which is also what makes them useful internally, and keep credentials, customer specifics and unreleased commercial plans out entirely.
+Commit bodies, tags and release notes are published on the public GitHub mirror (Policy): write them factually, saying what changed, why, and what was verified.
 
 ### 6. Task Intent and Completion Evidence
 
