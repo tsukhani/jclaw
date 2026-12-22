@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -292,12 +293,30 @@ class RestartServiceTest extends UnitTest {
                 .toList();
     }
 
-    private static void awaitSize(List<?> list, int size) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (list.size() < size) {
-            assertTrue(System.nanoTime() < deadline, "timed out waiting for " + size + " hand-off(s)");
-            Thread.sleep(20);
-        }
+    private static void awaitSize(List<?> list, int size) {
+        AwaitFixture.await()
+                .failFastWithReason(() -> "more than " + size + ": " + list, () -> list.size() > size)
+                .untilAsserted(() -> assertEquals(size, list.size(), "never " + size + ": " + list));
+    }
+
+    /** {@code list} stays at {@code size} for 400 ms, twice the 200 ms a waiting restart leaves between looks at its turn. */
+    private static void assertStaysAt(List<?> list, int size, String why) {
+        AwaitFixture.await().during(Duration.ofMillis(400))
+                .failFastWithReason(() -> why + ": " + list, () -> list.size() != size)
+                .untilAsserted(() -> assertEquals(size, list.size(), why));
+    }
+
+    /**
+     * {@code main}'s restart for the turn running in {@code conversation}, and a latch its wait counts down each time it
+     * looks at that turn: each look asks the stop probe first, so a second look means the first saw the turn running.
+     */
+    private static CountDownLatch restartCountingLooks(long conversation, int looks) throws IOException {
+        var looked = new CountDownLatch(looks);
+        RestartService.callWithStopProbeForTest(() -> {
+            looked.countDown();
+            return false;
+        }, () -> RestartService.requestRestart("main", conversation));
+        return looked;
     }
 
     private static final String DROPPED = "JClaw is stopping, so the restart that waited for its turn is dropped";
@@ -436,8 +455,8 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 1;
         var generation = holdTurn(conversation);
         try {
-            RestartService.requestRestart("main", conversation);
-            Thread.sleep(600);
+            var looks = restartCountingLooks(conversation, 2);
+            assertTrue(looks.await(30, TimeUnit.SECONDS), "the restart never looked at its turn twice");
 
             assertEquals(List.of(), spawned, "JClaw keeps serving while the turn that asked writes its reply");
         } finally {
@@ -445,8 +464,7 @@ class RestartServiceTest extends UnitTest {
         }
 
         awaitSize(spawned, 1);
-        Thread.sleep(400);
-        assertEquals(1, spawned.size(), "the turn's end hands off once");
+        assertStaysAt(spawned, 1, "the turn's end hands off once");
         assertEquals(List.of("RESTART main " + conversation), events());
     }
 
@@ -457,8 +475,8 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 2;
         var generation = holdTurn(conversation);
         queue(conversation, "queued behind");
-        RestartService.requestRestart("main", conversation);
-        Thread.sleep(400);
+        var looks = restartCountingLooks(conversation, 2);
+        assertTrue(looks.await(30, TimeUnit.SECONDS), "the restart never looked at its turn twice");
         assertEquals(List.of(), spawned, "the turn that asked still runs");
 
         var next = ConversationQueue.drain(conversation, generation);
@@ -524,8 +542,7 @@ class RestartServiceTest extends UnitTest {
             ConversationQueue.releaseOwnership(conversation, generation);
         }
         awaitSize(spawned, 1);
-        Thread.sleep(400);
-        assertEquals(1, spawned.size(), "only the waiting restart hands off");
+        assertStaysAt(spawned, 1, "only the waiting restart hands off");
         assertEquals(List.of("RESTART main " + conversation), events());
     }
 
@@ -560,7 +577,7 @@ class RestartServiceTest extends UnitTest {
                         RestartService.requestRestart("main", conversation);
                         ConversationQueue.releaseOwnership(conversation, generation);
                         awaitSize(seen, 1);
-                    } catch (IOException | InterruptedException e) {
+                    } catch (IOException e) {
                         throw new IllegalStateException(e);
                     }
                 });
@@ -658,11 +675,14 @@ class RestartServiceTest extends UnitTest {
         long conversation = ASKING + 11;
         var generation = holdTurn(conversation);
         var stopping = new AtomicBoolean();
+        var looked = new CountDownLatch(2);
         try {
             var logged = dropOrHandOff(() -> {
-                RestartService.callWithStopProbeForTest(stopping::get,
-                        () -> RestartService.requestRestart("main", conversation));
-                Thread.sleep(600);
+                RestartService.callWithStopProbeForTest(() -> {
+                    looked.countDown();
+                    return stopping.get();
+                }, () -> RestartService.requestRestart("main", conversation));
+                assertTrue(looked.await(30, TimeUnit.SECONDS), "the restart never looked at its turn twice");
                 assertEquals(List.of(), spawned, "the turn that asked still runs");
                 stopping.set(true);
             });
