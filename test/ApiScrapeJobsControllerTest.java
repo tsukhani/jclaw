@@ -25,12 +25,12 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
@@ -103,11 +103,9 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
         assertEquals(before, webScrapeSettings(), "starting a job writes no setting");
 
         var id = job.get("id").getAsLong();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state).terminal()) {
-            assertTrue(System.nanoTime() < deadline, "the job ends");
-            Thread.sleep(25);
-        }
+        assertEquals(ScrapeJob.State.FAILED, AwaitFixture.await().atMost(Duration.ofSeconds(20))
+                .until(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state), ScrapeJob.State::terminal),
+                "the job reads no page and ends");
     }
 
     @Test
