@@ -790,25 +790,15 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         return Tx.run(() -> WhatsAppConversationWindow.findRow(bindingId, from) != null);
     }
 
-    /** The bindings whose agent holds a WhatsApp conversation with {@code peer}, polled: the dispatch thread opens it. */
+    /** The bindings whose agent holds a WhatsApp conversation with {@code peer}, once the dispatch thread opens one. */
     private static java.util.List<Long> bindingsConversingWith(String peer) {
-        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-        while (true) {
-            java.util.List<Long> ids = Tx.run(() -> {
-                java.util.List<models.Conversation> rows =
-                        models.Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
-                var out = new java.util.ArrayList<Long>();
-                for (var c : rows) out.add(WhatsAppBinding.findByAgent(c.agent).id);
-                return out;
-            });
-            if (!ids.isEmpty() || System.nanoTime() > deadline) return ids;
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                return ids;
-            }
-        }
+        return AwaitFixture.await().atMost(java.time.Duration.ofSeconds(10))
+                .alias("no WhatsApp conversation with " + peer + " opened")
+                .until(() -> Tx.run(() -> {
+                    java.util.List<models.Conversation> rows =
+                            models.Conversation.find("channelType = ?1 and peerId = ?2", "whatsapp", peer).fetch();
+                    return rows.stream().map(c -> WhatsAppBinding.findByAgent(c.agent).id).toList();
+                }), ids -> !ids.isEmpty());
     }
 
     @Test
