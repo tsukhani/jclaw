@@ -361,6 +361,43 @@ test("Claude Code hands the Jira transition tool to the guard, and a guard that 
   strictEqual(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
+const SHARED = { ...RELEASE, sharedCheckout: true };
+const OWN_WORKTREE = { ...RELEASE, mainCheckout: false, sharedCheckout: false };
+const STAGES_WHOLE_TREE = ["git add -A", "git add --all", "git add --al", "git add --no-ignore-removal", "git add .",
+  "git add -- .", "git add :/", "git add -A .", "git add -vA", "git add -u", "git add --update", "/usr/bin/git add -A",
+  "git -C /repo add -A", "cd /repo && git add -A && git commit -m x", "git commit -a -m x", "git commit -am x",
+  "git commit -S -am x", "git commit --all -m x", "git commit -m x ."];
+const STAGES_NAMED = ["git add AGENTS.md docs/agents/testing.md", "git add -A frontend/new-dir",
+  "git add -u bin/policy-guard.mjs", "git add -p", "git add -N new.txt", "git add --pathspec-from-file=staged.txt",
+  "git add --chmod +x bin/new.sh", "git commit -m x", "git commit -m -a", "git commit -m .",
+  "git commit -F - <<'EOF'\n-a\nEOF", "git commit --amend --no-edit", "git commit -S -m x AGENTS.md"];
+
+test("in the checkout other sessions share, an add or a commit that takes the whole tree is refused", () => {
+  for (const command of STAGES_WHOLE_TREE) deepStrictEqual(commandVerdict(command, ctx(SHARED)), refused("stageAll"), command);
+});
+
+test("in the shared checkout, staging named files or hunks is allowed", () => {
+  for (const command of STAGES_NAMED) deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+});
+
+test("in a worktree of the session's own, an add or a commit of the whole tree is allowed", () => {
+  for (const command of STAGES_WHOLE_TREE) deepStrictEqual(commandVerdict(command, ctx(OWN_WORKTREE)), null, command);
+});
+
+test("the shared checkout is this repository's main checkout, not the main working tree of any repository", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "policy-guard-stage-"));
+  try {
+    spawnSync("git", ["init", "-q", scratch]);
+    const addAll = (cwd) => hookVerdict({ tool_name: "Bash", tool_input: { command: "git add -A" }, cwd });
+    deepStrictEqual(addAll(scratch), null);
+    const common = spawnSync("git", ["-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { encoding: "utf8" }).stdout.trim();
+    deepStrictEqual(addAll(dirname(common)), refused("stageAll"));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 test("hookVerdict reads Bash commands and Jira transitions, and lets every edit through, an imported skill's included", () => {
   const c = ctx();
   deepStrictEqual(hookVerdict({ tool_name: "Bash", tool_input: { command: "git push" } }, c), refused("push"));

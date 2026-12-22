@@ -33,7 +33,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -48,6 +48,9 @@ export const REASONS = {
   skipTests: "JCLAW_SKIP_TESTS is a human's bypass, never an agent's (AGENTS.md Policy): let the pre-push tests run.",
   stash: "git stash with untracked files round-trips other sessions' work through the stash (AGENTS.md Policy): verify "
     + "in a detached worktree holding HEAD plus your diff instead.",
+  stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
+    + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
+    + "the whole tree is yours.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   stopMatch: "This pkill -f also reaches the live JClaw server through its command line, which lists every library it "
@@ -389,6 +392,40 @@ function stashesUntracked(rest) {
   return false;
 }
 
+const WHOLE_TREE = new Set([".", "./", ":/", ":/*", "*"]);
+
+function addsWholeTree(rest) {
+  let all = false;
+  const paths = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--") { paths.push(...rest.slice(i + 1)); break; }
+    if (a === "--chmod") { i++; continue; }
+    if (a.startsWith("--pathspec-from-file")) { if (a === "--pathspec-from-file") i++; paths.push(a); continue; }
+    if (abbreviates(a, "--all", "--a") || abbreviates(a, "--update", "--u") || a === "--no-ignore-removal") all = true;
+    else if (/^-[A-Za-z]+$/.test(a)) all ||= /[Au]/.test(a);
+    else if (!a.startsWith("-")) paths.push(a);
+  }
+  return paths.some((p) => WHOLE_TREE.has(p)) || (all && paths.length === 0);
+}
+
+function commitsWholeTree(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--") return rest.slice(i + 1).some((p) => WHOLE_TREE.has(p));
+    if (VALUE_OPTS.commit.has(a)) { i++; continue; }
+    if (a === "--all") return true;
+    if (/^-[A-Za-z]+$/.test(a)) {
+      for (let k = 1; k < a.length; k++) {
+        if (a[k] === "a") return true;
+        if ("mFCct".includes(a[k])) { if (k === a.length - 1) i++; break; }
+        if ("uS".includes(a[k])) break;
+      }
+    } else if (WHOLE_TREE.has(a)) return true;
+  }
+  return false;
+}
+
 function setsHooksPath(rest) {
   const k = rest.findIndex((a) => /^core\.hookspath$/i.test(a));
   if (k < 0) return false;
@@ -406,6 +443,8 @@ function gitRule(cmd, ctx) {
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
+  const wholeTree = (sub === "add" && addsWholeTree(rest)) || (sub === "commit" && commitsWholeTree(rest));
+  if (wholeTree && ctx.state(where).sharedCheckout) return deny("stageAll");
   return null;
 }
 
@@ -629,10 +668,27 @@ function gitState(dir, rev = "HEAD") {
     // Getters, so the PreToolUse layer runs the diff and reads the version only for a candidate push.
     return { branch: git(dir, "rev-parse", "--abbrev-ref", "HEAD"), subject: git(dir, "log", "-1", "--format=%s", rev),
       mainCheckout: gitDir === common, onMain: isAncestor(dir, rev, "refs/heads/main"), common,
+      get sharedCheckout() { return gitDir === common && common === guardCommon(); },
       get releaseOverMain() { return releaseOverMain(dir, rev); }, get version() { return releaseVersion(dir, rev); } };
   } catch {
-    return { branch: "", subject: "", mainCheckout: false, onMain: false, releaseOverMain: false, version: "", common: "" };
+    return { branch: "", subject: "", mainCheckout: false, sharedCheckout: false, onMain: false, releaseOverMain: false,
+      version: "", common: "" };
   }
+}
+
+// The checkout sessions share is the main checkout of the repository this guard belongs to; a scratch repository's
+// main working tree is no one else's (JF-1359).
+let guardCommonDir;
+function guardCommon() {
+  if (guardCommonDir === undefined) {
+    try {
+      guardCommonDir = git(dirname(fileURLToPath(import.meta.url)), "rev-parse", "--path-format=absolute",
+        "--git-common-dir");
+    } catch {
+      guardCommonDir = "";
+    }
+  }
+  return guardCommonDir;
 }
 
 function liveContext(cwd) {
