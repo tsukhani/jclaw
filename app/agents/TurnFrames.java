@@ -102,7 +102,10 @@ public final class TurnFrames {
         return frame;
     }
 
-    /** {@code status}: content may itself be a JSON string carrying {@code usage}, {@code contextTokens} or {@code route}. */
+    /**
+     * {@code status}: content may itself be a JSON string carrying {@code usage}, {@code contextTokens}, {@code route},
+     * {@code steered}, {@code toolStart} or {@code toolEnd}.
+     */
     public static Map<String, Object> status(String content) {
         return Map.of(TYPE, "status", CONTENT, content);
     }

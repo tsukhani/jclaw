@@ -2251,15 +2251,15 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         ProcessHandle auditors = null;
         try {
             assertRefused("409 conflict MCP server 'added' is not saved: the commands of agent 'jf791-helper' left "
-                    + label(helpers) + " running, which started behind a fence that does not keep what this save would"
-                    + " let the server start from changing, so it could still change it. Stop it under Running in the"
+                    + label(helpers) + " running, which started behind a sandbox that does not keep what this save"
+                    + " would let the server start from changing, so it could still change it. Stop it under Running in the"
                     + " background in Settings > Shell Execution, then save again.",
                     POST("/api/mcp-servers", "application/json", added));
 
             mains = startedByTheMainAgent("sleep 4792 & echo started", "4792");
             assertRefused("409 conflict MCP server 'added' is not saved: the Main Agent's commands left " + label(mains)
                     + " running and the commands of agent 'jf791-helper' left " + label(helpers) + " running, which"
-                    + " started behind a fence that does not keep what this save would let the server start from"
+                    + " started behind a sandbox that does not keep what this save would let the server start from"
                     + " changing, so they could still change it. Stop them under Running in the background in Settings"
                     + " > Shell Execution, then save again.", POST("/api/mcp-servers", "application/json", added));
 
@@ -2267,7 +2267,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             assertRefused("409 conflict MCP server 'added' is not saved: the Main Agent's commands left " + label(mains)
                     + " running, the commands of agent 'jf791-auditor' left " + label(auditors) + " running and the"
                     + " commands of agent 'jf791-helper' left " + label(helpers) + " running, which started behind a"
-                    + " fence that does not keep what this save would let the server start from changing, so they"
+                    + " sandbox that does not keep what this save would let the server start from changing, so they"
                     + " could still change it. Stop them under Running in the background in Settings > Shell"
                     + " Execution, then save again.", POST("/api/mcp-servers", "application/json", added));
             assertNull(Tx.run(() -> McpServer.findByName("added")), "a refused save adds nothing");
@@ -2306,8 +2306,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var sleeper = startedByTheMainAgent("sleep 4799 & echo started", "4799");
         try {
             var unlisted = "MCP server 'x' is not saved: JClaw could not list the programs agents' commands left running,"
-                    + " and one that started behind a fence that does not keep what this save would let the server start"
-                    + " from changing could still change it. Save again in a moment.";
+                    + " and one that started behind a sandbox that does not keep what this save would let the server"
+                    + " start from changing could still change it. Save again in a moment.";
             for (var lsof : List.of(Path.of("/nonexistent-jf799/lsof"), slowLsof)) {
                 assertEquals(unlisted, BackgroundProcesses.callWithLsofForTest(lsof,
                         () -> Tx.run(() -> McpServerFence.runningProcessesRefusal("x"))), lsof.toString());
@@ -2359,7 +2359,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
 
     private static String runningRefusal(String processes) {
         return "409 conflict MCP server '%s' is not saved: the Main Agent's commands left " + processes + " running,"
-                + " which started behind a fence that does not keep what this save would let the server start from"
+                + " which started behind a sandbox that does not keep what this save would let the server start from"
                 + " changing, so it could still change it. Stop it under Running in the background in Settings > Shell"
                 + " Execution, then save again.";
     }

@@ -284,7 +284,7 @@ export interface TurnCost {
   /** The cost shown; null when neither is known. */
   amount: number | null
   billed: number | null
-  /** List price × tokens; null when the turn recorded no list price. */
+  /** Price × tokens, at the matched hosts' prices when the turn records them, else list price; null with no price. */
   estimate: number | null
 }
 
@@ -295,14 +295,14 @@ export function turnCost(usage: MessageUsage): TurnCost {
   return { amount: billed ?? estimate, billed, estimate }
 }
 
-/** How a set of turns' cost divides between bills and estimates, and the bills that can be checked against list price. */
+/** How a set of turns' cost divides between bills and estimates, and the bills that can be checked against an estimate. */
 export interface BilledSplit {
   billed: number
   billedTurns: number
   /** List price × tokens of the turns that recorded no bill. */
   estimated: number
   estimatedTurns: number
-  /** The turns with both a bill and a list price: their bills, and list price × tokens for the same turns. */
+  /** The billed turns with an estimate: their bills, and their estimates. */
   comparedBilled: number
   comparedEstimate: number
   comparedTurns: number

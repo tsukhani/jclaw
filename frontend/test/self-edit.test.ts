@@ -247,7 +247,7 @@ describe('groupSelfEditRecords — a record sits under the call that raised it',
       .toEqual([[3, [2]]])
   })
 
-  it('draws a record of the turn still streaming after its bubble, since the round\'s calls reach no row until each ends', () => {
+  it('draws a record of the turn still streaming after its bubble when no row holds its call', () => {
     const earlier = { ...editRecord(2, { state: 'declined', toolCallId: 'call-0' }) }
     const user = { id: 3, role: 'user', content: 'Fix it', messageKind: null, metadata: null }
     const record = { ...editRecord(4, { toolCallId: 'call-1' }) }

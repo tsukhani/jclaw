@@ -160,7 +160,7 @@ public record InboundMessage(String chatId, @Nullable String chatType, String te
      * {@code mediaGroupId} cleared because the group has been consumed into
      * this one inbound.
      *
-     * <p>A wither rather than a 14-arg constructor re-listed at each lane: the
+     * <p>A wither rather than a 15-arg constructor re-listed at each lane: the
      * media-group lane once merged through a 7-arg overload that silently
      * dropped five components (JCLAW-397).
      */

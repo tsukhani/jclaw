@@ -4,7 +4,10 @@ import { TooltipProvider } from 'reka-ui'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 
 defineProps<{
-  /** The cost's breakdown, on one line, or a line per host when hosts split the cost; empty leaves the amount plain text. */
+  /**
+   * The cost's breakdown, one line or several (a line per host when hosts split a turn's cost, a line per model for a
+   * conversation's total); empty leaves the amount plain text.
+   */
   breakdown: string
 }>()
 const emit = defineEmits<{ 'tip-open': [open: boolean] }>()

@@ -197,7 +197,7 @@ public final class McpServerFence {
         var running = BackgroundProcesses.listWhole(agents);
         if (running == null) {
             return ("MCP server '%s' is not saved: JClaw could not list the programs agents' commands left running, and"
-                    + " one that started behind a fence that does not keep what this save would let the server start"
+                    + " one that started behind a sandbox that does not keep what this save would let the server start"
                     + " from changing could still change it. Save again in a moment.").formatted(name);
         }
         if (running.isEmpty()) return null;
@@ -210,8 +210,8 @@ public final class McpServerFence {
                 e.getKey().equals(Agent.MAIN_AGENT_NAME) ? "the Main Agent's commands"
                         : "the commands of agent '%s'".formatted(e.getKey()), listed(e.getValue()))).toList();
         var one = running.size() == 1;
-        return ("MCP server '%s' is not saved: %s, which started behind a fence that does not keep what this save would"
-                + " let the server start from changing, so %s could still change it. Stop %s under Running in the"
+        return ("MCP server '%s' is not saved: %s, which started behind a sandbox that does not keep what this save"
+                + " would let the server start from changing, so %s could still change it. Stop %s under Running in the"
                 + " background in Settings > Shell Execution, then save again.")
                 .formatted(name, listed(left), one ? "it" : "they", one ? "it" : "them");
     }

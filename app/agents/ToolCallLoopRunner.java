@@ -195,8 +195,8 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * Where a sync loop's per-round frames go (JF-200): each tool's "Using tool" status as it starts, and each call
-     * once its round commits. A turn's watchers see its tool rounds this way until the turn streams (JF-203).
+     * Where a sync loop's per-round frames go (JF-200): each tool's "Using tool" status, and its start and end, as it
+     * starts and ends, and each call once its round commits. A turn's watchers see its tool rounds this way until the turn streams (JF-203).
      */
     record RoundFrames(Consumer<String> onStatus, Consumer<AgentRunner.ToolCallEvent> onToolCall) {}
 
