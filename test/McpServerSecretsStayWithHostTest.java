@@ -8,7 +8,6 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.Tx;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -179,22 +178,11 @@ class McpServerSecretsStayWithHostTest extends FunctionalTest {
     }
 
     /**
-     * The row's decrypted config equals {@code expected} in a fresh transaction. It is read again for a few
-     * seconds first, since the request's commit can reach another connection a moment after the response.
+     * The row's decrypted config equals {@code expected} in a fresh transaction. It is read again until it does,
+     * since the request's commit can reach another connection a moment after the response.
      */
     private static void assertStored(String expected, long id) {
-        var deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        var stored = storedConfig(id);
-        while (!expected.equals(stored) && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(10);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-            stored = storedConfig(id);
-        }
-        assertEquals(expected, stored);
+        AwaitFixture.await().untilAsserted(() -> assertEquals(expected, storedConfig(id)));
     }
 
     private static String storedConfig(long id) {

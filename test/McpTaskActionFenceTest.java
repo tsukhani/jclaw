@@ -416,13 +416,9 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         });
     }
 
-    private static void awaitConnected() throws InterruptedException {
-        var deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-        while (System.currentTimeMillis() < deadline) {
-            if (McpConnectionManager.status(SERVER) == McpServer.Status.CONNECTED) return;
-            Thread.sleep(50);
-        }
-        fail("Timed out waiting for " + SERVER + " to connect (lastError=" + McpConnectionManager.lastError(SERVER) + ")");
+    private static void awaitConnected() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(McpServer.Status.CONNECTED,
+                McpConnectionManager.status(SERVER), SERVER + "'s lastError=" + McpConnectionManager.lastError(SERVER)));
     }
 
     private static boolean nodeAvailable() {

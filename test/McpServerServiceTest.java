@@ -173,18 +173,10 @@ class McpServerServiceTest extends TransactionalUnitTest {
 
     // ==================== helpers ====================
 
-    /** Poll {@code cond} every 25 ms until it holds, up to ~10 s (generous
-     *  ceiling for the Node fixture handshake plus the fast-backoff reconnect),
-     *  then return; fail with {@code msg} otherwise. Mirrors how the admin UI
+    /** Until {@code cond} holds, failing with {@code msg} otherwise. Mirrors how the admin UI
      *  observes the fire-and-forget connect outcome (pollUntilStable). */
     private static void awaitUntil(java.util.function.BooleanSupplier cond, String msg) {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (cond.getAsBoolean()) return;
-            try { Thread.sleep(25); }
-            catch (InterruptedException _) { Thread.currentThread().interrupt(); return; }
-        }
-        org.junit.jupiter.api.Assertions.fail(msg);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(cond.getAsBoolean(), msg));
     }
 
     private McpServer seedStdio(String name, String script) throws IOException {
