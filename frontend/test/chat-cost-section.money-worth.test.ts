@@ -399,9 +399,9 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const wrapper = await mountPanel()
     try {
       expect(wrapper.find('[data-testid="subscription-card-custom-compat"]').exists()).toBe(false)
-      const chip = wrapper.find('[data-testid="subscription-provider-custom-compat"]')
-      expect(chip.element.tagName).toBe('BUTTON')
-      expect(chip.findAll('div').map(d => d.text()).slice(-2)).toEqual(['custom-compat', '$20'])
+      const filter = wrapper.find('[data-testid="subscription-provider-custom-compat"] [data-testid="subscription-filter-custom-compat"]')
+      expect(filter.element.tagName).toBe('BUTTON')
+      expect(filter.findAll('span').map(d => d.text())).toEqual(['custom-compat', '$20'])
     }
     finally {
       wrapper.unmount()

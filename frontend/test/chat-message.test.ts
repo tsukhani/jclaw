@@ -717,8 +717,10 @@ describe('ChatMessage usage card', () => {
   const amount = () => document.body.querySelector<HTMLButtonElement>('[data-testid="usage-card"] [data-testid="cost-breakdown-trigger"]')
   const costRow = () => [...document.body.querySelectorAll('[data-testid="usage-card"] dl > div')]
     .find(row => row.querySelector('dt')?.textContent?.trim() === 'Cost')!
-  // `listed` at its list price, which a bill beside it leaves unchanged.
+  // `listed` at its list price.
   const LISTED_BREAKDOWN = 'Input: $0.100000 (1,000,000 × $0.1/M) · Output: $0.000000 (300 × $0/M)'
+  // `listed` billed $0.118: the parts, carried to the bill the amount shows (JF-1383).
+  const BILLED_BREAKDOWN = `${LISTED_BREAKDOWN}\nThese come to $0.100000; openrouter billed $0.118000, $0.018000 more.`
 
   async function focusAmount() {
     amount()!.focus()
@@ -1063,7 +1065,7 @@ describe('ChatMessage usage card', () => {
     const { c, pillEl } = await mountLive(48, { ...listed, costUsd: 0.118 })
     try {
       pillEl.focus()
-      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
+      await until(() => document.activeElement === amount() && onlyTip(BILLED_BREAKDOWN))
 
       tab(amount()!)
       await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
@@ -1085,7 +1087,7 @@ describe('ChatMessage usage card', () => {
     const metric = () => document.body.querySelector<HTMLButtonElement>('[data-testid="usage-card"] [data-testid="metric-key-total_duration"]')
     try {
       pillEl.focus()
-      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
+      await until(() => document.activeElement === amount() && onlyTip(BILLED_BREAKDOWN))
 
       tab(amount()!)
       await until(() => document.activeElement === chip())
@@ -1111,8 +1113,8 @@ describe('ChatMessage usage card', () => {
       await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
 
       tab(chip()!, true)
-      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
-      expect(tipTexts()).toEqual([LISTED_BREAKDOWN])
+      await until(() => document.activeElement === amount() && onlyTip(BILLED_BREAKDOWN))
+      expect(tipTexts()).toEqual([BILLED_BREAKDOWN])
 
       tab(amount()!, true)
       await until(() => document.activeElement === pillEl && usageCard() === null)

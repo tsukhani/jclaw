@@ -247,7 +247,6 @@ describe('ChatContextMeter — the conversation so far', () => {
     chip.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
-      '$0.1680 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
@@ -444,7 +443,7 @@ describe('ChatContextMeter — trigger button interactions', () => {
       trigger.focus()
       await new Promise(resolve => setTimeout(resolve, 50))
       expect(document.activeElement).toBe(chip())
-      expect(tip()).toBe('$0.0500 billed\nBilled by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.')
+      expect(tip()).toBe('Billed by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.')
 
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await new Promise(resolve => setTimeout(resolve, 50))
@@ -509,7 +508,8 @@ describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF
   const costSplit = billedSplitOf([{ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
     modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
   const BREAKDOWN = '$0.0500 billed\nopenrouter/openrouter/auto: $0.0500 / 1 turn'
-  const CHIP_TIP = '$0.0500 billed\nBilled by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.'
+  // The split leads the cost's own tip, so the chip beside it starts with what it adds (JF-1383).
+  const CHIP_TIP = 'Billed by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.'
   const amount = () => document.body.querySelector<HTMLButtonElement>('[data-testid="cost-breakdown-trigger"]')
   const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')
   const content = () => document.body.querySelector('[data-slot="popover-content"]')!
@@ -670,6 +670,33 @@ describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF
         expect(text('context-summary')).toBeDefined()
 
         tipOf[second].vm.$emit('tip-open', false)
+        await until(() => text('context-summary') === undefined)
+      }
+      finally {
+        component.unmount()
+      }
+    },
+  )
+
+  // A bill that matches its estimate leaves nothing for the chip to show, though the chip stays mounted.
+  const matchedSplit = billedSplitOf([{ prompt: 1_000_000, completion: 0, total: 1_000_000, reasoning: 0, cached: 0,
+    durationMs: 1, modelProvider: 'openrouter', modelId: 'openrouter/auto', promptPrice: 1, completionPrice: 0, costUsd: 1 }])
+  it.each([['its split goes', null], ['its bill comes to match its estimate', matchedSplit]] as const)(
+    'closes on the pointer leaving after its chip went under the chip\'s open tip, as %s (JF-1383)',
+    async (_case, nextSplit) => {
+      const { component, trigger } = await mountMeter(BREAKDOWN)
+      try {
+        await trigger.trigger('mouseenter')
+        await trigger.trigger('mouseleave')
+        content().dispatchEvent(new MouseEvent('mouseenter'))
+        chip()!.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+        await until(() => onlyTip(CHIP_TIP))
+
+        await component.setProps({ costSplit: nextSplit })
+        await until(() => chip() === null && tips().length === 0)
+        expect(text('context-summary')).toBeDefined()
+
+        content().dispatchEvent(new MouseEvent('mouseleave'))
         await until(() => text('context-summary') === undefined)
       }
       finally {

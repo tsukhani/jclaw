@@ -13,7 +13,10 @@ const props = withDefaults(defineProps<{
   contentClass?: string
   /** 'host' for a trigger in the 48 px slim column, whose tips must leave the column. */
   within?: 'slot' | 'host'
-  /** The trigger has no action of its own (a chip, a time): a tap toggles the tip, since a touch neither hovers nor focuses. */
+  /**
+   * The trigger has no action of its own (a chip, a time): a tap toggles the tip, since a touch neither hovers nor
+   * focuses, and Enter or Space opens it.
+   */
   info?: boolean
   /**
    * A box around the trigger the tip must not cover, as the composer around its Interrupts chip: the tip opens above
@@ -63,6 +66,10 @@ defineExpose({
 function onTap(e: MouseEvent) {
   if (props.info && (e as PointerEvent).pointerType === 'touch') shown.value = !shown.value
 }
+// reka opens a tip only as focus arrives, so after Escape a key on the focused trigger is the keyboard's way back to it.
+function onKey(e: KeyboardEvent) {
+  if (props.info && (e.key === 'Enter' || e.key === ' ')) shown.value = true
+}
 
 const focusScroll = useTipThroughFocusScroll(() => triggerEl.value, shown)
 function onOpenChange(open: boolean) {
@@ -85,6 +92,7 @@ function onOpenChange(open: boolean) {
       as-child
       :reference="reference"
       @click="onTap"
+      @keydown="onKey"
     >
       <slot />
     </TooltipTrigger>

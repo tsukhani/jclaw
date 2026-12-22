@@ -5,6 +5,7 @@ import { clearNuxtData } from '#app'
 import ConversationDetail from '~/pages/conversations/[id].vue'
 import { visualEnabled } from '~/utils/visual/spec'
 import { regionMarks, stubScrollBoxes, type BoxSize } from './scroll-box'
+import { until } from './until'
 
 /**
  * The conversation detail page: the aggregated usage header, the mid-conversation
@@ -110,10 +111,21 @@ function transcriptOrder(c: { findAll: (s: string) => Array<{ attributes: (n: st
       : el.text())
 }
 
-async function mountPage() {
-  const c = await mountSuspended(ConversationDetail)
+async function mountPage(opts: { attachTo?: HTMLElement } = {}) {
+  const c = await mountSuspended(ConversationDetail, opts)
   await flushPromises()
   return c
+}
+
+/** The Cost cell's amount tip, opened by focus as the keyboard opens it; the page must be attached to the document. */
+async function costTip(c: Awaited<ReturnType<typeof mountPage>>): Promise<string | null> {
+  const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
+  expect(cell.attributes('title')).toBeUndefined()
+  const amount = cell.find('[data-testid="cost-breakdown-trigger"]').element as HTMLButtonElement
+  amount.focus()
+  amount.dispatchEvent(new FocusEvent('focus'))
+  await until(() => document.body.querySelector('[role="tooltip"]') !== null)
+  return document.body.querySelector('[role="tooltip"]')!.textContent
 }
 
 describe('Conversation detail page', () => {
@@ -280,13 +292,17 @@ describe('Conversation detail page', () => {
     async () => {
       // PRICED_USAGE's list price × tokens is $0.066; a bill of $0.0792 is 20% over it. The saving stays list price's.
       setupApi({ messages: [msg({ id: 1, usage: { ...PRICED_USAGE, costUsd: 0.0792 } }), msg({ id: 2, usage: PRICED_USAGE })] })
-      const c = await mountPage()
-
-      expect(stats(c)).toMatchObject({ Cost: '$0.1452▲ 20%', Saved: '$0.0720 (35%)' })
-      const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
-      expect(cell.attributes('title')).toBe('$0.0792 billed · $0.0660 estimated')
-      const chip = cell.find('[data-testid="billed-diff-chip"]')
-      expect(chip.attributes('aria-label')).toBe('Billed 20% above the estimate')
+      const c = await mountPage({ attachTo: document.body })
+      try {
+        expect(stats(c)).toMatchObject({ Cost: '$0.1452▲ 20%', Saved: '$0.0720 (35%)' })
+        const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
+        const chip = cell.find('[data-testid="billed-diff-chip"]')
+        expect(chip.attributes('aria-label')).toBe('Billed 20% above the estimate')
+        expect(await costTip(c)).toBe('$0.0792 billed · $0.0660 estimated')
+      }
+      finally {
+        c.unmount()
+      }
     })
 
   it('counts a free reply\'s failover part, its tokens and the fallback\'s bill, beside the reply\'s own (JF-1251)', async () => {
@@ -303,14 +319,17 @@ describe('Conversation detail page', () => {
         },
       })],
     })
-    const c = await mountPage()
-
-    // The speed is both parts' 150 output tokens over the reply's whole second.
-    expect(stats(c)).toMatchObject({
-      'Input tokens': '1,000,500', 'Cached': '300', 'Output tokens': '150', 'Avg speed': '150.0 tok/s', 'Cost': '$0.0123',
-    })
-    const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
-    expect(cell.attributes('title')).toBe('$0.0123 billed')
+    const c = await mountPage({ attachTo: document.body })
+    try {
+      // The speed is both parts' 150 output tokens over the reply's whole second.
+      expect(stats(c)).toMatchObject({
+        'Input tokens': '1,000,500', 'Cached': '300', 'Output tokens': '150', 'Avg speed': '150.0 tok/s', 'Cost': '$0.0123',
+      })
+      expect(await costTip(c)).toBe('$0.0123 billed')
+    }
+    finally {
+      c.unmount()
+    }
   })
 
   it('omits cost entirely when the provider reported no pricing', async () => {

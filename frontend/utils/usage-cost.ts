@@ -519,10 +519,12 @@ function listNames(names: string[]): string {
 
 const turnsLabel = (n: number) => `${n} turn${n === 1 ? '' : 's'}`
 
-/** The chip's tooltip, one line each; `aggregate` for a total over many turns, which leads with the split. */
+/**
+ * The chip's tooltip, one line each; `aggregate` for a total over many turns. It leaves out the total's split, which
+ * the amount beside the chip shows in its own tip, so focus stepping from one to the other does not hear it twice.
+ */
 export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: boolean): string[] {
   const lines: string[] = []
-  if (aggregate) lines.push(formatBilledSplit(split) ?? '')
   const by = `Billed by ${listNames(split.billedBy)}`
   if (diff.kind === 'unlisted') {
     lines.push(
@@ -1093,38 +1095,45 @@ export function formatStatCurrency(amount: number): string {
   return dollars % 1 === 0 ? `$${dollars.toFixed(0)}` : `$${dollars.toFixed(2)}`
 }
 
-/** Tooltip breakdown showing each billing category separately; a split turn's, one line per provider's part, led by its hosts. */
+/**
+ * Tooltip breakdown showing each billing category separately; a split turn's, one line per provider's part, led by its
+ * hosts. A billed turn's amount is its bill, so when the bill differs from the parts as shown, a last line carries them
+ * to it, and the tip adds up to the figure it hangs off.
+ */
 export function formatUsageCostTooltip(usage: MessageUsage): string {
   const b = computeUsageCostBreakdown(usage)
   if (b === null) return ''
   const groups = usage.hostGroups ?? []
-  if (groups.length === 0) return costCategories(b, usage.completion)
-  return groups
-    .map(g => `${namedHosts(g.servedBy)}: ${costCategories(breakdownAt(g, g.hostPrices), g.completion)}`)
-    .join('\n')
+  const lines = groups.length === 0
+    ? [{ lead: '', parts: costCategories(b, usage.completion) }]
+    : groups.map(g => ({ lead: `${namedHosts(g.servedBy)}: `, parts: costCategories(breakdownAt(g, g.hostPrices), g.completion) }))
+  const text = lines.map(l => l.lead + l.parts.map(p => p.text).join(' · '))
+  const { billed } = turnCost(usage)
+  if (billed !== null) {
+    const shown = lines.reduce((sum, l) => sum + l.parts.reduce((partSum, p) => partSum + p.micros, 0), 0)
+    const bill = shownMicros(billed)
+    if (bill !== shown) {
+      const by = usage.modelProvider ?? 'the provider'
+      text.push(`These come to ${fromMicros(shown)}; ${by} billed ${fromMicros(bill)}, `
+        + `${fromMicros(Math.abs(bill - shown))} ${bill > shown ? 'more' : 'less'}.`)
+    }
+  }
+  return text.join('\n')
 }
 
-function costCategories(b: UsageCostBreakdown, completion: number): string {
-  const parts: string[] = []
-  if (b.uncachedInputTokens > 0) {
-    parts.push(
-      `Input: $${b.uncachedInputCost.toFixed(6)} (${b.uncachedInputTokens.toLocaleString()} × $${b.effectivePromptPrice}/M)`,
-    )
-  }
-  if (b.cacheReadTokens > 0) {
-    parts.push(
-      `Cache read: $${b.cacheReadCost.toFixed(6)} (${b.cacheReadTokens.toLocaleString()} × $${b.effectiveCachedReadPrice.toFixed(4)}/M)`,
-    )
-  }
-  if (b.cacheWriteTokens > 0) {
-    parts.push(
-      `Cache write: $${b.cacheWriteCost.toFixed(6)} (${b.cacheWriteTokens.toLocaleString()} × $${b.effectiveCacheWritePrice.toFixed(4)}/M)`,
-    )
-  }
-  if (completion > 0) {
-    parts.push(
-      `Output: $${b.outputCost.toFixed(6)} (${completion.toLocaleString()} × $${b.effectiveCompletionPrice}/M)`,
-    )
-  }
-  return parts.join(' · ')
+// Whole millionths of a dollar as the tip prints them, so its sums hold for the figures on screen.
+const shownMicros = (usd: number) => Math.round(Number(usd.toFixed(6)) * 1_000_000)
+const fromMicros = (micros: number) => `$${(micros / 1_000_000).toFixed(6)}`
+
+function costCategories(b: UsageCostBreakdown, completion: number): { text: string, micros: number }[] {
+  const parts: { text: string, micros: number }[] = []
+  const add = (label: string, cost: number, tokens: number, price: string) => parts.push({
+    text: `${label}: $${cost.toFixed(6)} (${tokens.toLocaleString()} × $${price}/M)`,
+    micros: shownMicros(cost),
+  })
+  if (b.uncachedInputTokens > 0) add('Input', b.uncachedInputCost, b.uncachedInputTokens, String(b.effectivePromptPrice))
+  if (b.cacheReadTokens > 0) add('Cache read', b.cacheReadCost, b.cacheReadTokens, b.effectiveCachedReadPrice.toFixed(4))
+  if (b.cacheWriteTokens > 0) add('Cache write', b.cacheWriteCost, b.cacheWriteTokens, b.effectiveCacheWritePrice.toFixed(4))
+  if (completion > 0) add('Output', b.outputCost, completion, String(b.effectiveCompletionPrice))
+  return parts
 }

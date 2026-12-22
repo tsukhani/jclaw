@@ -21,6 +21,7 @@ import type { Agent } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
+import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
   computeFleetCost,
@@ -37,11 +38,17 @@ import {
   type MessageUsage,
 } from '~/utils/usage-cost'
 import {
+  FIGURE_TRIGGER,
   formatRatePerMillion,
   formatTokensCompact,
   hasPublishedRates,
   type SubscriptionValue,
 } from '~/utils/subscription-value'
+
+// A provider chip's filter. Its ::after stretches its click area and focus ring over the chip's `relative` box, and
+// the chip's figures stack above it as tip triggers of their own, since a button cannot hold another.
+const STRETCHED_FILTER = 'block text-left focus:outline-none after:absolute after:inset-0 focus-visible:after:ring-2 '
+  + 'focus-visible:after:ring-ring'
 
 interface CostResponse {
   since: string
@@ -1316,23 +1323,17 @@ defineExpose({ refresh })
                   :pressed="selectedSubscriptionProvider === p.name"
                   @toggle="onSubscriptionChipClick(p.name)"
                 />
-                <button
+                <div
                   v-else
                   :data-testid="`subscription-provider-${p.name}`"
-                  type="button"
-                  :aria-pressed="selectedSubscriptionProvider === p.name"
-                  :disabled="!subscriptionFilterable
-                    || (selectedSubscriptionProvider !== p.name
-                      && !subscriptionProvidersWithUsage.has(p.name))"
-                  class="border min-w-[9rem] text-left transition-colors flex items-stretch"
+                  class="relative border min-w-[9rem] text-left transition-colors flex items-stretch"
                   :class="selectedSubscriptionProvider === p.name
                     ? `${providerBorderColor(p.name)} bg-muted/40`
                     : !subscriptionProvidersWithUsage.has(p.name)
-                      ? 'border-border bg-muted/10 opacity-50 cursor-not-allowed'
+                      ? 'border-border bg-muted/10 opacity-50'
                       : subscriptionFilterable
-                        ? 'border-border bg-muted/20 hover:bg-muted/30 cursor-pointer'
+                        ? 'border-border bg-muted/20 hover:bg-muted/30'
                         : 'border-border bg-muted/20'"
-                  @click="onSubscriptionChipClick(p.name)"
                 >
                   <!-- Same per-provider swatch as the chart bar below — the
                      chip and the bar share a single color per provider so
@@ -1345,12 +1346,21 @@ defineExpose({ refresh })
                     :class="providerSwatchColor(p.name)"
                   />
                   <div class="px-3 py-2 flex-1">
-                    <div class="text-xs text-fg-muted uppercase tracking-wide">
-                      {{ p.displayName }}
-                    </div>
-                    <div class="mt-0.5 font-mono text-sm text-fg-primary">
-                      {{ formatStatCurrency(p.proRatedFee) }}
-                    </div>
+                    <button
+                      :data-testid="`subscription-filter-${p.name}`"
+                      type="button"
+                      :aria-pressed="selectedSubscriptionProvider === p.name"
+                      :disabled="!subscriptionFilterable
+                        || (selectedSubscriptionProvider !== p.name
+                          && !subscriptionProvidersWithUsage.has(p.name))"
+                      :class="[STRETCHED_FILTER, selectedSubscriptionProvider !== p.name && !subscriptionProvidersWithUsage.has(p.name)
+                        ? 'cursor-not-allowed'
+                        : subscriptionFilterable ? 'cursor-pointer' : '']"
+                      @click="onSubscriptionChipClick(p.name)"
+                    >
+                      <span class="block text-xs text-fg-muted uppercase tracking-wide">{{ p.displayName }}</span>
+                      <span class="mt-0.5 block font-mono text-sm text-fg-primary">{{ formatStatCurrency(p.proRatedFee) }}</span>
+                    </button>
                     <!-- Scope-C derived figures: the flat fee re-expressed as a
                        per-token rate, and the monthly volume at which the
                        subscription overtakes the operator's per-token rate.
@@ -1360,20 +1370,32 @@ defineExpose({ refresh })
                        undefined) — the card falls back to the bare fee. -->
                     <div
                       v-if="p.effectivePerMillion !== null"
-                      class="mt-1 font-mono text-xs text-fg-muted"
-                      :title="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
+                      class="relative z-10 mt-1 font-mono text-xs text-fg-muted"
                     >
-                      ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
+                      <TextTip
+                        :text="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
+                        :testid="`subscription-effective-rate-${p.name}`"
+                        align="start"
+                        :trigger-class="FIGURE_TRIGGER"
+                      >
+                        ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
+                      </TextTip>
                     </div>
                     <div
                       v-if="p.breakEvenTokensPerMonth !== null"
-                      class="text-xs text-fg-muted"
-                      :title="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
+                      class="relative z-10 text-xs text-fg-muted"
                     >
-                      break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
+                      <TextTip
+                        :text="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
+                        :testid="`subscription-break-even-${p.name}`"
+                        align="start"
+                        :trigger-class="FIGURE_TRIGGER"
+                      >
+                        break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
+                      </TextTip>
                     </div>
                   </div>
-                </button>
+                </div>
               </template>
             </div>
           </div>
@@ -1659,20 +1681,16 @@ defineExpose({ refresh })
             v-if="perTokenProviderBreakdown.length > 0"
             class="px-4 pb-3 flex flex-wrap gap-2"
           >
-            <button
+            <div
               v-for="p in perTokenProviderBreakdown"
               :key="p.name"
               :data-testid="`per-token-provider-${p.name}`"
-              type="button"
-              :aria-pressed="selectedPerTokenProvider === p.name"
-              :disabled="!perTokenFilterable"
-              class="border min-w-[9rem] text-left transition-colors flex items-stretch"
+              class="relative border min-w-[9rem] text-left transition-colors flex items-stretch"
               :class="selectedPerTokenProvider === p.name
                 ? `${providerBorderColor(p.name)} bg-muted/40`
                 : perTokenFilterable
-                  ? 'border-border bg-muted/20 hover:bg-muted/30 cursor-pointer'
+                  ? 'border-border bg-muted/20 hover:bg-muted/30'
                   : 'border-border bg-muted/20'"
-              @click="onPerTokenChipClick(p.name)"
             >
               <div
                 data-testid="provider-swatch"
@@ -1680,21 +1698,32 @@ defineExpose({ refresh })
                 :class="providerSwatchColor(p.name)"
               />
               <div class="px-3 py-2 flex-1">
-                <div class="text-xs text-fg-muted uppercase tracking-wide">
-                  {{ p.displayName }}
-                </div>
-                <div class="mt-0.5 font-mono text-sm text-fg-primary">
-                  {{ formatStatCurrency(p.totalCost) }}
-                </div>
+                <button
+                  :data-testid="`per-token-filter-${p.name}`"
+                  type="button"
+                  :aria-pressed="selectedPerTokenProvider === p.name"
+                  :disabled="!perTokenFilterable"
+                  :class="[STRETCHED_FILTER, perTokenFilterable ? 'cursor-pointer' : '']"
+                  @click="onPerTokenChipClick(p.name)"
+                >
+                  <span class="block text-xs text-fg-muted uppercase tracking-wide">{{ p.displayName }}</span>
+                  <span class="mt-0.5 block font-mono text-sm text-fg-primary">{{ formatStatCurrency(p.totalCost) }}</span>
+                </button>
                 <div
                   v-if="p.avgPerMillion !== null"
-                  class="mt-1 font-mono text-xs text-fg-muted"
-                  :title="`Average rate — ${p.displayName}'s total per-token spend ÷ its prompt + completion + reasoning tokens this window.`"
+                  class="relative z-10 mt-1 font-mono text-xs text-fg-muted"
                 >
-                  ≈ {{ formatRatePerMillion(p.avgPerMillion) }}/1M
+                  <TextTip
+                    :text="`Average rate — ${p.displayName}'s total per-token spend ÷ its prompt + completion + reasoning tokens this window.`"
+                    :testid="`per-token-average-rate-${p.name}`"
+                    align="start"
+                    :trigger-class="FIGURE_TRIGGER"
+                  >
+                    ≈ {{ formatRatePerMillion(p.avgPerMillion) }}/1M
+                  </TextTip>
                 </div>
               </div>
-            </button>
+            </div>
           </div>
 
           <!--

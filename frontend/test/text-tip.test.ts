@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { h } from 'vue'
+import { h, nextTick } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import TextTip from '~/components/TextTip.vue'
 import { until } from './until'
@@ -35,6 +35,38 @@ describe('TextTip (JF-1322)', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await until(() => tooltip() === null)
       expect(c.emitted('tip-open')).toEqual([[true], [false]])
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it.each([['Enter', 'Enter'], ['Space', ' ']])('reopens its tip on %s after Escape closed it (JF-1383)', async (_name, key) => {
+    const c = await mountSuspended(TextTip, { props: { text: 'total_duration' }, slots: { default: () => 'Model time' }, attachTo: document.body })
+    try {
+      await focusTrigger()
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => tooltip() === null)
+
+      trigger()!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      await until(() => tooltip() !== null)
+      expect(tooltip()!.textContent).toBe('total_duration')
+      expect(document.activeElement).toBe(trigger())
+      expect(c.emitted('tip-open')).toEqual([[true], [false], [true]])
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('keeps its tip open on Enter while it is already open (JF-1383)', async () => {
+    const c = await mountSuspended(TextTip, { props: { text: 'total_duration' }, slots: { default: () => 'Model time' }, attachTo: document.body })
+    try {
+      await focusTrigger()
+      trigger()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await nextTick()
+      expect(tooltip()!.textContent).toBe('total_duration')
+      expect(c.emitted('tip-open')).toEqual([[true]])
     }
     finally {
       c.unmount()

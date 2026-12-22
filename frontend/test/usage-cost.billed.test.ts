@@ -162,7 +162,6 @@ describe('billed cost of many turns (JF-1229)', () => {
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff).text).toBe('▲ 18%')
     expect(billedDiffTip(split, diff, true)).toEqual([
-      '$0.1680 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
@@ -177,7 +176,6 @@ describe('billed cost of many turns (JF-1229)', () => {
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff, true)).toEqual({ text: '▲ 5%', label: 'Billed 5% above the estimate', tone: 'warn' })
     expect(billedDiffTip(split, diff, true)).toEqual([
-      '$0.3580 billed',
       'Billed by openrouter for 2 turns: $0.3580',
       'Estimate for the same turns: $0.3400',
       'Difference: +$0.0180 (+5.3%)',
@@ -188,7 +186,6 @@ describe('billed cost of many turns (JF-1229)', () => {
     const split = billedSplitOf([listed({ costUsd: 0.059 }), listed({ costUsd: 0.059, modelProvider: 'together' }), auto(0.01), auto(0.01)])
     const diff = billedDiff(split)!
     expect(billedDiffTip(split, diff, true)).toEqual([
-      '$0.1380 billed',
       'Billed by openrouter and together for 2 turns: $0.1180',
       'Estimate for the same turns: $0.2000',
       'Difference: −$0.0820 (−41%)',
@@ -201,7 +198,6 @@ describe('billed cost of many turns (JF-1229)', () => {
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff).text).toBe('billed')
     expect(billedDiffTip(split, diff, true)).toEqual([
-      '$0.0400 billed',
       'Billed by openrouter for 2 turns: $0.0400',
       'Their models have no list price to compare against.',
     ])
@@ -376,6 +372,52 @@ describe('a turn OpenRouter split across providers, each part priced at its own 
     expect(turnCost(listed())).toEqual({ amount: 0.1, billed: null, estimate: 0.1 })
     expect(servedByLine(listed())).toBeNull()
     expect(formatUsageCostTooltip(listed())).toBe('Input: $0.100000 (1,000,000 × $0.1/M)')
+  })
+
+  it('carries a billed split turn\'s parts, every host\'s together, to its bill (JF-1383)', () => {
+    expect(formatUsageCostTooltip(split([cohere, relace], { costUsd: 0.125 }))).toBe(
+      'Cohere (cohere/fp8): Input: $0.050000 (500,000 × $0.1/M)\n'
+      + 'Relace (relace): Input: $0.070000 (500,000 × $0.14/M)\n'
+      + 'These come to $0.120000; openrouter billed $0.125000, $0.005000 more.',
+    )
+  })
+})
+
+describe('a billed turn\'s cost breakdown adds up to its bill (JF-1383)', () => {
+  it('closes with the bill and what it adds to the parts, when the bill is higher', () => {
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.118 }))).toBe(
+      'Input: $0.100000 (1,000,000 × $0.1/M)\nThese come to $0.100000; openrouter billed $0.118000, $0.018000 more.')
+  })
+
+  it('closes with the bill and what it takes off the parts, when the bill is lower', () => {
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.093, completion: 2_000, completionPrice: 0.4 }))).toBe(
+      'Input: $0.100000 (1,000,000 × $0.1/M) · Output: $0.000800 (2,000 × $0.4/M)\n'
+      + 'These come to $0.100800; openrouter billed $0.093000, $0.007800 less.')
+  })
+
+  it('adds nothing when the bill equals the parts to the millionth of a dollar they are shown in, and a line one millionth either side', () => {
+    const parts = 'Input: $0.100000 (1,000,000 × $0.1/M)'
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.1 }))).toBe(parts)
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.1000004 }))).toBe(parts)
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.100001 })))
+      .toBe(`${parts}\nThese come to $0.100000; openrouter billed $0.100001, $0.000001 more.`)
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.099999 })))
+      .toBe(`${parts}\nThese come to $0.100000; openrouter billed $0.099999, $0.000001 less.`)
+  })
+
+  it('adds the parts as shown, so the line\'s sums hold for the figures on screen', () => {
+    // Each part rounds up by $0.0000004 when shown: the shown parts make $0.000002, where their exact sum is $0.0000012.
+    const tiny = listed({ prompt: 6, total: 8, completion: 2, promptPrice: 0.1, completionPrice: 0.3, costUsd: 0.000003 })
+    expect(formatUsageCostTooltip(tiny)).toBe('Input: $0.000001 (6 × $0.1/M) · Output: $0.000001 (2 × $0.3/M)\n'
+      + 'These come to $0.000002; openrouter billed $0.000003, $0.000001 more.')
+  })
+
+  it('names no biller it does not know, and leaves an unbilled turn and a free model\'s bill as they were', () => {
+    expect(formatUsageCostTooltip(listed({ costUsd: 0.118, modelProvider: undefined }))).toBe(
+      'Input: $0.100000 (1,000,000 × $0.1/M)\nThese come to $0.100000; the provider billed $0.118000, $0.018000 more.')
+    expect(formatUsageCostTooltip(listed())).toBe('Input: $0.100000 (1,000,000 × $0.1/M)')
+    expect(formatUsageCostTooltip(local(0.02))).toBe('')
+    expect(formatUsageCostTooltip(auto(0.05))).toBe('')
   })
 })
 

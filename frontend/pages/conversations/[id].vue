@@ -11,6 +11,7 @@ import ConversationSummaryMarker from '~/components/ConversationSummaryMarker.vu
 import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationLinks from '~/components/ConversationLinks.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
+import CostAmount from '~/components/CostAmount.vue'
 import {
   addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, turnTokens, usageParts,
   type MessageUsage,
@@ -396,15 +397,14 @@ function exportConversation() {
               {{ conversationStats.avgTokPerSec.toFixed(1) }} <span class="text-fg-muted">tok/s</span>
             </dd>
           </div>
-          <div
-            v-if="conversationStats.totalCost !== null"
-            :title="formatBilledSplit(conversationStats.costSplit) ?? undefined"
-          >
+          <div v-if="conversationStats.totalCost !== null">
             <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Cost
             </dt>
             <dd class="mt-1 flex flex-wrap items-baseline gap-1.5">
-              <span class="text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{{ conversationStats.totalCost < 0.0001 ? '< $0.0001' : '$' + conversationStats.totalCost.toFixed(4) }}</span>
+              <CostAmount :breakdown="formatBilledSplit(conversationStats.costSplit) ?? ''">
+                <span class="text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">{{ conversationStats.totalCost < 0.0001 ? '< $0.0001' : '$' + conversationStats.totalCost.toFixed(4) }}</span>
+              </CostAmount>
               <BilledCostChip
                 :split="conversationStats.costSplit"
                 aggregate

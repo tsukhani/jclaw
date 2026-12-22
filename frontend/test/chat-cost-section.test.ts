@@ -418,7 +418,6 @@ describe('ChatCostSection (JCLAW-28)', () => {
     chip.element.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
-      '$0.1180 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
@@ -739,11 +738,11 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(customChip).toBeDefined()
     expect(ollamaChip).toBeDefined()
     // Unused provider's chip is visually dimmed AND non-clickable.
-    expect(customChip!.classes()).toContain('opacity-50')
+    expect(wrapper.find('[data-testid="subscription-provider-custom-compat"]').classes()).toContain('opacity-50')
     expect((customChip!.element as HTMLButtonElement).disabled).toBe(true)
     // Provider with usage stays at full opacity, but as the only one in use
     // it is not clickable either: filtering to it would show the same rows.
-    expect(ollamaChip!.classes()).not.toContain('opacity-50')
+    expect(wrapper.find('[data-testid="subscription-provider-ollama-cloud"]').classes()).not.toContain('opacity-50')
     expect((ollamaChip!.element as HTMLButtonElement).disabled).toBe(true)
 
     // The previous "$X unallocated — Provider has no usage this window"
@@ -1218,15 +1217,10 @@ describe('ChatCostSection (JCLAW-28)', () => {
       return klass?.split(/\s+/).find(t => t.startsWith('bg-'))
     }
 
-    // Chip's leading swatch is the first child div of its button.
-    const ollamaChip = wrapper.findAll('button')
-      .find(b => b.attributes('aria-pressed') !== undefined
-        && b.text().includes('Ollama Cloud'))!
-    const customChip = wrapper.findAll('button')
-      .find(b => b.attributes('aria-pressed') !== undefined
-        && b.text().includes('custom-compat'))!
-    const ollamaChipColor = extractBg(ollamaChip.find('div').attributes('class'))
-    const customChipColor = extractBg(customChip.find('div').attributes('class'))
+    // Chip's leading swatch is the band on its left edge.
+    const swatchOf = (name: string) => wrapper.find(`[data-testid="subscription-provider-${name}"] [data-testid="provider-swatch"]`)
+    const ollamaChipColor = extractBg(swatchOf('ollama-cloud').attributes('class'))
+    const customChipColor = extractBg(swatchOf('custom-compat').attributes('class'))
 
     // Bar swatches are findable by title=<provider name>.
     const ollamaBarSwatch = wrapper.findAll('div')
@@ -1317,7 +1311,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await flushPromises()
 
     // After click, the chip carries the active provider's border token.
-    const chipClasses = (ollamaChip.attributes('class') ?? '').split(/\s+/)
+    const chipClasses = (wrapper.find('[data-testid="subscription-provider-ollama-cloud"]').attributes('class') ?? '').split(/\s+/)
     const borderToken = chipClasses.find(t => /^border-[a-z]+-500$/.test(t))
     expect(borderToken).toBeDefined()
 
@@ -1473,13 +1467,10 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await wrapper.findAll('button').find(b => b.text() === '30d')!.trigger('click')
     await flushPromises()
 
-    const chips = wrapper.findAll('button[aria-pressed]')
-    const customChip = chips.find(c => c.text().includes('custom-compat'))!
-    const ollamaChip = chips.find(c => c.text().includes('Ollama Cloud'))!
     // Unused provider's card: no per-token rate line.
-    expect(customChip.text()).not.toContain('/1M')
+    expect(wrapper.find('[data-testid="subscription-provider-custom-compat"]').text()).not.toContain('/1M')
     // Used provider's card: effective rate present.
-    expect(ollamaChip.text()).toContain('$10.00/1M')
+    expect(wrapper.find('[data-testid="subscription-provider-ollama-cloud"]').text()).toContain('$10.00/1M')
   })
 
   // ==================== Per-token provider cards ====================
@@ -1508,9 +1499,9 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await wrapper.findAll('button').find(b => b.text() === '30d')!.trigger('click')
     await flushPromises()
 
-    const card = wrapper.findAll('button[aria-pressed]').find(c => c.text().includes('OpenRouter'))
-    expect(card).toBeDefined()
-    expect(card!.text()).toContain('$1.00/1M')
+    const card = wrapper.find('[data-testid="per-token-provider-openrouter"]')
+    expect(card.find('[data-testid="per-token-filter-openrouter"]').text()).toBe('OpenRouter$1')
+    expect(card.text()).toContain('$1.00/1M')
   })
 
   it('does not filter on a per-token card when only one provider has paid activity', async () => {
@@ -1578,6 +1569,140 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('gpt-4.1')
     expect(orChip.attributes('aria-pressed')).toBe('false')
+  })
+
+  describe('a provider chip\'s figures explain themselves on hover, focus and tap (JF-1383)', () => {
+    const tooltip = () => document.body.querySelector('[role="tooltip"]')?.textContent
+    const triggerOf = (testid: string) => document.body.querySelector<HTMLButtonElement>(`[data-testid="${testid}"]`)!
+
+    async function focusTip(testid: string) {
+      if (tooltip() !== undefined) {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await until(() => tooltip() === undefined)
+      }
+      triggerOf(testid).focus()
+      triggerOf(testid).dispatchEvent(new FocusEvent('focus'))
+      await until(() => tooltip() !== undefined)
+      return tooltip()
+    }
+
+    // Ollama Cloud, with no published rates here: $100/mo serving 10M tokens; OpenRouter bills $1.00 for 1M.
+    const subscriptionAndPerToken = () => stubSubscriptionFixture({
+      providers: [
+        { name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 100 },
+        { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+      ],
+      rows: [
+        { agentId: 1, channelType: 'web', usage: {
+          modelId: 'kimi-k2.5', modelProvider: 'ollama-cloud',
+          prompt: 10_000_000, completion: 0, promptPrice: 0, completionPrice: 0,
+        } },
+        { agentId: 2, channelType: 'web', usage: {
+          modelId: 'gpt-4.1', modelProvider: 'openrouter',
+          prompt: 1_000_000, completion: 0, promptPrice: 1.0, completionPrice: 0,
+        } },
+      ],
+    })
+
+    async function mountThirtyDays() {
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS }, attachTo: document.body })
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '30d')!.trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it('opens a subscription chip\'s effective rate and break-even on keyboard focus, with no title left on the chip', async () => {
+      subscriptionAndPerToken()
+      const wrapper = await mountThirtyDays()
+      try {
+        const chip = wrapper.find('[data-testid="subscription-provider-ollama-cloud"]')
+        expect(chip.findAll('[title]')).toHaveLength(0)
+        expect(chip.attributes('title')).toBeUndefined()
+        expect(triggerOf('subscription-effective-rate-ollama-cloud').textContent!.trim()).toBe('≈ $10.00/1M')
+        expect(await focusTip('subscription-effective-rate-ollama-cloud')).toBe('Effective rate — Ollama Cloud\'s window fee '
+          + '÷ all 10.0M tokens it served this window. Compare against a per-token provider\'s published $/1M.')
+        expect(triggerOf('subscription-break-even-ollama-cloud').textContent!.trim()).toBe('break-even 100.0M/mo')
+        expect(await focusTip('subscription-break-even-ollama-cloud')).toBe('Break-even — at your $1.00/1M per-token '
+          + 'rate, this subscription is the cheaper option above ~100.0M tokens/month.')
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('opens a per-token chip\'s average rate on keyboard focus, with no title left on the chip', async () => {
+      subscriptionAndPerToken()
+      const wrapper = await mountThirtyDays()
+      try {
+        const chip = wrapper.find('[data-testid="per-token-provider-openrouter"]')
+        expect(chip.findAll('[title]')).toHaveLength(0)
+        expect(chip.attributes('title')).toBeUndefined()
+        expect(triggerOf('per-token-average-rate-openrouter').textContent!.trim()).toBe('≈ $1.00/1M')
+        expect(await focusTip('per-token-average-rate-openrouter')).toBe('Average rate — OpenRouter\'s total per-token '
+          + 'spend ÷ its prompt + completion + reasoning tokens this window.')
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('nests no button in another: each chip\'s filter holds only its name and amount, its figures beside it', async () => {
+      subscriptionAndPerToken()
+      const wrapper = await mountThirtyDays()
+      try {
+        expect(wrapper.findAll('button button')).toHaveLength(0)
+        expect(wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').text()).toBe('Ollama Cloud$100')
+        expect(wrapper.find('[data-testid="per-token-filter-openrouter"]').text()).toBe('OpenRouter$1')
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('toggles a figure\'s tip on a tap without touching the filter, which its own button still toggles', async () => {
+      // Two per-token providers with spend, so the chips filter.
+      stubSubscriptionFixture({
+        providers: [
+          { name: 'openrouter', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+          { name: 'custom-compat', paymentModality: 'PER_TOKEN', subscriptionMonthlyUsd: 0 },
+        ],
+        rows: [
+          { agentId: 1, channelType: 'web', usage: {
+            modelId: 'kimi-k2.6', modelProvider: 'openrouter',
+            prompt: 1_000_000, completion: 0, promptPrice: 1.0, completionPrice: 0,
+          } },
+          { agentId: 2, channelType: 'web', usage: {
+            modelId: 'gpt-4.1', modelProvider: 'custom-compat',
+            prompt: 1_000_000, completion: 0, promptPrice: 2.0, completionPrice: 0,
+          } },
+        ],
+      })
+      const wrapper = await mountThirtyDays()
+      try {
+        const filter = () => wrapper.find('[data-testid="per-token-filter-openrouter"]')
+        const tap = () => triggerOf('per-token-average-rate-openrouter')
+          .dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
+        expect(filter().attributes('disabled')).toBeUndefined()
+
+        tap()
+        await until(() => tooltip() !== undefined)
+        expect(tooltip()).toBe('Average rate — OpenRouter\'s total per-token spend ÷ its prompt + completion + reasoning '
+          + 'tokens this window.')
+        expect(filter().attributes('aria-pressed')).toBe('false')
+        expect(wrapper.text()).toContain('gpt-4.1')
+        tap()
+        await until(() => tooltip() === undefined)
+
+        await filter().trigger('click')
+        await flushPromises()
+        expect(filter().attributes('aria-pressed')).toBe('true')
+        expect(wrapper.text()).not.toContain('gpt-4.1')
+      }
+      finally {
+        wrapper.unmount()
+      }
+    })
   })
 
   describe('the line under the subscription strip (JF-1289)', () => {
