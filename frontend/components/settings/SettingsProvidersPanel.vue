@@ -51,23 +51,6 @@ function subscriptionMonthlyFor(name: string): number {
   return providerInfoMap.value.get(name)?.subscriptionMonthlyUsd ?? 0
 }
 
-// JF-1353: the day the subscription began, from which Chat Cost accrues All time's fee.
-function startedAtKey(name: string): string {
-  return `provider.${name}.subscriptionStartedAt`
-}
-function subscriptionStartedAtFor(name: string): string | null {
-  return providerInfoMap.value.get(name)?.subscriptionStartedAt || null
-}
-function localIsoDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-const todayIso = computed(() => localIsoDate(new Date()))
-function daysAgo(iso: string): string {
-  const days = Math.round((Date.parse(`${todayIso.value}T00:00:00`) - Date.parse(`${iso}T00:00:00`)) / 86_400_000)
-  if (days === 0) return 'today'
-  return days === 1 ? '1 day ago' : `${days.toLocaleString()} days ago`
-}
-
 // JCLAW-28 follow-up: opt-in nightly pricing refresh. Off by default — flipping
 // on causes the LiteLlmPriceRefreshJob to update operator-configured models'
 // prices each night, keeping any the operator entered (JF-1267). The Refresh now
@@ -943,7 +926,7 @@ const groupedProviders = computed(() => {
                  constrained to supportedModalities, and a $/mo numeric only when the
                  selected modality is SUBSCRIPTION. -->
           <div
-            v-for="entry in entries.filter((e: any) => !e.key.endsWith('.models') && !e.key.endsWith('.paymentModality') && !e.key.endsWith('.subscriptionMonthlyUsd') && !e.key.endsWith('.subscriptionStartedAt') && !e.key.endsWith('.keepAlive') && !e.key.endsWith('.useNativeApi'))"
+            v-for="entry in entries.filter((e: any) => !e.key.endsWith('.models') && !e.key.endsWith('.paymentModality') && !e.key.endsWith('.subscriptionMonthlyUsd') && !e.key.endsWith('.keepAlive') && !e.key.endsWith('.useNativeApi'))"
             :key="entry.key"
             class="px-4 py-2 flex max-sm:flex-wrap items-center gap-3"
           >
@@ -1148,81 +1131,6 @@ const groupedProviders = computed(() => {
               </button>
             </template>
           </div>
-          <div
-            v-if="paymentModalityFor(name) === 'SUBSCRIPTION' && supportedModalitiesFor(name).includes('SUBSCRIPTION')"
-            class="px-4 py-2 flex max-sm:flex-wrap items-center gap-3"
-            :data-testid="`subscription-started-at-${name}`"
-          >
-            <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">
-              subscriptionStartedAt
-              <InfoTip
-                label="About subscriptionStartedAt"
-                content-class="w-64"
-              >
-                The day your {{ providerLabel(name) }} subscription began. Chat Cost counts the All time window's fee from
-                it (<code class="font-mono">monthly × days since it / 30</code>), so its money's-worth verdict weighs what
-                you have paid. Left empty, All time counts from the first {{ providerLabel(name) }} turn. A date after today
-                is refused.
-              </InfoTip>
-            </span>
-            <template v-if="editingKey === startedAtKey(name)">
-              <input
-                v-model="editValue"
-                type="date"
-                :max="todayIso"
-                :aria-label="`Edit subscription start date for ${name}`"
-                :aria-invalid="editError ? 'true' : undefined"
-                :aria-describedby="editError ? `provider-edit-error-${name}` : undefined"
-                class="flex-1 min-w-0 px-2 py-1 bg-muted border text-sm text-fg-strong focus:outline-hidden"
-                :class="editError ? 'border-danger' : 'border-input'"
-                :data-testid="`subscription-started-at-input-${name}`"
-              >
-              <button
-                class="p-1 text-fg-muted hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
-                title="Save"
-                aria-label="Save"
-                @click="updateEntry(startedAtKey(name))"
-              >
-                <CheckIcon
-                  class="w-3.5 h-3.5"
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
-                title="Cancel"
-                aria-label="Cancel"
-                @click="editingKey = null"
-              >
-                <XMarkIcon
-                  class="w-3.5 h-3.5"
-                  aria-hidden="true"
-                />
-              </button>
-            </template>
-            <template v-else>
-              <span
-                class="flex-1 text-sm text-fg-primary font-mono truncate"
-                :data-testid="`subscription-started-at-value-${name}`"
-              >
-                <template v-if="subscriptionStartedAtFor(name)">
-                  {{ subscriptionStartedAtFor(name) }} <span class="text-fg-muted">· {{ daysAgo(subscriptionStartedAtFor(name)!) }}</span>
-                </template>
-                <template v-else>(not set)</template>
-              </span>
-              <button
-                class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
-                title="Edit"
-                aria-label="Edit subscriptionStartedAt"
-                @click="editingKey = startedAtKey(name); editValue = subscriptionStartedAtFor(name) ?? ''"
-              >
-                <PencilIcon
-                  class="w-3.5 h-3.5"
-                  aria-hidden="true"
-                />
-              </button>
-            </template>
-          </div>
           <!-- keepAlive — local Ollama daemons only (see KEEP_ALIVE_PROVIDERS) -->
           <div
             v-if="KEEP_ALIVE_PROVIDERS.has(name)"
@@ -1312,7 +1220,6 @@ const groupedProviders = computed(() => {
           </div>
           <ApiErrorAlert
             v-if="editingKey?.startsWith(`provider.${name}.`)"
-            :id="`provider-edit-error-${name}`"
             :error="editError"
             class="px-4 py-2.5"
           />

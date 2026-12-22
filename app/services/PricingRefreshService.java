@@ -52,8 +52,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Free / local providers (Ollama, LM Studio, loadtest-mock) are skipped —
  * LiteLLM doesn't price them and lookups would only produce miss-noise in
- * the logs. Ollama Cloud is skipped too, since LiteLLM lists it at $0: its published prices are read from its own page
- * instead ({@link OllamaCloudRates}).
+ * the logs.
  */
 public final class PricingRefreshService {
 
@@ -135,12 +134,7 @@ public final class PricingRefreshService {
         if (!"true".equalsIgnoreCase(enabled)) {
             return new RefreshResult(true, 0, 0, List.of());
         }
-        var result = refreshWith(fetchLiteLlmCatalog());
-        var ollama = OllamaCloudRates.refreshIfConfigured();
-        if (ollama.warnings().isEmpty()) return result;
-        var warnings = new ArrayList<>(result.warnings());
-        warnings.addAll(ollama.warnings());
-        return new RefreshResult(false, result.providersScanned(), result.modelsUpdated(), warnings, result.removed());
+        return refreshWith(fetchLiteLlmCatalog());
     }
 
     /**

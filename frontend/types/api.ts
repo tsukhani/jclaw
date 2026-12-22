@@ -1491,8 +1491,6 @@ export interface ProviderInfo {
   name: string
   paymentModality: 'PER_TOKEN' | 'SUBSCRIPTION'
   subscriptionMonthlyUsd: number
-  /** `provider.<name>.subscriptionStartedAt`, YYYY-MM-DD; null when unset, and Chat Cost's All then counts from the first turn. */
-  subscriptionStartedAt?: string | null
   supportedModalities: ('PER_TOKEN' | 'SUBSCRIPTION')[]
   /** The operator's Remote/Local flag, `provider.<name>.local` (JCLAW-939, JCLAW-1102). */
   local: boolean

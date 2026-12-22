@@ -69,7 +69,6 @@ public class ApiProvidersController extends Controller {
                                         List<String> removed) {}
 
     /**
-     * @param subscriptionStartedAt the day the subscription began, {@code YYYY-MM-DD}, or null when unset (JF-1353)
      * @param local effective locality — the operator's Remote/Local flag, {@code provider.<name>.local}
      *              (JCLAW-1102); the base URL is not consulted. Gates the memory embedding and
      *              reranker pickers.
@@ -77,7 +76,6 @@ public class ApiProvidersController extends Controller {
     public record ProviderInfo(String name,
                                String paymentModality,
                                BigDecimal subscriptionMonthlyUsd,
-                               @Nullable String subscriptionStartedAt,
                                List<String> supportedModalities,
                                boolean local) {}
 
@@ -119,12 +117,10 @@ public class ApiProvidersController extends Controller {
                             .map(Enum::name)
                             .sorted()
                             .toList();
-                    var started = cfg.subscriptionStartedAt();
                     return new ProviderInfo(
                             cfg.name(),
                             cfg.paymentModality().name(),
                             cfg.subscriptionMonthlyUsd(),
-                            started != null ? started.toString() : null,
                             supported,
                             ProviderLocality.isLocal(cfg.name()));
                 })

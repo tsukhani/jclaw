@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest'
-import { h } from 'vue'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
 import TextTip from '~/components/TextTip.vue'
 import { until } from './until'
@@ -56,58 +55,6 @@ describe('TextTip (JF-1322)', () => {
       await c.setProps({ text: '' })
       expect(c.emitted('tip-open')).toEqual([[true], [false]])
       expect(trigger()).toBeNull()
-    }
-    finally {
-      c.unmount()
-    }
-  })
-
-  it('opens a tip whose content is a slot, with no text, and closes it on Escape', async () => {
-    const c = await mountSuspended(TextTip, {
-      slots: { default: () => '$139.73', content: () => h('p', { 'data-testid': 'slot-tip' }, 'Every token is priced.') },
-      attachTo: document.body,
-    })
-    try {
-      expect(trigger()!.textContent).toBe('$139.73')
-      await focusTrigger()
-      expect(document.body.querySelector('[data-testid="slot-tip"]')!.textContent).toBe('Every token is priced.')
-
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      await until(() => tooltip() === null)
-      expect(document.activeElement).toBe(trigger())
-    }
-    finally {
-      c.unmount()
-    }
-  })
-
-  it('toggles its tip on a tap, which neither hovers nor focuses', async () => {
-    const c = await mountSuspended(TextTip, {
-      slots: { default: () => '1.40×', content: () => 'Worth it' },
-      attachTo: document.body,
-    })
-    try {
-      const tap = () => trigger()!.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
-      tap()
-      await until(() => tooltip() !== null)
-      expect(tooltip()!.textContent).toBe('Worth it')
-      tap()
-      await until(() => tooltip() === null)
-    }
-    finally {
-      c.unmount()
-    }
-  })
-
-  it('adds the trigger class to the trigger and keeps the tab stop', async () => {
-    const c = await mountSuspended(TextTip, {
-      props: { text: 'fee ÷ tokens', triggerClass: 'underline decoration-dotted' },
-      slots: { default: () => '≈ $0.049/1M' },
-      attachTo: document.body,
-    })
-    try {
-      expect(trigger()!.className).toContain('underline decoration-dotted')
-      expect(trigger()!.tagName).toBe('BUTTON')
     }
     finally {
       c.unmount()

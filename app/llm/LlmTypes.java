@@ -4,7 +4,6 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -342,15 +341,14 @@ public final class LlmTypes {
             String apiKey,
             List<ModelInfo> models,
             PaymentModality paymentModality,
-            BigDecimal subscriptionMonthlyUsd,
-            @Nullable LocalDate subscriptionStartedAt
+            BigDecimal subscriptionMonthlyUsd
     ) {
         /** Convenience constructor — defaults the modality to the provider's
-         *  default ({@link PaymentModality#defaultFor}), the subscription
-         *  price to zero and its start to unset. For call sites that don't carry a billing shape. */
+         *  default ({@link PaymentModality#defaultFor}) and the subscription
+         *  price to zero. For call sites that don't carry a billing shape. */
         public ProviderConfig(String name, String baseUrl, String apiKey, List<ModelInfo> models) {
             this(name, baseUrl, apiKey, models,
-                    PaymentModality.defaultFor(name), BigDecimal.ZERO, null);
+                    PaymentModality.defaultFor(name), BigDecimal.ZERO);
         }
     }
 

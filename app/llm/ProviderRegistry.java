@@ -12,8 +12,6 @@ import services.Tx;
 import utils.GsonHolder;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -45,9 +43,6 @@ public final class ProviderRegistry {
     private static final String CONFIG_KEY_PREFIX = "provider.";
     /** Settings &gt; LLM Providers: pins the provider {@link #getPrimary()} returns. */
     public static final String PRIMARY_PROVIDER_KEY = "llm.primaryProvider";
-
-    /** {@code provider.<name>.subscriptionStartedAt}: the day the subscription began, an ISO date (JF-1353). */
-    public static final String SUBSCRIPTION_STARTED_AT_SUFFIX = ".subscriptionStartedAt";
 
     /** Providers whose {@code provider.*} credentials are image-generation only (JCLAW-225, BFL Flux)
      *  and must NOT be registered as chat LlmProviders — they don't speak {@code /chat/completions}.
@@ -192,10 +187,8 @@ public final class ProviderRegistry {
         var modality = PaymentModality.parseOrDefault(modalityRaw, name);
         var subscriptionMonthly = parseSubscriptionMonthly(
                 configMap.get(CONFIG_KEY_PREFIX + name + ".subscriptionMonthlyUsd"));
-        var subscriptionStarted = parseSubscriptionStarted(
-                configMap.get(CONFIG_KEY_PREFIX + name + SUBSCRIPTION_STARTED_AT_SUFFIX));
 
-        return new ProviderConfig(name, baseUrl, apiKey, models, modality, subscriptionMonthly, subscriptionStarted);
+        return new ProviderConfig(name, baseUrl, apiKey, models, modality, subscriptionMonthly);
     }
 
     private static final List<String> PRICE_FIELDS =
@@ -222,16 +215,6 @@ public final class ProviderRegistry {
         } catch (JsonParseException | IllegalStateException _) {
             // Skip malformed model JSON
             return List.of();
-        }
-    }
-
-    /** The day the subscription began (JF-1353), or null when unset or, in a hand-written row, not a date. */
-    private static @Nullable LocalDate parseSubscriptionStarted(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        try {
-            return LocalDate.parse(raw.trim());
-        } catch (DateTimeParseException _) {
-            return null;
         }
     }
 

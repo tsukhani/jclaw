@@ -22,7 +22,6 @@ import services.ConfigService;
 import services.EventLogger;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
-import services.SubscriptionValue;
 import services.Tx;
 import tools.LoadTestSleepTool;
 import utils.ApiResponses;
@@ -106,13 +105,8 @@ public class ApiMetricsController extends Controller {
     public record CostRow(String timestamp, Long agentId, String channelType, String usageJson,
                           String modelProvider) {}
 
-    /**
-     * {@code resetAt} is the Chat Cost reset point, absent until the first reset; {@code since} never precedes it.
-     * {@code subscriptions} holds each subscription's fee and value over 7 days, 30 days and all time, fleet-wide
-     * whatever {@code since} and the filters are (JF-1353); empty for an agent other than main.
-     */
-    public record CostResponse(String since, @Nullable String resetAt, List<CostRow> rows,
-                               List<SubscriptionValue.ProviderValue> subscriptions) {}
+    /** {@code resetAt} is the Chat Cost reset point, absent until the first reset; {@code since} never precedes it. */
+    public record CostResponse(String since, @Nullable String resetAt, List<CostRow> rows) {}
 
     public record CompressionTypeTotal(@Nullable String contentType, long tokensBefore, long tokensAfter) {}
 
@@ -743,12 +737,8 @@ public class ApiMetricsController extends Controller {
         // By instant, not by the ISO text: Instant.toString drops a zero fraction, so the text misorders one second.
         timed.sort(Comparator.comparing(TimedCostRow::at));
         var rows = timed.stream().map(TimedCostRow::row).toList();
-        var subscriptions = RequestPrincipal.isOperatorOrMainAgent()
-                ? SubscriptionValue.forFleet(resetAt, AppClock.now())
-                : List.<SubscriptionValue.ProviderValue>of();
 
-        renderJSON(GSON.toJson(new CostResponse(since.toString(), resetAt != null ? resetAt.toString() : null, rows,
-                subscriptions)));
+        renderJSON(GSON.toJson(new CostResponse(since.toString(), resetAt != null ? resetAt.toString() : null, rows)));
     }
 
     /**
