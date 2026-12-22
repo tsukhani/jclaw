@@ -764,32 +764,33 @@ class ApprovalPromptTest extends UnitTest {
     }
 
     /** Waits for a sent message whose controls name an approval that is still open. */
-    private String awaitTelegramApprovalId() throws InterruptedException {
-        for (int i = 0; i < 400; i++) {
-            var match = server.requests().stream()
+    private String awaitTelegramApprovalId() {
+        var found = new AtomicReference<String>();
+        AwaitFixture.await().untilAsserted(() -> {
+            found.set(server.requests().stream()
                     .filter(r -> r.method().equalsIgnoreCase("sendMessage"))
                     .map(r -> TELEGRAM_CALLBACK_ID.matcher(r.body()))
                     .filter(Matcher::find)
                     .map(m -> m.group(1))
                     .filter(TelegramApprovalService::isPending)
-                    .findFirst();
-            if (match.isPresent()) return match.get();
-            Thread.sleep(10);
-        }
-        throw new AssertionError("no message with approve and deny controls arrived: " + telegramSent());
+                    .findFirst().orElse(null));
+            assertNotNull(found.get(), () -> "no message with approve and deny controls arrived: " + telegramSent());
+        });
+        return found.get();
     }
 
-    private static String awaitSlackApprovalId(List<List<LayoutBlock>> posts) throws InterruptedException {
-        for (int i = 0; i < 400; i++) {
-            for (var blocks : posts) {
-                if (blocks.stream().noneMatch(ActionsBlock.class::isInstance)) continue;
-                var id = slackApprovalId(blocks);
-                if (SlackApprovalService.isPending(id)) return id;
-            }
-            Thread.sleep(10);
-        }
-        throw new AssertionError("no message with approve and deny controls was posted: "
-                + posts.stream().map(ApprovalPromptTest::slackSent).toList());
+    private static String awaitSlackApprovalId(List<List<LayoutBlock>> posts) {
+        var found = new AtomicReference<String>();
+        AwaitFixture.await().untilAsserted(() -> {
+            found.set(posts.stream()
+                    .filter(blocks -> blocks.stream().anyMatch(ActionsBlock.class::isInstance))
+                    .map(ApprovalPromptTest::slackApprovalId)
+                    .filter(SlackApprovalService::isPending)
+                    .findFirst().orElse(null));
+            assertNotNull(found.get(), () -> "no message with approve and deny controls was posted: "
+                    + posts.stream().map(ApprovalPromptTest::slackSent).toList());
+        });
+        return found.get();
     }
 
     /** The test's one agent bound to Telegram: a bot token binds a single agent. */

@@ -222,13 +222,12 @@ class ApprovalPromptOrderTest extends UnitTest {
         }
 
         /** Waits until the thread, having started to ask, is parked with nothing to wake it but a lock, or has finished. */
-        void awaitWaitingOrDone() throws InterruptedException {
-            for (int i = 0; i < 1_000; i++) {
+        void awaitWaitingOrDone() {
+            AwaitFixture.await().untilAsserted(() -> {
                 var state = thread.getState();
-                if (asking && (state == Thread.State.WAITING || state == Thread.State.TERMINATED)) return;
-                Thread.sleep(5);
-            }
-            throw new AssertionError("the second prompt neither waited for the chat nor went ahead: " + thread.getState());
+                assertTrue(asking && (state == Thread.State.WAITING || state == Thread.State.TERMINATED),
+                        "the second prompt neither waited for the chat nor went ahead: " + state);
+            });
         }
 
         boolean finishedWithin(long millis) throws InterruptedException {
