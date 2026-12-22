@@ -1096,12 +1096,8 @@ class ApiSystemControllerTest extends FunctionalTest {
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
-    private static void waitUntil(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!condition.getAsBoolean()) {
-            assertTrue(System.nanoTime() < deadline, "timed out");
-            Thread.sleep(10);
-        }
+    private static void waitUntil(BooleanSupplier condition) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(condition::getAsBoolean);
     }
 
     /**
