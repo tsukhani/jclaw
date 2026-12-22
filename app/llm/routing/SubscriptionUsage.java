@@ -388,7 +388,7 @@ public final class SubscriptionUsage {
             record.addProperty("chargedFrom", found.toString());
             try {
                 // Its own transaction: a failed write must not doom the request or job that read the balance.
-                Tx.inOwnTransaction(() -> ConfigService.set("usage." + provider + ".chargedFrom", record.toString()));
+                Tx.inOwnTransaction(() -> ConfigService.set(chargedFromKey(provider), record.toString()));
             } catch (RuntimeException e) {
                 EventLogger.warn("router", ("Could not keep when ollama.com began charging provider '%s' (%s); the "
                         + "moment stands until a restart").formatted(provider, e.getClass().getSimpleName()));
@@ -405,10 +405,15 @@ public final class SubscriptionUsage {
         return known != null && known.periodFrom().equals(periodFrom) ? known.chargedFrom() : null;
     }
 
+    /** The Config key that keeps {@code provider}'s {@link #chargedFrom(String, Instant)} record. */
+    public static String chargedFromKey(String provider) {
+        return "usage." + provider + ".chargedFrom";
+    }
+
     private static @Nullable ChargedFrom storedChargedFrom(String provider) {
         var known = CHARGED_FROM.get(provider);
         if (known == null) {
-            var loaded = parseChargedFrom(ConfigService.get("usage." + provider + ".chargedFrom"));
+            var loaded = parseChargedFrom(ConfigService.get(chargedFromKey(provider)));
             known = Objects.requireNonNullElse(CHARGED_FROM.putIfAbsent(provider, loaded), loaded);
         }
         return known == NO_CHARGED_FROM ? null : known;

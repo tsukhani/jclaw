@@ -139,7 +139,7 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
     expect(p.feeSoFar).toBeCloseTo(100 * charged / 30, 12)
   })
 
-  it('reads as before for a period charged from its start, or with no moment learnt', () => {
+  it('reads as before for a period charged from its start, or with no moment learned', () => {
     const before = billingPeriod(sub(), live(undefined))!
     expect(before).toEqual({
       from: PERIOD_FROM, until: PERIOD_UNTIL, spent: 300 - 291.95683, allowance: 300,

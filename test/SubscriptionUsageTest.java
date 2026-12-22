@@ -6,6 +6,7 @@ import llm.routing.SubscriptionUsage;
 import llm.routing.SubscriptionUsage.Credit;
 import llm.routing.SubscriptionUsage.Group;
 import llm.routing.SubscriptionUsage.Range;
+import models.EventLog;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
 import services.EventLogger;
+import services.Tx;
 import utils.AppClock;
 import utils.HttpFactories;
 import utils.LlmErrorTemplates.Failure;
@@ -43,7 +45,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1449: reading the request history the same endpoint answers with since the windows went.
  * JF-1238: reading the windows, their resets and the credit from {@code /api/balance}, and the history by model.
  * JF-1355: a credit plan's used included credit is the guard's pressure.
- * JF-1390: when ollama.com began charging a credit plan's account in dollars, learnt from the 24h history and kept.
+ * JF-1390: when ollama.com began charging a credit plan's account in dollars, learned from the 24h history and kept.
  */
 class SubscriptionUsageTest extends UnitTest {
 
@@ -828,7 +830,7 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void withNoCountsOnlyHourOrNoChargedHourAfterTheLastOneNothingIsLearnt() {
+    void withNoCountsOnlyHourOrNoChargedHourAfterTheLastOneNothingIsLearned() {
         var cases = Map.of(
                 "no buckets", day(),
                 "idle hours only", day(idle("2026-12-22T12:00:00Z"), idle("2026-12-22T13:00:00Z")),
@@ -922,7 +924,7 @@ class SubscriptionUsageTest extends UnitTest {
 
         readRouterAt(READ_AT, routed(PERIOD_BALANCE, ALL_CHARGED, new CopyOnWriteArrayList<>()));
         assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
-        assertEquals(lastPeriod, ConfigService.get(chargedFromKey()), "nothing new is learnt, so nothing is written");
+        assertEquals(lastPeriod, ConfigService.get(chargedFromKey()), "nothing new is learned, so nothing is written");
 
         readRouterAt(READ_AT.plus(Duration.ofHours(1)), routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
         assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
@@ -982,8 +984,62 @@ class SubscriptionUsageTest extends UnitTest {
         assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM), "the write failed, so a restart has nothing to read");
     }
 
+    @Test
+    void aMomentThatCannotBeKeptLeavesTheCallersTransactionToCommit() {
+        var callers = "su-test.caller." + provider;
+        ConfigService.failWritesForTest(chargedFromKey());
+        try {
+            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey(), "{}"));
+            var events = EventLogger.captureForTest(() -> Tx.run(() -> {
+                callersRow(callers).save();
+                readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+            }));
+
+            assertEquals(List.of("WARN Could not keep when ollama.com began charging provider '" + provider + "' ("
+                    + unwritable.getClass().getSimpleName() + "); the moment stands until a restart"), events.stream()
+                    .filter(e -> e.message().contains("began charging")).map(e -> e.level() + " " + e.message()).toList());
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+        try {
+            assertEquals(1L, Tx.run(() -> EventLog.count("category = ?1", callers)),
+                    "the failed write rolled back its own transaction only, so the caller's row committed");
+            assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        } finally {
+            Tx.run(() -> EventLog.delete("category = ?1", callers));
+        }
+    }
+
+    @Test
+    void aFailedHistoryReadLeavesTheMomentAndTheNextWaitsTheHour() {
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+        var seen = new CopyOnWriteArrayList<String>();
+        var failing = routed(Map.of("/api/balance", Reply.ok(PERIOD_BALANCE),
+                "/api/usage", new Reply(503, "unavailable", null)), seen);
+        var hourOn = READ_AT.plus(Duration.ofHours(1));
+
+        readRouterAt(hourOn, failing);
+        readRouterAt(hourOn.plusSeconds(3599), failing);
+        assertEquals(List.of(BALANCE, DAY, BALANCE), seen, "a 503 is no back-off: the next history read waits the hour");
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals(LATE_START_RECORD, ConfigService.get(chargedFromKey()));
+
+        readRouterAt(hourOn.plusSeconds(3660), failing);
+        assertEquals(List.of(BALANCE, DAY, BALANCE, BALANCE, DAY), seen, "an hour on, it is asked again");
+    }
+
+    /** A row written in the caller's own transaction, as TxTest's are. */
+    private static EventLog callersRow(String category) {
+        var row = new EventLog();
+        row.level = "INFO";
+        row.category = category;
+        row.message = "written in the caller's transaction";
+        row.timestamp = AppClock.now();
+        return row;
+    }
+
     private String chargedFromKey() {
-        return "usage." + provider + ".chargedFrom";
+        return SubscriptionUsage.chargedFromKey(provider);
     }
 
     private static String balance(Instant periodFrom) {

@@ -74,6 +74,8 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "llm/ToolCapabilityMemo.java: get(key",
             "llm/ToolCapabilityMemo.java: set(key",
             "llm/routing/RouterPolicy.java: get(modelsKey(c)",
+            "llm/routing/SubscriptionUsage.java: get(chargedFromKey(provider)",
+            "llm/routing/SubscriptionUsage.java: set(chargedFromKey(provider)",
             "services/ChromeBridgePolicy.java: getBoolean(key(agent.name, ALLOW_ALL_SITES)",
             "services/ChromeBridgePolicy.java: getBoolean(key(agent.name, CLICK_WITHOUT_APPROVAL)",
             "services/ChromeBridgePolicy.java: getBoolean(key(agent.name, ALLOW_SCRIPT)",

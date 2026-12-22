@@ -92,7 +92,7 @@ public final class SubscriptionValue {
      * A subscription as Chat Cost bills it.
      *
      * @param credit      its provider's last credit reading; null without one
-     * @param chargedFrom when its provider began charging the account in dollars this credit period; null when not learnt
+     * @param chargedFrom when its provider began charging the account in dollars this credit period; null when not learned
      */
     public record Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
                        SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom, @Nullable Instant chargedFrom) {
@@ -317,7 +317,10 @@ public final class SubscriptionValue {
         }
     }
 
-    /** The earliest a plan's credit period figure reaches back: its start, at most one period ago; null with none. */
+    /**
+     * The earliest a plan's credit period figure reaches back: its start, or when its provider began charging in dollars
+     * if that is later, at most one period ago; null with none.
+     */
     private static @Nullable Instant creditFloor(Plan plan, Instant now) {
         var creditFrom = plan.creditFrom();
         if (creditFrom == null) return null;
@@ -486,7 +489,10 @@ public final class SubscriptionValue {
                 List.copyOf(acc.unpricedModels), acc.models(table));
     }
 
-    /** From the later of the period's start and {@code cutAt}: the reset, or the start date for the verdicts. */
+    /**
+     * From the latest of the period's start, when its provider began charging in dollars and {@code cutAt}: the reset, or
+     * the start date for the verdicts.
+     */
     private static @Nullable CreditPeriod creditPeriod(Plan plan, List<PricedPart> parts,
                                                        OllamaCloudRates.@Nullable Table table,
                                                        @Nullable Instant cutAt, Instant now) {

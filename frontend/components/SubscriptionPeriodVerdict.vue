@@ -3,7 +3,7 @@
 // is the provider's, not an estimate, so it is never Can't tell; it is account-wide, so JClaw's estimate of its own turns
 // shows beside it.
 import TextTip from '~/components/TextTip.vue'
-import { dayClock } from '~/utils/outline-time'
+import { formatDateTime } from '~/utils/schedule'
 import {
   bound, formatDay, formatDays, formatSpan, money, ratio, signedMoney, VERDICT_LOOK, type BillingPeriod,
 } from '~/utils/subscription-value'
@@ -34,7 +34,7 @@ const span = computed(() => {
 const charged = computed(() => {
   const p = props.period
   return p.chargedFrom && p.chargedDays !== undefined
-    ? { at: dayClock(p.chargedFrom, props.zone, new Date()), days: p.chargedDays }
+    ? { at: formatDateTime(p.chargedFrom, props.zone), days: p.chargedDays }
     : null
 })
 </script>
@@ -93,7 +93,7 @@ const charged = computed(() => {
             {{ money(period.spent) }}
           </dd>
           <dt class="font-sans">
-            Fee so far
+            {{ charged ? 'Fee since charging began' : 'Fee so far' }}
           </dt>
           <dd class="text-right">
             {{ money(period.feeSoFar) }}
@@ -115,7 +115,7 @@ const charged = computed(() => {
         </dl>
         <p v-if="charged">
           {{ span }}, {{ formatDays(period.elapsedDays) }} days so far. {{ publisher }} began charging this account in
-          dollars on {{ charged.at }}, so the fee counts from then: {{ money(monthlyUsd) }}/mo × {{ formatDays(charged.days) }}
+          dollars on {{ charged.at }}, so the fee counts from then: {{ money(monthlyUsd) }}/mo × {{ charged.days.toFixed(2) }}
           ÷ 30.
         </p>
         <p v-else>

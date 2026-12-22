@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
@@ -992,20 +992,21 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     return sub
   }
 
-  it('counts the fee from when Ollama began charging, named in the app\'s zone (JF-1390)', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
-    vi.setSystemTime(new Date('2026-12-22T14:16:20Z'))
-    stub({ subscriptions: [chargedLate()], plan: CHARGED_LATE, timezone: 'Asia/Kuala_Lumpur' })
+  // 03:00 UTC on 22 Dec is 11 am in Kuala Lumpur and 10 pm the day before in New York: one browser zone cannot show both.
+  it.each([
+    ['Asia/Kuala_Lumpur', '22 Dec 2026 · 11 am'],
+    ['America/New_York', '21 Dec 2026 · 10 pm'],
+  ])('counts the fee from when Ollama began charging, named in the zone Settings sets (%s) (JF-1390)', async (zone, at) => {
+    stub({ subscriptions: [chargedLate()], plan: CHARGED_LATE, timezone: zone })
     const wrapper = await mountPanel()
     try {
       expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5.1 of 31 days', state: 'Worth it',
-        figures: '5.14× · +$6.48',
-        amounts: '$8.04 spent vs $1.57 fee since charging began 22 Dec, 11:00 am · JClaw\'s estimate $3.42' })
+        figures: '5.14× · +$6.48', amounts: `$8.04 spent vs $1.57 fee since charging began ${at} · JClaw's estimate $3.42` })
       expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
-        'Billing period · 5.1 of 31 days: Worth it Credit spent $8.04 Fee so far $1.57 Ratio · net 5.14× · +$6.48 '
-        + 'JClaw\'s estimate $3.42 '
-        + 'Dec 17, 2026 – Jan 17, 2027, 5.1 days so far. Ollama began charging this account in dollars on 22 Dec, 11:00 am, '
-        + 'so the fee counts from then: $100.00/mo × 0.5 ÷ 30. '
+        'Billing period · 5.1 of 31 days: Worth it Credit spent $8.04 Fee since charging began $1.57 '
+        + 'Ratio · net 5.14× · +$6.48 JClaw\'s estimate $3.42 '
+        + `Dec 17, 2026 – Jan 17, 2027, 5.1 days so far. Ollama began charging this account in dollars on ${at}, `
+        + 'so the fee counts from then: $100.00/mo × 0.47 ÷ 30. '
         + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $8.04 of $300.00, for the '
         + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
         + 'this verdict is never Can\'t tell. '
@@ -1014,7 +1015,6 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
     finally {
       wrapper.unmount()
-      vi.useRealTimers()
     }
   })
 
@@ -1026,8 +1026,14 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       try {
         expect(await billingRow(wrapper), String(creditChargedFrom)).toEqual({ label: 'Billing period · 5 of 31 days',
           state: 'Worth it', figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far · JClaw\'s estimate $25.30' })
-        expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
-          .toContain('Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30.')
+        expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
+          'Billing period · 5 of 31 days: Worth it Credit spent $31.80 Fee so far $16.67 Ratio · net 1.91× · +$15.13 '
+          + 'JClaw\'s estimate $25.30 '
+          + 'Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30. '
+          + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $31.80 of $300.00, for the '
+          + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
+          + 'this verdict is never Can\'t tell. '
+          + 'JClaw\'s estimate is what its own Ollama Cloud turns since Dec 17, 2026 would cost at Ollama\'s published rates.')
       }
       finally {
         wrapper.unmount()

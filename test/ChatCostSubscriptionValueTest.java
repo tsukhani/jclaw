@@ -47,7 +47,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     private static final List<String> PROVIDER_KEYS = List.of(".baseUrl", ".apiKey", ".paymentModality",
             ".subscriptionMonthlyUsd", ".subscriptionStartedAt", ".subscriptionMeasureFrom");
     private static final String MEASURE_FROM = "provider.ollama-cloud.subscriptionMeasureFrom";
-    private static final String CHARGED_FROM_KEY = "usage.ollama-cloud.chargedFrom";
+    private static final String CHARGED_FROM_KEY = SubscriptionUsage.chargedFromKey(OLLAMA);
     private static final double CENT = 1e-6;
     private static final String PER_TOKEN = "jf1353-pertoken";
 

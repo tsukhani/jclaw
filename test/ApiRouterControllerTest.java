@@ -221,9 +221,11 @@ class ApiRouterControllerTest extends FunctionalTest {
     @Test
     void aCreditPlansStatusNamesWhenChargingBeganInItsPeriodAndTheZoneTimesAreShownIn() {
         var name = "arc-cf-" + UUID.randomUUID().toString().substring(0, 8);
-        var chargedFromKey = "usage." + name + ".chargedFrom";
+        var chargedFromKey = SubscriptionUsage.chargedFromKey(name);
+        var appZone = Tx.run(() -> ConfigService.get(TimezoneResolver.APP_CONFIG_KEY));
         register(name, "https://ollama.com/v1");
         try {
+            Tx.run(() -> ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, "America/New_York"));
             Tx.run(() -> ConfigService.set(chargedFromKey,
                     "{\"periodFrom\":\"2026-12-17T11:15:41Z\",\"chargedFrom\":\"2026-12-22T03:00:00Z\"}"));
             var credit = new Credit(291.95683, 300.0, Instant.parse("2026-12-17T11:15:41Z"),
@@ -233,7 +235,7 @@ class ApiRouterControllerTest extends FunctionalTest {
 
             var status = JsonParser.parseString(getContent(GET("/api/router/status"))).getAsJsonObject();
             assertEquals("2026-12-22T03:00:00Z", providerEntry(status, name).get("creditChargedFrom").getAsString());
-            assertEquals(TimezoneResolver.appZone().getId(), status.get("timezone").getAsString());
+            assertEquals("America/New_York", status.get("timezone").getAsString());
 
             SubscriptionUsage.putSnapshotForTest(name, new Snapshot(Map.of(), Map.of(), new Credit(300.0, 300.0,
                     Instant.parse("2027-01-17T11:15:41Z"), Instant.parse("2027-02-17T11:15:41Z"), 0.0), null,
@@ -242,7 +244,11 @@ class ApiRouterControllerTest extends FunctionalTest {
             assertEquals(JsonNull.INSTANCE, providerEntry(nextPeriod, name).get("creditChargedFrom"),
                     "the record is last period's");
         } finally {
-            Tx.run(() -> ConfigService.delete(chargedFromKey));
+            Tx.run(() -> {
+                ConfigService.delete(chargedFromKey);
+                if (appZone == null) ConfigService.delete(TimezoneResolver.APP_CONFIG_KEY);
+                else ConfigService.set(TimezoneResolver.APP_CONFIG_KEY, appZone);
+            });
             unregister(name);
         }
     }
