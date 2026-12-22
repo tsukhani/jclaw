@@ -682,10 +682,13 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             var drained = ConversationQueue.drain(conversationId, held);
             assertEquals(1, drained.size(), "the message waits behind the turn");
             QueueDrainOrchestrator.runOwned(conversationId, held, drained);
-            awaitUntil(() -> requests.size() == 1, "the drained message ran one turn");
+            AwaitFixture.await().untilAsserted(() ->
+                    assertEquals(1, requests.size(), "the drained message ran one turn"));
+            // The drained run releases the conversation once its own end finds nothing more queued.
+            AwaitFixture.awaitIdle(conversationId);
             return lastSent();
         } finally {
-            awaitReleased(conversationId);
+            ConversationQueue.releaseOwnership(conversationId);
         }
     }
 
@@ -747,19 +750,6 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
             var agent = Tx.run(() -> (Agent) Agent.findById(mainId));
             AgentRunner.runForTask(agent, QUERY, new TaskRunSink(run), null, "jf1060-fire", null, null);
         });
-    }
-
-    private static void awaitUntil(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(condition.getAsBoolean(), what + " within 30s");
-    }
-
-    // The drained run releases the conversation once its own end finds nothing more queued.
-    private static void awaitReleased(Long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) Thread.sleep(20);
-        ConversationQueue.releaseOwnership(conversationId);
     }
 
     // A turn and a fire run on their own threads with no ambient transaction; the test thread holds one.

@@ -76,11 +76,10 @@ class InlineChildStopMarkerTest extends UnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"Inline child stop\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -132,7 +131,7 @@ class InlineChildStopMarkerTest extends UnitTest {
         if (failure.get() instanceof AssertionError e) throw e;
         if (failure.get() != null) throw new AssertionError(failure.get());
         assertTrue(tab.ended.await(30, TimeUnit.SECONDS), "the stopped turn must still end");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(OperatorStop.STOPPED, stop.get());
         var rows = new ArrayList<>(CHILD_ROWS);
@@ -258,11 +257,6 @@ class InlineChildStopMarkerTest extends UnitTest {
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
-    }
-
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
     }
 
     /** The parent turn's own stream: whether it ended. */
