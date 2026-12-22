@@ -20,7 +20,11 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import tools.MessageTool;
+import utils.AppClock;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -47,6 +51,8 @@ class MessageToolTest extends TransactionalUnitTest {
     private static final String CFG_REPLY_TO_MODE = "telegram.replyTo.mode";
 
     private static final String BOT_TOKEN = "374:msg-action-bot";
+    /** When the first of two seeded conversations is stamped: updatedAt decides which one is the most recent. */
+    private static final Instant T0 = Instant.parse("2026-10-01T09:00:00Z");
     private static final String CHAT_ID = "424242";
 
     private Agent agent;
@@ -71,6 +77,10 @@ class MessageToolTest extends TransactionalUnitTest {
         clearActionConfig();
         if (server != null) server.close();
         TelegramChannel.clearForTest(BOT_TOKEN);
+    }
+
+    private static Clock at(Instant instant) {
+        return Clock.fixed(instant, ZoneOffset.UTC);
     }
 
     private static void clearActionConfig() {
@@ -200,9 +210,9 @@ class MessageToolTest extends TransactionalUnitTest {
     @Test
     void sendFromAChatTurnLandsInThatConversationNotTheNewestOne() throws Exception {
         // JCLAW-1211: two web chats with the same agent; the more recently updated one must not capture the send.
-        var calling = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
-        Thread.sleep(10);
-        var newer = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
+        var calling = AppClock.callWith(at(T0), () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
+        var newer = AppClock.callWith(at(T0.plusSeconds(1)),
+                () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
 
         var result = invokeToolInConversation(agent.id, calling.id,
                 "{\"action\":\"send\",\"message\":\"download started\"}");
@@ -214,16 +224,16 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void sendFromASubagentTurnLandsInTheConversationThatSpawnedIt() throws Exception {
-        var spawning = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
+        var spawning = AppClock.callWith(at(T0), () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
         var child = AgentService.create("msg-test-child", "openrouter", "gpt-4.1");
-        var childConv = Tx.run(() -> {
+        var childConv = AppClock.callWith(at(T0), () -> Tx.run(() -> {
             var c = ConversationService.create(child, "web", "admin");
             c.parentConversation = spawning;
             c.save();
             return c;
-        });
-        Thread.sleep(10);
-        var newer = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
+        }));
+        var newer = AppClock.callWith(at(T0.plusSeconds(1)),
+                () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
 
         var result = invokeToolInConversation(child.id, childConv.id,
                 "{\"action\":\"send\",\"message\":\"45%\"}");
@@ -281,9 +291,9 @@ class MessageToolTest extends TransactionalUnitTest {
 
     @Test
     void aCaptureTurnsWebSendToANamedConversationIsDelivered() throws Exception {
-        var named = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
-        Thread.sleep(10);
-        var latest = Tx.run(() -> ConversationService.create(agent, "web", "admin"));
+        var named = AppClock.callWith(at(T0), () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
+        var latest = AppClock.callWith(at(T0.plusSeconds(1)),
+                () -> Tx.run(() -> ConversationService.create(agent, "web", "admin")));
 
         var result = invokeToolInScope(agent.id, null, null,
                 "{\"action\":\"send\",\"message\":\"hi\",\"channel\":\"web\",\"target\":\"" + named.id + "\"}");
@@ -505,9 +515,8 @@ class MessageToolTest extends TransactionalUnitTest {
         // Seed two conversations, the second one more recently — inference
         // should pick the newer one's channel/peer.
         Tx.run(() -> {
-            ConversationService.create(agent, "slack", "C-OLD");
-            try { Thread.sleep(5); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-            ConversationService.create(agent, "telegram", "999");
+            AppClock.callWith(at(T0), () -> ConversationService.create(agent, "slack", "C-OLD"));
+            AppClock.callWith(at(T0.plusSeconds(1)), () -> ConversationService.create(agent, "telegram", "999"));
         });
         var result = invokeTool(agent.id, "{\"action\":\"send\",\"message\":\"hi\"}");
         // We expect a Telegram-shaped error (latest convo), not Slack.
@@ -525,11 +534,10 @@ class MessageToolTest extends TransactionalUnitTest {
         // CHAT_ID; a more-recent web conversation has peer "admin". A channel=telegram
         // send must target the binding's "u-1" — not the telegram conv peer (CHAT_ID)
         // and not the web peer ("admin", which Telegram rejects with "chat not found").
-        seedTelegramBindingAndConversation(); // binding telegram_user_id="u-1", telegram conv peer=CHAT_ID
-        Tx.run(() -> {
-            try { Thread.sleep(5); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-            ConversationService.create(agent, "web", "admin"); // more-recent web conv
-        });
+        // binding telegram_user_id="u-1", telegram conv peer=CHAT_ID
+        AppClock.runWith(at(T0), this::seedTelegramBindingAndConversation);
+        AppClock.callWith(at(T0.plusSeconds(1)),
+                () -> Tx.run(() -> ConversationService.create(agent, "web", "admin"))); // more-recent web conv
 
         var result = invokeTool(agent.id,
                 "{\"action\":\"send\",\"message\":\"daily briefing\",\"channel\":\"telegram\"}");
