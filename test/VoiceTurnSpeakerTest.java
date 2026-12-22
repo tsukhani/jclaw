@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 
 /**
@@ -244,11 +245,19 @@ class VoiceTurnSpeakerTest extends UnitTest {
         var speaker = new VoiceTurnSpeaker(sink, 7, new AtomicBoolean(), _ -> audio());
         var sentences = new LinkedBlockingQueue<String>();
         sentences.offer(VoiceTurnSpeaker.QUEUED);
+        var speaking = Thread.currentThread();
+        var lateFailure = new AtomicReference<Throwable>();
         var late = Thread.ofVirtual().start(() -> {
+            // The reply comes only once the speaker has read the marker and waits with no timeout, which no backstop
+            // ends; a wait with any timeout parks TIMED_WAITING and never lets it through.
             try {
-                Thread.sleep(3 * BACKSTOP.toMillis());
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
+                AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                    assertEquals(List.of(), List.copyOf(sentences), "the speaker never read the queued marker");
+                    assertEquals(Thread.State.WAITING, speaking.getState(),
+                            "the speaker is not waiting untimed for the reply");
+                });
+            } catch (Throwable t) {
+                lateFailure.set(t);
             }
             sentences.offer("Here it is.");
             sentences.offer(VoiceTurnSpeaker.END_OF_TURN);
@@ -258,6 +267,7 @@ class VoiceTurnSpeakerTest extends UnitTest {
                 () -> speaker.speakAll(sentences, IGNORE_FIRST_AUDIO));
         late.join();
 
+        assertNull(lateFailure.get());
         assertTrue(ended);
         assertEquals(List.of("reply", "audio"), sink.types());
         assertEquals(List.of("Here it is."), sink.texts());
