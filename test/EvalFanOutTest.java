@@ -9,6 +9,7 @@ import services.evals.EvalFanOut;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,14 +28,25 @@ class EvalFanOutTest extends UnitTest {
                 .toList();
     }
 
-    /** Peak cases in flight when each one holds its slot for {@code holdMs}. */
-    private static int peakInFlight(int caseCount, int maxConcurrency, long holdMs) {
+    /** What a case does while it holds its slot. */
+    @FunctionalInterface
+    private interface Hold {
+        void hold() throws InterruptedException;
+    }
+
+    private static Hold holdingFor(long holdMs) {
+        // Held as a model call holds it, with no latch to end it: a case let in past the ceiling would overlap it.
+        return () -> SimulatedDelay.of(holdMs);
+    }
+
+    /** Peak cases in flight when each one runs {@code hold} in its slot. */
+    private static int peakInFlight(int caseCount, int maxConcurrency, Hold hold) {
         var inFlight = new AtomicInteger();
         var peak = new AtomicInteger();
         var ids = EvalFanOut.mapCasesBounded(cases(caseCount), maxConcurrency, testCase -> {
             peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
             try {
-                Thread.sleep(holdMs);
+                hold.hold();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
@@ -52,25 +64,29 @@ class EvalFanOutTest extends UnitTest {
     void fanOutRespectsTheConcurrencyCeiling() {
         // Six cases, ceiling of 2: the semaphore must keep the peak at 2 no matter
         // how many virtual threads the pool creates.
-        var peak = peakInFlight(6, 2, 50);
+        var peak = peakInFlight(6, 2, holdingFor(50));
 
         assertTrue(peak <= 2, "expected at most 2 cases in flight, peaked at " + peak);
     }
 
     @Test
     void aCeilingOfOneRunsTheCasesOneAtATime() {
-        assertEquals(1, peakInFlight(4, 1, 20));
+        assertEquals(1, peakInFlight(4, 1, holdingFor(20)));
     }
 
     @Test
     void aCeilingBelowOneIsTreatedAsOne() {
-        assertEquals(1, peakInFlight(3, 0, 20));
+        assertEquals(1, peakInFlight(3, 0, holdingFor(20)));
     }
 
     @Test
     void casesRunConcurrently() {
-        // Overlap, not wall time: a loaded host delays every wakeup, while only a serial run peaks at 1.
-        var peak = peakInFlight(8, EvalFanOut.DEFAULT_CONCURRENCY, 200);
+        // Overlap, not wall time: each case waits until two are in flight, which only a serial run never reaches.
+        var two = new CountDownLatch(2);
+        var peak = peakInFlight(8, EvalFanOut.DEFAULT_CONCURRENCY, () -> {
+            two.countDown();
+            if (!two.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("no second case came in flight");
+        });
 
         assertTrue(peak > 1, "expected cases in flight together, peaked at " + peak);
         assertTrue(peak <= EvalFanOut.DEFAULT_CONCURRENCY, "peaked above the default ceiling at " + peak);

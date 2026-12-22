@@ -177,7 +177,8 @@ class EvalRunnerTest extends UnitTest {
     void perCaseLatencyReflectsTheResponder() {
         var report = EvalRunner.run(new EvalSuite("slow", "fixture", List.of(caseSaying("slow", "ok"))),
                 testCase -> {
-                    Thread.sleep(200);
+                    // EvalRunner times a case on System.nanoTime, which no fake clock reaches.
+                    SimulatedDelay.of(200);
                     return new EvalScorer.Response("ok", List.of(), 1);
                 });
 
