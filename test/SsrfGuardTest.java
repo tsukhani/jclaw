@@ -263,17 +263,22 @@ class SsrfGuardTest extends UnitTest {
     }
 
     @Test
-    void aHostIsLookedUpAgainOnceItsUnansweredLookupEnds() throws Exception {
+    void aHostIsLookedUpAgainOnceItsUnansweredLookupEnds() {
         var host = "unanswered-ended-jf619.invalid";
         var url = "https://" + host + "/";
-        var waited = SsrfGuard.callWithUnansweredHostsForTest(Set.of(host), Duration.ofMillis(300), () -> {
+        SsrfGuard.callWithUnansweredHostsForTest(Set.of(host), Duration.ofMillis(300), () -> {
             assertThrowsExactly(SecurityException.class, () -> SsrfGuard.assertUrlSafe(url, Duration.ofMillis(100)));
-            Thread.sleep(800);
-            long started = System.nanoTime();
-            assertThrowsExactly(SecurityException.class, () -> SsrfGuard.assertUrlSafe(url, Duration.ofMillis(100)));
-            return (System.nanoTime() - started) / 1_000_000;
+            // While that lookup is outstanding, each try is refused at once and starts no lookup of its own.
+            AwaitFixture.await().untilAsserted(() -> {
+                long started = System.nanoTime();
+                assertThrowsExactly(SecurityException.class,
+                        () -> SsrfGuard.assertUrlSafe(url, Duration.ofMillis(100)));
+                long waited = (System.nanoTime() - started) / 1_000_000;
+                assertTrue(waited >= 100,
+                        "the ended lookup no longer refuses the host at once: waited " + waited + " ms");
+            });
+            return null;
         });
-        assertTrue(waited >= 100, "the ended lookup no longer refuses the host at once: waited " + waited + " ms");
     }
 
     @Test
