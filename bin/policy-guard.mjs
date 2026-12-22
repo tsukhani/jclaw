@@ -49,8 +49,10 @@ export const REASONS = {
   stash: "git stash with untracked files round-trips other sessions' work through the stash (AGENTS.md Policy): verify "
     + "in a detached worktree holding HEAD plus your diff instead.",
   fork: "A JClaw session does no work in the play1 fork (AGENTS.md Policy): its code, commits and releases belong to a "
-    + "fork session, and a change there reaches the jars every running instance loads. Reading it is fine. File a PF "
-    + "ticket for the defect and hand it to a fork session, or tell the operator it is ready.",
+    + "fork session, and a change there reaches the jars every running instance loads. Reading it is fine: list its "
+    + "tags with git for-each-ref refs/tags, its stashes with git log -g refs/stash and its ignored files with git "
+    + "status --ignored. File a PF ticket for the defect and hand it to a fork session, or tell the operator it is "
+    + "ready.",
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
@@ -462,64 +464,12 @@ function inFork(path, ctx) {
 const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
   "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
 
-// worktree, stash, tag and clean also list or preview, and reading the fork stays allowed. A form counts as a read
-// only when every option in it is a known read: a value-taking option swallows the next word (`clean -e -n` deletes,
-// `tag -m -l v2` tags), and git takes a long option's unique prefix (`clean --exclud -n` deletes, `tag --mess -l v2`
-// tags), so any option not recognised whole makes the form a write.
-const TAG_READ_LONG = /^--(?:list|verify|contains|no-contains|points-at|merged|no-merged|sort|format|ignore-case|column|no-column|color|no-color|omit-empty)(?:=|$)/;
-const TAG_LIST_MODE = /^(?:--(?:list|verify|contains|no-contains|points-at|merged|no-merged)(?:=|$)|-[lvi]*[lvn])/;
-
-// Bare, these take the next word as their value: --format and --sort do not list (`tag --format -l v2` tags), and the
-// filters imply listing whatever they take.
-const TAG_VALUE_NO_LIST = /^--(?:format|sort)$/;
-const TAG_VALUE_LISTS = /^--(?:contains|no-contains|points-at|merged|no-merged)$/;
-
-function tagReads(rest) {
-  let listMode = false;
-  let names = false;
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    if (a === "--") break;
-    if (TAG_VALUE_NO_LIST.test(a)) return false;
-    if (TAG_VALUE_LISTS.test(a)) { listMode = true; i++; continue; }
-    if (a.startsWith("--") && !TAG_READ_LONG.test(a)) return false;
-    if (a.startsWith("-") && !a.startsWith("--") && !/^-[lvi]*(?:n\d*)?$/.test(a)) return false;
-    if (TAG_LIST_MODE.test(a)) listMode = true;
-    else if (!a.startsWith("-")) names = true;
-  }
-  return listMode || !names;
-}
-
-function cleanDryRun(rest) {
-  let dryRun = false;
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    if (a === "--") break;
-    if (a.startsWith("--")) {
-      if (a === "--dry-run") dryRun = true;
-      else if (!a.startsWith("--exclude=")) return false;
-    } else if (/^-[A-Za-z]+$/.test(a)) {
-      for (let k = 1; k < a.length; k++) {
-        if (a[k] === "n") dryRun = true;
-        if (a[k] === "e") { if (k === a.length - 1) i++; break; }
-      }
-    }
-  }
-  return dryRun;
-}
-
-function writesFile(a) {
-  const name = a.split("=")[0];
-  return a.startsWith("--output") || (name.length >= 3 && "--output".startsWith(name));
-}
-
+// tag, stash and clean are refused in the fork in every form. Telling their reads from their writes meant copying
+// git's option parsing (unique long-option prefixes, value-taking options that swallow the next word), and four
+// copies leaked a write (JF-1358). Their reads go through commands that never write: for-each-ref, log -g, status.
 function writesInFork(sub, rest) {
   if (!FORK_GIT_WRITES.has(sub)) return false;
-  if (sub === "worktree") return rest[0] !== "list";
-  if (sub === "stash") return (rest[0] !== "list" && rest[0] !== "show") || rest.some(writesFile);
-  if (sub === "tag") return !tagReads(rest);
-  if (sub === "clean") return !cleanDryRun(rest);
-  return true;
+  return sub !== "worktree" || rest[0] !== "list";
 }
 
 function gitRule(cmd, ctx) {
