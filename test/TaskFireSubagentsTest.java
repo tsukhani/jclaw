@@ -66,18 +66,14 @@ class TaskFireSubagentsTest extends TransactionalUnitTest {
         try (var _ = SubagentRegistry.stopWhenTaskRunCancelled(taskRunId)) {
             assertTrue(TaskRunRegistry.requestCancel(taskRunId));
 
-            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (!childFuture.isCancelled() && System.nanoTime() < deadline) Thread.sleep(20);
-            assertTrue(childFuture.isCancelled(), "the subagent the fire was waiting on is stopped");
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                    assertTrue(childFuture.isCancelled(), "the subagent the fire was waiting on is stopped"));
             // kill cancels the future before it writes the row, so the row can lag.
-            SubagentRun row = null;
-            while (System.nanoTime() < deadline) {
-                JPA.em().clear();
-                row = SubagentRun.findById(childRunId);
-                if (row.status == SubagentRun.Status.KILLED) break;
-                Thread.sleep(20);
-            }
-            assertEquals(SubagentRun.Status.KILLED, row.status);
+            var row = AwaitFixture.await().atMost(Duration.ofSeconds(5)).alias("the child run's row marked KILLED")
+                    .until(() -> {
+                        JPA.em().clear();
+                        return (SubagentRun) SubagentRun.findById(childRunId);
+                    }, r -> r.status == SubagentRun.Status.KILLED);
             assertTrue(row.outcome.contains("task run that started it was canceled"), row.outcome);
         } finally {
             SubagentRegistry.unregister(childRunId);
@@ -92,16 +88,20 @@ class TaskFireSubagentsTest extends TransactionalUnitTest {
         ScheduledFuture<?> watchdog = null;
         try {
             watchdog = arm(taskRunId, Duration.ofMillis(400), Duration.ZERO);
-            // The fire itself records nothing while it waits; only its subagent works, for three idle limits.
-            for (int i = 0; i < 24; i++) {
-                SubagentRegistry.touch(childRunId);
-                Thread.sleep(50);
-            }
-            assertFalse(TaskRunRegistry.isCancelled(taskRunId), "a working subagent keeps its fire alive");
+            // The fire itself records nothing while it waits; only its subagent works, every 50 ms, for three idle
+            // limits.
+            AwaitFixture.await().pollInterval(Duration.ofMillis(50)).during(Duration.ofMillis(1_200))
+                    .atMost(Duration.ofSeconds(5))
+                    .failFast("a fire whose subagent works was cut as idle",
+                            () -> TaskRunRegistry.isCancelled(taskRunId))
+                    .untilAsserted(() -> {
+                        SubagentRegistry.touch(childRunId);
+                        assertFalse(TaskRunRegistry.isCancelled(taskRunId), "a working subagent keeps its fire alive");
+                    });
 
-            long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-            while (!TaskRunRegistry.isCancelled(taskRunId) && System.nanoTime() < deadline) Thread.sleep(20);
-            assertTrue(TaskRunRegistry.isCancelled(taskRunId), "once the subagent falls silent, the idle limit cuts the fire");
+            AwaitFixture.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertTrue(
+                    TaskRunRegistry.isCancelled(taskRunId),
+                    "once the subagent falls silent, the idle limit cuts the fire"));
         } finally {
             TaskFireDeadline.disarm(watchdog, taskRunId);
             SubagentRegistry.unregister(childRunId);

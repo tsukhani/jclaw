@@ -50,7 +50,7 @@ class TaskFireDeadlineTest extends UnitTest {
             future = arm(RUN_FIRE, Duration.ofMillis(100), Duration.ZERO);
             assertNotNull(future, "a positive idle limit arms a watchdog");
 
-            assertTrue(awaitCancelled(RUN_FIRE, 2_000),
+            awaitCancelled(RUN_FIRE,
                     "the watchdog must flip the fire's cancel flag once it has been idle past the limit");
             assertNotNull(TaskFireDeadline.timeoutNote(RUN_FIRE),
                     "a deadline-driven cancel is tagged as a timeout (vs an operator cancel)");
@@ -76,14 +76,16 @@ class TaskFireDeadlineTest extends UnitTest {
         ScheduledFuture<?> future = null;
         try {
             future = arm(RUN_ACTIVE, Duration.ofMillis(300), Duration.ZERO);
-            // The loop records activity at each checkpoint: ~0.9 s of work, three idle limits long.
-            for (int i = 0; i < 18; i++) {
-                AgentRunner.checkTaskRunCancel(RUN_ACTIVE);
-                Thread.sleep(50);
-            }
-            assertFalse(TaskRunRegistry.isCancelled(RUN_ACTIVE), "an active fire is not idle");
+            // The loop records activity at each checkpoint, every 50 ms: ~0.9 s of work, three idle limits long.
+            AwaitFixture.await().pollInterval(Duration.ofMillis(50)).during(Duration.ofMillis(900))
+                    .atMost(Duration.ofSeconds(5))
+                    .failFast("an active fire was cut as idle", () -> TaskRunRegistry.isCancelled(RUN_ACTIVE))
+                    .untilAsserted(() -> {
+                        AgentRunner.checkTaskRunCancel(RUN_ACTIVE);
+                        assertFalse(TaskRunRegistry.isCancelled(RUN_ACTIVE), "an active fire is not idle");
+                    });
 
-            assertTrue(awaitCancelled(RUN_ACTIVE, 2_000), "once it falls silent, the idle limit cuts it");
+            awaitCancelled(RUN_ACTIVE, "once it falls silent, the idle limit cuts it");
         } finally {
             TaskFireDeadline.disarm(future, RUN_ACTIVE);
             TaskRunRegistry.unregister(RUN_ACTIVE);
@@ -96,12 +98,10 @@ class TaskFireDeadlineTest extends UnitTest {
         ScheduledFuture<?> future = null;
         try {
             future = arm(RUN_CEILING, Duration.ofMillis(300), Duration.ofMillis(600));
-            long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-            while (!TaskRunRegistry.isCancelled(RUN_CEILING) && System.nanoTime() < deadline) {
+            AwaitFixture.await().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(20)).untilAsserted(() -> {
                 TaskRunRegistry.touch(RUN_CEILING);
-                Thread.sleep(20);
-            }
-            assertTrue(TaskRunRegistry.isCancelled(RUN_CEILING), "the ceiling cuts a fire however busy");
+                assertTrue(TaskRunRegistry.isCancelled(RUN_CEILING), "the ceiling cuts a fire however busy");
+            });
             assertTrue(TaskFireDeadline.timeoutNote(RUN_CEILING).contains("max run duration"),
                     TaskFireDeadline.timeoutNote(RUN_CEILING));
         } finally {
@@ -119,9 +119,11 @@ class TaskFireDeadlineTest extends UnitTest {
             // A fire that finishes on its own disarms the watchdog well before it fires.
             TaskFireDeadline.disarm(future, RUN_DISARM);
 
-            Thread.sleep(400);
-            assertFalse(TaskRunRegistry.isCancelled(RUN_DISARM),
-                    "a disarmed deadline must not cancel the run");
+            // Twice the 200 ms idle limit.
+            AwaitFixture.await().during(Duration.ofMillis(400)).atMost(Duration.ofSeconds(5))
+                    .failFast("a disarmed deadline cancelled the run", () -> TaskRunRegistry.isCancelled(RUN_DISARM))
+                    .untilAsserted(() -> assertFalse(TaskRunRegistry.isCancelled(RUN_DISARM),
+                            "a disarmed deadline must not cancel the run"));
             assertNull(TaskFireDeadline.timeoutNote(RUN_DISARM));
         } finally {
             TaskRunRegistry.unregister(RUN_DISARM);
@@ -181,12 +183,8 @@ class TaskFireDeadlineTest extends UnitTest {
         return (ScheduledFuture<?>) arm.invoke(null, runId, idle, ceiling, EVERY);
     }
 
-    private static boolean awaitCancelled(Long runId, long timeoutMs) throws InterruptedException {
-        long deadline = System.nanoTime() + timeoutMs * 1_000_000;
-        while (System.nanoTime() < deadline) {
-            if (TaskRunRegistry.isCancelled(runId)) return true;
-            Thread.sleep(20);
-        }
-        return TaskRunRegistry.isCancelled(runId);
+    private static void awaitCancelled(Long runId, String why) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(2))
+                .untilAsserted(() -> assertTrue(TaskRunRegistry.isCancelled(runId), why));
     }
 }
