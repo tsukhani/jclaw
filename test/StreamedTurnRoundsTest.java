@@ -70,8 +70,6 @@ class StreamedTurnRoundsTest extends UnitTest {
     private static final String IMAGE_REFUSAL = "Invalid image: the image could not be decoded";
     private static final String AUDIO_REFUSAL = "invalid audio format, only mp3/flac/m4a/wav/ogg are supported";
     private static final String MEDIA_MODEL_CAPS = ",\"supportsVision\":true,\"supportsAudio\":true";
-    /** How long the stub's Whisper job runs on after the refusal, well past the turn's reading of it. */
-    private static final long WHISPER_LAG_MS = 300;
     /** What stands in for the seeded question's document on a turn offered no tool that opens files. */
     private static final String CANNOT_OPEN_DOCUMENT = "\n[Attached file: media.pdf — you have no tool that can open"
             + " files, so you cannot read it; tell the sender you cannot open files rather than asking for it again]";
@@ -85,6 +83,8 @@ class StreamedTurnRoundsTest extends UnitTest {
     private final List<String> providers = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new CopyOnWriteArrayList<>();
     private volatile Runnable toolHook = () -> { };
+    /** What ended the stub's Whisper job early; its server thread cannot fail the test itself. */
+    private final AtomicReference<RuntimeException> whisperFailure = new AtomicReference<>();
     private HttpServer llmServer;
     private ExecutorService serverThreads;
     private String provider;
@@ -482,6 +482,7 @@ class StreamedTurnRoundsTest extends UnitTest {
             assertEquals(List.of("text", "input_audio"), mediaPartTypes(bodies.get(0)));
             assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)));
             assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
+            assertNull(whisperFailure.get());
         } finally {
             PendingTranscripts.consume(audioAttachmentOf(voiceNote));
         }
@@ -696,6 +697,7 @@ class StreamedTurnRoundsTest extends UnitTest {
 
             assertKilled(outcome, convo.id, runId);
             assertEquals(1, bodies.size());
+            assertNull(whisperFailure.get());
         } finally {
             SubagentRegistry.unregister(runId);
             PendingTranscripts.consume(audioAttachmentOf(voiceNote));
@@ -1105,8 +1107,8 @@ class StreamedTurnRoundsTest extends UnitTest {
     }
 
     /**
-     * The audio refusal, sent while the voice note's Whisper job still runs; the job then finishes as the dispatcher's
-     * does, saving the transcript before it completes, after {@code meanwhile}.
+     * The audio refusal, sent while the voice note's Whisper job still runs; once the turn waits on the job, the job
+     * finishes as the dispatcher's does, saving the transcript before it completes, after {@code meanwhile}.
      */
     private Responder refusedWhileWhisperRuns(Long questionId, CompletableFuture<String> whisper, Runnable meanwhile) {
         var attachmentId = audioAttachmentOf(questionId);
@@ -1114,15 +1116,16 @@ class StreamedTurnRoundsTest extends UnitTest {
             status(400, AUDIO_REFUSAL).respond(exchange);
             serverThreads.execute(() -> {
                 try {
-                    Thread.sleep(WHISPER_LAG_MS);
+                    // The turn waits on the job: a get, join or copy of a CompletableFuture stacks a dependent on it.
+                    AwaitFixture.await().until(() -> whisper.getNumberOfDependents() > 0);
                     meanwhile.run();
                     Tx.run(() -> {
                         MessageAttachment att = MessageAttachment.findById(attachmentId);
                         att.transcript = TRANSCRIPT;
                         att.save();
                     });
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
+                } catch (RuntimeException e) {
+                    whisperFailure.set(e);
                 } finally {
                     whisper.complete(TRANSCRIPT);
                 }
