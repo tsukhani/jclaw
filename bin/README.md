@@ -468,8 +468,11 @@ refuse, and runs ahead of `JCLAW_SKIP_TESTS`, which skips the tests and never th
 The command layer refuses:
 
 - **`git push`**, except the forms below;
-- **skipping hooks**: `--no-verify`, `git commit -n`, any change to `core.hooksPath`, and `JCLAW_SKIP_TESTS`;
-- **`git stash` with untracked files**;
+- **skipping hooks**: `--no-verify` or any abbreviation of it down to `--no-v`, `git commit -n`, any change to `core.hooksPath`, and `JCLAW_SKIP_TESTS`;
+- **`git stash` with untracked files**: `-u`, `-a`, `--include-untracked` down to `--inc` and `--all` down to `--a`;
+- **a whole-tree add or commit in the shared main checkout**: `git add` with `-A`, `-u` or `--no-ignore-removal` and
+  no path, or a path of `.`, `:/` or `*`; `git commit -a` or `--all`, or a whole-tree path. A worktree of one's own
+  is left alone;
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);
