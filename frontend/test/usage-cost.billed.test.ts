@@ -156,9 +156,23 @@ describe('billed cost of many turns (JF-1229)', () => {
     expect(billedDiffTip(split, diff, true)).toEqual([
       '$0.1680 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
-      'List price × tokens for that turn: $0.1000',
+      'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
       '1 billed turn has no list price and is left out.',
+    ])
+  })
+
+  it('compares a total\'s bills with their estimates, a host-priced turn\'s at its host, and names the estimate', () => {
+    // $0.118 billed against $0.10 at list price, and $0.24 billed at a host's $0.24/M, where list price says $0.10.
+    const hosted = listed({ costUsd: 0.24, servedBy: ['Together (together)'], hostPrices: { promptPrice: 0.24, completionPrice: 0 } })
+    const split = billedSplitOf([listed({ costUsd: 0.118 }), hosted])
+    const diff = billedDiff(split)!
+    expect(billedDiffChip(diff, true)).toEqual({ text: '▲ 5%', label: 'Billed 5% above the estimate', tone: 'warn' })
+    expect(billedDiffTip(split, diff, true)).toEqual([
+      '$0.3580 billed',
+      'Billed by openrouter for 2 turns: $0.3580',
+      'Estimate for the same turns: $0.3400',
+      'Difference: +$0.0180 (+5.3%)',
     ])
   })
 
@@ -168,7 +182,7 @@ describe('billed cost of many turns (JF-1229)', () => {
     expect(billedDiffTip(split, diff, true)).toEqual([
       '$0.1380 billed',
       'Billed by openrouter and together for 2 turns: $0.1180',
-      'List price × tokens for the same turns: $0.2000',
+      'Estimate for the same turns: $0.2000',
       'Difference: −$0.0820 (−41%)',
       '2 billed turns have no list price and are left out.',
     ])

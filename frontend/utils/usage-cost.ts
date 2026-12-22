@@ -364,8 +364,8 @@ export function formatBilledSplit(split: BilledSplit): string | null {
 }
 
 /**
- * How the bills differ from list price × tokens for the same turns, when by at least both limits; 'unlisted' when no
- * billed turn has a list price to compare with. Null when nothing is billed or the difference is within the limits.
+ * How the bills differ from the same turns' estimates, when by at least both limits; 'unlisted' when no billed turn has
+ * an estimate to compare with. Null when nothing is billed or the difference is within the limits.
  */
 export type BilledDiff
   = | { kind: 'higher' | 'lower', billed: number, estimate: number, usd: number, percent: number }
@@ -384,21 +384,25 @@ export function billedDiff(split: BilledSplit): BilledDiff | null {
   return split.billedTurns > 0 ? { kind: 'unlisted', billed: split.billed } : null
 }
 
-/** The chip's text, its accessible name, and its tone: amber for a bill above list price, muted otherwise. */
+/**
+ * The chip's text, its accessible name, and its tone: amber for a bill above its estimate, muted otherwise. A single
+ * turn's chip names list price, since a host-priced turn's bill matches its estimate and shows none; an `aggregate`
+ * total's estimate can mix in host-priced turns.
+ */
 export interface BilledDiffChip {
   text: string
   label: string
   tone: 'warn' | 'muted'
 }
 
-export function billedDiffChip(diff: BilledDiff): BilledDiffChip {
+export function billedDiffChip(diff: BilledDiff, aggregate = false): BilledDiffChip {
   if (diff.kind === 'unlisted') return { text: 'billed', label: 'Billed cost, with no list price to compare', tone: 'muted' }
   const whole = Math.round(Math.abs(diff.percent))
   const higher = diff.kind === 'higher'
   const capped = whole > 999
   return {
     text: `${higher ? '▲' : '▼'} ${capped ? '>999' : whole}%`,
-    label: `Billed ${capped ? 'over 999' : whole}% ${higher ? 'above' : 'below'} list price`,
+    label: `Billed ${capped ? 'over 999' : whole}% ${higher ? 'above' : 'below'} ${aggregate ? 'the estimate' : 'list price'}`,
     tone: higher ? 'warn' : 'muted',
   }
 }
@@ -425,7 +429,7 @@ export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: b
   const n = split.comparedTurns
   lines.push(aggregate ? `${by} for ${turnsLabel(n)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`)
   const same = n === 1 ? 'that turn' : 'the same turns'
-  lines.push(aggregate ? `List price × tokens for ${same}: ${formatCostUsd(diff.estimate)}` : `List price × tokens: ${formatCostUsd(diff.estimate)}`)
+  lines.push(aggregate ? `Estimate for ${same}: ${formatCostUsd(diff.estimate)}` : `List price × tokens: ${formatCostUsd(diff.estimate)}`)
   const sign = diff.usd > 0 ? '+' : '−'
   const percent = Number.isFinite(diff.percent)
     ? ` (${sign}${Math.abs(diff.percent).toLocaleString('en-US', { maximumFractionDigits: 1 })}%)`

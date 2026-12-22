@@ -230,7 +230,7 @@ describe('ChatContextMeter — the conversation so far', () => {
     await closeCard(none.trigger)
   })
 
-  it('puts a chip beside the cost that compares the bills with list price on focus (JF-1229)', async () => {
+  it('puts a chip beside the cost that compares the bills with their estimate on focus (JF-1229)', async () => {
     // A bill 18% over its list price × tokens of $0.10, a reply with only list price, and a bill with no list price.
     const listed = { prompt: 1_000_000, completion: 0, total: 1_000_000, reasoning: 0, cached: 0, durationMs: 1,
       promptPrice: 0.1, completionPrice: 0, modelProvider: 'openrouter', modelId: 'z-ai/glm-5.3-flash' }
@@ -242,14 +242,14 @@ describe('ChatContextMeter — the conversation so far', () => {
 
     expect(rows().Cost).toBe('$0.2680▲ 18%')
     const chip = document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')!
-    expect(chip.getAttribute('aria-label')).toBe('Billed 18% above list price')
+    expect(chip.getAttribute('aria-label')).toBe('Billed 18% above the estimate')
     chip.focus()
     chip.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
       '$0.1680 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
-      'List price × tokens for that turn: $0.1000',
+      'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
       '1 billed turn has no list price and is left out.',
     ].join('\n'))

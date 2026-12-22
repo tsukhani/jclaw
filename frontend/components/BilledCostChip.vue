@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The arrow and percentage carry which way a bill differs from list price, so the amber never says it alone (WCAG 1.4.1).
+// The arrow and percentage carry which way a bill differs from its estimate, so the amber never says it alone (WCAG 1.4.1).
 import { TooltipProvider } from 'reka-ui'
 import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import { billedDiff, billedDiffChip, billedDiffTip, type BilledSplit } from '~/utils/usage-cost'
@@ -12,7 +12,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'tip-open': [open: boolean] }>()
 
 const diff = computed(() => billedDiff(props.split))
-const chip = computed(() => diff.value ? billedDiffChip(diff.value) : null)
+const chip = computed(() => diff.value ? billedDiffChip(diff.value, props.aggregate) : null)
 const tip = computed(() => diff.value ? billedDiffTip(props.split, diff.value, props.aggregate).join('\n') : '')
 
 // A card that stays open while this tip is must hear it close, even when the chip goes first.

@@ -361,7 +361,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(cost.attributes('title')).toBe('1 of 2 turns ran with no recorded price, so their cost is unknown')
   })
 
-  it('totals a model\'s bills where its turns recorded one, with a chip comparing them with list price (JF-1229)', async () => {
+  it('totals a model\'s bills where its turns recorded one, with a chip comparing them with their estimate (JF-1229)', async () => {
     // 1M tokens read at $0.10/M: list price × tokens is $0.10 a turn.
     const glm = { prompt: 1_000_000, completion: 0, total: 1_000_000, reasoning: 0, cached: 0, durationMs: 100,
       promptPrice: 0.1, completionPrice: 0, modelId: 'z-ai/glm-5.3-flash', modelProvider: 'openrouter' }
@@ -381,14 +381,14 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(glmCost.text()).toBe('$0.2180▲ 18%')
     expect(glmCost.attributes('title')).toBe('$0.1180 billed · $0.1000 estimated')
     const chip = glmCost.find('[data-testid="billed-diff-chip"]')
-    expect(chip.attributes('aria-label')).toBe('Billed 18% above list price')
+    expect(chip.attributes('aria-label')).toBe('Billed 18% above the estimate')
     ;(chip.element as HTMLButtonElement).focus()
     chip.element.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
       '$0.1180 billed · $0.1000 estimated',
       'Billed by openrouter for 1 turn: $0.1180',
-      'List price × tokens for that turn: $0.1000',
+      'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
     ].join('\n'))
 
