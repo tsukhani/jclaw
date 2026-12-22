@@ -62,8 +62,7 @@ class TaskExecutorTest extends TransactionalUnitTest {
     private final AtomicReference<String> lastLlmRequest = new AtomicReference<>();
 
     @BeforeEach
-    void setup() throws Exception {
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
