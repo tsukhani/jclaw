@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -47,7 +48,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 
 /**
  * JF-1024: two messages from one chat that arrive together reach its conversation in the order they were sent, on
@@ -59,6 +59,8 @@ import java.util.function.BooleanSupplier;
  */
 class ChannelInboundOrderTest extends UnitTest {
 
+    /** How long each wait gives its outcome: for a queue check, far inside the lane's 2-minute bound. */
+    private static final Duration WAIT = Duration.ofSeconds(15);
     private static final String WAITS = "INFO A message waits until the earlier one from its chat has reached the"
             + " conversation";
     private static final String OWNER = "1024";
@@ -110,11 +112,11 @@ class ChannelInboundOrderTest extends UnitTest {
                     "[{\"id\":\"" + MODEL + "\",\"name\":\"Inbound order\",\"contextWindow\":100000,\"maxTokens\":4096}]");
             return null;
         });
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
@@ -179,16 +181,14 @@ class ChannelInboundOrderTest extends UnitTest {
         assertTrue(modelRequests.getFirst().contains(TASK) && !modelRequests.getFirst().contains(FOLLOW_UP),
                 "the task must run as the turn, without the follow-up: " + modelRequests.getFirst());
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
-        assertTrue(eventually(() -> ConversationQueue.getQueueSize(conversationId) == 1),
-                "the follow-up must wait in the conversation's queue behind the task");
+        awaitQueued(conversationId, "the follow-up must wait in the conversation's queue behind the task");
         release.countDown();
 
-        assertTrue(eventually(() -> sentIndex(TASK_REPLY) >= 0 && sentIndex(FOLLOW_UP_REPLY) >= 0),
-                "both replies must reach the chat: " + telegram.requests());
+        awaitSent("both replies must reach the chat: ", TASK_REPLY, FOLLOW_UP_REPLY);
         assertTrue(sentIndex(TASK_REPLY) < sentIndex(FOLLOW_UP_REPLY),
                 "the task's reply must reach the chat before the follow-up's: " + telegram.requests());
         assertEquals(List.of(WAITS), lines(events));
-        assertTrue(idle(conversationId), "the follow-up's turn must end");
+        awaitIdle(conversationId, "the follow-up's turn must end");
     }
 
     @Test
@@ -207,9 +207,9 @@ class ChannelInboundOrderTest extends UnitTest {
         assertTrue(modelRequests.getFirst().contains(FOLLOW_UP), modelRequests.getFirst());
         assertEquals(List.of(), lines(events));
         release.countDown();
-        assertTrue(eventually(() -> sentIndex(FOLLOW_UP_REPLY) >= 0), "the reply must reach the chat");
+        awaitSent("the reply must reach the chat: ", FOLLOW_UP_REPLY);
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", group).id);
-        assertTrue(idle(conversationId), "the other chat's turn must end");
+        awaitIdle(conversationId, "the other chat's turn must end");
     }
 
     @Test
@@ -221,15 +221,14 @@ class ChannelInboundOrderTest extends UnitTest {
         assertTrue(reached.await(15, TimeUnit.SECONDS), "the side question never reached the model");
         var events = EventLogger.captureForTest(() -> receive(telegramMessage(chat, "private", TASK, 2)));
 
-        assertTrue(eventually(() -> modelRequests.size() == 2),
-                "the next message's turn must start while the side answer is still awaited: " + modelRequests);
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(2, modelRequests.size(),
+                () -> "the next message's turn must start while the side answer is still awaited: " + modelRequests));
         assertTrue(modelRequests.get(1).contains(TASK), modelRequests.get(1));
         assertEquals(List.of(), lines(events));
         release.countDown();
-        assertTrue(eventually(() -> sentIndex(SIDE_ANSWER) >= 0 && sentIndex(TASK_REPLY) >= 0),
-                "both answers must reach the chat: " + telegram.requests());
+        awaitSent("both answers must reach the chat: ", SIDE_ANSWER, TASK_REPLY);
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
-        assertTrue(idle(conversationId), "the message's turn must end");
+        awaitIdle(conversationId, "the message's turn must end");
     }
 
     @Test
@@ -255,14 +254,12 @@ class ChannelInboundOrderTest extends UnitTest {
         assertEquals(List.of("INFO Polling received from ada: " + PASTE_FOLLOW_UP), lines(tail));
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
         pollerDispatch(update(3, TASK, false));
-        assertTrue(eventually(() -> ConversationQueue.getQueueSize(conversationId) == 1),
-                "a message sent once the paste's turn has started must queue behind it at once");
+        awaitQueued(conversationId, "a message sent once the paste's turn has started must queue behind it at once");
         release.countDown();
 
-        assertTrue(eventually(() -> sentIndex(PASTE_FOLLOW_UP_REPLY) >= 0 && sentIndex(TASK_REPLY) >= 0),
-                "both replies must reach the chat: " + telegram.requests());
+        awaitSent("both replies must reach the chat: ", PASTE_FOLLOW_UP_REPLY, TASK_REPLY);
         assertTrue(sentIndex(PASTE_FOLLOW_UP_REPLY) < sentIndex(TASK_REPLY), telegram.requests().toString());
-        assertTrue(idle(conversationId), "the later message's turn must end");
+        awaitIdle(conversationId, "the later message's turn must end");
     }
 
     /**
@@ -281,16 +278,14 @@ class ChannelInboundOrderTest extends UnitTest {
                 "the forwards must run as one turn, without the question: "
                         + turn.substring(0, Math.min(400, turn.length())));
         var conversationId = Tx.run(() -> ConversationService.find(agent(), "telegram", OWNER).id);
-        assertTrue(eventually(() -> ConversationQueue.getQueueSize(conversationId) == 1),
-                "the question must wait in the conversation's queue behind the forwards");
+        awaitQueued(conversationId, "the question must wait in the conversation's queue behind the forwards");
         release.countDown();
 
-        assertTrue(eventually(() -> sentIndex(FORWARD_REPLY) >= 0 && sentIndex(QUESTION_REPLY) >= 0),
-                "both replies must reach the chat: " + telegram.requests());
+        awaitSent("both replies must reach the chat: ", FORWARD_REPLY, QUESTION_REPLY);
         assertTrue(sentIndex(FORWARD_REPLY) < sentIndex(QUESTION_REPLY),
                 "the forwards' reply must reach the chat first: " + telegram.requests());
         assertEquals(List.of("INFO Polling received from ada: " + QUESTION, WAITS), lines(events));
-        assertTrue(idle(conversationId), "the question's turn must end");
+        awaitIdle(conversationId, "the question's turn must end");
     }
 
     // --- WhatsApp and Slack: the message is handed on in its chat's place ---
@@ -474,17 +469,24 @@ class ChannelInboundOrderTest extends UnitTest {
         }
     }
 
-    private static boolean eventually(BooleanSupplier condition) throws InterruptedException {
-        for (var i = 0; i < 300; i++) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(50);
-        }
-        return condition.getAsBoolean();
+    private static void awaitQueued(Long conversationId, String what) {
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() ->
+                assertEquals(1, ConversationQueue.getQueueSize(conversationId), what));
     }
 
-    private static boolean idle(Long conversationId) throws InterruptedException {
-        return eventually(() -> !ConversationQueue.isBusy(conversationId)
-                && ConversationQueue.getQueueSize(conversationId) == 0);
+    /** Waits until every one of {@code replies} has reached the chat. */
+    private void awaitSent(String what, String... replies) {
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertEquals(List.of(),
+                java.util.Arrays.stream(replies).filter(reply -> sentIndex(reply) < 0).toList(),
+                () -> what + telegram.requests()));
+    }
+
+    /** {@link AwaitFixture#awaitIdle}, and until nothing waits in the conversation's queue. */
+    private static void awaitIdle(Long conversationId, String what) {
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> {
+            assertFalse(ConversationQueue.isBusy(conversationId), what);
+            assertEquals(0, ConversationQueue.getQueueSize(conversationId), what);
+        });
     }
 
     private static List<String> lines(List<EventLogger.Captured> events) {
