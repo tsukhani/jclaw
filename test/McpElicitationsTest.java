@@ -113,14 +113,9 @@ class McpElicitationsTest extends UnitTest {
         return onTurn(conversationId, stop, () -> McpElicitations.ask(server, params, McpElicitations.newWait()));
     }
 
-    private static McpElicitations.Question awaitQuestion(long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            var pending = McpElicitations.pendingFor(conversationId);
-            if (!pending.isEmpty()) return pending.getFirst();
-            Thread.sleep(10);
-        }
-        throw new AssertionError("no form ever waited in conversation " + conversationId);
+    private static McpElicitations.Question awaitQuestion(long conversationId) {
+        return AwaitFixture.await().alias("a form waiting in conversation " + conversationId)
+                .until(() -> McpElicitations.pendingFor(conversationId), pending -> !pending.isEmpty()).getFirst();
     }
 
     /** What went back to the server, then JClaw's note for the agent. */
@@ -760,9 +755,8 @@ class McpElicitationsTest extends UnitTest {
         return JsonParser.parseString(frame.substring("data: ".length()).strip()).getAsJsonObject();
     }
 
-    private static void awaitSize(List<?> list, int size) throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (list.size() < size && System.nanoTime() < deadline) Thread.sleep(10);
-        assertEquals(size, list.size(), String.valueOf(list));
+    private static void awaitSize(List<?> list, int size) {
+        AwaitFixture.await().failFast("more than " + size + " events", () -> list.size() > size)
+                .untilAsserted(() -> assertEquals(size, list.size(), String.valueOf(list)));
     }
 }
