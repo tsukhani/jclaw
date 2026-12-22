@@ -56,11 +56,14 @@ class FailoverUsageTest extends UnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":"Answered locally."},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":120,"completion_tokens":7,"total_tokens":127}}""";
     private static final String BILLED_ANSWER = """
-            {"choices":[{"index":0,"message":{"role":"assistant","content":"Answered by the fallback."},"finish_reason":"stop"}],
+            {"choices":[{"index":0,"message":{"role":"assistant","content":"Answered by the paid model."},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":200,"completion_tokens":9,"total_tokens":209,"cost":0.0123,
             "prompt_tokens_details":{"cached_tokens":50},"cost_details":{"upstream_inference_cost":0.0123}}}""";
 
-    /** What the local server answers: a tool call, then a refusal once the request carries the tool's result. */
+    /**
+     * What the local server answers: a tool call, then a 503 once the request carries the tool's result; a 503 to every
+     * request; or a final reply to every request.
+     */
     private enum Local { TOOL_CALL_THEN_503, ALWAYS_503, ANSWERS }
 
     private volatile Local local = Local.TOOL_CALL_THEN_503;
@@ -124,7 +127,7 @@ class FailoverUsageTest extends UnitTest {
 
         var outcome = streamAndAwait(convo, "What time is it?");
 
-        assertEquals("complete: Answered by the fallback.", outcome);
+        assertEquals("complete: Answered by the paid model.", outcome);
         var usage = lastAssistantUsage(convo);
         assertRecordedAsLocal(usage, 100, 5, 1);
         assertEquals(billedPart(), usage.get("failover"), usage::toString);
@@ -134,7 +137,7 @@ class FailoverUsageTest extends UnitTest {
     void aSyncRoundTheFallbackAnsweredIsRecordedApartUnderTheFallbacksProvider() throws Exception {
         var convo = seedConversation(paidProvider, PAID_MODEL);
 
-        assertEquals("Answered by the fallback.", runSync(convo, "What time is it?"));
+        assertEquals("Answered by the paid model.", runSync(convo, "What time is it?"));
 
         var usage = lastAssistantUsage(convo);
         assertRecordedAsLocal(usage, 100, 5, 1);
@@ -175,7 +178,7 @@ class FailoverUsageTest extends UnitTest {
 
         var outcome = streamAndAwait(convo, "Hello.");
 
-        assertEquals("complete: Answered by the fallback.", outcome);
+        assertEquals("complete: Answered by the paid model.", outcome);
         var usage = lastAssistantUsage(convo);
         assertEquals(paidProvider, usage.get("modelProvider").getAsString(), usage::toString);
         assertEquals(PAID_MODEL, usage.get("modelId").getAsString(), usage::toString);
@@ -198,8 +201,10 @@ class FailoverUsageTest extends UnitTest {
 
     private JsonObject billedPart() {
         return JsonParser.parseString("""
-                {"provider":"%s","model":"%s","calls":1,"prompt":200,"cached":50,"cacheCreation":0,"completion":9,
-                 "usageSource":"provider","costUsd":0.0123,"promptPrice":1.5,"completionPrice":6.0}"""
+                {"provider":"%s","model":"%s","calls":1,"prompt":200,"completion":9,"total":209,"reasoning":0,
+                 "cached":50,"cacheCreation":0,"usageSource":"provider","costUsd":0.0123,
+                 "providerMetrics":{"cost_details.upstream_inference_cost":0.0123},
+                 "promptPrice":1.5,"completionPrice":6.0}"""
                 .formatted(paidProvider, PAID_MODEL)).getAsJsonObject();
     }
 

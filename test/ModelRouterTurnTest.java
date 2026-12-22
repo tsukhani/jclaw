@@ -202,6 +202,24 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aPromotedFallbackRecordsItsCallAsTheRepliesOwnWithNoFailoverPart() throws Exception {
+        startServer(402, 200);
+        configure();
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-usage");
+        commit();
+
+        var harness = streamAndAwait(agent, convo, "hello there");
+
+        assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+        var usage = lastAssistantUsage(convo);
+        assertEquals(perToken, usage.get("modelProvider").getAsString(), usage::toString);
+        assertEquals(List.of(1, 12, 3), List.of(usage.get("calls").getAsInt(), usage.get("prompt").getAsInt(),
+                usage.get("completion").getAsInt()), usage::toString);
+        assertFalse(usage.has("failover"), "the promoted model is the one the reply is recorded under: " + usage);
+    }
+
+    @Test
     void aFallbackWithoutVisionThatTakesOverTheTurnGetsAnUploadsCaptionInPlaceOfItsPixels() throws Exception {
         startServer(402, 200);
         configure(",\"supportsVision\":true");

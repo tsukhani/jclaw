@@ -761,7 +761,7 @@ class AgentRunnerUsageTest extends UnitTest {
     @Test
     void aRoundAnotherProviderAnsweredIsKeptOutOfTheRecordedModelsSums() {
         var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
+        turn.recordedOn("local", "small");
         turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
         turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 3, 50, 4, 0.0123,
                 new ProviderMetrics(Map.of("cost_details.upstream_inference_cost", 0.0123)))));
@@ -774,26 +774,124 @@ class AgentRunnerUsageTest extends UnitTest {
         assertEquals(0, turn.cachedTokens());
         assertEquals(0d, turn.costUsd(), 0d);
         assertTrue(turn.providerMetrics().isEmpty());
-        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 1, 200, 50, 4, 9, true, 0.0123),
-                turn.failover());
+        var failover = turn.failover();
+        assertNotNull(failover);
+        assertEquals(List.of("paid", "big"), List.of(failover.provider(), failover.modelId()));
+        assertEquals(List.of(1, 200, 50, 4, 9, 209, 3), counts(failover.sums()));
+        assertEquals(0.0123, failover.sums().costUsd(), 0d);
+        assertEquals(Map.of("cost_details.upstream_inference_cost", 0.0123),
+                failover.sums().providerMetrics().values());
         assertEquals(200, turn.lastPromptTokens(), "the final call is the context the turn ends on, whoever answered");
-        assertEquals(100, turn.firstPromptTokens());
+    }
+
+    @Test
+    void aRoundAnotherModelOnTheRecordedProviderAnsweredIsKeptApartToo() {
+        // A synthesis retry asks the fallback without checking its provider, and a router's next-best is often on the
+        // same one, so a model of the recorded provider's that is not the recorded model is a fallback too.
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("openrouter", "small");
+        turn.addRound(servedRound("openrouter", "small", new Usage(100, 5, 105, 0, 0, 0)));
+        turn.addRound(servedRound("openrouter", "big", new Usage(200, 9, 209, 0, 0, 0, 0.0123, ProviderMetrics.EMPTY)));
+
+        assertEquals(List.of(1, 100, 0, 0, 5, 105, 0), counts(turn.own()));
+        var failover = turn.failover();
+        assertNotNull(failover);
+        assertEquals(List.of("openrouter", "big"), List.of(failover.provider(), failover.modelId()));
+        assertEquals(List.of(1, 200, 0, 0, 9, 209, 0), counts(failover.sums()));
     }
 
     @Test
     void everyRoundTheFallbackAnsweredAddsUpInOnePart() {
         var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
+        turn.recordedOn("local", "small");
         turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 50, 0, 0.01, ProviderMetrics.EMPTY)));
         turn.addRound(servedRound("paid", "big", new Usage(300, 11, 311, 0, 0, 0, 0.02, ProviderMetrics.EMPTY)));
 
-        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 2, 500, 50, 0, 20, true, 0.03),
-                turn.failover());
+        var failover = turn.failover();
+        assertNotNull(failover);
+        assertEquals(List.of(2, 500, 50, 0, 20, 520, 0), counts(failover.sums()));
+        assertEquals(0.03, failover.sums().costUsd(), 1e-12);
         assertEquals(0, turn.calls());
     }
 
     @Test
-    void withNoRecordedProviderEveryRoundCountsInTheSums() {
+    void aFallbacksCallsThatMixReportedAndUnreportedUsageCountAsTheRepliesOwnDo() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local", "small");
+        turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
+                .usage(new Usage(200, 9, 209, 0, 0, 0, 0.01, ProviderMetrics.EMPTY))
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(150, 5, 155, "cl100k_base", false))
+                .build());
+        turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(40, 5, 45, "cl100k_base", false))
+                .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false))
+                .build());
+
+        var failover = usageOf(turn).getAsJsonObject("failover");
+
+        assertEquals(2, failover.get("calls").getAsInt(), failover::toString);
+        assertEquals(200, failover.get("prompt").getAsInt(), "a part a call reported usage for counts as reported");
+        assertEquals(9, failover.get("completion").getAsInt());
+        assertEquals("provider", failover.get("usageSource").getAsString());
+        assertFalse(failover.has("estimated"), failover::toString);
+        assertEquals(0.01, failover.get("costUsd").getAsDouble(), 0d);
+        assertEquals(0, turn.jtokkitPromptTokens(), "the reply's measurement leaves the fallback's calls out");
+        assertEquals(45, turn.lastJtokkitPromptTokens());
+    }
+
+    @Test
+    void aFallbackRoundThatReportedNoUsageCountsAsTheTokenizerMeasuredIt() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local", "small");
+        turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(40, 5, 45, "cl100k_base", false))
+                .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false))
+                .build());
+
+        var failover = usageOf(turn).getAsJsonObject("failover");
+
+        assertEquals(45, failover.get("prompt").getAsInt(), failover::toString);
+        assertEquals(12, failover.get("completion").getAsInt());
+        assertEquals("jtokkit", failover.get("usageSource").getAsString());
+        assertTrue(failover.get("estimated").getAsBoolean());
+    }
+
+    @Test
+    void eachPartCountsItsOwnReasoning() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local", "small");
+        var local = LlmProvider.StreamAccumulator.builder().servedBy("local", "small")
+                .usage(new Usage(100, 50, 150, 0, 0, 0)).reasoningDetected(true).build();
+        local.appendReasoningText("x".repeat(40));
+        turn.addRound(local);
+        var paid = LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
+                .usage(new Usage(200, 90, 290, 70, 0, 0, 0.0123, ProviderMetrics.EMPTY)).reasoningDetected(true).build();
+        paid.appendReasoningText("y".repeat(400));
+        turn.addRound(paid);
+
+        var usage = usageOf(turn);
+
+        assertEquals(10, usage.get("reasoning").getAsInt(), "the local model's 40 chars, not the fallback's 400");
+        assertEquals(70, usage.getAsJsonObject("failover").get("reasoning").getAsInt(),
+                "the fallback's reported reasoning tokens");
+        assertEquals(70, usage.get("lastReasoning").getAsInt(), "the final call's, whoever answered it");
+    }
+
+    @Test
+    void theFirstCallIsTheRecordedModelsFirstEvenWhenAFallbackAnsweredAheadOfIt() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local", "small");
+        turn.addRound(servedRound("paid", "big", new Usage(900, 5, 905, 0, 800, 0, 0.01, ProviderMetrics.EMPTY)));
+        turn.addRound(servedRound("local", "small", new Usage(1_000, 5, 1_005, 0, 600, 0)));
+
+        var usage = usageOf(turn);
+
+        assertEquals(1_000, usage.get("firstPrompt").getAsInt(), usage::toString);
+        assertEquals(600, usage.get("firstCached").getAsInt(), usage::toString);
+    }
+
+    @Test
+    void withNoRecordedModelEveryRoundCountsInTheSums() {
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
         turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 0, 0, 0.0123, ProviderMetrics.EMPTY)));
@@ -805,34 +903,9 @@ class AgentRunnerUsageTest extends UnitTest {
     }
 
     @Test
-    void aRoundOfTheRecordedProviderOnAnotherModelStaysInTheSums() {
-        var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
-        turn.addRound(servedRound("local", "other", new Usage(100, 5, 105, 0, 0, 0)));
-
-        assertEquals(1, turn.calls());
-        assertNull(turn.failover());
-    }
-
-    @Test
-    void aFallbackRoundThatReportedNoUsageCountsAsTheTokenizerMeasuredIt() {
-        var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
-        turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
-                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(40, 5, 45, "cl100k_base", false))
-                .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false))
-                .build());
-
-        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 1, 45, 0, 0, 12, false, 0d),
-                turn.failover());
-        assertEquals(0, turn.jtokkitPromptTokens(), "the sums' measurement leaves the fallback's call out too");
-        assertEquals(45, turn.lastJtokkitPromptTokens());
-    }
-
-    @Test
     void theUsageRecordWritesTheFailoverPartBesideTheRepliesOwnCounts() {
         var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
+        turn.recordedOn("local", "small");
         turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
         turn.addRound(servedRound("unregistered-paid", "big",
                 new Usage(200, 9, 209, 0, 50, 0, 0.0123, ProviderMetrics.EMPTY)));
@@ -844,15 +917,15 @@ class AgentRunnerUsageTest extends UnitTest {
         assertFalse(usage.has("costUsd"), usage::toString);
         assertEquals("provider", usage.get("usageSource").getAsString());
         assertEquals(JsonParser.parseString("""
-                {"provider":"unregistered-paid","model":"big","calls":1,"prompt":200,"cached":50,"cacheCreation":0,
-                 "completion":9,"usageSource":"provider","costUsd":0.0123}"""), usage.get("failover"),
-                "a provider no longer configured has no prices to record");
+                {"provider":"unregistered-paid","model":"big","prompt":200,"completion":9,"total":209,"reasoning":0,
+                 "cached":50,"cacheCreation":0,"calls":1,"costUsd":0.0123,"usageSource":"provider"}"""),
+                usage.get("failover"), "a provider no longer configured has no prices to record");
     }
 
     @Test
     void aTurnTheFallbackAnsweredWholeRecordsZeroCountsOfItsOwnAsTheProvidersNotAsAnEstimate() {
         var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
+        turn.recordedOn("local", "small");
         turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 0, 0, 0.0123, ProviderMetrics.EMPTY)));
 
         var usage = usageOf(turn);
@@ -867,7 +940,7 @@ class AgentRunnerUsageTest extends UnitTest {
     @Test
     void aTurnThatDidNotFailOverWritesNoFailoverPart() {
         var turn = new LlmProvider.TurnUsage();
-        turn.recordedOn("local");
+        turn.recordedOn("local", "small");
         turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
 
         var usage = usageOf(turn);
@@ -877,6 +950,12 @@ class AgentRunnerUsageTest extends UnitTest {
     }
 
     // --- Helpers ---
+
+    /** Calls, prompt, cached, cache writes, completion, total and reported reasoning tokens. */
+    private static List<Integer> counts(LlmProvider.TurnUsage.Sums sums) {
+        return List.of(sums.calls(), sums.promptTokens(), sums.cachedTokens(), sums.cacheCreationTokens(),
+                sums.completionTokens(), sums.totalTokens(), sums.reasoningTokens());
+    }
 
     private static LlmProvider.StreamAccumulator servedRound(String provider, String model, Usage u) {
         return LlmProvider.StreamAccumulator.builder().servedBy(provider, model).usage(u).build();

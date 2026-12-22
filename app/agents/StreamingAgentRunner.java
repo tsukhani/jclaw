@@ -1097,7 +1097,6 @@ final class StreamingAgentRunner {
         // reads from this cumulative so stats pills reflect the whole turn,
         // not just round 1 (JCLAW-76).
         var turnUsage = new LlmProvider.TurnUsage();
-        turnUsage.recordedOn(primary.config().name());
         var discarded = speculation != null ? speculation.discarded() : null;
         if (discarded != null) turnUsage.discarded(discarded);
         // JCLAW-108: route the actual LLM call through the effective modelId,
@@ -1105,6 +1104,7 @@ final class StreamingAgentRunner {
         // tool-loop continuations use the same effective id.
         var effectiveModelIdForCall = Objects.requireNonNull(
                 ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured");
+        turnUsage.recordedOn(primary.config().name(), effectiveModelIdForCall);
         // JCLAW-1190: resolved once per turn; round 1 and every continuation round share it.
         var fallback = ModelResolver.fallbackFor(agent, conversation);
         // A routed turn fails over by promotion below, which moves the whole turn; the provider-level
@@ -1131,9 +1131,9 @@ final class StreamingAgentRunner {
         var promoted = routed != null ? promoteRoutedFailover(routed, accumulator, agent, conversation, channelType, cb) : null;
         if (promoted != null) {
             primary = promoted;
-            turnUsage.recordedOn(primary.config().name());
             effectiveModelIdForCall = Objects.requireNonNull(
                     ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured");
+            turnUsage.recordedOn(primary.config().name(), effectiveModelIdForCall);
             thinkingMode = ModelResolver.resolveThinkingMode(agent, conversation, primary);
             maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, messages, tools);
             modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);

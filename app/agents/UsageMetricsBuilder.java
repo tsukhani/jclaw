@@ -38,8 +38,10 @@ import static utils.GsonHolder.GSON;
  *
  * <p>Cost-attribution (JCLAW-107 / JCLAW-108) is also recorded here:
  * the usage JSON carries the resolved {@code modelProvider} and
- * {@code modelId} that actually ran the turn — the conversation-scoped
- * override when present, otherwise the agent's default. The aggregator
+ * {@code modelId} the turn ran on — the conversation-scoped
+ * override when present, otherwise the agent's default — and the calls a
+ * fallback answered in its place under the fallback's own provider and model,
+ * in a {@code failover} part (JF-1251). The aggregator
  * (JCLAW-28 dashboard) reads those without needing live provider
  * lookups, so the values must remain accurate across this extraction.
  */
@@ -58,23 +60,23 @@ public final class UsageMetricsBuilder {
     /**
      * Resolve the reasoning-token count to surface in usage metrics.
      * Prefers the summed provider-reported {@code reasoning_tokens}
-     * across every LLM round in the turn when available; falls back to
+     * across the part's calls when available; falls back to
      * jtokkit's count, then to ~4 chars per token of the streamed reasoning, when
-     * every round reported zero despite reasoning having been detected
-     * on at least one round. Returning an estimate — clearly non-zero
+     * every call reported zero despite reasoning having been detected
+     * on at least one. Returning an estimate — clearly non-zero
      * when reasoning ran — is better than showing no count at all,
      * since the UI's reasoning-count badge is gated on this value being
      * truthy.
      */
-    static int effectiveReasoningTokens(LlmProvider.TurnUsage turnUsage) {
-        return reasoningTokens(turnUsage.reasoningTokens(), turnUsage.jtokkitReasoningTokens(),
-                turnUsage.reasoningDetected(), turnUsage.reasoningChars());
+    static int effectiveReasoningTokens(LlmProvider.TurnUsage.Sums sums) {
+        return reasoningTokens(sums.reasoningTokens(), sums.jtokkitReasoningTokens(), sums.reasoningDetected(),
+                sums.reasoningChars());
     }
 
     /** {@link #effectiveReasoningTokens} for the turn's final round alone, which the context meter reads. */
     static int lastReasoningTokens(LlmProvider.TurnUsage turnUsage) {
         return reasoningTokens(turnUsage.lastReasoningTokens(), turnUsage.lastJtokkitReasoningTokens(),
-                turnUsage.reasoningDetected(), turnUsage.lastReasoningChars());
+                turnUsage.anyReasoningDetected(), turnUsage.lastReasoningChars());
     }
 
     private static int reasoningTokens(int reported, int jtokkit, boolean detected, int chars) {
@@ -89,8 +91,10 @@ public final class UsageMetricsBuilder {
 
     /**
      * Build the usage JSON string from the turn-level cumulative token
-     * counts. Token fields are summed across every LLM round in the turn
-     * (JCLAW-76); {@code reasoningDurationMs} is also turn-level — it
+     * counts. Token fields are summed across every round the recorded model
+     * answered (JCLAW-76), and the rounds a fallback answered are written
+     * apart as its {@code failover} part (JF-1251), each priced at its own
+     * model's rates; {@code reasoningDurationMs} is turn-level — it
      * spans from the first reasoning chunk of the turn to the first
      * content chunk of the turn, including any tool-execution gap
      * between rounds. This matches the frontend's live
@@ -136,11 +140,12 @@ public final class UsageMetricsBuilder {
         }
 
         var usageMap = tokenUsage(turnUsage, modelInfo, durationMs, reasoningMs, streamBodyMs);
-        int compactAt = compactAt(turnUsage, modelInfo, ModelResolver.effectiveModelProvider(agent, conversation),
-                ModelResolver.effectiveModelId(agent, conversation));
+        var provider = ModelResolver.effectiveModelProvider(agent, conversation);
+        var modelId = ModelResolver.effectiveModelId(agent, conversation);
+        int compactAt = compactAt(turnUsage, modelInfo, provider, modelId);
         if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
         addResolvedModelIdentity(usageMap, agent, conversation);
-        addServingHost(usageMap, turnUsage);
+        addServingHost(usageMap, provider, modelId, turnUsage.own());
         addDiscardedCall(usageMap, turnUsage.discarded());
         addFailover(usageMap, turnUsage.failover(), agent);
         return gson.toJson(usageMap);
@@ -159,52 +164,57 @@ public final class UsageMetricsBuilder {
         var usageMap = tokenUsage(turnUsage, modelInfo, elapsed.toMillis(), reasoningMs, 0L);
         usageMap.addProperty("modelProvider", provider);
         usageMap.addProperty("modelId", modelId);
-        addServingHost(usageMap, turnUsage);
+        addServingHost(usageMap, provider, modelId, turnUsage.own());
         return gson.toJson(usageMap);
     }
 
     private static JsonObject tokenUsage(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                          long durationMs, long reasoningMs, long streamBodyMs) {
-        // A fallback's rounds are not in the sums (JF-1251), so only the recorded provider's rounds say where the sums
-        // came from; the final and first calls are the context the turn ran on, whoever answered them.
-        var sumsFromProvider = turnUsage.sumsFromProvider();
+        var own = turnUsage.own();
+        // The final call is the context the turn ran on, whoever answered it, so its source is any round's.
         var providerUsage = turnUsage.hasProviderUsage();
         var usageMap = new JsonObject();
-        usageMap.addProperty("prompt", sumsFromProvider ? turnUsage.promptTokens() : turnUsage.jtokkitPromptTokens());
-        usageMap.addProperty("completion",
-                sumsFromProvider ? turnUsage.completionTokens() : turnUsage.jtokkitCompletionTokens());
-        usageMap.addProperty("total", sumsFromProvider ? turnUsage.totalTokens() : turnUsage.jtokkitTotalTokens());
-        usageMap.addProperty("reasoning", effectiveReasoningTokens(turnUsage));
-        usageMap.addProperty("cached", sumsFromProvider ? turnUsage.cachedTokens() : 0);
+        addCounts(usageMap, own);
         // JCLAW-1201: the context meter reads the final call, not the per-round sums above.
         usageMap.addProperty("lastPrompt", providerUsage ? turnUsage.lastPromptTokens() : turnUsage.lastJtokkitPromptTokens());
         usageMap.addProperty("lastCompletion", providerUsage ? turnUsage.lastCompletionTokens() : turnUsage.lastJtokkitCompletionTokens());
         usageMap.addProperty("lastReasoning", lastReasoningTokens(turnUsage));
         usageMap.addProperty("lastCached", providerUsage ? turnUsage.lastCachedTokens() : 0);
         addLastPromptEstimate(usageMap, turnUsage.lastPromptEstimate());
-        // JF-151: only the first call can read what the previous turn left in the provider's cache.
-        usageMap.addProperty("firstPrompt", providerUsage ? turnUsage.firstPromptTokens() : turnUsage.firstJtokkitPromptTokens());
-        usageMap.addProperty("firstCached", providerUsage ? turnUsage.firstCachedTokens() : 0);
-        usageMap.addProperty("calls", turnUsage.calls());
+        // JF-151: only the recorded model's first call can read what its previous turn left in the provider's cache.
+        usageMap.addProperty("firstPrompt", own.fromProvider() ? own.firstPromptTokens() : own.firstJtokkitPromptTokens());
+        usageMap.addProperty("firstCached", own.fromProvider() ? own.firstCachedTokens() : 0);
         if (turnUsage.lastWriteMs() > 0L) usageMap.addProperty("lastWriteMs", turnUsage.lastWriteMs());
-        usageMap.addProperty("cacheCreation", sumsFromProvider ? turnUsage.cacheCreationTokens() : 0);
+        usageMap.addProperty("durationMs", durationMs);
+        if (reasoningMs > 0L) usageMap.addProperty("reasoningDurationMs", reasoningMs);
+        if (streamBodyMs > 0L) usageMap.addProperty("streamBodyMs", streamBodyMs);
+        addJtokkitFields(usageMap, own);
+
+        addModelInfoFields(usageMap, modelInfo);
+        return usageMap;
+    }
+
+    /**
+     * One model's part of a turn as its counts and cost: the reply's own at the top of the record, and a failover
+     * part's inside it (JF-1251), so both are priced and matched to hosts alike.
+     */
+    private static void addCounts(JsonObject json, LlmProvider.TurnUsage.Sums sums) {
+        var fromProvider = sums.fromProvider();
+        json.addProperty("prompt", fromProvider ? sums.promptTokens() : sums.jtokkitPromptTokens());
+        json.addProperty("completion", fromProvider ? sums.completionTokens() : sums.jtokkitCompletionTokens());
+        json.addProperty("total", fromProvider ? sums.totalTokens() : sums.jtokkitTotalTokens());
+        json.addProperty("reasoning", effectiveReasoningTokens(sums));
+        json.addProperty("cached", fromProvider ? sums.cachedTokens() : 0);
+        json.addProperty("cacheCreation", fromProvider ? sums.cacheCreationTokens() : 0);
+        json.addProperty("calls", sums.calls());
         // JCLAW-901: only emitted when the provider actually reported a cost. Absent
         // rather than 0 on purpose — a hard 0 cannot be told apart from "this call was
         // free", and that ambiguity is exactly what made cacheCreation misread as a
         // provider gap when it was really a key-name mismatch.
-        if (sumsFromProvider && turnUsage.costUsd() > 0d) {
-            usageMap.addProperty("costUsd", turnUsage.costUsd());
-        }
-        usageMap.addProperty("usageSource", sumsFromProvider ? "provider" : "jtokkit");
-        if (!sumsFromProvider) usageMap.addProperty("estimated", true);
-        usageMap.addProperty("durationMs", durationMs);
-        if (reasoningMs > 0L) usageMap.addProperty("reasoningDurationMs", reasoningMs);
-        if (streamBodyMs > 0L) usageMap.addProperty("streamBodyMs", streamBodyMs);
-        addJtokkitFields(usageMap, turnUsage, sumsFromProvider);
-        addProviderMetrics(usageMap, turnUsage);
-
-        addModelInfoFields(usageMap, modelInfo);
-        return usageMap;
+        if (fromProvider && sums.costUsd() > 0d) json.addProperty("costUsd", sums.costUsd());
+        json.addProperty("usageSource", fromProvider ? "provider" : "jtokkit");
+        if (!fromProvider) json.addProperty("estimated", true);
+        addProviderMetrics(json, sums);
     }
 
     /**
@@ -227,7 +237,8 @@ public final class UsageMetricsBuilder {
 
     /**
      * JF-1251: the rounds a fallback answered, beside the reply's own counts rather than in them, with what the
-     * fallback's provider billed and its model's list prices, so that bill is counted under the provider that sent it.
+     * fallback's provider billed and reported, its model's list prices and the hosts its costs match, so that bill is
+     * counted and priced under the provider that sent it.
      */
     private static void addFailover(JsonObject usageMap, LlmProvider.TurnUsage.@Nullable FailoverPart part,
                                     @Nullable Agent agent) {
@@ -235,15 +246,10 @@ public final class UsageMetricsBuilder {
         var json = new JsonObject();
         json.addProperty("provider", part.provider());
         json.addProperty("model", part.modelId());
-        json.addProperty("calls", part.calls());
-        json.addProperty("prompt", part.promptTokens());
-        json.addProperty("cached", part.cachedTokens());
-        json.addProperty("cacheCreation", part.cacheCreationTokens());
-        json.addProperty("completion", part.completionTokens());
-        json.addProperty("usageSource", part.providerUsage() ? "provider" : "jtokkit");
-        if (part.costUsd() > 0d) json.addProperty("costUsd", part.costUsd());
+        addCounts(json, part.sums());
         var provider = ProviderRegistry.get(part.provider());
         addPriceFields(json, provider == null ? null : ModelResolver.modelInfo(agent, provider, part.modelId()));
+        addServingHost(json, part.provider(), part.modelId(), part.sums());
         usageMap.add("failover", json);
     }
 
@@ -252,26 +258,23 @@ public final class UsageMetricsBuilder {
      * usage so operators can compare the two. When the provider omits usage,
      * these fields also document where the primary token counts came from.
      */
-    private static void addJtokkitFields(JsonObject usageMap,
-                                         LlmProvider.TurnUsage turnUsage,
-                                         boolean providerUsage) {
-        if (!turnUsage.hasJtokkitUsage()) return;
-        usageMap.addProperty("jtokkitPrompt", turnUsage.jtokkitPromptTokens());
-        if (turnUsage.jtokkitImageTokens() > 0) {
-            usageMap.addProperty(IMAGE_TOKENS_FIELD, turnUsage.jtokkitImageTokens());
+    private static void addJtokkitFields(JsonObject usageMap, LlmProvider.TurnUsage.Sums sums) {
+        if (!sums.jtokkitUsage()) return;
+        usageMap.addProperty("jtokkitPrompt", sums.jtokkitPromptTokens());
+        if (sums.jtokkitImageTokens() > 0) {
+            usageMap.addProperty(IMAGE_TOKENS_FIELD, sums.jtokkitImageTokens());
         }
-        usageMap.addProperty("jtokkitCompletion", turnUsage.jtokkitCompletionTokens());
-        usageMap.addProperty("jtokkitTotal", turnUsage.jtokkitTotalTokens());
-        usageMap.addProperty("jtokkitReasoning", turnUsage.jtokkitReasoningTokens());
-        if (turnUsage.jtokkitEncoding() != null) {
-            usageMap.addProperty("jtokkitEncoding", turnUsage.jtokkitEncoding());
+        usageMap.addProperty("jtokkitCompletion", sums.jtokkitCompletionTokens());
+        usageMap.addProperty("jtokkitTotal", sums.jtokkitTotalTokens());
+        usageMap.addProperty("jtokkitReasoning", sums.jtokkitReasoningTokens());
+        if (sums.jtokkitEncoding() != null) {
+            usageMap.addProperty("jtokkitEncoding", sums.jtokkitEncoding());
         }
-        usageMap.addProperty("jtokkitModelMatched", turnUsage.jtokkitModelMatched());
-        if (providerUsage) {
-            usageMap.addProperty("jtokkitPromptDelta", turnUsage.promptTokens() - turnUsage.jtokkitPromptTokens());
-            usageMap.addProperty("jtokkitCompletionDelta",
-                    turnUsage.completionTokens() - turnUsage.jtokkitCompletionTokens());
-            usageMap.addProperty("jtokkitTotalDelta", turnUsage.totalTokens() - turnUsage.jtokkitTotalTokens());
+        usageMap.addProperty("jtokkitModelMatched", sums.jtokkitModelMatched());
+        if (sums.fromProvider()) {
+            usageMap.addProperty("jtokkitPromptDelta", sums.promptTokens() - sums.jtokkitPromptTokens());
+            usageMap.addProperty("jtokkitCompletionDelta", sums.completionTokens() - sums.jtokkitCompletionTokens());
+            usageMap.addProperty("jtokkitTotalDelta", sums.totalTokens() - sums.jtokkitTotalTokens());
         }
     }
 
@@ -283,8 +286,8 @@ public final class UsageMetricsBuilder {
      * follows, and for the same reason: an emitted 0 cannot be told apart from a
      * measurement that really was zero.
      */
-    private static void addProviderMetrics(JsonObject usageMap, LlmProvider.TurnUsage turnUsage) {
-        var metrics = turnUsage.providerMetrics();
+    private static void addProviderMetrics(JsonObject usageMap, LlmProvider.TurnUsage.Sums sums) {
+        var metrics = sums.providerMetrics();
         if (metrics == null || metrics.isEmpty()) return;
         var obj = new JsonObject();
         metrics.values().forEach(obj::addProperty);
@@ -321,9 +324,10 @@ public final class UsageMetricsBuilder {
     }
 
     /**
-     * JF-1269: the OpenRouter hosts whose prices reproduce the turn's upstream costs ({@code servedBy}), and the matched
-     * host's prices ({@code hostPrices}), which the estimate uses over the listed ones. A model whose host list is not
-     * cached yet starts its fetch, and this turn keeps the listed price.
+     * JF-1269: the OpenRouter hosts whose prices reproduce the upstream costs of {@code sums}' calls ({@code servedBy}),
+     * and the matched host's prices ({@code hostPrices}), which the estimate uses over the listed ones, written into
+     * {@code json} beside those calls' counts: the reply's own, or a failover part's on its own model (JF-1251). A model
+     * whose host list is not cached yet starts its fetch, and this turn keeps the listed price.
      *
      * <p>JF-1297: summed costs can fit one host when the calls ran on two that charge alike, so the providers the
      * responses named ({@code servingProviders}) decide first. A call that named none beside one that named a provider
@@ -335,46 +339,44 @@ public final class UsageMetricsBuilder {
      * since a turn-wide {@code hostPrices} would price every call at one host. Each part is matched only among its own
      * provider's hosts, with no fallback, since the whole list holds the other parts' hosts too.
      */
-    private static void addServingHost(JsonObject usageMap, LlmProvider.TurnUsage turnUsage) {
-        var parts = turnUsage.providerParts();
+    private static void addServingHost(JsonObject json, @Nullable String provider, @Nullable String modelId,
+                                       LlmProvider.TurnUsage.Sums sums) {
+        var parts = sums.providerParts();
         if (!parts.isEmpty()) {
             var names = new JsonArray();
-            turnUsage.servingProviders().forEach(names::add);
-            usageMap.add("servingProviders", names);
+            sums.servingProviders().forEach(names::add);
+            json.add("servingProviders", names);
         }
-        if (!(usageMap.get("modelProvider") instanceof JsonPrimitive providerValue)
-                || !(usageMap.get("modelId") instanceof JsonPrimitive modelValue)
-                || !(usageMap.get("providerMetrics") instanceof JsonObject metrics)
+        if (provider == null || modelId == null
+                || !(json.get("providerMetrics") instanceof JsonObject metrics)
                 || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_PROMPT_COST)
                         instanceof JsonPrimitive promptCost)
                 || !(metrics.get(LlmProvider.TurnUsage.ProviderPart.UPSTREAM_COMPLETION_COST)
                         instanceof JsonPrimitive replyCost)) {
             return;
         }
-        var provider = providerValue.getAsString();
-        var modelId = modelValue.getAsString();
         var hosts = OpenRouterHosts.cached(provider, modelId);
         if (hosts == null) {
             if (OpenRouterHosts.listsHosts(provider)) OpenRouterHosts.warm(provider, modelId);
             return;
         }
-        if (!parts.isEmpty() && turnUsage.someCallUnnamed()) return;
+        if (!parts.isEmpty() && sums.someCallUnnamed()) return;
         if (parts.size() > 1) {
-            addHostGroups(usageMap, hosts, parts);
+            addHostGroups(json, hosts, parts);
             return;
         }
         if (parts.size() == 1) {
             var theirs = hostsOf(hosts, parts.getFirst());
             if (!theirs.isEmpty()) hosts = theirs;
         }
-        long prompt = usageMap.get("prompt").getAsLong();
-        long cached = usageMap.get("cached").getAsLong();
-        long cacheWrite = usageMap.get("cacheCreation").getAsLong();
+        long prompt = json.get("prompt").getAsLong();
+        long cached = json.get("cached").getAsLong();
+        long cacheWrite = json.get("cacheCreation").getAsLong();
         var matched = OpenRouterHosts.match(hosts, Math.max(0, prompt - cached - cacheWrite), cached, cacheWrite,
-                usageMap.get("completion").getAsLong(), promptCost.getAsDouble(), replyCost.getAsDouble());
+                json.get("completion").getAsLong(), promptCost.getAsDouble(), replyCost.getAsDouble());
         if (matched.isEmpty()) return;
-        usageMap.add("servedBy", labels(matched));
-        usageMap.add("hostPrices", prices(matched.getFirst()));
+        json.add("servedBy", labels(matched));
+        json.add("hostPrices", prices(matched.getFirst()));
     }
 
     /**
@@ -426,8 +428,9 @@ public final class UsageMetricsBuilder {
      * cost aggregator can attribute each turn without needing live
      * provider lookup. Writes the RESOLVED values (the routed model in
      * a routed turn, else the conversation override when present, else
-     * the agent's default) — this is the identity of the model that
-     * actually ran the turn, which is what cost attribution needs.
+     * the agent's default) — the identity of the model the turn ran on,
+     * whose calls the record's own counts are; a fallback's calls name
+     * their model in the {@code failover} part.
      */
     private static void addResolvedModelIdentity(JsonObject usageMap, Agent agent, Conversation conversation) {
         var resolvedProvider = ModelResolver.effectiveModelProvider(agent, conversation);
@@ -518,9 +521,10 @@ public final class UsageMetricsBuilder {
      * {@code extras} live in their own method (S3776).
      */
     private static String buildUsageLogLine(String content, LlmProvider.TurnUsage turnUsage, long durationMs) {
-        var prompt = turnUsage.hasProviderUsage() ? turnUsage.promptTokens() : turnUsage.jtokkitPromptTokens();
-        var completion = turnUsage.hasProviderUsage() ? turnUsage.completionTokens() : turnUsage.jtokkitCompletionTokens();
-        var total = turnUsage.hasProviderUsage() ? turnUsage.totalTokens() : turnUsage.jtokkitTotalTokens();
+        var own = turnUsage.own();
+        var prompt = own.fromProvider() ? own.promptTokens() : own.jtokkitPromptTokens();
+        var completion = own.fromProvider() ? own.completionTokens() : own.jtokkitCompletionTokens();
+        var total = own.fromProvider() ? own.totalTokens() : own.jtokkitTotalTokens();
         var extras = buildUsageLogExtras(turnUsage);
         var usageSummary = " [%d prompt, %d completion, %d total tokens%s, %.1fs]".formatted(
                 prompt, completion, total, extras, durationMs / 1000.0);
@@ -529,16 +533,28 @@ public final class UsageMetricsBuilder {
 
     /**
      * Build the comma-prefixed addendum string ({@code ", N reasoning, N cached, ..."})
-     * that follows the prompt/completion/total triple in the usage log line. Returns
-     * the empty string when no extras apply.
+     * that follows the prompt/completion/total triple in the usage log line, the
+     * rounds a fallback answered last (JF-1251). Returns the empty string when no
+     * extras apply.
      */
     private static String buildUsageLogExtras(LlmProvider.TurnUsage turnUsage) {
-        var reasoningCount = effectiveReasoningTokens(turnUsage);
+        var own = turnUsage.own();
+        var reasoningCount = effectiveReasoningTokens(own);
         var extras = new StringBuilder();
         if (reasoningCount > 0) extras.append(", %s reasoning".formatted(reasoningCount));
-        if (turnUsage.cachedTokens() > 0) extras.append(", %d cached".formatted(turnUsage.cachedTokens()));
-        if (turnUsage.cacheCreationTokens() > 0) extras.append(", %d cache-write".formatted(turnUsage.cacheCreationTokens()));
-        if (!turnUsage.hasProviderUsage()) extras.append(", estimated by jtokkit");
+        if (own.cachedTokens() > 0) extras.append(", %d cached".formatted(own.cachedTokens()));
+        if (own.cacheCreationTokens() > 0) extras.append(", %d cache-write".formatted(own.cacheCreationTokens()));
+        if (!own.fromProvider()) extras.append(", estimated by jtokkit");
+        var failover = turnUsage.failover();
+        if (failover != null) {
+            var sums = failover.sums();
+            var fromProvider = sums.fromProvider();
+            extras.append(", failover %s / %s: %d calls, %d prompt, %d completion".formatted(failover.provider(),
+                    failover.modelId(), sums.calls(), fromProvider ? sums.promptTokens() : sums.jtokkitPromptTokens(),
+                    fromProvider ? sums.completionTokens() : sums.jtokkitCompletionTokens()));
+            if (fromProvider && sums.costUsd() > 0d) extras.append(", $%.4f".formatted(sums.costUsd()));
+            if (!fromProvider) extras.append(" estimated by jtokkit");
+        }
         return extras.toString();
     }
 }

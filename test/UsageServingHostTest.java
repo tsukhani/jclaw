@@ -408,6 +408,45 @@ class UsageServingHostTest extends UnitTest {
     }
 
     @Test
+    void aFailoverPartOnAnOpenRouterModelRecordsTheHostItsCostsNameAndItsMetricsInsideIt() throws Exception {
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(OpenRouterHostsTest.json(200, ENDPOINTS));
+            var provider = OpenRouterHostsTest.configure(server);
+            try {
+                OpenRouterHosts.fetch(provider, "vendor/model");
+                var turn = new LlmProvider.TurnUsage();
+                turn.recordedOn("llama-cpp", "qwen4");
+                turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("llama-cpp", "qwen4")
+                        .usage(new Usage(100, 5, 105, 0, 0, 0)).build());
+                turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy(provider, "vendor/model")
+                        .usage(round(24_000, 1, 0.00576, 0.00000096, "together")).build());
+                var agent = new models.Agent();
+                agent.modelProvider = "llama-cpp";
+                agent.modelId = "qwen4";
+
+                var usage = JsonParser.parseString(UsageMetricsBuilder.buildUsageJson(turn, null, Duration.ofSeconds(2),
+                        agent, new models.Conversation())).getAsJsonObject();
+
+                var failover = usage.getAsJsonObject("failover");
+                assertEquals(JsonParser.parseString("[\"Together (together)\"]"), failover.get("servedBy"),
+                        failover.toString());
+                assertPrices(failover.getAsJsonObject("hostPrices"), 0.24, 0.96, 0.0048, 0.24);
+                assertEquals(JsonParser.parseString("[\"together\"]"), failover.get("servingProviders"));
+                assertEquals(JsonParser.parseString("""
+                        {"cost_details.upstream_inference_prompt_cost":0.00576,
+                         "cost_details.upstream_inference_completions_cost":9.6E-7}"""),
+                        failover.get("providerMetrics"));
+                for (var key : List.of("servedBy", "hostPrices", "servingProviders", "providerMetrics")) {
+                    assertFalse(usage.has(key), "the local model's own part names no host: " + usage);
+                }
+            } finally {
+                OpenRouterHostsTest.forget(provider);
+            }
+        }
+    }
+
+    @Test
     void costsThatMatchNoHostRecordNoHost() throws Exception {
         try (var server = new MockWebServer()) {
             server.start();

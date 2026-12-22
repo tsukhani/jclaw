@@ -339,6 +339,10 @@ interface LlmStreamCarriers {
      * pre-fix behavior) made reloaded turns show e.g. 1.23s while the
      * live UI showed 9.60s for the same turn.
      *
+     * <p>The sums are kept per model (JF-1251): the recorded model's rounds in {@link #own()}, which the usage record's
+     * own counts are, and a fallback's in {@link #failover()}, since each is billed at its own model's prices. The
+     * final call's counts, the timing and the reasoning text count every round, whoever answered it.
+     *
      * <p>See JCLAW-76 for the accounting defect this class fixes.
      */
     // Cumulative-usage value carrier (JCLAW-725). Every counter is
@@ -348,48 +352,166 @@ interface LlmStreamCarriers {
     // mutable. The two turn-local nanos have no cross-boundary reader and stay
     // private.
     class TurnUsage {
-        int promptTokens;
-        int completionTokens;
-        int totalTokens;
-        /** Sum of provider-reported {@code reasoning_tokens} across all rounds. */
-        int reasoningTokens;
-        int cachedTokens;
-        int cacheCreationTokens;
         /**
-         * Sum of provider-reported per-call cost across every round of the turn, in USD
-         * (JCLAW-901). Stays 0 when no round reported one, which is how the usage JSON
-         * tells "cost nothing" apart from "provider said nothing".
+         * What one model's calls in a turn add up to, priced at that model's rates: the recorded model's, or the
+         * fallback's that answered in its place (JF-1251).
          */
-        double costUsd;
-        /**
-         * Key-wise sum of the provider-specific metrics reported by each round
-         * (JCLAW-1147). Stays {@link ProviderMetrics#EMPTY} for providers that report
-         * nothing beyond the OpenAI usage schema.
-         */
-        ProviderMetrics providerMetrics = ProviderMetrics.EMPTY;
-        /**
-         * Each provider the turn's calls name as having served them ({@link Usage#servingProvider}), keyed
-         * case-insensitively in first-seen order, with those calls' part, and whether a call that reported usage named
-         * none (JF-1297): a turn's summed costs cannot tell two hosts that charge alike apart, nor be divided by
-         * provider afterwards (JF-1298).
-         */
-        final LinkedHashMap<String, ProviderPart> providerParts = new LinkedHashMap<>();
-        boolean someCallUnnamed;
-        /** Sum of streamed reasoning-text chars, used as a token fallback when the provider returns 0 reasoning_tokens. */
-        int reasoningChars;
-        /** True once any round has detected reasoning, used to gate the fallback estimate. */
-        boolean reasoningDetected;
+        public static final class Sums {
+            int calls;
+            int promptTokens;
+            int completionTokens;
+            int totalTokens;
+            /** Sum of provider-reported {@code reasoning_tokens} across these calls. */
+            int reasoningTokens;
+            int cachedTokens;
+            int cacheCreationTokens;
+            /**
+             * Sum of provider-reported per-call cost across these calls, in USD (JCLAW-901). Stays 0 when no call
+             * reported one, which is how the usage JSON tells "cost nothing" apart from "provider said nothing".
+             */
+            double costUsd;
+            /**
+             * Key-wise sum of the provider-specific metrics reported by each call (JCLAW-1147). Stays
+             * {@link ProviderMetrics#EMPTY} for providers that report nothing beyond the OpenAI usage schema.
+             */
+            ProviderMetrics providerMetrics = ProviderMetrics.EMPTY;
+            /**
+             * Each provider the calls name as having served them ({@link Usage#servingProvider}), keyed
+             * case-insensitively in first-seen order, with those calls' part, and whether a call that reported usage
+             * named none (JF-1297): summed costs cannot tell two hosts that charge alike apart, nor be divided by
+             * provider afterwards (JF-1298).
+             */
+            final LinkedHashMap<String, ProviderPart> providerParts = new LinkedHashMap<>();
+            boolean someCallUnnamed;
+            /** True once a call returned a {@link Usage}, which the sums are then made of. */
+            boolean providerUsage;
+            /** True once a call has a JTokkit request/response measurement. */
+            boolean jtokkitUsage;
+            int jtokkitPromptTokens;
+            /** The part of {@link #jtokkitPromptTokens} the calls' images cost ({@link ImageTokens}), which no tokenizer counts. */
+            int jtokkitImageTokens;
+            int jtokkitCompletionTokens;
+            int jtokkitReasoningTokens;
+            int jtokkitTotalTokens;
+            @Nullable String jtokkitEncoding;
+            boolean jtokkitModelMatched = true;
+            /** Sum of streamed reasoning-text chars, a token fallback when the provider returns 0 reasoning_tokens. */
+            int reasoningChars;
+            /** True once a call has detected reasoning, which gates that fallback. */
+            boolean reasoningDetected;
+            /**
+             * The first of these calls' prompt and cache reads (JF-151): only the model's first call of the turn can
+             * reuse what its previous turn cached, so a fallback's call ahead of it does not stand in for it.
+             */
+            int firstPromptTokens;
+            int firstJtokkitPromptTokens;
+            int firstCachedTokens;
+
+            void add(StreamAccumulator acc) {
+                var u = acc.usage;
+                // A first call that reported nothing stays 0: the second reads what the first just cached.
+                if (calls == 0) {
+                    firstPromptTokens = u != null ? u.promptTokens() : 0;
+                    firstCachedTokens = u != null ? u.cachedTokens() : 0;
+                    firstJtokkitPromptTokens = acc.promptTokenEstimate != null
+                            ? acc.promptTokenEstimate.promptTokens() : 0;
+                }
+                calls++;
+                if (u != null) {
+                    providerUsage = true;
+                    promptTokens += u.promptTokens();
+                    completionTokens += u.completionTokens();
+                    totalTokens += u.totalTokens();
+                    reasoningTokens += u.reasoningTokens();
+                    cachedTokens += u.cachedTokens();
+                    cacheCreationTokens += u.cacheCreationTokens();
+                    costUsd += u.costUsd();
+                    providerMetrics = providerMetrics.plus(u.providerMetrics());
+                    var serving = u.servingProvider();
+                    if (serving == null) someCallUnnamed = true;
+                    else providerParts.merge(serving.toLowerCase(Locale.ROOT), ProviderPart.of(serving, u),
+                            ProviderPart::plus);
+                }
+                addJtokkit(acc);
+                if (acc.reasoningDetected) reasoningDetected = true;
+                reasoningChars += acc.reasoningChars();
+            }
+
+            private void addJtokkit(StreamAccumulator acc) {
+                if (acc.promptTokenEstimate == null && acc.completionTokenEstimate == null) return;
+                jtokkitUsage = true;
+                if (acc.promptTokenEstimate != null) {
+                    jtokkitPromptTokens += acc.promptTokenEstimate.promptTokens();
+                    jtokkitImageTokens += acc.promptTokenEstimate.imageTokens();
+                    noteJtokkitEncoding(acc.promptTokenEstimate.encodingName(), acc.promptTokenEstimate.modelMatched());
+                }
+                if (acc.completionTokenEstimate != null) {
+                    jtokkitCompletionTokens += acc.completionTokenEstimate.tokens();
+                    noteJtokkitEncoding(acc.completionTokenEstimate.encodingName(),
+                            acc.completionTokenEstimate.modelMatched());
+                }
+                if (acc.reasoningTokenEstimate != null) {
+                    jtokkitReasoningTokens += acc.reasoningTokenEstimate.tokens();
+                    noteJtokkitEncoding(acc.reasoningTokenEstimate.encodingName(),
+                            acc.reasoningTokenEstimate.modelMatched());
+                }
+                jtokkitTotalTokens = jtokkitPromptTokens + jtokkitCompletionTokens;
+            }
+
+            private void noteJtokkitEncoding(String encoding, boolean modelMatched) {
+                if (encoding != null && jtokkitEncoding == null) jtokkitEncoding = encoding;
+                jtokkitModelMatched &= modelMatched;
+            }
+
+            /**
+             * Whether the sums are the provider's counts rather than the local tokenizer's. With no call, every sum is
+             * 0 whichever it says, and a 0 the tokenizer never measured is no estimate.
+             */
+            public boolean fromProvider() { return providerUsage || calls == 0; }
+            public int calls() { return calls; }
+            public int promptTokens() { return promptTokens; }
+            public int completionTokens() { return completionTokens; }
+            public int totalTokens() { return totalTokens; }
+            public int reasoningTokens() { return reasoningTokens; }
+            public int cachedTokens() { return cachedTokens; }
+            public int cacheCreationTokens() { return cacheCreationTokens; }
+            public double costUsd() { return costUsd; }
+            public ProviderMetrics providerMetrics() { return providerMetrics; }
+            public List<String> servingProviders() {
+                return providerParts.values().stream().map(ProviderPart::provider).toList();
+            }
+            public List<ProviderPart> providerParts() { return List.copyOf(providerParts.values()); }
+            public boolean someCallUnnamed() { return someCallUnnamed; }
+            public boolean providerUsage() { return providerUsage; }
+            public boolean jtokkitUsage() { return jtokkitUsage; }
+            public int jtokkitPromptTokens() { return jtokkitPromptTokens; }
+            public int jtokkitImageTokens() { return jtokkitImageTokens; }
+            public int jtokkitCompletionTokens() { return jtokkitCompletionTokens; }
+            public int jtokkitReasoningTokens() { return jtokkitReasoningTokens; }
+            public int jtokkitTotalTokens() { return jtokkitTotalTokens; }
+            public @Nullable String jtokkitEncoding() { return jtokkitEncoding; }
+            public boolean jtokkitModelMatched() { return jtokkitModelMatched; }
+            public int reasoningChars() { return reasoningChars; }
+            public boolean reasoningDetected() { return reasoningDetected; }
+            public int firstPromptTokens() { return firstPromptTokens; }
+            public int firstJtokkitPromptTokens() { return firstJtokkitPromptTokens; }
+            public int firstCachedTokens() { return firstCachedTokens; }
+        }
+
+        /** The rounds a fallback answered in place of the recorded model, under the provider and model it named. */
+        public record FailoverPart(String provider, String modelId, Sums sums) {}
+
+        private final Sums own = new Sums();
+        private @Nullable FailoverPart failover;
+        private @Nullable String recordedProvider;
+        private @Nullable String recordedModel;
         /** True once any round returned a non-null {@link Usage}. Gates the zero-usage JSON path. */
         boolean hasProviderUsage;
-        /** True once a round the recorded provider answered returned a {@link Usage}, which the sums are then made of. */
-        boolean recordedProviderUsage;
         /** True once any round has a JTokkit request/response measurement. */
         boolean hasJtokkitUsage;
-        int jtokkitPromptTokens;
-        /** The part of {@link #jtokkitPromptTokens} the calls' images cost ({@link ImageTokens}), which no tokenizer counts. */
-        int jtokkitImageTokens;
-        int jtokkitCompletionTokens;
-        /** The most recent round's counts (JCLAW-1201): the context a turn ends on, where the sums above are what it cost. */
+        /** True once any round has detected reasoning, which gates the final call's reasoning estimate. */
+        boolean anyReasoningDetected;
+        /** The most recent round's counts (JCLAW-1201): the context a turn ends on, where the sums are what it cost. */
         int lastPromptTokens;
         int lastJtokkitPromptTokens;
         int lastCompletionTokens;
@@ -398,20 +520,10 @@ interface LlmStreamCarriers {
         int lastJtokkitReasoningTokens;
         int lastReasoningChars;
         int lastCachedTokens;
-        /** The first round's prompt and cache reads (JF-151): only that call can reuse what the previous turn cached. */
-        int firstPromptTokens;
-        int firstJtokkitPromptTokens;
-        int firstCachedTokens;
-        /** Model calls of the recorded provider's folded into the turn, and the last call's {@link StreamAccumulator#writeMs}. */
-        int calls;
+        /** The last call's {@link StreamAccumulator#writeMs}. */
         long lastWriteMs;
         /** The final call's request as the local tokenizer measured it; null when that call was not measured. */
         TokenUsageEstimator.@Nullable ChatRequestTokens lastPromptEstimate;
-        private boolean anyRoundFolded;
-        int jtokkitReasoningTokens;
-        int jtokkitTotalTokens;
-        @Nullable String jtokkitEncoding;
-        boolean jtokkitModelMatched = true;
         /**
          * Wall-clock nanoTime at the first reasoning chunk anywhere in this
          * turn (any round). Set on the first {@code addRound} that sees a
@@ -438,7 +550,7 @@ interface LlmStreamCarriers {
 
         /**
          * A call the turn started and canceled unseen (JF-377). Its provider bills it, but it is no part of the
-         * reply, so it stays out of the sums above, which the answering model's prices apply to.
+         * reply, so it stays out of the sums, which the answering model's prices apply to.
          *
          * @param providerUsage whether the counts are the provider's, which only a call that finished reports;
          *                      otherwise they are the local tokenizer's
@@ -450,42 +562,6 @@ interface LlmStreamCarriers {
                                     boolean providerUsage, double costUsd, double promptPrice, double completionPrice) {}
 
         private @Nullable DiscardedCall discarded;
-
-        /**
-         * The rounds a fallback answered in place of the recorded provider (JF-1251). Its provider bills them at its
-         * own model's prices, so they stay out of the sums above, which the recorded model's prices apply to.
-         *
-         * @param providerUsage whether every round's counts are its provider's; otherwise a round that reported none
-         *                      counts as the local tokenizer measured it
-         * @param costUsd       the cost the fallback's provider reported, or 0 when it reported none
-         */
-        public record FailoverPart(String provider, String modelId, int calls, int promptTokens, int cachedTokens,
-                                   int cacheCreationTokens, int completionTokens, boolean providerUsage,
-                                   double costUsd) {
-
-            static FailoverPart of(String provider, String modelId, StreamAccumulator acc) {
-                var u = acc.usage;
-                if (u != null) {
-                    return new FailoverPart(provider, modelId, 1, u.promptTokens(), u.cachedTokens(),
-                            u.cacheCreationTokens(), u.completionTokens(), true, u.costUsd());
-                }
-                var prompt = acc.promptTokenEstimate;
-                var completion = acc.completionTokenEstimate;
-                return new FailoverPart(provider, modelId, 1, prompt != null ? prompt.promptTokens() : 0, 0, 0,
-                        completion != null ? completion.tokens() : 0, false, 0d);
-            }
-
-            // A turn resolves its fallback once, so every round it answers names the same provider and model.
-            FailoverPart plus(FailoverPart other) {
-                return new FailoverPart(provider, modelId, calls + other.calls, promptTokens + other.promptTokens,
-                        cachedTokens + other.cachedTokens, cacheCreationTokens + other.cacheCreationTokens,
-                        completionTokens + other.completionTokens, providerUsage && other.providerUsage,
-                        costUsd + other.costUsd);
-            }
-        }
-
-        private @Nullable String recordedProvider;
-        private @Nullable FailoverPart failover;
 
         /**
          * The tokens of the calls that named one serving provider, and OpenRouter's upstream costs for them, under the
@@ -521,35 +597,30 @@ interface LlmStreamCarriers {
         }
 
         /**
-         * The provider the turn's usage record names. A round another provider answered, which only a failover does
-         * since a fallback on the same provider is no fallback ({@link LlmProvider.Fallback#coversFor}), is then kept
-         * in {@link #failover()}. Unset, every round counts in the sums, as for a call that records the model which
-         * answered it.
+         * The provider and model the turn's usage record names. A round another model answered, as the fallback does
+         * whether or not it is on the same provider, is then kept in {@link #failover()}. Unset, every round counts in
+         * {@link #own()}, as for a call that records the model which answered it.
          */
-        public synchronized void recordedOn(String provider) {
+        public synchronized void recordedOn(String provider, String modelId) {
             recordedProvider = provider;
+            recordedModel = modelId;
+        }
+
+        /** The recorded model's calls: the usage record's own counts. */
+        public synchronized Sums own() {
+            return own;
         }
 
         public synchronized @Nullable FailoverPart failover() {
             return failover;
         }
 
-        /**
-         * Fold one call into the turn. The context it ran on, its timing and its reasoning count whoever answered it;
-         * its tokens and cost count in the sums only when the recorded provider answered it.
-         */
+        /** Fold one call into the turn: into the sums of the model that answered it, and into the turn's context. */
         public synchronized void addRound(StreamAccumulator acc) {
             if (acc == null) return;
             lastWriteMs = acc.writeMs();
             lastPromptEstimate = acc.promptTokenEstimate;
             var u = acc.usage;
-            // A first round that reported nothing stays 0: the second round reads what the first just cached.
-            if (!anyRoundFolded) {
-                anyRoundFolded = true;
-                firstPromptTokens = u != null ? u.promptTokens() : 0;
-                firstCachedTokens = u != null ? u.cachedTokens() : 0;
-                firstJtokkitPromptTokens = acc.promptTokenEstimate != null ? acc.promptTokenEstimate.promptTokens() : 0;
-            }
             if (u != null) {
                 hasProviderUsage = true;
                 lastPromptTokens = u.promptTokens();
@@ -557,18 +628,27 @@ interface LlmStreamCarriers {
                 lastReasoningTokens = u.reasoningTokens();
                 lastCachedTokens = u.cachedTokens();
             }
-            addLastJtokkitRound(acc);
+            if (acc.promptTokenEstimate != null || acc.completionTokenEstimate != null) {
+                hasJtokkitUsage = true;
+                if (acc.promptTokenEstimate != null) lastJtokkitPromptTokens = acc.promptTokenEstimate.promptTokens();
+                if (acc.completionTokenEstimate != null) lastJtokkitCompletionTokens = acc.completionTokenEstimate.tokens();
+                if (acc.reasoningTokenEstimate != null) lastJtokkitReasoningTokens = acc.reasoningTokenEstimate.tokens();
+            }
             var servedProvider = acc.servedProvider;
             var servedModel = acc.servedModel;
             if (recordedProvider != null && servedProvider != null && servedModel != null
-                    && !recordedProvider.equals(servedProvider)) {
-                var part = FailoverPart.of(servedProvider, servedModel, acc);
-                failover = failover == null ? part : failover.plus(part);
+                    && !(recordedProvider.equals(servedProvider) && servedModel.equals(recordedModel))) {
+                // A turn resolves its fallback once, so every round it answers names the same provider and model.
+                var part = failover;
+                if (part == null) {
+                    part = new FailoverPart(servedProvider, servedModel, new Sums());
+                    failover = part;
+                }
+                part.sums().add(acc);
             } else {
-                addRecordedRound(acc, u);
+                own.add(acc);
             }
-            if (acc.reasoningDetected) reasoningDetected = true;
-            reasoningChars += acc.reasoningChars();
+            if (acc.reasoningDetected) anyReasoningDetected = true;
             lastReasoningChars = acc.reasoningChars();
             reasoningText.append(acc.reasoningText());
             if (acc.reasoningStartNanos != 0L && turnReasoningStartNanos == 0L) {
@@ -577,57 +657,6 @@ interface LlmStreamCarriers {
             if (acc.firstContentNanos != 0L && turnFirstContentNanos == 0L) {
                 turnFirstContentNanos = acc.firstContentNanos;
             }
-        }
-
-        private void addRecordedRound(StreamAccumulator acc, @Nullable Usage u) {
-            calls++;
-            if (u != null) {
-                recordedProviderUsage = true;
-                promptTokens += u.promptTokens();
-                completionTokens += u.completionTokens();
-                totalTokens += u.totalTokens();
-                reasoningTokens += u.reasoningTokens();
-                cachedTokens += u.cachedTokens();
-                cacheCreationTokens += u.cacheCreationTokens();
-                costUsd += u.costUsd();
-                providerMetrics = providerMetrics.plus(u.providerMetrics());
-                var serving = u.servingProvider();
-                if (serving == null) someCallUnnamed = true;
-                else providerParts.merge(serving.toLowerCase(Locale.ROOT), ProviderPart.of(serving, u),
-                        ProviderPart::plus);
-            }
-            addJtokkitRound(acc);
-        }
-
-        private void addLastJtokkitRound(StreamAccumulator acc) {
-            if (acc.promptTokenEstimate == null && acc.completionTokenEstimate == null) return;
-            hasJtokkitUsage = true;
-            if (acc.promptTokenEstimate != null) lastJtokkitPromptTokens = acc.promptTokenEstimate.promptTokens();
-            if (acc.completionTokenEstimate != null) lastJtokkitCompletionTokens = acc.completionTokenEstimate.tokens();
-            if (acc.reasoningTokenEstimate != null) lastJtokkitReasoningTokens = acc.reasoningTokenEstimate.tokens();
-        }
-
-        private void addJtokkitRound(StreamAccumulator acc) {
-            if (acc.promptTokenEstimate == null && acc.completionTokenEstimate == null) return;
-            if (acc.promptTokenEstimate != null) {
-                jtokkitPromptTokens += acc.promptTokenEstimate.promptTokens();
-                jtokkitImageTokens += acc.promptTokenEstimate.imageTokens();
-                noteJtokkitEncoding(acc.promptTokenEstimate.encodingName(), acc.promptTokenEstimate.modelMatched());
-            }
-            if (acc.completionTokenEstimate != null) {
-                jtokkitCompletionTokens += acc.completionTokenEstimate.tokens();
-                noteJtokkitEncoding(acc.completionTokenEstimate.encodingName(), acc.completionTokenEstimate.modelMatched());
-            }
-            if (acc.reasoningTokenEstimate != null) {
-                jtokkitReasoningTokens += acc.reasoningTokenEstimate.tokens();
-                noteJtokkitEncoding(acc.reasoningTokenEstimate.encodingName(), acc.reasoningTokenEstimate.modelMatched());
-            }
-            jtokkitTotalTokens = jtokkitPromptTokens + jtokkitCompletionTokens;
-        }
-
-        private void noteJtokkitEncoding(String encoding, boolean modelMatched) {
-            if (encoding != null && jtokkitEncoding == null) jtokkitEncoding = encoding;
-            jtokkitModelMatched &= modelMatched;
         }
 
         /** Returns the aggregated reasoning text, or {@code null} if nothing was streamed. */
@@ -658,8 +687,7 @@ interface LlmStreamCarriers {
         // the cumulative counters without reaching into the fields directly
         // (JCLAW-725). Plain reads, no synchronization — identical semantics to
         // the former direct field access; the counters are only read after the
-        // turn's rounds have all folded in.
-        public int promptTokens() { return promptTokens; }
+        // turn's rounds have all folded in. The sums' accessors read own().
         public int lastPromptTokens() { return lastPromptTokens; }
         public int lastJtokkitPromptTokens() { return lastJtokkitPromptTokens; }
         public int lastCompletionTokens() { return lastCompletionTokens; }
@@ -668,40 +696,34 @@ interface LlmStreamCarriers {
         public int lastJtokkitReasoningTokens() { return lastJtokkitReasoningTokens; }
         public int lastReasoningChars() { return lastReasoningChars; }
         public int lastCachedTokens() { return lastCachedTokens; }
-        public int firstPromptTokens() { return firstPromptTokens; }
-        public int firstJtokkitPromptTokens() { return firstJtokkitPromptTokens; }
-        public int firstCachedTokens() { return firstCachedTokens; }
-        public int calls() { return calls; }
         public long lastWriteMs() { return lastWriteMs; }
         public TokenUsageEstimator.@Nullable ChatRequestTokens lastPromptEstimate() { return lastPromptEstimate; }
-        public int completionTokens() { return completionTokens; }
-        public int totalTokens() { return totalTokens; }
-        public int reasoningTokens() { return reasoningTokens; }
-        public int cachedTokens() { return cachedTokens; }
-        public int cacheCreationTokens() { return cacheCreationTokens; }
-        public double costUsd() { return costUsd; }
-        public ProviderMetrics providerMetrics() { return providerMetrics; }
-        public List<String> servingProviders() {
-            return providerParts.values().stream().map(ProviderPart::provider).toList();
-        }
-        public List<ProviderPart> providerParts() { return List.copyOf(providerParts.values()); }
-        public boolean someCallUnnamed() { return someCallUnnamed; }
-        public int reasoningChars() { return reasoningChars; }
-        public boolean reasoningDetected() { return reasoningDetected; }
         public boolean hasProviderUsage() { return hasProviderUsage; }
-
-        /**
-         * Whether the sums are the provider's counts rather than the local tokenizer's. With no round of the recorded
-         * provider's, every sum is 0 whichever it says, and a 0 the tokenizer never measured is no estimate.
-         */
-        public boolean sumsFromProvider() { return recordedProviderUsage || calls == 0; }
         public boolean hasJtokkitUsage() { return hasJtokkitUsage; }
-        public int jtokkitPromptTokens() { return jtokkitPromptTokens; }
-        public int jtokkitImageTokens() { return jtokkitImageTokens; }
-        public int jtokkitCompletionTokens() { return jtokkitCompletionTokens; }
-        public int jtokkitReasoningTokens() { return jtokkitReasoningTokens; }
-        public int jtokkitTotalTokens() { return jtokkitTotalTokens; }
-        public @Nullable String jtokkitEncoding() { return jtokkitEncoding; }
-        public boolean jtokkitModelMatched() { return jtokkitModelMatched; }
+        public boolean anyReasoningDetected() { return anyReasoningDetected; }
+        public int firstPromptTokens() { return own.firstPromptTokens; }
+        public int firstJtokkitPromptTokens() { return own.firstJtokkitPromptTokens; }
+        public int firstCachedTokens() { return own.firstCachedTokens; }
+        public int calls() { return own.calls; }
+        public int promptTokens() { return own.promptTokens; }
+        public int completionTokens() { return own.completionTokens; }
+        public int totalTokens() { return own.totalTokens; }
+        public int reasoningTokens() { return own.reasoningTokens; }
+        public int cachedTokens() { return own.cachedTokens; }
+        public int cacheCreationTokens() { return own.cacheCreationTokens; }
+        public double costUsd() { return own.costUsd; }
+        public ProviderMetrics providerMetrics() { return own.providerMetrics; }
+        public List<String> servingProviders() { return own.servingProviders(); }
+        public List<ProviderPart> providerParts() { return own.providerParts(); }
+        public boolean someCallUnnamed() { return own.someCallUnnamed; }
+        public int reasoningChars() { return own.reasoningChars; }
+        public boolean reasoningDetected() { return own.reasoningDetected; }
+        public int jtokkitPromptTokens() { return own.jtokkitPromptTokens; }
+        public int jtokkitImageTokens() { return own.jtokkitImageTokens; }
+        public int jtokkitCompletionTokens() { return own.jtokkitCompletionTokens; }
+        public int jtokkitReasoningTokens() { return own.jtokkitReasoningTokens; }
+        public int jtokkitTotalTokens() { return own.jtokkitTotalTokens; }
+        public @Nullable String jtokkitEncoding() { return own.jtokkitEncoding; }
+        public boolean jtokkitModelMatched() { return own.jtokkitModelMatched; }
     }
 }
