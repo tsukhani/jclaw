@@ -237,11 +237,7 @@ class QueuedAttachmentDrainTest extends TransactionalUnitTest {
         owner.join(30_000);
         assertFalse(owner.isAlive(), "the owner's turn completes within 30s");
         if (error.get() != null) throw new AssertionError("the owner's turn threw", error.get());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(ConversationQueue.isBusy(convo.id), "the drained turn finished and released the conversation");
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     private static List<UserRow> userRows(Conversation convo) {

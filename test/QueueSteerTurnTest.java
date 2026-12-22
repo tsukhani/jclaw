@@ -41,7 +41,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 
 /**
  * JF-205: a request the operator steers into a running turn joins it after the tool round under way, as the last user
@@ -144,7 +143,7 @@ class QueueSteerTurnTest extends UnitTest {
             int clears = ConversationQueue.snapshot(convo.id, "web").clears();
             var heard = BusyAnnouncements.heardWhile(convo.id, () -> {
                 release.countDown();
-                awaitIdleUnchecked(convo, 5);
+                awaitIdle(convo, 5);
             });
 
             assertEquals(List.of(BusyAnnouncements.busy(convo.id, true), BusyAnnouncements.busy(convo.id, false)),
@@ -405,7 +404,7 @@ class QueueSteerTurnTest extends UnitTest {
             release.countDown();
             secondRelease.countDown();
         }
-        await(() -> !ConversationQueue.isBusy(convo.id), "the conversation is free");
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of(STEERED, TASK), InterruptedRequests.list(convo.id).stream()
                 .map(InterruptedRequests.View::text).toList(), "either can be queued again");
@@ -561,15 +560,6 @@ class QueueSteerTurnTest extends UnitTest {
         return "";
     }
 
-    private static void awaitIdleUnchecked(Conversation convo, int rows) {
-        try {
-            awaitIdle(convo, rows);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
-        }
-    }
-
     private static JsonArray messagesOf(String body) {
         return JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
     }
@@ -595,15 +585,11 @@ class QueueSteerTurnTest extends UnitTest {
         return texts;
     }
 
-    private static void awaitIdle(Conversation convo, int rows) throws InterruptedException {
-        await(() -> !ConversationQueue.isBusy(convo.id) && rows(convo.id).size() == rows,
-                "the conversation is free with " + rows + " rows");
-    }
-
-    private static void await(BooleanSupplier done, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(done.getAsBoolean(), "never " + what);
+    private static void awaitIdle(Conversation convo, int rows) {
+        AwaitFixture.await().untilAsserted(() -> {
+            assertFalse(ConversationQueue.isBusy(convo.id), "the conversation's turn never ended");
+            assertEquals(rows, rows(convo.id).size(), "the conversation's rows");
+        });
     }
 
     private static List<String> rows(Long conversationId) {
