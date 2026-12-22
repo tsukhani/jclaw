@@ -749,13 +749,16 @@ class McpProtocolFallbackTest extends UnitTest {
     private static List<EventLogger.Captured> protocolEvents(String name, Body body) {
         return EventLogger.captureMatchingForTest(
                 e -> e.category().equals("MCP_PROTOCOL") && e.message().contains("'" + name + "'"),
-                _ -> {
+                seen -> {
                     try {
                         body.run();
-                        Thread.sleep(300);  // a second switch, were there one, would land in this window
                     } catch (Exception e) {
                         throw new RuntimeException(e);
                     }
+                    // A second switch, were there one, would land in this window.
+                    AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
+                            .failFast("a second protocol switch", () -> seen.size() > 1)
+                            .untilAsserted(() -> assertTrue(seen.size() <= 1, seen.toString()));
                 });
     }
 
@@ -773,23 +776,13 @@ class McpProtocolFallbackTest extends UnitTest {
                 }).stream().map(e -> e.level() + " " + e.message()).toList();
     }
 
-    private static void awaitState(String name, McpServer.Status target) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(20);
-        while (System.currentTimeMillis() < deadline) {
-            if (McpConnectionManager.status(name) == target) return;
-            Thread.sleep(25);
-        }
-        fail("Timed out waiting for " + name + " to reach " + target + " (current="
-                + McpConnectionManager.status(name) + ", lastError=" + McpConnectionManager.lastError(name) + ")");
+    private static void awaitState(String name, McpServer.Status target) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(target, McpConnectionManager.status(name),
+                name + "'s lastError=" + McpConnectionManager.lastError(name)));
     }
 
-    private static void await(BooleanSupplier cond, String why) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(20);
-        while (System.currentTimeMillis() < deadline) {
-            if (cond.getAsBoolean()) return;
-            Thread.sleep(25);
-        }
-        fail("Timed out: " + why);
+    private static void await(BooleanSupplier cond, String why) {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(cond.getAsBoolean(), why));
     }
 
     private static MockResponse rpc(int code, Object id, @Nullable String result, int errorCode) {

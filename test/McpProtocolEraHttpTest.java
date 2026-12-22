@@ -127,12 +127,10 @@ class McpProtocolEraHttpTest extends UnitTest {
     }
 
     /** The transport enqueues each POST, so the notification can still be in flight when open() returns. */
-    private void awaitInitialized() throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline
-                && seen.stream().noneMatch(x -> x.method().equals("notifications/initialized"))) {
-            Thread.sleep(10);
-        }
+    private void awaitInitialized() {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(
+                seen.stream().anyMatch(x -> x.method().equals("notifications/initialized")),
+                "notifications/initialized never reached the server"));
     }
 
     /** What nuxt.com/mcp answered a 2026-07-28 probe on 2026-10-11. */
