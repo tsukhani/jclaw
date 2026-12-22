@@ -33,7 +33,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-verify|stash|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -317,11 +317,16 @@ const VALUE_OPTS = {
   push: new Set(["-o", "--push-option", "--receive-pack", "--repo", "--exec"]),
 };
 
+// git takes a long option's unique prefix as the option (`--no-verif` skipped a failing pre-commit hook, git 2.54) and
+// stops on an ambiguous one (`--no-ver`: --no-verbose or --no-verify), so refusing every prefix from `shortest` on
+// costs no command git would run as something else (JF-1357).
+const abbreviates = (arg, option, shortest) => arg.length >= shortest.length && option.startsWith(arg);
+
 function skipsHooks(sub, rest) {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--") break;
-    if (a === "--no-verify") return true;
+    if (abbreviates(a, "--no-verify", "--no-v")) return true;
     if (VALUE_OPTS[sub].has(a)) { i++; continue; }
     // In a commit's short-flag cluster, -n is --no-verify; the first value-taking letter ends the flags.
     if (sub === "commit" && /^-[A-Za-z]+$/.test(a)) {
@@ -372,7 +377,7 @@ function stashesUntracked(rest) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") break;
-    if (a === "--include-untracked" || a === "--all") return true;
+    if (abbreviates(a, "--include-untracked", "--inc") || abbreviates(a, "--all", "--a")) return true;
     if (a === "-m" || a === "--message" || a === "--pathspec-from-file") { i++; continue; }
     if (/^-[A-Za-z]+$/.test(a)) {
       for (let k = 1; k < a.length; k++) {
