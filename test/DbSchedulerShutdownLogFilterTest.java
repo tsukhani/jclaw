@@ -144,12 +144,16 @@ class DbSchedulerShutdownLogFilterTest extends UnitTest {
 
     private static final String PROBE = """
             import com.github.kagkarlsson.scheduler.Scheduler;
+            import com.github.kagkarlsson.scheduler.event.AbstractSchedulerListener;
+            import com.github.kagkarlsson.scheduler.event.SchedulerListener.SchedulerEventType;
             import com.github.kagkarlsson.scheduler.task.helper.Tasks;
             import com.zaxxer.hikari.HikariConfig;
             import com.zaxxer.hikari.HikariDataSource;
             import java.nio.file.Files;
             import java.nio.file.Path;
             import java.time.Duration;
+            import java.util.concurrent.CountDownLatch;
+            import java.util.concurrent.TimeUnit;
             import org.apache.logging.log4j.LogManager;
             import org.apache.logging.log4j.core.LoggerContext;
             import org.apache.logging.log4j.core.filter.CompositeFilter;
@@ -175,13 +179,22 @@ class DbSchedulerShutdownLogFilterTest extends UnitTest {
                         for (var sql : ddl.split(";")) if (!sql.isBlank()) statement.execute(sql);
                         connection.commit();
                     }
+                    var polled = new CountDownLatch(1);
+                    var failedPolls = new CountDownLatch(3);
                     var task = Tasks.oneTime("probe-task").execute((instance, context) -> {});
                     Scheduler.create(datasource, task).pollingInterval(Duration.ofMillis(100))
-                            .commitWhenAutocommitDisabled(true).build().start();
-                    Thread.sleep(500);
+                            .commitWhenAutocommitDisabled(true)
+                            .addSchedulerListener(new AbstractSchedulerListener() {
+                                @Override
+                                public void onSchedulerEvent(SchedulerEventType type) {
+                                    if (type == SchedulerEventType.RAN_EXECUTE_DUE) polled.countDown();
+                                    if (type == SchedulerEventType.UNEXPECTED_ERROR) failedPolls.countDown();
+                                }
+                            }).build().start();
+                    if (!polled.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("the scheduler never polled");
                     Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                         try {
-                            Thread.sleep(1500);
+                            System.out.println(failedPolls.await(30, TimeUnit.SECONDS) ? "FAILED POLLS 3" : "FAILED POLLS FEWER");
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         }
@@ -209,10 +222,11 @@ class DbSchedulerShutdownLogFilterTest extends UnitTest {
             """;
 
     /**
-     * Runs db-scheduler on an H2 database opened as production opens it, polling every 100 ms, then exits
-     * while a hook holds the JVM up for 1.5 s: H2's own exit hook closes the database under the polls.
-     * Hikari hands back a connection used in the last 500 ms without checking it, so polls 100 ms apart get
-     * the closed one every time; at production's 2 s it is checked, and a new connection reopens the database.
+     * Runs db-scheduler on an H2 database opened as production opens it, polling every 100 ms, and once it has
+     * polled, exits while a hook holds the JVM up until three polls have failed: H2's own exit hook closes the
+     * database under the polls. Hikari hands back a connection used in the last 500 ms without checking it, so
+     * polls 100 ms apart get the closed one every time; at production's 2 s it is checked, and a new connection
+     * reopens the database.
      */
     private static List<String> runProbe(Path dir, String mode) throws Exception {
         var probe = dir.resolve("Probe.java");
@@ -230,6 +244,7 @@ class DbSchedulerShutdownLogFilterTest extends UnitTest {
         assertEquals(0, process.exitValue(), output);
         var lines = output.lines().toList();
         assertTrue(lines.contains("STOPPING"), output);
+        assertEquals(List.of("FAILED POLLS 3"), afterStopping(lines, "FAILED POLLS"), output);
         return lines;
     }
 
