@@ -5,45 +5,80 @@ import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import utils.LlmErrorTemplates.Failure;
 
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The context window each provider's model reported when it refused a request as longer than that window, as
  * llama.cpp's {@code n_ctx} does, kept until JClaw restarts (JF-1275). A slot can run a model on less than its catalog
- * window, under a smaller {@code -c} or a pool shared by several slots; once one has said so, every later request to it
- * is fitted to the smaller of the two windows before it is sent, instead of being refused once each turn.
+ * window, under a smaller {@code -c} or a pool shared by several slots; once one has said so, a turn, a summary or a
+ * side answer that runs on that model is fitted to the smaller of the two windows before it is sent, instead of being
+ * refused once each turn. A request built for another model and sent to this one as its fallback is not.
  *
  * <p>Kept in memory only, by the operator's decision of 2026-12-19: a restart forgets it, and the next refusal teaches
- * it again. The catalog window is left as Settings → Providers lists it, which a refusal's message names beside the
- * reported one ({@link utils.LlmErrorTemplates#forFailure}).
+ * it again. Saving the provider's models or base URL forgets it too ({@link #forget}), since the server may have been
+ * given another window: requests sized to a learned window are never refused, so no larger report would ever come.
+ * The catalog window is left as Settings → Providers lists it, which a refusal's message names beside the reported one
+ * ({@link utils.LlmErrorTemplates#forFailure}).
  */
 public final class ReportedWindows {
 
     private record Key(String provider, String model) {}
 
-    private static final Map<Key, Integer> WINDOWS = new ConcurrentHashMap<>();
+    /**
+     * A window in the provider's tokens, and the estimator's tokens per token the provider counted in the request it
+     * refused, {@link Double#NaN} until a caller that estimated that request says ({@link #counted}).
+     */
+    private record Report(int window, double estimatePerToken) {}
+
+    private static final Map<Key, Report> WINDOWS = new ConcurrentHashMap<>();
 
     private ReportedWindows() {}
 
     /**
      * Remembers the window {@code failure} reports for its provider and model. The latest report replaces an earlier
-     * one: the server may have been restarted with another window since.
+     * one: the server may have been restarted with another window since. A count kept for the model stays, as it
+     * describes the provider's tokenizer, not its window.
      */
     public static void learn(Failure failure) {
         var window = failure.reportedWindow();
         var model = failure.model();
-        if (window == null || model == null) return;
-        var previous = WINDOWS.put(new Key(failure.provider(), model), window);
-        if (window.equals(previous)) return;
-        EventLogger.info("llm", ("%s / %s reported a context window of %,d tokens; until JClaw restarts, each request "
-                + "to it is fitted to that window when it is below the one in Settings → Providers")
-                .formatted(failure.provider(), model, window));
+        if (window == null || window <= 0 || model == null) return;
+        var key = new Key(failure.provider(), model);
+        var previous = WINDOWS.get(key);
+        WINDOWS.merge(key, new Report(window, Double.NaN),
+                (old, report) -> new Report(report.window(), old.estimatePerToken()));
+        if (previous != null && previous.window() == window) return;
+        EventLogger.info("llm", String.format(Locale.ROOT, "%s / %s reported a context window of %,d tokens; until "
+                + "JClaw restarts or the provider's models or base URL are saved, requests built for it are fitted to "
+                + "that window when it is below the one in Settings → Providers", failure.provider(), model, window));
+    }
+
+    /**
+     * Records that {@code provider} counted {@code counted} tokens in a request of {@code model}'s it refused, which the
+     * estimator puts at {@code estimate}, so a window learned for that model converts into the estimator's tokens
+     * ({@link #estimatePerToken}). Ignored when the model has reported no window, or either count is not positive.
+     */
+    public static void counted(String provider, String model, int estimate, int counted) {
+        if (estimate <= 0 || counted <= 0) return;
+        WINDOWS.computeIfPresent(new Key(provider, model),
+                (_, report) -> new Report(report.window(), (double) estimate / counted));
     }
 
     /** The window {@code provider}'s {@code model} last reported, or null when it has reported none. */
     public static @Nullable Integer of(String provider, String model) {
-        return WINDOWS.get(new Key(provider, model));
+        var report = WINDOWS.get(new Key(provider, model));
+        return report != null ? report.window() : null;
+    }
+
+    /**
+     * The estimator's tokens per token {@code provider} counts for {@code model}, as the request it last refused
+     * measured them ({@link #counted}); 1 when none was measured, which leaves a window as it is.
+     */
+    public static double estimatePerToken(String provider, String model) {
+        var report = WINDOWS.get(new Key(provider, model));
+        return report != null && !Double.isNaN(report.estimatePerToken()) ? report.estimatePerToken() : 1.0;
     }
 
     /**
@@ -57,8 +92,8 @@ public final class ReportedWindows {
         return model.withContextWindow(reported);
     }
 
-    /** Forgets every window {@code provider} reported. */
-    public static void clearForTest(String provider) {
+    /** Forgets every window {@code provider} reported, and what was counted with them. */
+    public static void forget(String provider) {
         WINDOWS.keySet().removeIf(k -> k.provider().equals(provider));
     }
 }

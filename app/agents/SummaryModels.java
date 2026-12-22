@@ -194,12 +194,32 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
 
     @Override
     public boolean fits(List<ChatMessage> messages, List<ToolDef> tools) {
-        // The caller's own model is the one the turn sends its whole prompt to, so a prefix of it needs no check.
-        if (!routed && !overridden) return true;
+        // The caller's own model is the one the turn sends its whole prompt to, so a prefix of it needs no check, but for
+        // a window its provider reported since the conversation grew past it.
+        if (!routed && !overridden) return !refuses(messages, tools);
         var primary = first();
-        int tokens = ContextWindowManager.adjustedPromptTokens(primary.provider().config().name(), primary.modelId(),
-                TokenUsageEstimator.estimateChatRequest(primary.modelId(), messages, tools));
-        return tokens <= SessionCompactor.windowBudget(primary.info());
+        return tokens(primary, messages, tools) <= SessionCompactor.windowBudget(primary.info());
+    }
+
+    /**
+     * True when the caller's own model, the one choice, which no other model backs, has reported a window
+     * ({@link ReportedWindows}) that this request and the summary's output would pass in the provider's tokens: the
+     * provider would refuse it as it refused before (JF-1275).
+     */
+    @Override
+    public boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
+        if (routed || overridden || choices.isEmpty()) return false;
+        var own = first();
+        var name = own.provider().config().name();
+        var info = own.info();
+        if (info == null || ReportedWindows.of(name, own.modelId()) == null) return false;
+        double counted = Math.ceil(tokens(own, messages, tools) / ReportedWindows.estimatePerToken(name, own.modelId()));
+        return counted + maxOutput > info.contextWindow();
+    }
+
+    private static int tokens(Choice choice, List<ChatMessage> messages, List<ToolDef> tools) {
+        return ContextWindowManager.adjustedPromptTokens(choice.provider().config().name(), choice.modelId(),
+                TokenUsageEstimator.estimateChatRequest(choice.modelId(), messages, tools));
     }
 
     @Override

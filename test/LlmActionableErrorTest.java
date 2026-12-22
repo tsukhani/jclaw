@@ -6,11 +6,13 @@ import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
+import llm.ReportedWindows;
 import okhttp3.Interceptor;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -60,6 +62,12 @@ class LlmActionableErrorTest extends UnitTest {
     @BeforeEach
     void forgetTheBreaker() {
         CircuitBreakers.remove(LlmResilience.breakerName(PROVIDER));
+    }
+
+    /** A llama.cpp refusal teaches the process-wide {@link ReportedWindows} the window it reports. */
+    @AfterEach
+    void forgetTheReportedWindows() {
+        ReportedWindows.forget(PROVIDER);
     }
 
     // ── detection: three of the five had no classification before this story ──────────────

@@ -10,7 +10,9 @@ import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.VisionAudioAssembler;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
@@ -30,6 +32,7 @@ import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import models.SessionCompaction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +42,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.SessionCompactor;
+import utils.AppClock;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
 import utils.LlmErrorTemplates.Failure;
@@ -52,7 +56,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -61,9 +69,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static org.awaitility.Awaitility.await;
 
@@ -108,6 +118,14 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     private static final int LARGE_WINDOW = 1_000_000;
     /** The prompt size a slot refusing {@link #LONG_BRIEF} reports, near the estimate's own count of that request. */
     private static final int SLOT_COUNT = 60_000;
+    /**
+     * A latest question of about 17,000 tokens, which a resend keeps whatever its budget: beside it, a reported window of
+     * {@link #NARROW_SLOT} taken in the estimate's tokens leaves a reply less room than the model's cap of 4,096.
+     */
+    private static final String LONG_QUESTION = "Which of the harbour's ledgers balanced last year? ".repeat(1_500);
+    private static final int NARROW_SLOT = 20_480;
+    /** About 3,500 tokens, one of the exchanges of a conversation a slot of {@link #STREAMED_REPORTED_WINDOW} cannot hold. */
+    private static final String EXCHANGE_TEXT = "The ledger for the harbour survey shows the late payments. ".repeat(250);
     private static final String GENERIC_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** The current-time block a streamed turn sends after the question, whose text changes each minute. */
@@ -139,7 +157,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         if (!registered.isEmpty()) ProviderRegistry.refresh();
         providers.forEach(name -> CircuitBreakers.remove(LlmResilience.breakerName(name)));
         providers.forEach(SubscriptionUsage::clearForTest);
-        providers.forEach(ReportedWindows::clearForTest);
+        providers.forEach(ReportedWindows::forget);
     }
 
     // ─── sync loop ───────────────────────────────────────────────────────────
@@ -712,6 +730,28 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(2, builds.get(), "the failover's build, then the recovery's");
         assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
                 "the fallback is sent the list the primary refused, untrimmed");
+    }
+
+    @Test
+    void aFallbackAskedAloneAfterThePrimaryReportedASmallerWindowIsSentTheReplyCapTheRefusedCallCarried()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW),
+                text("never sent"));
+        var secondary = serve("fallback", calls, text("The fallback's larger window took it."));
+        var builds = new AtomicInteger();
+        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
+            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
+            return messages;
+        });
+
+        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+
+        assertEquals("The fallback's larger window took it.", result);
+        assertEquals(List.of("primary", "fallback"), calls);
+        assertEquals(4096, maxTokens(primary.bodies.get(0)), "precondition: the catalog's window gave the whole cap");
+        assertEquals(4096, maxTokens(secondary.bodies.get(0)),
+                "the list the primary refused is over the window it reported, which would leave the fallback 256");
     }
 
     @Test
@@ -1323,6 +1363,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var convo = seededConversation(persistAgent(name, null), LONG_BRIEF, SHORT_ANSWER);
 
         assertEquals("First answer.", streamedTurn(convo));
+        assertEquals(STREAMED_REPORTED_WINDOW, contextWindowOfTheLatestReply(convo),
+                "the refused turn's usage reads the window its refusal reported");
         assertEquals("Second answer.", streamedTurn(convo));
 
         assertEquals(List.of("primary", "primary", "primary"), calls, "the later turn is not refused");
@@ -1331,6 +1373,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 "the later turn leaves the long brief out before it is sent");
         assertEquals(STREAMED_REPORTED_WINDOW, contextWindowOfTheLatestReply(convo),
                 "the later turn's usage reads the window the slot reported");
+        assertEquals(LARGE_WINDOW, usageOfTheLatestReply(convo).get("listedWindow").getAsInt(),
+                "beside the one Settings lists, so the chat's meter can tell the two apart");
     }
 
     @Test
@@ -1369,6 +1413,45 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("user:" + LONG_BRIEF, sentAfterSystem(slot.bodies.get(2)).getFirst(),
                 "the later turn is sent with the long brief, which the catalog's window takes");
         assertEquals(LARGE_WINDOW, contextWindowOfTheLatestReply(convo));
+        assertFalse(usageOfTheLatestReply(convo).has("listedWindow"), "the window recorded is the one Settings lists");
+    }
+
+    @Test
+    void aLaterTurnWithSummariesOnSendsTheSlotNothingOverTheWindowItReported() throws Exception {
+        var kinds = new CopyOnWriteArrayList<String>();
+        var slot = serveSizedSlot(kinds, STREAMED_REPORTED_WINDOW, text("First answer."), text("Second answer."));
+        var name = register("primary", slot, LARGE_WINDOW);
+        var convo = seededExchanges(persistAgent(name, null), 8);
+
+        assertEquals("First answer.", streamedTurn(convo));
+        assertEquals("Second answer.", streamedTurn(convo));
+
+        assertEquals(List.of("refused", "turn", "summary", "summary", "summary", "turn"), kinds,
+                "after the one refusal that taught the window, each summary call and the turn fit it");
+        assertEquals(3, storedSummaries(convo), "the oldest half of the history, then the rest within the window");
+    }
+
+    // ─── the reply's room on a resend (JF-1275) ─────────────────────────────
+
+    @Test
+    void aResendSizedByASlotCountingFewerTokensThanTheEstimateKeepsTheModelsWholeReplyCap() throws Exception {
+        var history = List.of(ChatMessage.system(SYSTEM), ChatMessage.user(OLDEST), ChatMessage.assistant(SHORT_ANSWER),
+                ChatMessage.user(LONG_QUESTION));
+        int question = estimate(List.of(ChatMessage.system(SYSTEM), ChatMessage.user(LONG_QUESTION)));
+        assertTrue(question > NARROW_SLOT - 4096 - 512 && question < 0.75 * (NARROW_SLOT - 4096) * 1.5,
+                "precondition: the resend keeps the question, which leaves the reply under 4,096 of the reported "
+                        + "window taken in the estimate's tokens: " + question);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls,
+                llamaCppUpFrontRefusal(NARROW_SLOT, (int) (estimate(history) / 1.5)), text("Answer."));
+
+        var outcome = runSyncLoop(provider("primary", primary), null, "web", history);
+
+        assertEquals("Answer.", outcome.content());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals("user:" + LONG_QUESTION, sent(primary.bodies.get(1)).getLast(), "the resend keeps the question");
+        assertEquals(4096, maxTokens(primary.bodies.get(1)),
+                "in the slot's own tokens, two thirds of the estimate's, the resend leaves the reply its whole cap");
     }
 
     // ─── the trim itself ─────────────────────────────────────────────────────
@@ -1708,6 +1791,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 "param":"temperature","code":"invalid_value"}}""");
     }
 
+    /** {@link #text} for content of any characters, escaped for its JSON body. */
+    private static Reply textJson(String content) {
+        return new Reply(200, """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":%s},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":10,"completion_tokens":5}}""".formatted(new JsonPrimitive(content)));
+    }
+
     private static Reply text(String content) {
         return new Reply(200, """
                 {"choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],
@@ -1761,6 +1851,29 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         return serveAnswering(label, calls, () -> {}, body -> body.contains("The long brief about the harbour survey.")
                 ? refusal
                 : answers[Math.min(next.getAndIncrement(), answers.length - 1)]);
+    }
+
+    /**
+     * A llama.cpp slot of {@code window} tokens that counts a request as a quarter of its body's characters, more than
+     * the estimate does: one over the window gets its refusal with that count, a summary call a summary, and a turn the
+     * next of {@code answers}. {@code kinds} records which each request got.
+     */
+    private ScriptedLlm serveSizedSlot(List<String> kinds, int window, Reply... answers) throws IOException {
+        var next = new AtomicInteger();
+        var summaries = new AtomicInteger();
+        return serveAnswering("primary", new CopyOnWriteArrayList<>(), () -> {}, body -> {
+            int count = body.length() / 4;
+            if (count > window) {
+                kinds.add("refused");
+                return llamaCppUpFrontRefusal(window, count);
+            }
+            if (body.contains("The conversation so far is being compacted")) {
+                kinds.add("summary");
+                return textJson(SummaryFixture.asSummary("Summary " + summaries.incrementAndGet() + "."));
+            }
+            kinds.add("turn");
+            return answers[Math.min(next.getAndIncrement(), answers.length - 1)];
+        });
     }
 
     /** A chat endpoint answering each request with what {@code answer} makes of its body. */
@@ -1888,6 +2001,39 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         return convo;
+    }
+
+    /**
+     * A web conversation whose stored history is {@code exchanges} questions and answers of {@link #EXCHANGE_TEXT}, a
+     * second apart from an hour ago, so a summary's floor falls between two of them.
+     */
+    private static Conversation seededExchanges(Agent agent, int exchanges) {
+        var convo = ConversationService.create(agent, "web", "jf127-peer-" + System.nanoTime());
+        var tick = new AtomicLong(AppClock.now().minusSeconds(3_600).toEpochMilli());
+        var ticking = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(tick.addAndGet(1_000)); }
+        };
+        AppClock.runWith(ticking, () -> IntStream.range(0, exchanges).forEach(i -> {
+            ConversationService.appendMessage(convo, MessageRole.USER, "Question " + i + ": " + EXCHANGE_TEXT, null,
+                    null, null);
+            ConversationService.appendMessage(convo, MessageRole.ASSISTANT, "Answer " + i + ": " + EXCHANGE_TEXT,
+                    null, null, null);
+        }));
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        return convo;
+    }
+
+    /** How many summaries {@code convo} has stored. */
+    private static long storedSummaries(Conversation convo) {
+        return SeparateTx.run(() -> SessionCompaction.count("conversation.id = ?1", convo.id));
+    }
+
+    /** The {@code max_tokens} a request's {@code body} asks for. */
+    private static int maxTokens(String body) {
+        return JsonParser.parseString(body).getAsJsonObject().get("max_tokens").getAsInt();
     }
 
     /** Stores a captioned picture and a transcribed voice note on {@code convo}'s oldest question; returns the picture. */
@@ -2140,10 +2286,15 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** The context window the usage of {@code convo}'s latest reply records. */
     private static int contextWindowOfTheLatestReply(Conversation convo) {
+        return usageOfTheLatestReply(convo).get("contextWindow").getAsInt();
+    }
+
+    /** The usage {@code convo}'s latest reply records. */
+    private static JsonObject usageOfTheLatestReply(Conversation convo) {
         return SeparateTx.run(() -> {
             Message reply = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", convo.id,
                     MessageRole.ASSISTANT.value).first();
-            return JsonParser.parseString(reply.usageJson).getAsJsonObject().get("contextWindow").getAsInt();
+            return JsonParser.parseString(reply.usageJson).getAsJsonObject();
         });
     }
 

@@ -7,6 +7,7 @@ import llm.LlmTypes.ProviderConfig;
 import llm.PaymentModality;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.ToolCapabilityMemo;
 import llm.routing.RouteDecision.Target;
 import llm.routing.RouterPolicy.Candidate;
@@ -212,8 +213,7 @@ public final class ModelRouter {
      */
     private static List<Choice> narrowToCapable(List<Choice> eligible, RouteRequest request, List<String> skipped) {
         var tokens = request.estimatedPromptTokens();
-        var choices = preferring(eligible, c -> tokens <= 0 || c.model().contextWindow() <= 0
-                || tokens <= c.model().contextWindow() * CONTEXT_FILL_LIMIT, "context window too small", skipped);
+        var choices = preferring(eligible, c -> tokens <= 0 || fits(tokens, c), "context window too small", skipped);
         if (request.needsTools()) {
             choices = preferring(choices, c -> c.model().toolCallingSupported()
                     && !ToolCapabilityMemo.isKnownIncapable(c.candidate().provider(), c.candidate().model()),
@@ -226,6 +226,17 @@ public final class ModelRouter {
             choices = preferring(choices, c -> c.model().supportsAudio(), "no audio input", skipped);
         }
         return choices;
+    }
+
+    /**
+     * Whether {@code tokens} fit {@code choice}'s window, the smaller one its provider reported in place of the catalog's
+     * ({@link ReportedWindows}): the turn is trimmed to that one, so a conversation past it goes to a model that holds
+     * it, as it did when that provider refused it. True when the window is unknown.
+     */
+    private static boolean fits(int tokens, Choice choice) {
+        var model = ReportedWindows.applyTo(choice.candidate().provider(), choice.model());
+        int window = model != null ? model.contextWindow() : 0;
+        return window <= 0 || tokens <= window * CONTEXT_FILL_LIMIT;
     }
 
     /**

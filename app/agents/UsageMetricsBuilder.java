@@ -144,6 +144,7 @@ public final class UsageMetricsBuilder {
         var modelId = ModelResolver.effectiveModelId(agent, conversation);
         int compactAt = compactAt(turnUsage, modelInfo, provider, modelId);
         if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
+        addListedWindow(usageMap, modelInfo, provider, modelId);
         addResolvedModelIdentity(usageMap, agent, conversation);
         addServingHost(usageMap, provider, modelId, turnUsage.own());
         addDiscardedCall(usageMap, turnUsage.discarded());
@@ -305,6 +306,21 @@ public final class UsageMetricsBuilder {
         if (reasoningMs > 0L) tail.append(",\"reasoningDurationMs\":").append(reasoningMs);
         if (streamBodyMs > 0L) tail.append(",\"streamBodyMs\":").append(streamBodyMs);
         return "{\"durationMs\":%s%s}".formatted(durationMs, tail);
+    }
+
+    /**
+     * The window Settings lists for the model, when the {@code contextWindow} recorded is a smaller one its provider
+     * reported (JF-1275): the chat's meter fills toward the reported one only while Settings still lists this one, so a
+     * Settings window changed since is not read as reported.
+     */
+    private static void addListedWindow(JsonObject usageMap, @Nullable ModelInfo modelInfo, @Nullable String provider,
+                                        @Nullable String modelId) {
+        var llm = provider != null ? ProviderRegistry.get(provider) : null;
+        if (modelInfo == null || llm == null || modelId == null) return;
+        llm.config().models().stream()
+                .filter(m -> modelId.equals(m.id()) && m.contextWindow() != modelInfo.contextWindow())
+                .findFirst()
+                .ifPresent(listed -> usageMap.addProperty("listedWindow", listed.contextWindow()));
     }
 
     /** Append non-negative pricing fields and the context window when {@code modelInfo} is present. */

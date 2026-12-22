@@ -59,7 +59,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     void cleanup() {
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + PROV + "." + MODEL);
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + PROV);
-        reportedBy.forEach(ReportedWindows::clearForTest);
+        reportedBy.forEach(ReportedWindows::forget);
     }
 
     // ─── reflection helpers ──────────────────────────────────────────────────
@@ -175,6 +175,16 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
                 List.of(new ModelInfo("model-1", "Model 1", 1_000_000, 100_000, false))));
     }
 
+    /**
+     * {@link #providerThatReported(int)} whose refusal also counted {@code estimatePerToken} of the estimate's tokens for
+     * each of its own.
+     */
+    private LlmProvider providerThatReported(int window, double estimatePerToken) {
+        var provider = providerThatReported(window);
+        ReportedWindows.counted(provider.config().name(), "model-1", (int) (1000 * estimatePerToken), 1000);
+        return provider;
+    }
+
     private static Agent agentUsing(String modelId) {
         var a = new Agent();
         a.name = "cwm-test";
@@ -271,6 +281,20 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     }
 
     @Test
+    void effectiveMaxTokensCountsThePromptInTheTokensOfTheProviderThatReportedTheWindow() throws Exception {
+        int asListed = effectiveMaxTokens(agentUsing("model-1"), providerThatReported(2000), SMALL_PROMPT);
+        int estimate = 2000 - intConst("OUTPUT_SAFETY_MARGIN_TOKENS") - asListed;
+
+        int halved = effectiveMaxTokens(agentUsing("model-1"), providerThatReported(2000, 2.0), SMALL_PROMPT);
+        int doubled = effectiveMaxTokens(agentUsing("model-1"), providerThatReported(2000, 0.5), SMALL_PROMPT);
+
+        assertEquals(2000 - intConst("OUTPUT_SAFETY_MARGIN_TOKENS") - (int) Math.ceil(estimate / 2.0), halved,
+                "a provider counting one token for two of the estimate's leaves the reply the room it has");
+        assertEquals(2000 - intConst("OUTPUT_SAFETY_MARGIN_TOKENS") - 2 * estimate, doubled,
+                "a provider counting two for one leaves it less");
+    }
+
+    @Test
     void effectiveMaxTokensBoundedByContextFit() throws Exception {
         int min = intConst("MIN_OUTPUT_TOKENS");
         // Small window, huge configured cap → the context-fit bound wins, so the
@@ -346,6 +370,42 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
 
         assertTrue(out.size() < messages.size(), "the history must not fit the reported window's 2,000-token target");
         assertEquals(trim(messages, agentUsing("model-1"), providerWith(4000, 8000), List.of()), out);
+    }
+
+    @Test
+    void theTrimHoldsAProviderCountingTwiceTheEstimateToHalfTheTargetOfItsWindow() throws Exception {
+        var messages = longHistory();
+
+        var out = trim(messages, agentUsing("model-1"), providerThatReported(4000, 0.5), List.of());
+
+        assertEquals(trim(messages, agentUsing("model-1"), providerWith(2000, 8000), List.of()), out,
+                "4,000 less the reply's 2,000, halved: the 1,000-token target of a 2,000-token catalog window");
+        assertTrue(out.size() < trim(messages, agentUsing("model-1"), providerThatReported(4000), List.of()).size());
+    }
+
+    @Test
+    void theTrimHoldsAProviderCountingFewerTokensThanTheEstimateToItsWindowUnconverted() throws Exception {
+        var messages = longHistory();
+
+        assertEquals(trim(messages, agentUsing("model-1"), providerWith(4000, 8000), List.of()),
+                trim(messages, agentUsing("model-1"), providerThatReported(4000, 2.0), List.of()));
+    }
+
+    @Test
+    void theTrimFitsAModelItsProviderDoesNotListToTheWindowItReported() throws Exception {
+        var messages = longHistory();
+        var provider = providerThatReported(4000);
+
+        var out = trim(messages, agentUsing("unlisted-model"), provider, List.of());
+        assertSame(messages, out, "precondition: no window was reported for the unlisted model");
+
+        ReportedWindows.learn(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, provider.config().name(), "unlisted-model",
+                null, null, 4000, null));
+        var unlisted = trim(messages, agentUsing("unlisted-model"), provider, List.of());
+
+        assertTrue(unlisted.size() < messages.size(), "the unlisted model's request is trimmed to its 4,000 tokens");
+        assertEquals(trim(messages, agentUsing("model-1"), providerWith(4000, 8000), List.of()).size(),
+                unlisted.size(), "as a listed model of that window is");
     }
 
     @Test

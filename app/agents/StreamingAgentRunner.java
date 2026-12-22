@@ -8,6 +8,7 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.routing.RouteDecision;
 import llm.routing.RoutedTurn;
 import llm.routing.SubscriptionUsage;
@@ -1181,8 +1182,8 @@ final class StreamingAgentRunner {
         var turnModel = modelInfo;
         var turnPrimary = primary;
         terminal.countingRounds(() -> turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
-                        ? UsageMetricsBuilder.buildUsageJson(turnUsage, turnModel, streamStartMs, agent, conversation,
-                                trace.streamBodyMs())
+                        ? UsageMetricsBuilder.buildUsageJson(turnUsage, withReportedWindow(turnPrimary, turnModel),
+                                streamStartMs, agent, conversation, trace.streamBodyMs())
                         : null,
                 () -> CompactionGate.afterReply(agent, conversation, turnPrimary, turnUsage));
 
@@ -1436,6 +1437,14 @@ final class StreamingAgentRunner {
     }
 
     /**
+     * {@code modelInfo}, resolved before round 1, with the window {@code provider} reported since, as a refusal of this
+     * turn's teaches one (JF-1275), so the usage records the window the next turn runs on, as the sync turn's does.
+     */
+    private static @Nullable ModelInfo withReportedWindow(LlmProvider provider, @Nullable ModelInfo modelInfo) {
+        return provider.config() != null ? ReportedWindows.applyTo(provider.config().name(), modelInfo) : modelInfo;
+    }
+
+    /**
      * Persist the final assistant message and emit the terminal usage frame. Persist
      * BEFORE the terminal frame so the assistant message is committed by the time
      * {@code emitUsageAndComplete} fires {@code cb.onComplete}.
@@ -1453,8 +1462,8 @@ final class StreamingAgentRunner {
         // JCLAW-108: pass the conversation so resolved (override-aware) model identity
         // goes into usageJson. streamBodyMs (FIRST_TOKEN → STREAM_BODY_END) is the
         // denominator for realized generation rate.
-        var usageJson = UsageMetricsBuilder.buildUsageJson(turnUsage, modelInfo, streamStartMs, agent, conversation,
-                trace.streamBodyMs());
+        var usageJson = UsageMetricsBuilder.buildUsageJson(turnUsage, withReportedWindow(primary, modelInfo),
+                streamStartMs, agent, conversation, trace.streamBodyMs());
 
         var finalContent = content;
         var finalReasoning = turnUsage.reasoningText();

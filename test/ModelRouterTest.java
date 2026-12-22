@@ -1,5 +1,6 @@
 import llm.LlmResilience;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.routing.ModelRouter;
 import llm.routing.ModelRouter.RouteRequest;
 import llm.routing.RouteDecision;
@@ -17,6 +18,8 @@ import play.test.UnitTest;
 import services.ConfigService;
 import utils.AppClock;
 import utils.CircuitBreakers;
+import utils.LlmErrorTemplates.Failure;
+import utils.LlmErrorTemplates.Remedy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,6 +61,7 @@ class ModelRouterTest extends UnitTest {
     void cleanUp() {
         for (var name : minted) {
             SubscriptionUsage.clearForTest(name);
+            ReportedWindows.forget(name);
             CircuitBreakers.remove(LlmResilience.breakerName(name));
             for (var suffix : new String[] {".baseUrl", ".apiKey", ".models", ".paymentModality"}) {
                 ConfigService.delete("provider." + name + suffix);
@@ -250,6 +254,19 @@ class ModelRouterTest extends UnitTest {
         assertEquals(new Target(sub, "light"), route(big, p).primary());
         var small = new RouteRequest(CHAT, null, null, 0, 100, false, false, true);
         assertEquals(new Target(sub, "small-window"), route(small, p).primary());
+    }
+
+    @Test
+    void aPromptPastTheWindowItsProviderReportedPrefersAModelThatHoldsIt() {
+        ReportedWindows.learn(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, sub, "light", null, 100_000, 4_000, null));
+        var p = policy(Map.of(TaskClass.CHAT, List.of(new Candidate(sub, "light"), new Candidate(sub2, "light"))));
+
+        // 90% of the 4,000 reported: 3,600 tokens fit, 3,601 do not.
+        var over = route(new RouteRequest(CHAT, null, null, 0, 3_601, false, false, true), p);
+        assertEquals(new Target(sub2, "light"), over.primary());
+        assertTrue(over.skipped().contains(sub + "/light: context window too small"), "skipped: " + over.skipped());
+        assertEquals(new Target(sub, "light"),
+                route(new RouteRequest(CHAT, null, null, 0, 3_600, false, false, true), p).primary());
     }
 
     @Test

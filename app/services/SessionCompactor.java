@@ -113,6 +113,14 @@ public final class SessionCompactor {
             return true;
         }
 
+        /**
+         * Whether the summary model is known to refuse this request as longer than its window, so that no try sends
+         * it, the first try's transcript included, which {@link #fits} alone does not hold back.
+         */
+        default boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
+            return false;
+        }
+
         /** The {@code provider/model} that answered the last call when it may differ from the label given (JF-160). */
         default @Nullable String answeredBy() {
             return null;
@@ -445,7 +453,8 @@ public final class SessionCompactor {
      * transcript fits; no tool is ever run. When the turn's list no longer lines up with the stored rows,
      * the transcript is sent instead, as it is for rows the turn did not load and for a request the summary
      * model's window does not take ({@link ModelCall#fits}). A summary that still fails or comes back empty is tried
-     * on less input ({@link #summaryTries}); a smaller try the window does not take is skipped unsent.
+     * on less input ({@link #summaryTries}); a smaller try the window does not take is skipped unsent, and so is
+     * any try the model is known to refuse ({@link ModelCall#refuses}).
      *
      * @param turn the request the turn is about to send
      * @param call the model call, made outside any transaction
@@ -1903,19 +1912,15 @@ public final class SessionCompactor {
     private static @Nullable String summarizeOnTurn(Long conversationId, CompactionPlan plan, TurnRequest turn,
                                                     ModelCall call, @Nullable String additionalInstructions)
             throws Exception {
-        if (!plan.turnsOwnHistory()) {
-            return firstChoiceText(call.call(transcriptRequest(plan, additionalInstructions, false), List.of()));
-        }
+        if (!plan.turnsOwnHistory()) return onTranscript(conversationId, plan, call, additionalInstructions, null);
         if (!alignsWith(plan, turn.messages())) {
-            EventLogger.info("compaction", null, null, ("Compaction for conversation %d sent the transcript: "
-                    + "the turn's messages no longer match the stored rows").formatted(conversationId));
-            return firstChoiceText(call.call(transcriptRequest(plan, additionalInstructions, false), List.of()));
+            return onTranscript(conversationId, plan, call, additionalInstructions,
+                    "the turn's messages no longer match the stored rows");
         }
         var request = turnRequest(plan, turn.messages(), additionalInstructions);
         if (!call.fits(request, turn.tools())) {
-            EventLogger.info("compaction", null, null, ("Compaction for conversation %d sent the transcript: "
-                    + "the turn's request does not fit the summary model's window").formatted(conversationId));
-            return firstChoiceText(call.call(transcriptRequest(plan, additionalInstructions, false), List.of()));
+            return onTranscript(conversationId, plan, call, additionalInstructions,
+                    "the turn's request does not fit the summary model's window");
         }
         ChatResponse reply;
         try {
@@ -1923,13 +1928,29 @@ public final class SessionCompactor {
         } catch (Exception e) {
             EventLogger.warn("compaction", null, null, ("Compaction on the turn's request failed for conversation %d "
                     + "(%s); retrying on the transcript").formatted(conversationId, e.getMessage()));
-            return firstChoiceText(call.call(transcriptRequest(plan, additionalInstructions, false), List.of()));
+            return onTranscript(conversationId, plan, call, additionalInstructions, null);
         }
         if (!callsATool(reply)) return firstChoiceText(reply);
         EventLogger.info("compaction", null, null,
                 "Compaction reply for conversation %d called a tool; retrying without tools".formatted(conversationId));
         // The transcript, not this history minus tools: tool-call blocks sent with no tool definitions risk a refusal.
-        return firstChoiceText(call.call(transcriptRequest(plan, additionalInstructions, false), List.of()));
+        return onTranscript(conversationId, plan, call, additionalInstructions, null);
+    }
+
+    /**
+     * The first try's transcript of {@code plan}, tool output shortened, logged as sent in place of the turn's request
+     * for {@code why} when given; not sent when the model would refuse it ({@link ModelCall#refuses}).
+     */
+    private static @Nullable String onTranscript(Long conversationId, CompactionPlan plan, ModelCall call,
+                                                 @Nullable String additionalInstructions, @Nullable String why)
+            throws Exception {
+        var request = transcriptRequest(plan, additionalInstructions, false);
+        if (call.refuses(request, List.of())) throw new NotSent();
+        if (why != null) {
+            EventLogger.info("compaction", null, null,
+                    "Compaction for conversation %d sent the transcript: %s".formatted(conversationId, why));
+        }
+        return firstChoiceText(call.call(request, List.of()));
     }
 
     /**

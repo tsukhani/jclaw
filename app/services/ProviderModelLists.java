@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.ReportedWindows;
 import org.jspecify.annotations.Nullable;
 import utils.GsonHolder;
 
@@ -72,13 +73,16 @@ public final class ProviderModelLists {
     /**
      * Read {@code provider}'s list, let {@code change} edit it in place, and store the result through
      * {@link ConfigService#setWithSideEffects}, with no other change to that list running. A change that throws
-     * stores nothing.
+     * stores nothing. A stored change forgets the windows the provider reported ({@link ReportedWindows}): the operator
+     * may have set the server's window and the model's to agree, and a request fitted to the old report is never
+     * refused, so no new one would come.
      */
     public static <T> Written<T> update(String provider, Function<JsonArray, T> change) {
         return locked(provider, () -> {
             var models = read(provider);
             var value = change.apply(models);
             var rejection = ConfigService.setWithSideEffects(key(provider), GsonHolder.GSON.toJson(models));
+            if (rejection == null) ReportedWindows.forget(provider);
             return new Written<>(models, value, rejection);
         });
     }

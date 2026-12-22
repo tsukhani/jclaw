@@ -1238,7 +1238,9 @@ public final class ToolCallLoopRunner {
                         .formatted(failure.provider(), fallback.provider().config().name(), fallback.modelId()));
         var request = fallback.request(messages);
         if (request == null) return acc;
-        var maxTokens = ContextWindowManager.effectiveMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(),
+        // As the call's own failover sends it: the refusal may have just taught the primary a window these messages are
+        // over, which would leave the fallback the floor.
+        var maxTokens = ContextWindowManager.listedMaxTokens(ctx.agent(), ctx.conversation(), ctx.provider(),
                 messages, ctx.tools());
         var attempt = StreamedCall.start(fallback.provider(), null, fallback.modelId(), request, ctx.tools(),
                 ctx.cb().onToken(), ctx.cb().onReasoning(), maxTokens, ctx.thinkingMode(), ctx.channelType());

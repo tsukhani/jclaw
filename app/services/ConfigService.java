@@ -15,6 +15,7 @@ import llm.LlmResilience;
 import llm.OllamaProvider;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.routing.ClassifierHealth;
 import llm.routing.ModelRouter;
 import llm.routing.RouterClassifier;
@@ -690,6 +691,7 @@ public class ConfigService {
             (key, _) -> {
                 if (key.equals(ProviderRegistry.PRIMARY_PROVIDER_KEY)) ProviderRegistry.refresh();
             },
+            (key, _) -> forgetReportedWindows(key),
             // A breaker reads its tuning only when first minted.
             (key, _) -> {
                 if (key.startsWith(LlmResilience.BREAKER_KEY_PREFIX)) LlmResilience.applyConfig();
@@ -851,6 +853,16 @@ public class ConfigService {
     }
 
     /**
+     * A provider's base URL, saved or cleared, may now name another server, which the windows the old one reported
+     * (JF-1275) say nothing about.
+     */
+    private static void forgetReportedWindows(String key) {
+        if (key.startsWith(PROVIDER_KEY_PREFIX) && key.endsWith(BASE_URL_SUFFIX)) {
+            ReportedWindows.forget(key.substring(PROVIDER_KEY_PREFIX.length(), key.length() - BASE_URL_SUFFIX.length()));
+        }
+    }
+
+    /**
      * Delete a config key and trigger the same side effects as {@link #setWithSideEffects}.
      * Mirrors save-with-side-effects so controller delete and save stay in sync.
      */
@@ -862,6 +874,7 @@ public class ConfigService {
         if (key.equals(ProviderRegistry.PRIMARY_PROVIDER_KEY)) {
             ProviderRegistry.refresh();
         }
+        forgetReportedWindows(key);
         if (key.startsWith(LlmResilience.BREAKER_KEY_PREFIX)) {
             LlmResilience.applyConfig();
         }

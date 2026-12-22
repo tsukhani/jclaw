@@ -59,7 +59,17 @@ async function meterAfterAReplyWith(usage: Record<string, unknown>) {
 describe('the context meter beside a window the server reported', () => {
   it('fills toward the summary point worked out on the smaller window the selected model\'s reply ran on', async () => {
     expect(await meterAfterAReplyWith({ modelProvider: 'llama-local', modelId: 'qwen3', contextWindow: 32_768,
-      compactAt: 16_384 })).toEqual({ window: 32_768, compactAt: 16_384 })
+      listedWindow: 262_144, compactAt: 16_384 })).toEqual({ window: 32_768, compactAt: 16_384 })
+  })
+
+  it('fills toward the window Settings lists once it lists another than the reply ran beside', async () => {
+    expect(await meterAfterAReplyWith({ modelProvider: 'llama-local', modelId: 'qwen3', contextWindow: 32_768,
+      listedWindow: 131_072, compactAt: 16_384 })).toEqual({ window: 262_144, compactAt: null })
+  })
+
+  it('fills toward the window Settings lists once it was raised past the one the reply ran on', async () => {
+    expect(await meterAfterAReplyWith({ modelProvider: 'llama-local', modelId: 'qwen3', contextWindow: 32_768,
+      compactAt: 16_384 })).toEqual({ window: 262_144, compactAt: null })
   })
 
   it('keeps the listed window and its summary point for a reply that ran on it', async () => {
@@ -69,6 +79,6 @@ describe('the context meter beside a window the server reported', () => {
 
   it('shows no summary point a reply on another model worked out on its smaller window', async () => {
     expect(await meterAfterAReplyWith({ modelProvider: 'llama-local', modelId: 'gemma3', contextWindow: 32_768,
-      compactAt: 16_384 })).toEqual({ window: 262_144, compactAt: null })
+      listedWindow: 262_144, compactAt: 16_384 })).toEqual({ window: 262_144, compactAt: null })
   })
 })

@@ -9,7 +9,9 @@ import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import services.ConfigService;
 import services.EventLogger;
+import services.ProviderModelLists;
 import services.SessionCompactor;
 import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
@@ -31,7 +33,7 @@ class ReportedWindowsTest extends TransactionalUnitTest {
 
     @AfterEach
     void forget() {
-        providers.forEach(ReportedWindows::clearForTest);
+        providers.forEach(ReportedWindows::forget);
     }
 
     @Test
@@ -124,6 +126,129 @@ class ReportedWindowsTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aReportOfNoTokensTeachesNothing() {
+        var provider = provider();
+        learn(provider, MODEL, 0);
+
+        assertNull(ReportedWindows.of(provider, MODEL));
+        var model = listed(CATALOG);
+        assertSame(model, ReportedWindows.applyTo(provider, model));
+    }
+
+    @Test
+    void theRefusalsCountConvertsTheWindowIntoTheEstimatesTokens() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+
+        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL));
+    }
+
+    @Test
+    void aModelWithNoCountTakesItsWindowAsItIs() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL));
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider(), MODEL), "nor one that reported no window");
+    }
+
+    @Test
+    void aCountForAModelThatReportedNoWindowIsNotKept() {
+        var provider = provider();
+
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+        learn(provider, MODEL, REPORTED);
+
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL));
+    }
+
+    @Test
+    void aCountOfNoTokensOnEitherSideIsIgnored() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+        ReportedWindows.counted(provider, MODEL, 1, 1);
+
+        ReportedWindows.counted(provider, MODEL, 0, 2_000);
+        ReportedWindows.counted(provider, MODEL, 3_000, 0);
+
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL), "the count of one token each is kept");
+    }
+
+    @Test
+    void aLaterReportKeepsTheCountAndALaterCountReplacesIt() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+
+        learn(provider, MODEL, 2 * REPORTED);
+        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL));
+
+        ReportedWindows.counted(provider, MODEL, 1_000, 2_000);
+        assertEquals(0.5, ReportedWindows.estimatePerToken(provider, MODEL));
+        assertEquals(2 * REPORTED, ReportedWindows.of(provider, MODEL));
+    }
+
+    @Test
+    void savingAProvidersBaseUrlForgetsTheWindowsItReportedAndNoOtherProvidersOnes() {
+        var provider = provider();
+        var other = provider();
+        learn(provider, MODEL, REPORTED);
+        learn(other, MODEL, REPORTED);
+
+        try {
+            assertNull(ConfigService.setWithSideEffects("provider." + provider + ".baseUrl", "http://127.0.0.1:2/v1"));
+
+            assertNull(ReportedWindows.of(provider, MODEL));
+            assertEquals(REPORTED, ReportedWindows.of(other, MODEL));
+        } finally {
+            ConfigService.delete("provider." + provider + ".baseUrl");
+        }
+    }
+
+    @Test
+    void deletingAProvidersBaseUrlForgetsTheWindowsItReported() {
+        var provider = provider();
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:2/v1");
+        learn(provider, MODEL, REPORTED);
+
+        ConfigService.deleteWithSideEffects("provider." + provider + ".baseUrl");
+
+        assertNull(ReportedWindows.of(provider, MODEL));
+    }
+
+    @Test
+    void savingOneOfAProvidersModelsForgetsTheWindowsItReported() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+
+        try {
+            var written = ProviderModelLists.update(provider, models -> models.size());
+
+            assertNull(written.rejection());
+            assertNull(ReportedWindows.of(provider, MODEL));
+        } finally {
+            ConfigService.delete(ProviderModelLists.key(provider));
+        }
+    }
+
+    @Test
+    void aModelListWrittenOutsideSettingsKeepsTheWindowsItsProviderReported() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+
+        try {
+            // As a price refresh writes it.
+            assertNull(ConfigService.setWithSideEffects(ProviderModelLists.key(provider), "[]"));
+
+            assertEquals(REPORTED, ReportedWindows.of(provider, MODEL));
+        } finally {
+            ConfigService.delete(ProviderModelLists.key(provider));
+        }
+    }
+
+    @Test
     void aRefusalNamingNoModelTeachesNothing() {
         var provider = provider();
 
@@ -142,8 +267,8 @@ class ReportedWindowsTest extends TransactionalUnitTest {
         });
 
         assertEquals(List.of(provider + " / " + MODEL + " reported a context window of 32,089 tokens; until JClaw "
-                        + "restarts, each request to it is fitted to that window when it is below the one in Settings "
-                        + "→ Providers"),
+                        + "restarts or the provider's models or base URL are saved, requests built for it are fitted "
+                        + "to that window when it is below the one in Settings → Providers"),
                 logged.stream().filter(e -> "llm".equals(e.category())).map(EventLogger.Captured::message).toList());
     }
 

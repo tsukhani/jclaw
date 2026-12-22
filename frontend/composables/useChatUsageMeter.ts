@@ -52,15 +52,15 @@ export interface ContextUsage {
 function liveContextUsage(tokens: number, prior: MessageUsage | null): MessageUsage {
   return {
     prompt: tokens, lastPrompt: tokens, completion: 0, total: tokens, reasoning: 0, cached: 0, durationMs: 0,
-    compactAt: prior?.compactAt, contextWindow: prior?.contextWindow,
+    compactAt: prior?.compactAt, contextWindow: prior?.contextWindow, listedWindow: prior?.listedWindow,
     modelProvider: prior?.modelProvider, modelId: prior?.modelId,
   }
 }
 
 /**
- * The window the context meter fills toward: the one Settings lists for the selected model, or the smaller one the
- * latest reply on that model ran on, which the model's server reported (JF-1275). `listed` as given when neither
- * applies.
+ * The window the context meter fills toward: the one Settings lists for the selected model, or the smaller one its
+ * server reported, which the latest reply on that model ran on while Settings listed what it lists now (JF-1275). A
+ * reply's window that Settings set, since changed there, is not read as reported.
  */
 export function meterWindow(
   usage: MessageUsage | null,
@@ -68,7 +68,8 @@ export function meterWindow(
   listed: number | null,
 ): number | null {
   const measured = usage?.contextWindow
-  if (!measured || (listed && measured >= listed)) return listed
+  if (!measured || usage.listedWindow == null || usage.listedWindow !== (listed ?? 0)) return listed
+  if (listed && measured >= listed) return listed
   return usage.modelProvider === selected.providerName && usage.modelId === selected.modelId ? measured : listed
 }
 

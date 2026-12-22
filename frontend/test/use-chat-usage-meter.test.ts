@@ -39,22 +39,29 @@ const SELECTED = { providerName: 'llama-local', modelId: 'qwen3' }
 const SLOT = { modelProvider: 'llama-local', modelId: 'qwen3' }
 
 describe('meterWindow (JF-1275)', () => {
+  // A reply whose window is the one the server reported, beside the one Settings listed then.
+  const reported = (contextWindow: number, listedWindow: number) =>
+    ({ prompt: 1, completion: 1, contextWindow, listedWindow, ...SLOT }) as MessageUsage
+
   it('is the smaller window the selected model\'s latest turn ran on, which its server reported', () => {
-    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, 262_144))
-      .toBe(32_768)
+    expect(meterWindow(reported(32_768, 262_144), SELECTED, 262_144)).toBe(32_768)
   })
 
   it('is that window one token below the listed one, and the listed one when the turn ran on it or on more', () => {
-    const on = (contextWindow: number) => ({ prompt: 1, completion: 1, contextWindow, ...SLOT }) as MessageUsage
-    expect(meterWindow(on(262_143), SELECTED, 262_144)).toBe(262_143)
-    expect(meterWindow(on(262_144), SELECTED, 262_144)).toBe(262_144)
-    expect(meterWindow(on(262_145), SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow(reported(262_143, 262_144), SELECTED, 262_144)).toBe(262_143)
+    expect(meterWindow(reported(262_144, 262_144), SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow(reported(262_145, 262_144), SELECTED, 262_144)).toBe(262_144)
+  })
+
+  it('is the listed window when Settings has listed another one since the reply', () => {
+    expect(meterWindow(reported(32_768, 262_144), SELECTED, 131_072)).toBe(131_072)
+    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, 131_072))
+      .toBe(131_072)
   })
 
   it('is the listed window when the latest turn ran on another model or another provider', () => {
-    const smaller = { prompt: 1, completion: 1, contextWindow: 32_768 }
-    expect(meterWindow({ ...smaller, ...SLOT, modelId: 'other' } as MessageUsage, SELECTED, 262_144)).toBe(262_144)
-    expect(meterWindow({ ...smaller, ...SLOT, modelProvider: 'ollama-local' } as MessageUsage, SELECTED, 262_144))
+    expect(meterWindow({ ...reported(32_768, 262_144), modelId: 'other' }, SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow({ ...reported(32_768, 262_144), modelProvider: 'ollama-local' }, SELECTED, 262_144))
       .toBe(262_144)
   })
 
@@ -63,11 +70,9 @@ describe('meterWindow (JF-1275)', () => {
     expect(meterWindow({ prompt: 1, completion: 1, ...SLOT } as MessageUsage, SELECTED, 262_144)).toBe(262_144)
   })
 
-  it('is the window the selected model\'s turn ran on when Settings lists none, and null with neither', () => {
-    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, null))
-      .toBe(32_768)
-    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, 0))
-      .toBe(32_768)
+  it('is the reported window when Settings listed none then and lists none now, and null with neither', () => {
+    expect(meterWindow(reported(32_768, 0), SELECTED, null)).toBe(32_768)
+    expect(meterWindow(reported(32_768, 0), SELECTED, 0)).toBe(32_768)
     expect(meterWindow(null, SELECTED, null)).toBeNull()
   })
 })
@@ -110,7 +115,8 @@ describe('useChatUsageMeter', () => {
   })
 
   it('keeps the model a streaming reply\'s context was measured on, so the meter keeps its window', () => {
-    const earlier = assistant({ prompt: 20_000, lastPrompt: 20_000, completion: 100, contextWindow: 32_768, ...SLOT })
+    const earlier = assistant({ prompt: 20_000, lastPrompt: 20_000, completion: 100, contextWindow: 32_768,
+      listedWindow: 262_144, ...SLOT })
     const live = { role: 'assistant', content: 'working', _contextTokens: 21_000 } as Message
     const { api } = mountMeter([earlier, user(), live], true)
 

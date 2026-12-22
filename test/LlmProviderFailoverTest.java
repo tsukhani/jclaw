@@ -563,7 +563,7 @@ class LlmProviderFailoverTest extends UnitTest {
                     "the window the primary reported stays readable for a resend to it");
         } finally {
             forgetBreakers(primaryName, secondaryName);
-            ReportedWindows.clearForTest(primaryName);
+            ReportedWindows.forget(primaryName);
         }
     }
 

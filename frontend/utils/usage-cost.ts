@@ -62,6 +62,8 @@ export interface MessageUsage {
   modelId?: string
   /** JCLAW-107: the model's contextWindow at the time this turn ran (tokens). */
   contextWindow?: number
+  /** JF-1275: the window Settings listed, when `contextWindow` is a smaller one the model's server reported. */
+  listedWindow?: number
   /** Source of primary token counts: provider usage block, or jtokkit fallback. */
   usageSource?: 'provider' | 'jtokkit'
   /** True when primary token counts came from local tokenizer measurement. */
