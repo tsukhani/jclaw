@@ -463,39 +463,52 @@ const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick"
   "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
 
 // worktree, stash, tag and clean also list or preview, and reading the fork stays allowed. A form counts as a read
-// only when every option is understood: a value-taking option swallows the next word (`clean -e -n` deletes,
-// `tag -m -l v2` tags), so a read flag in that place is a value.
-const TAG_READS = /^(?:-l|--list|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged|-n\d*)(?:=|$)/;
-const TAG_WRITES = /^(?:--annotate|--sign|--no-sign|--local-user|--force|--message|--file|--delete|--edit|--trailer|--create-reflog|--cleanup)(?:=|$)/;
+// only when every option in it is a known read: a value-taking option swallows the next word (`clean -e -n` deletes,
+// `tag -m -l v2` tags), and git takes a long option's unique prefix (`clean --exclud -n` deletes, `tag --mess -l v2`
+// tags), so any option not recognised whole makes the form a write.
+const TAG_READ_LONG = /^--(?:list|verify|contains|no-contains|points-at|merged|no-merged|sort|format|ignore-case|column|no-column|color|no-color|omit-empty)(?:=|$)/;
+const TAG_LIST_MODE = /^(?:--(?:list|verify|contains|no-contains|points-at|merged|no-merged)(?:=|$)|-[lvi]*[lvn])/;
 
 function tagReads(rest) {
-  if (rest.length === 0) return true;
-  const writes = rest.some((a) => TAG_WRITES.test(a) || (/^-[A-Za-z]+$/.test(a) && /[asufmFde]/.test(a)));
-  return !writes && rest.some((a) => TAG_READS.test(a));
+  let listMode = false;
+  let names = false;
+  for (const a of rest) {
+    if (a === "--") break;
+    if (a.startsWith("--") && !TAG_READ_LONG.test(a)) return false;
+    if (a.startsWith("-") && !a.startsWith("--") && !/^-[lvi]*(?:n\d*)?$/.test(a)) return false;
+    if (TAG_LIST_MODE.test(a)) listMode = true;
+    else if (!a.startsWith("-")) names = true;
+  }
+  return listMode || !names;
 }
 
 function cleanDryRun(rest) {
+  let dryRun = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--") break;
-    if (a === "--dry-run") return true;
-    if (a === "--exclude") { i++; continue; }
-    if (/^-[A-Za-z]+$/.test(a)) {
+    if (a.startsWith("--")) {
+      if (a === "--dry-run") dryRun = true;
+      else if (!a.startsWith("--exclude=")) return false;
+    } else if (/^-[A-Za-z]+$/.test(a)) {
       for (let k = 1; k < a.length; k++) {
-        if (a[k] === "n") return true;
+        if (a[k] === "n") dryRun = true;
         if (a[k] === "e") { if (k === a.length - 1) i++; break; }
       }
     }
   }
-  return false;
+  return dryRun;
+}
+
+function writesFile(a) {
+  const name = a.split("=")[0];
+  return a.startsWith("--output") || (name.length >= 3 && "--output".startsWith(name));
 }
 
 function writesInFork(sub, rest) {
   if (!FORK_GIT_WRITES.has(sub)) return false;
   if (sub === "worktree") return rest[0] !== "list";
-  if (sub === "stash") {
-    return (rest[0] !== "list" && rest[0] !== "show") || rest.some((a) => a === "--output" || a.startsWith("--output="));
-  }
+  if (sub === "stash") return (rest[0] !== "list" && rest[0] !== "show") || rest.some(writesFile);
   if (sub === "tag") return !tagReads(rest);
   if (sub === "clean") return !cleanDryRun(rest);
   return true;
