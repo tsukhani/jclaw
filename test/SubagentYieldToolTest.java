@@ -29,6 +29,7 @@ import slash.Commands;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -821,12 +822,12 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                     return null;
                 }));
                 // The release sends it on a thread of its own.
-                var deadline = System.nanoTime() + 10_000_000_000L;
-                while (mock.countRequests("sendMessage") == 0 && System.nanoTime() < deadline) Thread.sleep(20);
-                var texts = mock.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendMessage"))
-                        .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString()).toList();
-                assertEquals(List.of("Subagent completed (" + HELPER_LABEL + "): The logs show two failed deploys."),
-                        texts, "the chat gets the announce as text");
+                AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                        List.of("Subagent completed (" + HELPER_LABEL + "): The logs show two failed deploys."),
+                        mock.requests().stream().filter(r -> r.method().equalsIgnoreCase("sendMessage"))
+                                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                                .toList(),
+                        "the chat gets the announce as text"));
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -969,10 +970,8 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 var announcer = Thread.ofVirtual().start(() -> SubagentSpawnTool.runAsyncAndAnnounce(
                         runId, childAgentId, childConvId, parentConvId, parentName,
                         "session", "fresh", "kill-tg", 30, "never finishes"));
-                var deadline = System.nanoTime() + 10_000_000_000L;
-                while (!services.SubagentRegistry.isActive(runId) && System.nanoTime() < deadline) {
-                    Thread.sleep(20);
-                }
+                AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
+                        services.SubagentRegistry.isActive(runId), "the run never registered as active"));
                 assertTrue(services.SubagentRegistry.kill(runId, "operator stop").killed());
                 announcer.join(15_000);
                 release.countDown();
@@ -1170,20 +1169,13 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
      * Waits until H2 reports a session whose update of a {@code subagent_run} row waits on another's lock. The lock's
      * holder must commit at once: the update fails when it has waited H2's default lock timeout, 2 s.
      */
-    private static void awaitAWriteBlockedOnTheRunRow() throws InterruptedException {
-        var deadline = System.nanoTime() + 15_000_000_000L;
-        while (System.nanoTime() < deadline) {
-            long blocked = SeparateTx.run(() -> {
-                var count = (Number) JPA.em().createNativeQuery(
+    private static void awaitAWriteBlockedOnTheRunRow() {
+        AwaitFixture.await().atMost(Duration.ofSeconds(15))
+                .alias("an update of the run's row waiting on the kill's open transaction")
+                .until(() -> SeparateTx.run(() -> ((Number) JPA.em().createNativeQuery(
                         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
                                 + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
-                        .getSingleResult();
-                return count.longValue();
-            });
-            if (blocked > 0) return;
-            Thread.sleep(20);
-        }
-        fail("no update of the run's row waited on the kill's open transaction");
+                        .getSingleResult()).longValue()), blocked -> blocked > 0);
     }
 
     private static SubagentRun.Status statusOf(Long runId) {
