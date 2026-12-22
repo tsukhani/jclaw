@@ -476,14 +476,15 @@ public final class ToolCallLoopRunner {
                     maxTokens, thinkingMode, conversation.channelType);
         } catch (LlmProvider.LlmException e) {
             if (!overflowed(primary, e)) throw e;
+            // The failover notes only the primary's failure and handleLlmCallException none, so a fallback's 402
+            // benches it only here, resend or not; noteFailure ignores a refusal for length, the primary's included.
+            SubscriptionUsage.noteFailure(e);
             // Trimmed without the note or the images' messages, which the trim would keep as the turn's question in
             // place of the real one; the images are counted with the results they follow. The resend goes to the
             // primary, so the primary's refusal sizes it, also when a fallback refused or failed after it.
             var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave,
                     ContextWindowManager.refusalBy(primary, e));
             if (trimmed == null) throw e;
-            // Nothing else notes a fallback's failure on this path, and the turn no longer ends on it.
-            SubscriptionUsage.noteFailure(e);
             logFallbackFailure(agent, conversation.channelType, primary, fallback, e);
             var resend = withNote(weave.apply(trimmed), note);
             logOverflowRetry(agent, conversation.channelType, sendMessages, resend);

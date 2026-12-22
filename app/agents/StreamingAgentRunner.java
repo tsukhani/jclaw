@@ -1158,8 +1158,12 @@ final class StreamingAgentRunner {
             var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools,
                     primary, roundOneFallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(),
                     channelType, sink, overflow);
-            accumulator = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, accumulator);
-            if (accumulator == null) return; // canceled mid-stream
+            var recovered = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, accumulator);
+            if (recovered == null) return; // canceled mid-stream
+            // Round 1's own failure was noted above; a later call's that ends the turn is noted here, as
+            // continuationFailure notes a continuation's.
+            if (recovered != accumulator && recovered.error() != null) SubscriptionUsage.noteFailure(recovered.error());
+            accumulator = recovered;
         }
 
         // The AUDIO_PASSTHROUGH_OUTCOME log already fired inside the helper; here we only surface a

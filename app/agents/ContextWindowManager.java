@@ -514,8 +514,9 @@ public final class ContextWindowManager {
 
     /**
      * One turn's answer to a provider refusing a request as longer than its context window: unset
-     * until the first refusal, then the prompt-token budget the retry and every later round of the
-     * turn are fitted to. Set once, so a turn resends a refused request at most once.
+     * until a refusal's trim changes the request, then the prompt-token budget the resend and every
+     * later round of the turn are fitted to. Set once, by the resend, so a turn resends a refused
+     * request at most once.
      */
     public static final class OverflowBudget {
         private @Nullable Integer tokens;
@@ -533,17 +534,19 @@ public final class ContextWindowManager {
         }
 
         /**
-         * Sets the budget from {@code refused} as it was sent, with {@code additions}, and from the window
-         * {@code refusal} reports ({@link #overflowBudget}), and returns that list fitted to it by
-         * {@link #fitToBudget}; null when this turn already spent its retry or nothing changed.
+         * {@code refused} as it was sent, with {@code additions}, fitted by {@link #fitToBudget} to the budget that list
+         * and the window {@code refusal} reports give ({@link #overflowBudget}); that budget becomes the turn's. Null
+         * when this turn already spent its retry, or when nothing changed, which sets no budget: the turn can go on
+         * without a resend, as when a media downgrade sends the round again, and its later rounds stay unfitted then.
          */
         @Nullable List<ChatMessage> trimForRetry(List<ChatMessage> refused, Agent agent, Conversation conv,
                                                  LlmProvider provider, @Nullable List<ToolDef> tools,
                                                  Additions additions, LlmErrorTemplates.@Nullable Failure refusal) {
             if (tokens != null) return null;
             int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools, refusal);
-            tokens = budget;
-            return fitToBudget(refused, agent, conv, provider, tools, budget, additions);
+            var fitted = fitToBudget(refused, agent, conv, provider, tools, budget, additions);
+            if (fitted != null) tokens = budget;
+            return fitted;
         }
 
         /**

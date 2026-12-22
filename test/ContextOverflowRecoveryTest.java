@@ -8,6 +8,7 @@ import agents.ToolResultPruner;
 import agents.TurnFrames;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
+import agents.VisionAudioAssembler;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -408,6 +409,59 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertEquals(GENERIC_REPLY, outcome.content(), "the fallback's failure ends the turn, as it did before the resend");
         assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls, "exactly one recovery retry");
+    }
+
+    @Test
+    void aSyncResendThePrimaryRefusesAgainAsksTheFallbackWhose5xxItFollowedWithItsRetriesAgain() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError());
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web");
+
+        assertEquals(GENERIC_REPLY, outcome.content());
+        assertEquals(List.of("primary", "fallback", "fallback", "fallback", "fallback",
+                        "primary", "fallback", "fallback", "fallback", "fallback"), calls,
+                "the resend fails over as any call does, so the fallback's 500 is retried three times once more");
+    }
+
+    @Test
+    void aSyncFallbackOutOfCreditAfterThePrimaryRefusedWithNothingToTrimEndsTheTurnOnItBenchedOnce() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("never sent")));
+        var fallback = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
+        var fallbackName = fallback.config().name();
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var outcome = capturing(e -> e.message().startsWith(fallbackName), events, () -> runSyncLoop(primary, fallback,
+                "web", List.of(ChatMessage.system(SYSTEM), ChatMessage.user(CURRENT))));
+
+        assertEquals(GENERIC_REPLY, outcome.content());
+        assertEquals("HTTP 402: " + outOfCredit().body(), outcome.failure().getMessage(),
+                "the turn ends on the fallback's failure");
+        assertEquals(List.of("primary", "fallback"), calls, "the question alone leaves the trim nothing to drop");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
+        assertEquals(List.of(), messagesStartingWith(events, fallbackName + " / "), "no resend answers in its place");
+    }
+
+    @Test
+    void aSyncFallbackRefusingThePictureAfterThePrimaryRefusedWithNothingToTrimLeavesLaterRoundsUntrimmed()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), toolCall("tc1"), toolCall("tc2"),
+                text("Answer after two tool rounds."));
+        var secondary = serve("fallback", calls, pictureRefused(), text("never sent"));
+
+        var outcome = runSyncLoopOnAPictureQuestion(provider("primary", primary), provider("fallback", secondary));
+
+        assertEquals("Answer after two tool rounds.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary", "primary", "primary"), calls);
+        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of("text"), firstQuestionParts(primary.bodies.get(1)),
+                "the fallback refused the picture, so the round is sent again with its caption");
+        assertEquals(List.of("system:" + SYSTEM, "user:", "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
+                sent(primary.bodies.get(3)), "no trim spent the turn's budget, so no round is left out");
     }
 
     @Test
@@ -1033,7 +1087,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaIsRetriedOnceUntrimmed() throws Exception {
+    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaGetsNoSmallerResend() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, textThenServerErrorRefusingForLength("Partial answer"),
                 text("Answer after the retry."), text("never sent"));
@@ -1047,7 +1101,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after the retry.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
-                "no smaller resend follows a refusal after output, so the retry is made as before");
+                "no smaller resend follows output the reader saw: the second call is round 1's untrimmed 5xx retry, "
+                        + "and whether that retry should follow output is open (JF-1389)");
     }
 
     @Test
@@ -1074,6 +1129,29 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 messagesStartingWith(events, fallbackName + " / "), "the resend answers in its place, so it is logged");
         assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size(),
                 "noted once, though both round 1 and its recovery see it");
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
+    }
+
+    @Test
+    void aFirstStreamedRoundEndingOnTheFallbackOutOfCreditBehindTheRefusedResendBenchesItOnce() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), outOfCredit(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var harness = capturing(e -> e.message().startsWith(fallbackName), events, () -> {
+            var turn = stream(convo);
+            assertTrue(turn.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+            return turn;
+        });
+
+        assertNull(harness.completed.get());
+        assertEquals("HTTP 402: " + outOfCredit().body(), harness.error.get().getMessage());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls, "exactly one recovery retry");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
         assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
     }
 
@@ -1490,6 +1568,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}""");
     }
 
+    /** A 400 refusing the request's picture, which the sync loop answers by sending it again as its caption. */
+    private static Reply pictureRefused() {
+        return new Reply(400, """
+                {"error":{"message":"Invalid image: the image format is not supported.","type":"invalid_request_error",\
+                "param":"messages","code":"invalid_image_format"}}""");
+    }
+
     private static Reply otherClientError() {
         return new Reply(400, """
                 {"error":{"message":"Invalid value for 'temperature'.","type":"invalid_request_error",\
@@ -1735,6 +1820,38 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         return onVirtualThread(() -> (ToolCallLoopRunner.LoopOutcome) m.invoke(null, agent, convo, convo.id,
                 new ArrayList<>(history), List.<ToolDef>of(), primary, fallback, List.of(), List.of(),
                 new ConversationSink(convo), null));
+    }
+
+    /**
+     * {@link #runSyncLoop} on the question alone, stored with a captioned picture its request carries as an image part,
+     * as the turn's one image bearer.
+     */
+    private ToolCallLoopRunner.LoopOutcome runSyncLoopOnAPictureQuestion(LlmProvider primary, LlmProvider secondary)
+            throws Exception {
+        var agent = persistAgent(primary.config().name(), null);
+        var convo = conversation(agent, "web");
+        var question = new Message();
+        question.conversation = convo;
+        question.role = MessageRole.USER.value;
+        question.content = CURRENT;
+        question.save();
+        var picture = attach(question, MessageAttachment.KIND_IMAGE, "image/png", "png");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        var pictureIds = MessageAttachment.findByMessage(question).stream().map(a -> a.id).toList();
+        var history = List.of(ChatMessage.system(SYSTEM), VisionAudioAssembler.userMessageFor(question, false, true));
+        var bearers = List.of(new VisionAudioAssembler.ImageBearer(1, question.id, pictureIds));
+        Method m = ToolCallLoopRunner.class.getDeclaredMethod("callWithToolLoop",
+                Agent.class, Conversation.class, Long.class, List.class, List.class, LlmProvider.class,
+                LlmProvider.Fallback.class, List.class, List.class, AgentExecutionSink.class, Long.class);
+        m.setAccessible(true);
+        try {
+            return onVirtualThread(() -> (ToolCallLoopRunner.LoopOutcome) m.invoke(null, agent, convo, convo.id,
+                    new ArrayList<>(history), List.<ToolDef>of(), primary, new LlmProvider.Fallback(secondary, MODEL),
+                    List.of(), bearers, new ConversationSink(convo), null));
+        } finally {
+            delete(picture);
+        }
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider secondary) throws Exception {
