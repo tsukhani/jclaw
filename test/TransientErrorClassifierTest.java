@@ -1,5 +1,7 @@
+import llm.LlmResilience;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import utils.CircuitBreakers;
 import utils.TransientErrorClassifier;
 
 import java.io.IOException;
@@ -105,6 +107,39 @@ class TransientErrorClassifierTest extends UnitTest {
                 new RuntimeException("internal_server_error")));
         assertTrue(TransientErrorClassifier.isTransient(
                 new RuntimeException("gateway timeout from upstream")));
+    }
+
+    /** JF-1374: a task that fires while its provider's breaker is open retries once the breaker has had time to close. */
+    @Test
+    void aCallAnOpenBreakerRefusedIsTransient() {
+        var provider = "jf1374-open-" + System.nanoTime();
+        try {
+            var breaker = LlmResilience.breakerFor(provider);
+            for (var i = 0; i < 20; i++) breaker.recordFailure();
+            var refusal = LlmResilience.openBreakerFailure(provider);
+
+            assertEquals("Circuit breaker open for " + provider + ": not calling it until it recovers",
+                    refusal.getMessage());
+            assertTrue(TransientErrorClassifier.isTransient(refusal));
+        } finally {
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        }
+    }
+
+    /** The operator's isolation lasts until they restore the provider, so a retry on the backoff would only fail again. */
+    @Test
+    void aCallTheOperatorsIsolationRefusedIsNotTransient() {
+        var provider = "jf1374-isolated-" + System.nanoTime();
+        try {
+            LlmResilience.breakerFor(provider).trip();
+            var refusal = LlmResilience.openBreakerFailure(provider);
+
+            assertEquals("Circuit breaker for " + provider
+                    + " was opened by the operator: not calling it until it is restored", refusal.getMessage());
+            assertFalse(TransientErrorClassifier.isTransient(refusal));
+        } finally {
+            CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        }
     }
 
     // === Negative cases ===

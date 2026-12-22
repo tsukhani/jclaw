@@ -370,6 +370,11 @@ public final class TaskExecutor {
             // task_run_message rather than conversation_message.
             var outcome = AgentRunner.runForTask(prep.agent(), prep.userPrompt(), sink,
                     prep.allowedTools(), prep.taskName(), prep.modelProvider(), prep.modelId());
+            // JF-1374: the provider's own exception, so the catch below fails the run and the failure handler
+            // reads the provider's message, rather than the apology completing it.
+            var failure = outcome.failure();
+            if (failure instanceof RuntimeException unchecked) throw unchecked;
+            if (failure != null) throw new IllegalStateException(failure.getMessage(), failure);
 
             // The assistant's final reply becomes the outputSummary the
             // monitoring UI surfaces. truncated lives on the TaskRun's

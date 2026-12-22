@@ -122,11 +122,23 @@ public final class ToolCallLoopRunner {
      *                  max_tokens}
      * @param yieldedRunIds the runs a {@code subagent_yield} suspended the
      *                  loop on, in call order; empty otherwise
+     * @param failure   the exception of a model call that failed outright, its retries and fallback spent, when
+     *                  {@code content} is the provider-error reply standing in for an answer; a task fire throws it
+     *                  so the run fails and the task's retry policy runs (JF-1374). Null on every other outcome.
      */
-    public record LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds) {
+    public record LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds,
+                              @Nullable Exception failure) {
         public LoopOutcome(String content) { this(content, false); }
 
         public LoopOutcome(String content, boolean truncated) { this(content, truncated, List.of()); }
+
+        public LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds) {
+            this(content, truncated, yieldedRunIds, null);
+        }
+
+        static LoopOutcome failed(String content, Exception failure) {
+            return new LoopOutcome(content, false, List.of(), failure);
+        }
     }
 
     /**
@@ -599,7 +611,7 @@ public final class ToolCallLoopRunner {
             ImageRetryStrategy.logImagePassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
                     AudioRetryStrategy.shortErrorTag(e), !visionState.sendsCaptions());
         }
-        return LlmCallExceptionOutcome.terminal(new LoopOutcome(providerErrorReply(e, conversation)));
+        return LlmCallExceptionOutcome.terminal(LoopOutcome.failed(providerErrorReply(e, conversation), e));
     }
 
     /**

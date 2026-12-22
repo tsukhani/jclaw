@@ -40,7 +40,8 @@ import java.util.regex.Pattern;
  *       {@code resource_exhausted}, etc.), POSIX error codes
  *       (ECONNREFUSED / ECONNRESET / ETIMEDOUT / etc.), and the
  *       generic "service unavailable" / "bad gateway" / "5xx" wording
- *       that almost every reverse-proxy errors as.</li>
+ *       that almost every reverse-proxy errors as, and an open LLM
+ *       circuit breaker's refusal.</li>
  *   <li>Identity-tracks visited throwables so a self-referential
  *       cause chain (malformed wrapper, getter that returns
  *       {@code this}) doesn't loop.</li>
@@ -126,6 +127,10 @@ public final class TransientErrorClassifier {
                     + "service[_ ]temporarily[_ ]unavailable|service[_ ]unavailable|"
                     + "bad gateway|gateway timeout|upstream (?:error|connect error)",
                     Pattern.CASE_INSENSITIVE),
+
+            // An open breaker's refusal (LlmResilience.openBreakerFailure): it closes on its own once its wait
+            // has passed (JF-1374). The operator's isolation words itself apart and stays permanent.
+            Pattern.compile("circuit breaker open for", Pattern.CASE_INSENSITIVE),
     };
 
     private TransientErrorClassifier() {}
