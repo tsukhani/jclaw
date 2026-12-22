@@ -16,11 +16,14 @@ import services.decision.BasetenDecision;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Each change runs inside {@code Tx.run}, as a request's or a job's does, so its write is still uncommitted when the
@@ -29,8 +32,6 @@ import java.util.concurrent.TimeUnit;
 class ProviderModelListsTest extends UnitTest {
 
     private static final String PROVIDER = "jf720-lists";
-    /** Long enough that every change started together reads the list before any of them writes it. */
-    private static final long HOLD_MS = 300;
 
     private final ExecutorService pool = Executors.newFixedThreadPool(8);
 
@@ -55,17 +56,28 @@ class ProviderModelListsTest extends UnitTest {
         for (var id : ids) seeded.add(entry(id));
         ConfigService.set(ProviderModelLists.key(PROVIDER), seeded.toString());
 
+        var changes = ConcurrentHashMap.<Thread>newKeySet();
+        var finished = ConcurrentHashMap.<Thread>newKeySet();
+        var ready = new CountDownLatch(ids.size());
         var start = new CountDownLatch(1);
         var deletes = new ArrayList<Future<ProviderModelLists.Written<JsonElement>>>();
         for (var id : ids) {
             deletes.add(pool.submit(() -> {
+                changes.add(Thread.currentThread());
+                ready.countDown();
                 start.await();
-                return Tx.run(() -> ProviderModelLists.update(PROVIDER, models -> {
-                    hold(HOLD_MS / 10);
-                    return remove(models, id);
-                }));
+                try {
+                    return Tx.run(() -> ProviderModelLists.update(PROVIDER, models -> {
+                        // So each change passes the lock to one already waiting, which reads this write uncommitted.
+                        awaitTheOthersQueuedOrFinished(changes, finished);
+                        return remove(models, id);
+                    }));
+                } finally {
+                    finished.add(Thread.currentThread());
+                }
             }));
         }
+        assertTrue(ready.await(30, TimeUnit.SECONDS), "test precondition: every change started");
         start.countDown();
 
         var removed = new ArrayList<String>();
@@ -82,9 +94,11 @@ class ProviderModelListsTest extends UnitTest {
     void aPriceRefreshDuringADeleteFillsPricesOnTheListTheDeleteLeft() throws Exception {
         seed("[" + entry("jf720-alpha") + "," + entry("jf720-beta") + "]");
         var holding = new CountDownLatch(1);
+        var test = Thread.currentThread();
         var delete = pool.submit(() -> Tx.run(() -> ProviderModelLists.update(PROVIDER, models -> {
             holding.countDown();
-            hold(HOLD_MS);
+            AwaitFixture.await().untilAsserted(() -> assertTrue(queuedOnTheListLock(test),
+                    "the test thread's change never waited for the delete's lock"));
             return remove(models, "jf720-alpha");
         })));
         holding.await();
@@ -107,9 +121,11 @@ class ProviderModelListsTest extends UnitTest {
     void aToolRefusalLearnedDuringADeleteSurvivesTheDelete() throws Exception {
         seed("[" + entry("jf720-alpha") + "," + entry("jf720-beta") + "]");
         var holding = new CountDownLatch(1);
+        var test = Thread.currentThread();
         var delete = pool.submit(() -> Tx.run(() -> ProviderModelLists.update(PROVIDER, models -> {
             holding.countDown();
-            hold(HOLD_MS);
+            AwaitFixture.await().untilAsserted(() -> assertTrue(queuedOnTheListLock(test),
+                    "the test thread's change never waited for the delete's lock"));
             return remove(models, "jf720-alpha");
         })));
         holding.await();
@@ -203,13 +219,32 @@ class ProviderModelListsTest extends UnitTest {
         return JsonParser.parseString(Tx.run(() -> Config.findByKey(ProviderModelLists.key(provider)).value));
     }
 
-    private static void hold(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
+    /** Waits until every thread in {@code changes} but this one waits for the list's lock or has finished. */
+    private static void awaitTheOthersQueuedOrFinished(Set<Thread> changes, Set<Thread> finished) {
+        var self = Thread.currentThread();
+        AwaitFixture.await().untilAsserted(() -> {
+            for (var change : changes) {
+                if (change != self && !finished.contains(change)) {
+                    assertTrue(queuedOnTheListLock(change), change.getName() + " neither waits for the lock nor has finished");
+                }
+            }
+        });
+    }
+
+    /**
+     * Whether {@code thread} is parked in the {@code lock()} of {@code ProviderModelLists.locked}. Each caller holds that
+     * lock, so a thread queued on it stays there while its stack and its state are read.
+     */
+    private static boolean queuedOnTheListLock(Thread thread) {
+        var frames = thread.getStackTrace();
+        for (int i = 1; i < frames.length; i++) {
+            if (frames[i].getClassName().equals(ProviderModelLists.class.getName())) {
+                return frames[i - 1].getClassName().equals(ReentrantLock.class.getName())
+                        && frames[i - 1].getMethodName().equals("lock")
+                        && thread.getState() == Thread.State.WAITING;
+            }
         }
+        return false;
     }
 
     @Test
