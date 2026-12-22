@@ -16,6 +16,7 @@ import services.CompressionMetrics.Rebuilt;
 import services.CompressionMetrics.RollupRead;
 import services.Tx;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -281,12 +282,12 @@ class CompressionRollupTest extends UnitTest {
                 return null;
             });
             try {
-                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (writerThread.get() == null || !waitingInsideH2(writerThread.get())) {
-                    assertFalse(writer.isDone(), "the writer finished without waiting on the rebuild, so this measured nothing");
-                    assertTrue(System.nanoTime() < until, "the writer never waited on the rebuild");
-                    Thread.sleep(2);
-                }
+                // Every 2 ms: the writer blocks within milliseconds, and the fixture's 10 ms doubled this test's time.
+                AwaitFixture.await().pollInterval(Duration.ofMillis(2)).atMost(Duration.ofSeconds(5))
+                        .failFast("the writer finished without waiting on the rebuild, so this measured nothing",
+                                writer::isDone)
+                        .untilAsserted(() -> assertTrue(writerThread.get() != null && waitingInsideH2(writerThread.get()),
+                                "the writer never waited on the rebuild"));
             } finally {
                 commit.countDown();
             }
