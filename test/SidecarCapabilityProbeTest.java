@@ -3,6 +3,9 @@ import play.test.UnitTest;
 import services.SidecarCapabilityProbe;
 import services.SidecarCapabilityProbe.State;
 
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * The shared host-capability probe behind the imagegen and videogen Settings gates.
  *
@@ -18,13 +21,14 @@ class SidecarCapabilityProbeTest extends UnitTest {
     }
 
     /** Wait for the async probe to leave PROBING, or fail loudly rather than hang. */
-    private static State awaitTerminal(SidecarCapabilityProbe p) throws InterruptedException {
-        for (int i = 0; i < 200; i++) {
-            var s = p.snapshot().state();
-            if (s != State.PROBING && s != State.NEEDS_PROBE) return s;
-            Thread.sleep(50);
-        }
-        throw new AssertionError("probe never left PROBING — a panel polling this would spin forever");
+    private static State awaitTerminal(SidecarCapabilityProbe p) {
+        var state = new AtomicReference<State>();
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            state.set(p.snapshot().state());
+            assertFalse(state.get() == State.PROBING || state.get() == State.NEEDS_PROBE,
+                    "probe never left " + state.get() + " — a panel polling this would spin forever");
+        });
+        return state.get();
     }
 
     @Test
@@ -48,7 +52,7 @@ class SidecarCapabilityProbeTest extends UnitTest {
     }
 
     @Test
-    void probingAMissingSidecarReachesATerminalStateRatherThanHanging() throws InterruptedException {
+    void probingAMissingSidecarReachesATerminalStateRatherThanHanging() {
         var p = probeForMissingSidecar();
         p.probe();
         var terminal = awaitTerminal(p);
@@ -59,7 +63,7 @@ class SidecarCapabilityProbeTest extends UnitTest {
     }
 
     @Test
-    void aFailedProbeSaysWhyRatherThanJustFailing() throws InterruptedException {
+    void aFailedProbeSaysWhyRatherThanJustFailing() {
         // An operator seeing UNAVAILABLE with no reason has nothing to act on.
         var p = probeForMissingSidecar();
         p.probe();
@@ -73,7 +77,7 @@ class SidecarCapabilityProbeTest extends UnitTest {
     }
 
     @Test
-    void twoProbesOnTheSameInstanceStillLandOnATerminalState() throws InterruptedException {
+    void twoProbesOnTheSameInstanceStillLandOnATerminalState() {
         // Double-clicking the button in Settings must not wedge the probe.
         var p = probeForMissingSidecar();
         p.probe();
