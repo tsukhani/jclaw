@@ -17,9 +17,12 @@ public final class AwaitFixture {
      * An Awaitility wait that checks its condition at once, then every 10 ms, on the calling thread, for at most 30 s.
      * The calling thread, so a condition reads that thread's transaction, {@code ScopedValue}s and {@code ThreadLocal}s;
      * 10 ms, because Awaitility's default first check after 100 ms would slow a class whose loops slept 10 to 50 ms.
+     * It leaves other threads' uncaught exceptions alone: Awaitility's default handler is JVM-wide, so a thread that
+     * dies by design, or one an earlier class in the same test JVM left behind, would fail whichever wait was running.
      */
     public static ConditionFactory await() {
         return Awaitility.await()
+                .dontCatchUncaughtExceptions()
                 .pollInSameThread()
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(10))
