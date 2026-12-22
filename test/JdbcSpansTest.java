@@ -21,10 +21,12 @@ import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Logger;
 
 
@@ -136,6 +138,7 @@ class JdbcSpansTest extends UnitTest {
 
             TelemetryDataSource.attachTo(kept, null);
             selectOnce(kept);
+            assertNull(refill.holdFailed.get(), "the switch-off waited for the held connection");
             assertEquals(List.of("SELECT CURRENT_DATE"), queries(exporter), "only the statement run while it was on is a span");
         }
     }
@@ -146,6 +149,7 @@ class JdbcSpansTest extends UnitTest {
      */
     private static final class HeldRefill implements DataSource {
         final CountDownLatch held = new CountDownLatch(1);
+        final AtomicReference<Throwable> holdFailed = new AtomicReference<>();
         volatile HikariDataSource pool;
         private volatile DataSource raw;
         private final AtomicBoolean armed = new AtomicBoolean(true);
@@ -175,11 +179,12 @@ class JdbcSpansTest extends UnitTest {
             if (running.getThreadsAwaitingConnection() > 0 || !tracing(p) || !armed.compareAndSet(true, false)) return;
             held.countDown();
             try {
-                for (int i = 0; i < 10_000 && running.getThreadsAwaitingConnection() == 0; i++) {
-                    Thread.sleep(1);
-                }
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
+                AwaitFixture.await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(10))
+                        .untilAsserted(() -> assertTrue(running.getThreadsAwaitingConnection() > 0,
+                                "nothing waited for a connection while Hikari's refill was held"));
+            } catch (Throwable t) {
+                // Hikari's adder thread: a failure thrown here would only fail the refill, not the test.
+                holdFailed.set(t);
             }
         }
 
