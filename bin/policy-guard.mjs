@@ -462,15 +462,42 @@ function inFork(path, ctx) {
 const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
   "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
 
-// worktree, stash, tag and clean also list or preview, and reading the fork stays allowed.
+// worktree, stash, tag and clean also list or preview, and reading the fork stays allowed. A form counts as a read
+// only when every option is understood: a value-taking option swallows the next word (`clean -e -n` deletes,
+// `tag -m -l v2` tags), so a read flag in that place is a value.
 const TAG_READS = /^(?:-l|--list|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged|-n\d*)(?:=|$)/;
+const TAG_WRITES = /^(?:--annotate|--sign|--no-sign|--local-user|--force|--message|--file|--delete|--edit|--trailer|--create-reflog|--cleanup)(?:=|$)/;
+
+function tagReads(rest) {
+  if (rest.length === 0) return true;
+  const writes = rest.some((a) => TAG_WRITES.test(a) || (/^-[A-Za-z]+$/.test(a) && /[asufmFde]/.test(a)));
+  return !writes && rest.some((a) => TAG_READS.test(a));
+}
+
+function cleanDryRun(rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--") break;
+    if (a === "--dry-run") return true;
+    if (a === "--exclude") { i++; continue; }
+    if (/^-[A-Za-z]+$/.test(a)) {
+      for (let k = 1; k < a.length; k++) {
+        if (a[k] === "n") return true;
+        if (a[k] === "e") { if (k === a.length - 1) i++; break; }
+      }
+    }
+  }
+  return false;
+}
 
 function writesInFork(sub, rest) {
   if (!FORK_GIT_WRITES.has(sub)) return false;
   if (sub === "worktree") return rest[0] !== "list";
-  if (sub === "stash") return rest[0] !== "list" && rest[0] !== "show";
-  if (sub === "tag") return rest.length > 0 && !rest.some((a) => TAG_READS.test(a));
-  if (sub === "clean") return !rest.some((a) => a === "--dry-run" || /^-[A-Za-z]*n/.test(a));
+  if (sub === "stash") {
+    return (rest[0] !== "list" && rest[0] !== "show") || rest.some((a) => a === "--output" || a.startsWith("--output="));
+  }
+  if (sub === "tag") return !tagReads(rest);
+  if (sub === "clean") return !cleanDryRun(rest);
   return true;
 }
 
