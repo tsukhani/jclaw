@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
  * A task run an agent started from a chat reports its result back to that chat and resumes the agent.
@@ -417,9 +416,9 @@ class TaskRunReportsTest extends UnitTest {
             return null;
         });
 
-        await(() -> turns.size() == 3);
         var turn = agent.id + "/" + chat + "/false/false";
-        assertEquals(List.of(turn, turn, turn), turns);
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertEquals(List.of(turn, turn, turn), turns));
         assertEquals(chat, Tx.run(() -> ((TaskRun) TaskRun.findById(completedOnly)).reportConversationId),
                 "a run is reported once its delivery settles, not when it completes");
     }
@@ -482,13 +481,5 @@ class TaskRunReportsTest extends UnitTest {
             List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
             return new ArrayList<>(rows);
         });
-    }
-
-    private static void await(Supplier<Boolean> condition) throws InterruptedException {
-        var deadline = Instant.now().plus(Duration.ofSeconds(10));
-        while (!condition.get()) {
-            if (Instant.now().isAfter(deadline)) fail("timed out waiting for the report");
-            Thread.sleep(50);
-        }
     }
 }
