@@ -13,6 +13,7 @@ import services.telemetry.TurnMetrics;
 import utils.LatencyStats;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -49,10 +50,11 @@ class TelemetryMetricsTest extends UnitTest {
 
     @Test
     void aFlushThatMeetsAnExportInProgressStillDeliversWhatWasRecorded() throws InterruptedException {
-        // The reader refuses a flush outright while another export holds it, so a flush that lands
-        // during the periodic export returned before anything reached the exporter.
+        // SDK 1.66's reader refused a flush outright while another export held it, so a flush that landed
+        // during the periodic export returned before anything reached the exporter; 1.68's queues it.
         var exporter = InMemoryMetricExporter.create();
         var collecting = new CountDownLatch(1);
+        var releaseCollection = new CountDownLatch(1);
         var holdOnce = new AtomicBoolean(true);
         try (var provider = SdkMeterProvider.builder()
                 .registerMetricReader(PeriodicMetricReader.builder(exporter).setInterval(Duration.ofHours(1)).build())
@@ -62,7 +64,9 @@ class TelemetryMetricsTest extends UnitTest {
                 if (holdOnce.compareAndSet(true, false)) {
                     collecting.countDown();
                     try {
-                        Thread.sleep(300);
+                        if (!releaseCollection.await(5, TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("the test never released the collection");
+                        }
                     } catch (InterruptedException _) {
                         Thread.currentThread().interrupt();
                     }
@@ -73,7 +77,12 @@ class TelemetryMetricsTest extends UnitTest {
                 assertTrue(collecting.await(5, TimeUnit.SECONDS), "the in-flight export never started collecting");
                 meter.counterBuilder("recorded.meanwhile").build().add(1);
 
-                OtelRuntime.flushMetrics(provider);
+                var flusher = Thread.ofPlatform().start(() -> OtelRuntime.flushMetrics(provider));
+                AwaitFixture.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(1))
+                        .untilAsserted(() -> assertTrue(waitingInFlushMetrics(flusher),
+                                "the flush never waited on the export in flight"));
+                releaseCollection.countDown();
+                flusher.join();
 
                 assertTrue(exporter.getFinishedMetricItems().stream()
                                 .anyMatch(m -> m.getName().equals("recorded.meanwhile")),
@@ -81,6 +90,13 @@ class TelemetryMetricsTest extends UnitTest {
                 inFlight.join();
             }
         }
+    }
+
+    /** Whether {@code flusher} waits inside flushMetrics: on its queued flush, or pausing to retry a refused one. */
+    private static boolean waitingInFlushMetrics(Thread flusher) {
+        return flusher.getState() == Thread.State.TIMED_WAITING && Arrays.stream(flusher.getStackTrace())
+                .anyMatch(f -> f.getClassName().equals(OtelRuntime.class.getName())
+                        && f.getMethodName().equals("flushMetrics"));
     }
 
     @Test
