@@ -60,8 +60,6 @@ class SyncTurnMediaResendTest extends UnitTest {
             + "the model rejected the audio format directly. Please try again.";
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
-    /** How long the stub's Whisper job runs on after the refusal, well past the turn's reading of it. */
-    private static final long WHISPER_LAG_MS = 300;
     /** What stands in for the seeded question's document on a turn offered no tool that opens files. */
     private static final String CANNOT_OPEN_DOCUMENT = "\n[Attached file: media.pdf — you have no tool that can open"
             + " files, so you cannot read it; tell the sender you cannot open files rather than asking for it again]";
@@ -75,6 +73,8 @@ class SyncTurnMediaResendTest extends UnitTest {
     private final List<String> providers = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new CopyOnWriteArrayList<>();
     private final List<String> agentNames = new CopyOnWriteArrayList<>();
+    /** What ended the stub's Whisper job early; its server thread cannot fail the test itself. */
+    private final AtomicReference<RuntimeException> whisperFailure = new AtomicReference<>();
     private HttpServer llmServer;
     private ExecutorService serverThreads;
     private String provider;
@@ -140,6 +140,7 @@ class SyncTurnMediaResendTest extends UnitTest {
             assertEquals(List.of("text"), mediaPartTypes(bodies.get(1)), "the resend carries no audio");
             assertEquals(PICTURE_QUESTION + transcriptBlock(voiceNote), mediaText(bodies.get(1)));
             assertEquals(List.of("user: " + ASK, "assistant: At noon."), rowsAfterTheSeededExchange(convo.id));
+            assertNull(whisperFailure.get());
         } finally {
             PendingTranscripts.consume(audioAttachmentOf(voiceNote));
         }
@@ -160,6 +161,7 @@ class SyncTurnMediaResendTest extends UnitTest {
             assertEquals(1, bodies.size(), "with nothing to send in its place, the audio is not sent again");
             assertEquals(List.of("user: " + ASK, "assistant: " + NO_TRANSCRIPT_REPLY),
                     rowsAfterTheSeededExchange(convo.id));
+            assertNull(whisperFailure.get());
         } finally {
             PendingTranscripts.consume(audioAttachmentOf(voiceNote));
         }
@@ -595,9 +597,9 @@ class SyncTurnMediaResendTest extends UnitTest {
     }
 
     /**
-     * The audio refusal, sent while the voice note's Whisper job still runs. The job then finishes as the dispatcher's
-     * does: it saves {@code transcript} before it completes with it, or, finding no words, saves nothing and completes
-     * with the empty string.
+     * The audio refusal, sent while the voice note's Whisper job still runs. Once the turn waits on the job, the job
+     * finishes as the dispatcher's does: it saves {@code transcript} before it completes with it, or, finding no words,
+     * saves nothing and completes with the empty string.
      */
     private Responder refusedWhileWhisperRuns(Long questionId, CompletableFuture<String> whisper, String transcript) {
         var attachmentId = audioAttachmentOf(questionId);
@@ -605,7 +607,8 @@ class SyncTurnMediaResendTest extends UnitTest {
             status(400, AUDIO_REFUSAL).respond(exchange);
             serverThreads.execute(() -> {
                 try {
-                    Thread.sleep(WHISPER_LAG_MS);
+                    // The turn waits on the job: a get, join or copy of a CompletableFuture stacks a dependent on it.
+                    AwaitFixture.await().until(() -> whisper.getNumberOfDependents() > 0);
                     if (transcript != null) {
                         Tx.run(() -> {
                             MessageAttachment att = MessageAttachment.findById(attachmentId);
@@ -613,8 +616,8 @@ class SyncTurnMediaResendTest extends UnitTest {
                             att.save();
                         });
                     }
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
+                } catch (RuntimeException e) {
+                    whisperFailure.set(e);
                 } finally {
                     whisper.complete(transcript == null ? "" : transcript);
                 }
