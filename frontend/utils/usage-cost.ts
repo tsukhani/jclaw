@@ -1097,8 +1097,10 @@ export function formatStatCurrency(amount: number): string {
 
 /**
  * Tooltip breakdown showing each billing category separately; a split turn's, one line per provider's part, led by its
- * hosts. A billed turn's amount is its bill, so when the bill differs from the parts as shown, a last line carries them
- * to it, and the tip adds up to the figure it hangs off.
+ * hosts. A billed turn's amount is its bill, so when the bill differs from the price × tokens, a last line carries the
+ * parts as shown to it, and the tip adds up to the figure it hangs off. A bill equal to the price × tokens adds none,
+ * though the parts, each rounded, may then sum to a millionth either side of it: that gap is the rounding's, not a
+ * difference in what the provider charged.
  */
 export function formatUsageCostTooltip(usage: MessageUsage): string {
   const b = computeUsageCostBreakdown(usage)
@@ -1112,7 +1114,7 @@ export function formatUsageCostTooltip(usage: MessageUsage): string {
   if (billed !== null) {
     const shown = lines.reduce((sum, l) => sum + l.parts.reduce((partSum, p) => partSum + p.micros, 0), 0)
     const bill = shownMicros(billed)
-    if (bill !== shown) {
+    if (bill !== shown && bill !== shownMicros(b.total)) {
       const by = usage.modelProvider ?? 'the provider'
       text.push(`These come to ${fromMicros(shown)}; ${by} billed ${fromMicros(bill)}, `
         + `${fromMicros(Math.abs(bill - shown))} ${bill > shown ? 'more' : 'less'}.`)

@@ -405,6 +405,15 @@ describe('a billed turn\'s cost breakdown adds up to its bill (JF-1383)', () => 
       .toBe(`${parts}\nThese come to $0.100000; openrouter billed $0.099999, $0.000001 less.`)
   })
 
+  it('adds no line for a bill that equals the exact price × tokens, though the parts as shown round to a millionth more', () => {
+    // A live OpenRouter reply: $0.0077208 + $0.0001445376 + $0.000228 = $0.0080933376, its bill to the last digit, while
+    // the parts shown to six places add up to $0.008094.
+    const exact = listed({ prompt: 249_128, cached: 120_448, completion: 950, total: 250_078, promptPrice: 0.06,
+      cachedReadPrice: 0.0012, completionPrice: 0.24, costUsd: 0.0080933376 })
+    expect(formatUsageCostTooltip(exact)).toBe('Input: $0.007721 (128,680 × $0.06/M) · '
+      + 'Cache read: $0.000145 (120,448 × $0.0012/M) · Output: $0.000228 (950 × $0.24/M)')
+  })
+
   it('adds the parts as shown, so the line\'s sums hold for the figures on screen', () => {
     // Each part rounds up by $0.0000004 when shown: the shown parts make $0.000002, where their exact sum is $0.0000012.
     const tiny = listed({ prompt: 6, total: 8, completion: 2, promptPrice: 0.1, completionPrice: 0.3, costUsd: 0.000003 })
