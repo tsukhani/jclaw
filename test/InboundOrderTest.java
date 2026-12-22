@@ -152,14 +152,9 @@ class InboundOrderTest extends UnitTest {
                 e -> "WARN".equals(e.level()) && "whatsapp".equals(e.channel()), events -> {
             bounded.submit("whatsapp", "chat", "test-inbound", handOff("first", stuck));
             bounded.submit("whatsapp", "chat", "test-inbound", handOff("second", taken()));
-            try {
-                awaitEntered(List.of("first"));
-                stillEntered(List.of("first"), 150);
-                awaitEntered(List.of("first", "second"));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
+            awaitEntered(List.of("first"));
+            stillEntered(List.of("first"), 150);
+            awaitEntered(List.of("first", "second"));
         });
         stuck.complete(null);
 
@@ -188,26 +183,28 @@ class InboundOrderTest extends UnitTest {
         }
     }
 
-    private void awaitEntered(List<String> expected) throws InterruptedException {
-        for (var i = 0; i < 250 && entered.size() < expected.size(); i++) Thread.sleep(20);
-        assertEquals(expected, List.copyOf(entered));
+    private void awaitEntered(List<String> expected) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(expected, List.copyOf(entered)));
     }
 
-    private void awaitEnteredInAnyOrder(List<String> expected) throws InterruptedException {
-        for (var i = 0; i < 250 && entered.size() < expected.size(); i++) Thread.sleep(20);
-        var sorted = new ArrayList<>(entered);
-        sorted.sort(null);
-        assertEquals(expected, sorted);
+    private void awaitEnteredInAnyOrder(List<String> expected) {
+        AwaitFixture.await().untilAsserted(() -> {
+            var sorted = new ArrayList<>(entered);
+            sorted.sort(null);
+            assertEquals(expected, sorted);
+        });
     }
 
     /** That nothing more enters while the test holds what is ahead of it. */
-    private void stillEntered(List<String> expected) throws InterruptedException {
+    private void stillEntered(List<String> expected) {
         stillEntered(expected, 300);
     }
 
-    private void stillEntered(List<String> expected, long millis) throws InterruptedException {
-        Thread.sleep(millis);
-        assertEquals(expected, List.copyOf(entered));
+    private void stillEntered(List<String> expected, long millis) {
+        var window = Duration.ofMillis(millis);
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFast("a message entered while the one ahead of it was held", () -> entered.size() > expected.size())
+                .untilAsserted(() -> assertEquals(expected, List.copyOf(entered)));
     }
 
     private static List<String> lines(List<EventLogger.Captured> events) {
