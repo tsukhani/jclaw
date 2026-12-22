@@ -4,6 +4,7 @@ import com.sun.security.auth.module.UnixSystem;
 import mcp.McpServerFence;
 import models.Agent;
 import models.McpServer;
+import org.awaitility.core.TerminalFailureException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -734,13 +736,13 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             for (var target : app.opens().entrySet()) {
                 var open = target.getValue();
                 var control = unfenced(() -> run(main(), open));
-                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), Duration.ofSeconds(15)),
                         "LaunchServices starts no app for %s here, so a refusal would prove nothing: %s".formatted(target.getKey(), control));
                 Files.delete(app.marker());
 
                 var confined = run(who, open);
                 // Waited for before either assertion, so a launch that did happen leaves no file behind the finally.
-                var ran = appearsWithin(app.marker(), 3_000);
+                var ran = appearsDuring(app.marker(), Duration.ofSeconds(3));
                 assertEquals(List.of("exit=1"), lines(confined), target.getKey() + ": " + confined);
                 assertFalse(ran, "the app must not have run outside the sandbox for " + target.getKey());
             }
@@ -765,18 +767,18 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
                 var open = target.getValue();
                 awaitNoRunningInstance(app);
                 var control = unfenced(() -> run(main(), open));
-                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+                assumeTrue(lines(control).equals(List.of("exit=0")) && appearsWithin(app.marker(), Duration.ofSeconds(15)),
                         "LaunchServices starts no app for %s here, so a refusal would prove nothing: %s".formatted(target.getKey(), control));
                 Files.delete(app.marker());
 
                 awaitNoRunningInstance(app);
                 assertEquals("exit=0", startedServer(mcpServer(true), open), "the server that may open " + target.getKey());
-                assertTrue(appearsWithin(app.marker(), 15_000), "the app did not run for the server that may open " + target.getKey());
+                assertTrue(appearsWithin(app.marker(), Duration.ofSeconds(15)), "the app did not run for the server that may open " + target.getKey());
                 Files.delete(app.marker());
 
                 awaitNoRunningInstance(app);
                 var refused = startedServer(mcpServer(false), open);
-                var ran = appearsWithin(app.marker(), 3_000);
+                var ran = appearsDuring(app.marker(), Duration.ofSeconds(3));
                 assertEquals("exit=1", refused, "the server that may not open " + target.getKey());
                 assertFalse(ran, "the app must not have run outside the fence for the server that may not open " + target.getKey());
             }
@@ -791,17 +793,14 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
      * to that instance, which runs nothing, so the open exits 0 and starts no app (measured on macOS 27.2.1 with a
      * probe that lingered after writing its marker).
      */
-    private static void awaitNoRunningInstance(ProbeApp app) throws Exception {
-        var listed = "";
-        for (long waited = 0; waited < 15_000; waited += 100) {
+    private static void awaitNoRunningInstance(ProbeApp app) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
             var lsappinfo = new ProcessBuilder("/usr/bin/lsappinfo", "find", "bundleid=" + app.bundleId())
                     .redirectErrorStream(true).start();
-            listed = new String(lsappinfo.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            var listed = new String(lsappinfo.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
             lsappinfo.waitFor();
-            if (listed.isEmpty()) return;
-            Thread.sleep(100);
-        }
-        fail("LaunchServices still lists the probe app after 15 s: " + listed);
+            assertEquals("", listed, "LaunchServices still lists the probe app");
+        });
     }
 
     private static McpServer mcpServer(boolean mayOpenApps) {
@@ -836,13 +835,13 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         var app = probeApp(folder);
         try {
             var control = CodingRunProbe.unconfined(folder, app.open());
-            assumeTrue(control.lines().equals(List.of("exit=0")) && appearsWithin(app.marker(), 15_000),
+            assumeTrue(control.lines().equals(List.of("exit=0")) && appearsWithin(app.marker(), Duration.ofSeconds(15)),
                     "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
             Files.delete(app.marker());
 
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
             var coding = CodingRunProbe.confined(folder, CodingRunProbe.CLAUDE, app.open());
-            var codingRan = appearsWithin(app.marker(), 3_000);
+            var codingRan = appearsDuring(app.marker(), Duration.ofSeconds(3));
             assertEquals(List.of("exit=1"), coding.lines(), "a coding run: " + coding);
             assertFalse(codingRan, "a coding run's app must not have run outside the sandbox");
 
@@ -850,7 +849,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             for (var network : List.of("allow", "deny")) {
                 ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, network);
                 var confined = run(main(), app.open());
-                var ran = appearsWithin(app.marker(), 3_000);
+                var ran = appearsDuring(app.marker(), Duration.ofSeconds(3));
                 assertEquals(List.of("exit=1"), lines(confined), "main under the key, network " + network + ": " + confined);
                 assertFalse(ran, "main's app must not have run outside the sandbox, network " + network);
             }
@@ -976,15 +975,15 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             for (var run : confined.entrySet()) {
                 var lines = run.getValue().lines(command);
                 // Waited for before either assertion, so a session that did run it leaves no file behind the finally.
-                var ran = appearsWithin(marker, 2_000);
+                var ran = appearsDuring(marker, Duration.ofSeconds(2));
                 assertEquals(List.of("own=1", "Cannot access %s: Operation not permitted".formatted(Path.of(tmpdir, ".screen")),
                         "screen=1"), lines, run.getKey());
                 assertFalse(ran, "the session outside ran the command for " + run.getKey());
             }
             assertEquals(List.of("own=0", "screen=0"), control.lines(command), "with no sandbox the client reaches the session");
-            assertTrue(appearsWithin(marker, 5_000), "with no sandbox the session writes, or the refusals prove nothing");
-            for (int i = 0; i < 50 && Files.size(marker) == 0; i++) Thread.sleep(100);
-            assertEquals("ran\n", Files.readString(marker));
+            assertTrue(appearsWithin(marker, Duration.ofSeconds(5)), "with no sandbox the session writes, or the refusals prove nothing");
+            AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertEquals("ran\n", Files.readString(marker)));
         } finally {
             screenOutside("-S", session, "-X", "quit").waitFor(5, TimeUnit.SECONDS);
             Files.deleteIfExists(marker);
@@ -1196,12 +1195,20 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         }
     }
 
-    private static boolean appearsWithin(Path file, long millis) throws InterruptedException {
-        for (long waited = 0; waited < millis; waited += 100) {
-            if (Files.exists(file)) return true;
-            Thread.sleep(100);
+    /** Whether {@code file} appears within {@code limit}, answered as soon as it does. */
+    private static boolean appearsWithin(Path file, Duration limit) {
+        return AwaitFixture.await().atMost(limit).untilOrTimeout(() -> Files.exists(file)).isSuccess();
+    }
+
+    /** Whether {@code file} appears at any point in {@code window}, answered at once if it does, else once it has passed. */
+    private static boolean appearsDuring(Path file, Duration window) {
+        try {
+            AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                    .failFast(() -> Files.exists(file)).until(() -> !Files.exists(file));
+            return false;
+        } catch (TerminalFailureException _) {
+            return true;
         }
-        return Files.exists(file);
     }
 
     private static void deleteDir(Path dir) {
