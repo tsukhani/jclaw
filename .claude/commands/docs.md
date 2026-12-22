@@ -44,11 +44,11 @@ Build a small "truth sheet" of the facts docs most often get wrong, sourced from
 3. `build.gradle.kts` + `settings.gradle.kts` → JDK level, the Play 1.x fork wiring, and notable dependency choices (e.g. the OkHttp-5 outbound stack, Lucene version).
 4. `jclaw.sh` → the real subcommands (`setup`, `init-worktree`, `start`, `stop`, `restart`, `status`, `test`, `dist`, `bundle`, `loadtest`, …) and the **`./gradlew test`** convention, Gradle's test task on the fork's JUnit Platform runner (`play test` is interactive — never document it as the CI command).
 5. `conf/routes` + `app/controllers/` → the API surface under `/api/**` that contracts/feature docs reference.
-6. `.githooks/` → actual `pre-commit` (lint-staged on staged frontend files) and `pre-push` (full suite, per-HEAD cache) behavior.
+6. `.githooks/` → actual `pre-commit` (lint-staged on staged frontend files) and `pre-push` (`./jclaw.sh check --backend-only`, then the test classes `bin/select-tests.mjs` picks, cached per HEAD) behavior.
 7. `frontend/nuxt.config.ts`, `frontend/pages/`, `frontend/composables/` → the frontend feature surface the user guide describes (channels, chat, agents, subagents, tasks, reminders, settings, logs/dashboard, skills/tools/MCP).
 8. **The baselines.** Prose: the last full sweep, `/usr/bin/git log -1 --format=%h --grep='^docs: realign the docs with the codebase'`. Comments: `/usr/bin/git log -1 --format=%h --grep='^docs(comments): realign the comments with the codebase'`, falling back to the prose baseline. `/usr/bin/git log --no-merges <baseline>..HEAD` and `/usr/bin/git diff <baseline>..HEAD` show what moved under the docs since; check the sections those changes touch first.
 
-Treat **CLAUDE.md as a strong but fallible source**: it is usually the convention of record, but it can drift too — verify its claims against the code rather than assuming it is correct, and never propagate a CLAUDE.md fact into another doc without confirming it in the codebase.
+Treat **AGENTS.md as a strong but fallible source** (CLAUDE.md only points to it): it is usually the convention of record, but it can drift too — verify its claims against the code rather than assuming it is correct, and never propagate an AGENTS.md fact into another doc without confirming it in the codebase.
 
 **Phase 2 — Detect drift**
 
@@ -95,7 +95,7 @@ Present a table (file · drift item · `current → correct` · handling · FIX/
 **Phase 4 — Apply fixes (surgical)**
 
 9. Edit only the drifted lines. Preserve each doc's voice, heading structure, and formatting. Do **not** rewrite whole sections, restyle prose that isn't drifted, or add speculative content. Every changed line must trace to a confirmed drift item.
-10. Keep `CLAUDE.md` and `AGENTS.md` consistent on **shared** facts (versions, commands, framework levels).
+10. Keep `CLAUDE.md` a pointer to `AGENTS.md`: a fact written into CLAUDE.md belongs in AGENTS.md or a topic guide instead.
 11. For a genuine **coverage gap** that warrants a new user-guide page or section, confirm scope with the user (in Phase 3) before authoring — don't fabricate a page unprompted.
 12. **Facts only:** in `docs/architecture/*.md`, change only the wrong words and numbers, keeping each doc's voice, tables and structure. Re-measure a count rather than copying it from the report.
 13. **Comments and Javadoc:**
@@ -150,5 +150,5 @@ Present a table (file · drift item · `current → correct` · handling · FIX/
 - **Shipped text is behaviour**: edit UI copy, CLI help, tool descriptions, API summaries, prompts and local skills only with the user's per-item approval, and run the tests that pin them.
 - **Never touch** what `docs/README.md` marks **skip**: `workspace/`, `.claude/commands/` and `.claude/workflows/`, directives in comment syntax.
 - **Never redirect a compile task's output** to run a check: Gradle deletes that task's previous outputs, and for `compileJava` that empties `build/classes/java/main`, which `ArchitectureTest` reads. Run javac directly into a scratch directory instead.
-- **Verify before asserting**: confirm a command, script, endpoint, or path exists in the code before writing it into a doc. Never copy a claim from one doc into another without checking the codebase — and treat CLAUDE.md as fallible, not gospel.
+- **Verify before asserting**: confirm a command, script, endpoint, or path exists in the code before writing it into a doc. Never copy a claim from one doc into another without checking the codebase — and treat AGENTS.md as fallible, not gospel.
 - Don't auto-author entire new pages for coverage gaps without confirming scope first.

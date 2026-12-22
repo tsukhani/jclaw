@@ -1,6 +1,6 @@
 ---
 name: sonar
-description: Triage and fix SonarQube issues, security hotspots (blocker→info), AND excessive code duplication (>60% file density) for abundent:jclaw — fix legitimate ones in an isolated worktree, mark false positives/accepts/safe with justifications, and validate via ./jclaw.sh test in that worktree.
+description: Triage and fix SonarQube issues, security hotspots (blocker→info), AND excessive code duplication (>60% file density) for abundent:jclaw — fix legitimate ones in an isolated worktree, mark false positives/accepts/safe with justifications, and validate via ./jclaw.sh test in that worktree. In this repository use this command rather than the generic sonarqube-review: it carries the worktree, test and marking rules.
 category: Quality
 tags: [sonarqube, quality, triage, refactor, security, hotspots, duplication, worktree]
 argument-hint: "[empty | blocker|critical|major|minor|info | duplication | <rule-key>]"
@@ -82,12 +82,12 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
    cd ../jclaw-sonar && ./jclaw.sh test
    ```
    (Or `./gradlew test --rerun` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
-   - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), that's the known load interference of another suite running beside it — confirm none did (the pre-run checks in AGENTS.md), then re-run; do not chase it as a real failure.
+   - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), blame the known load interference of another suite running beside it only once you have shown one did (the pre-run checks in AGENTS.md, run now), and re-run after it ends. If none ran, the failure is real: a flake is a defect until proven environmental (AGENTS.md).
 11. Commit the fixes in the worktree with a clear message referencing the rules/hotspots/duplicated-files addressed. **Do not push or merge.**
 
 **Phase 5 — Report**
 
-12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review and merge or `/deploy` explicitly.
+12. Summarize: a table of rules with (fixed / marked-FP / accepted) issue counts, (fixed / safe / acknowledged) hotspot counts, and (remediated / accepted) duplicated-file counts + rationale, the worktree path (`../jclaw-sonar`) and branch (`sonar-fixes`), the commit hash(es), the test result, and the expected gate impact (which failing conditions the run should clear — including `new_duplicated_lines_density` if remediation touched new code). Leave the branch for the user to review; it lands on their word, as AGENTS.md Policy says (rebase onto `main`, then `git merge --ff-only` from the main checkout), since `/deploy` merges it only when `/deploy` itself ran this command.
 
 ---
 
@@ -104,7 +104,7 @@ When `/deploy`'s candidate fails only on open Sonar issues, it runs this command
 **Hard rules**
 - Triage BEFORE mutating — no bulk status changes or code edits without the per-rule verdict and a quick confirmation, except when `/deploy` runs this command (see Run by /deploy), where the verdicts are applied as triaged.
 - Fixes live in the `../jclaw-sonar` worktree only; never edit the primary working tree.
-- Never `git push`. Never merge, either — that's the user's call (`/deploy` or a manual merge) — except when `/deploy` runs this command, which lands its fixes on `main` by fast-forward.
+- Never `git push`. Never merge on your own, either — landing is the user's call, done as AGENTS.md Policy says — except when `/deploy` runs this command, which lands its fixes on `main` by fast-forward.
 - Every FALSE_POSITIVE / ACCEPT / SAFE / ACKNOWLEDGED carries a justification; never silently suppress.
 - Mark a hotspot FIXED only after its code fix actually lands and tests pass — never pre-emptively.
 - Duplication >60% is a *consideration gate*, not an auto-fix mandate — REMEDIATE only when a clean, non-coupling shared abstraction genuinely exists; otherwise ACCEPT (the wrong abstraction is worse than the duplication) and document why. Any remediation must be behavior-preserving and leave tests green.

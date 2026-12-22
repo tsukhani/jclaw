@@ -230,7 +230,7 @@ Only the rows the user named. Work in `../jclaw-wcag`; never edit the primary tr
    lsof -nP -t -iTCP:3100 -sTCP:LISTEN | xargs -r kill
    ```
    Verify :3100 is free and :9000 still answers.
-6. **Commit in the worktree**, one commit for the batch (or one per area if the batch is large). The GitHub mirror is public, so the body is a published artifact: state what changed, the measured before/after, and what was deliberately left. Never push, never merge — that's the user's call via `/deploy`.
+6. **Commit in the worktree**, one commit for the batch (or one per area if the batch is large). The GitHub mirror is public, so the body is a published artifact: state what changed, the measured before/after, and what was deliberately left. Never push, and never merge on your own: the branch lands on the user's word, as AGENTS.md Policy says (rebase onto `main`, then `git merge --ff-only` from the main checkout); `/deploy` never merges it.
 7. Report the worktree path (`../jclaw-wcag`), branch (`wcag-fixes`), commit hashes, the gate result, and the rows still open. Leave the worktree for the user to review. Once their merge has landed and `main` contains the branch tip, remove the worktree and the branch in the same turn without asking: `/usr/bin/git worktree remove ../jclaw-wcag` (never `--force`, so uncommitted work stops it) and `/usr/bin/git branch -d wcag-fixes` (never `-D`). Before an unmerged worktree goes, ask.
 
 ---
