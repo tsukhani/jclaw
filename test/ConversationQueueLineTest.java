@@ -120,9 +120,8 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     /** A request handed on runs on a thread of its own, which finds no conversation and releases it. */
-    private static void awaitReleased(long convId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(convId), "the request handed on never released the conversation");
+    private static void awaitReleased(long convId) {
+        AwaitFixture.awaitIdle(convId);
     }
 
     /** {@code first} runs; then every request in {@code waiting} is paused and the turn ends, leaving them idle. */
@@ -951,10 +950,10 @@ class ConversationQueueLineTest extends UnitTest {
             failedWhileHeld = EventLogger.captureMatchingForTest(e -> e.message().startsWith(notStored), _ -> {
                 pausing[0] = Thread.ofPlatform().start(() -> ConversationQueue.setPaused(convo.id, b, true));
                 // Were the store made under the line's lock, this read would wait out H2's lock timeout behind it.
-                for (int i = 0; i < 200 && (shown.isEmpty() || !shown.getLast().contains("B (paused)")); i++) {
+                AwaitFixture.await().untilAsserted(() -> {
                     shown.add(line(convo.id));
-                    if (!shown.getLast().contains("B (paused)")) sleepUninterruptibly(10);
-                }
+                    assertTrue(shown.getLast().contains("B (paused)"), "the pause never showed in the line: " + shown);
+                });
             });
         } finally {
             release.countDown();
@@ -1075,15 +1074,6 @@ class ConversationQueueLineTest extends UnitTest {
         assertNotNull(started);
         assertEquals("C", started.message().text());
         assertEquals(List.of("B"), line(convo.id));
-    }
-
-    private static void sleepUninterruptibly(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
     }
 
     private static void awaitUninterruptibly(CountDownLatch latch) {

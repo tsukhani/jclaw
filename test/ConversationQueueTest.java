@@ -2,6 +2,8 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
 import models.PendingInbound;
+import org.awaitility.core.ConditionFactory;
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
@@ -12,6 +14,7 @@ import services.ConversationQueue.Restored;
 import services.EventLogger;
 import services.InterruptedRequests;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
@@ -502,7 +505,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     // ── JCLAW-286: idle eviction ──
 
     @Test
-    void evictIdleRemovesQuiescentStateAfterThreshold() throws Exception {
+    void evictIdleRemovesQuiescentStateAfterThreshold() {
         // A conversation that has been touched but is fully idle (no pending,
         // not processing, not canceled) and whose lastActivityMs is older
         // than the threshold must be evicted by evictIdle.
@@ -510,16 +513,14 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent));
         ConversationQueue.releaseOwnership(convId); // pending empty, processing false
 
-        // Sleep past the eviction window so the state's lastActivityMs is stale.
-        // 50 ms threshold + 100 ms sleep gives a stable boundary on slow CI.
-        Thread.sleep(100);
-
         var beforeBusy = ConversationQueue.isBusy(convId);
         assertFalse(beforeBusy, "preconditions: state quiescent before eviction");
         var before = ConversationQueue.cancellationFlag(convId);
         assertSame(before, ConversationQueue.cancellationFlag(convId), "preconditions: the queue holds the state");
 
-        ConversationQueue.evictIdle(50);
+        // A threshold of 0 makes any idle state stale, so no wait ages it; evictIdleSkipsRecentlyActiveState covers a
+        // fresh one.
+        ConversationQueue.evictIdle(0);
         assertNotSame(before, ConversationQueue.cancellationFlag(convId), "this conversation's state left the queue");
 
         // After eviction, a fresh tryAcquire must succeed (no leftover state).
@@ -551,7 +552,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void evictIdleSkipsProcessingState() throws Exception {
+    void evictIdleSkipsProcessingState() {
         // Even if the activity timestamp is older than the threshold, an
         // in-flight processing state must NOT be evicted — eviction is
         // contingent on processing == false. We can't assert evicted==0
@@ -562,8 +563,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
         ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent));
         // Leave processing=true (no drain/release).
 
-        Thread.sleep(100);
-        ConversationQueue.evictIdle(50);
+        // A threshold of 0 finds every state stale, so only processing keeps this one.
+        ConversationQueue.evictIdle(0);
         assertTrue(ConversationQueue.isBusy(convId),
                 "processing state must survive eviction sweep");
 
@@ -578,7 +579,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void evictIdleKeepsAStateWhoseSharedFlagIsSetUntilADrainRenewsIt() throws Exception {
+    void evictIdleKeepsAStateWhoseSharedFlagIsSetUntilADrainRenewsIt() {
         long convId = 8004L;
         try {
             ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "telegram", "peer", agent));
@@ -586,18 +587,17 @@ class ConversationQueueTest extends TransactionalUnitTest {
             shared.set(true);
             // A release, unlike a drain, leaves the set flag in place.
             ConversationQueue.releaseOwnership(convId);
-            Thread.sleep(100);
 
-            ConversationQueue.evictIdle(50);
+            // A threshold of 0 finds every idle state stale, so only the flag keeps this one.
+            ConversationQueue.evictIdle(0);
             assertSame(shared, ConversationQueue.cancellationFlag(convId), "a state whose flag is set survives the sweep");
 
             ConversationQueue.drain(convId);
             var renewed = ConversationQueue.cancellationFlag(convId);
             assertNotSame(shared, renewed, "the drain renews the set flag");
             assertFalse(renewed.get());
-            Thread.sleep(100);
 
-            ConversationQueue.evictIdle(50);
+            ConversationQueue.evictIdle(0);
             assertNotSame(renewed, ConversationQueue.cancellationFlag(convId), "with its flag renewed, the state goes");
         } finally {
             ConversationQueue.forgetForTest(convId);
@@ -605,7 +605,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
     }
 
     @Test
-    void evictIdleKeepsAStateWhosePausedRequestsWaitWithNoTurnRunning() throws Exception {
+    void evictIdleKeepsAStateWhosePausedRequestsWaitWithNoTurnRunning() {
         long convId = 8005L;
         try {
             var gen = ConversationQueue.tryAcquireOwnership(convId, new QueuedMessage("A", "web", "admin", agent), null);
@@ -614,9 +614,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertEquals(List.of(), ConversationQueue.drain(convId, gen), "test precondition: a paused request never runs");
             assertFalse(ConversationQueue.isBusy(convId), "test precondition: no turn runs");
             assertFalse(ConversationQueue.cancellationFlag(convId).get(), "test precondition: the shared flag is unset");
-            Thread.sleep(100);
 
-            ConversationQueue.evictIdle(50);
+            // A threshold of 0 finds every idle state stale, so only the paused request keeps this one.
+            ConversationQueue.evictIdle(0);
 
             assertEquals(List.of("B"), texts(QueueSnapshots.waiting(convId)), "the paused request still waits");
             assertEquals(1, ConversationQueue.getQueueSize(convId));
@@ -1027,8 +1027,9 @@ class ConversationQueueTest extends TransactionalUnitTest {
 
         var stopped = new java.util.concurrent.CompletableFuture<Boolean>();
         Thread.ofVirtual().start(() -> stopped.complete(ConversationQueue.stop(convId)));
-        Thread.sleep(300);
-        assertFalse(stopped.isDone(), "stop must block while a commit holds the fence");
+        AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
+                .failFast("stop returned while a commit held the fence", stopped::isDone)
+                .untilAsserted(() -> assertFalse(stopped.isDone(), "stop must block while a commit holds the fence"));
 
         release.countDown();
         assertTrue(committed.get(10, TimeUnit.SECONDS), "the in-flight commit lands");
@@ -1613,8 +1614,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
             assertEquals(ConversationQueue.ChannelStop.SENT, ConversationQueue.channelStop(drained),
                     "the stop sent the notice where the drained reply goes, so the turn sends none");
             // C takes the conversation once the notice is sent, off the stop's thread.
-            for (int i = 0; i < 200 && ConversationQueue.getQueueSize(convId) > 0; i++) sleep(50);
-            assertEquals(0, ConversationQueue.getQueueSize(convId), "C took the conversation");
+            awaitQueue().untilAsserted(() -> assertEquals(0, ConversationQueue.getQueueSize(convId),
+                    "C took the conversation"));
             assertEquals(BusyAnnouncements.busy(convId, true), heard.getFirst(), "the conversation stayed busy with C: " + heard);
             assertSame(drained, ConversationQueue.ownerCancel(convId, gen),
                     "a run the stop overtook reads the flag the stop set");
@@ -1670,7 +1671,8 @@ class ConversationQueueTest extends TransactionalUnitTest {
                 && e.message().contains("conversation " + convId), _ -> {
                     assertEquals(ConversationQueue.OperatorStop.STOPPED,
                             ConversationQueue.stopOperatorTurn(convId, "telegram"));
-                    for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) sleep(50);
+                    awaitQueue().untilAsserted(() -> assertFalse(ConversationQueue.isBusy(convId),
+                            "the stop's notice thread never let the conversation go"));
                 }).stream().map(EventLogger.Captured::message).toList();
     }
 
@@ -2502,18 +2504,25 @@ class ConversationQueueTest extends TransactionalUnitTest {
     /**
      * Forgets {@code convId} once a stop's hand-on or notice, each a thread of its own, has let it go, so neither runs
      * on into the next test. A test that hands the conversation on uses a negative id, which no conversation row holds,
-     * so the hand-on's run releases it without running a turn (JF-238).
+     * so the hand-on's run releases it without running a turn (JF-238). It gives up after 10 s rather than fail: it runs
+     * in a {@code finally}, where its failure would replace the test's own.
      */
     private static void forgetOnceReleased(long convId) {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) sleep(50);
-        ConversationQueue.forgetForTest(convId);
+        try {
+            awaitQueue().atMost(Duration.ofSeconds(10)).until(() -> !ConversationQueue.isBusy(convId));
+        } catch (ConditionTimeoutException _) {
+            // The test's own assertions say whether the conversation was let go; this only clears it for the next test.
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
     }
 
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
+    /**
+     * {@link AwaitFixture#await()}, leaving other threads' uncaught throwables alone: a stop notice that throws an
+     * {@code Error} ends its thread with it by design, after letting the conversation go, which Awaitility would
+     * otherwise report as this wait's failure.
+     */
+    private static ConditionFactory awaitQueue() {
+        return AwaitFixture.await().dontCatchUncaughtExceptions();
     }
 }
