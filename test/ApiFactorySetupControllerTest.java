@@ -123,14 +123,12 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         return job;
     }
 
-    private static void awaitFinished(String id) throws Exception {
-        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-        while (System.nanoTime() < deadline) {
+    private static void awaitFinished(String id) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
             var view = FactoryInstallJob.get(id);
-            if (view != null && !view.state().equals("running")) return;
-            Thread.sleep(20);
-        }
-        throw new AssertionError("install job " + id + " never finished");
+            assertNotNull(view, "install job " + id + " is known");
+            assertNotEquals(FactoryInstallJob.RUNNING, view.state(), "install job " + id + " never finished");
+        });
     }
 
     private JsonObject awaitDone(String id) throws Exception {
