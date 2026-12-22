@@ -41,7 +41,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -72,7 +71,7 @@ class BackgroundWorkTest extends UnitTest {
         releases.forEach(CountDownLatch::countDown);
         gates.forEach(gate -> gate.release(Integer.MAX_VALUE / 2));
         for (var id : liveJobs) {
-            await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "job " + id + " ends");
+            awaitEnded(id);
         }
         for (var agent : agents) {
             Tx.run(() -> {
@@ -694,7 +693,9 @@ class BackgroundWorkTest extends UnitTest {
                     crawl, (a, c, n, o) -> {}).id);
             liveJobs.add(id);
             assertTrue(crawl.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
-            await(() -> heard.events().size() == 2, "the job is announced waiting, then running");
+            awaitHeard(heard, "the job is announced waiting, then running",
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING");
 
             assertEquals(ScrapeJobService.CancelResult.STOPPING, Tx.run(() -> ScrapeJobService.cancel(id)));
             var stopping = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), NOW, EVERYONE)).running();
@@ -702,12 +703,11 @@ class BackgroundWorkTest extends UnitTest {
                     stopping.stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " stopping=" + i.stopping()).toList());
 
             crawl.release.countDown();
-            await(() -> heard.events().size() == 4, "the job is announced stopped");
-            assertEquals(List.of(
+            awaitHeard(heard, "the job is announced stopped",
                     chat + " SCRAPE " + id + " WAITING",
                     chat + " SCRAPE " + id + " RUNNING",
                     chat + " SCRAPE " + id + " RUNNING",
-                    chat + " SCRAPE " + id + " STOPPED"), heard.events());
+                    chat + " SCRAPE " + id + " STOPPED");
             var ended = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE));
             assertEquals(List.of(), ended.running());
             assertEquals(List.of("SCRAPE#" + id + " STOPPED stopped on request stopping=false"),
@@ -812,10 +812,9 @@ class BackgroundWorkTest extends UnitTest {
                 row.outputSummary = "Canceled by operator";
                 row.save();
             });
-            await(() -> !heard.events().isEmpty(), "the cancel is announced");
-
-            assertEquals(List.of(chat + " TASK " + canceled + " STOPPED"), heard.events(),
-                    "the cancel is announced as it committed, and the transaction that rolled back announces nothing");
+            awaitHeard(heard,
+                    "the cancel is announced as it committed, and the transaction that rolled back announces nothing",
+                    chat + " TASK " + canceled + " STOPPED");
         } finally {
             heard.stop();
         }
@@ -852,21 +851,24 @@ class BackgroundWorkTest extends UnitTest {
                     crawl, (a, c, n, o) -> {}).id);
             liveJobs.add(id);
             assertTrue(crawl.started.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS));
-            await(() -> heard.events().size() == 2, "the job is announced waiting, then running");
+            awaitHeard(heard, "the job is announced waiting, then running",
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING");
 
             assertEquals(ScrapeJobService.PauseResult.PAUSING, ScrapeJobService.pause(id));
             crawl.go.release();
-            await(() -> heard.events().size() == 3, "the job is announced paused once its crawl winds down");
+            awaitHeard(heard, "the job is announced paused once its crawl winds down",
+                    chat + " SCRAPE " + id + " WAITING",
+                    chat + " SCRAPE " + id + " RUNNING",
+                    chat + " SCRAPE " + id + " PAUSED");
             assertEquals(ScrapeJobService.ResumeResult.RESUMED, ScrapeJobService.resume(id));
             assertTrue(crawl.started.tryAcquire(WAIT.toSeconds(), TimeUnit.SECONDS));
-            await(() -> heard.events().size() == 5, "the job is announced waiting, then running again");
-
-            assertEquals(List.of(
+            awaitHeard(heard, "the job is announced waiting, then running again",
                     chat + " SCRAPE " + id + " WAITING",
                     chat + " SCRAPE " + id + " RUNNING",
                     chat + " SCRAPE " + id + " PAUSED",
                     chat + " SCRAPE " + id + " WAITING",
-                    chat + " SCRAPE " + id + " RUNNING"), heard.events());
+                    chat + " SCRAPE " + id + " RUNNING");
         } finally {
             heard.stop();
         }
@@ -897,7 +899,7 @@ class BackgroundWorkTest extends UnitTest {
                 running.stream().map(i -> i.kind() + "#" + i.id() + " " + i.status() + " " + i.elapsedMs()).toList());
 
         crawl.release.countDown();
-        await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "the job ends");
+        awaitEnded(id);
         var ran = Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).runtimeMillis);
         var ended = Tx.run(() -> BackgroundWork.of(Conversation.findById(chat), AppClock.now(), EVERYONE)).ended();
         assertEquals(List.of("SCRAPE#" + id + " COMPLETED " + ran),
@@ -1095,6 +1097,7 @@ class BackgroundWorkTest extends UnitTest {
         @Override
         public WebScrapeTool.JobCrawl crawl(ScrapeJobRequest request, CrawlListener listener, CrawlListener.Resume resume) {
             try {
+                // Real time, not a latch: see PAGE_AFTER_MS.
                 Thread.sleep(PAGE_AFTER_MS);
                 var url = request.url().toString();
                 listener.page(new CrawlListener.Page(url, url, 0, ScrapeRung.PLAIN, ScrapeReason.OK, "# Paged", null));
@@ -1159,16 +1162,14 @@ class BackgroundWorkTest extends UnitTest {
         return new Heard(heard, stop);
     }
 
-    private static void await(BooleanSupplier condition, String what) {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out waiting until " + what);
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
-        }
+    private static void awaitHeard(Heard heard, String what, String... events) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(events), heard.events(), what));
+    }
+
+    private static void awaitEnded(Long jobId) {
+        AwaitFixture.await().untilAsserted(() -> {
+            var state = Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(jobId)).state);
+            assertTrue(state.terminal(), () -> "job " + jobId + " ends, but is " + state);
+        });
     }
 }
