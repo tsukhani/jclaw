@@ -62,7 +62,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 class PlaywrightToolTest extends TransactionalUnitTest {
@@ -868,13 +868,13 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             assertTrue(nextMs < 2_500, "a tab the wait gave up on is not awaited again: took " + nextMs + " ms");
 
             release.countDown();
-            var later = "";
-            for (int i = 0; i < 50 && !later.contains("Note:"); i++) {
-                Thread.sleep(200);
-                later = executeAt(tool, origin, getText("#slow"));
-            }
+            var later = new AtomicReference<String>();
+            AwaitFixture.await().pollInterval(Duration.ofMillis(50)).until(() -> {
+                later.set(executeAt(tool, origin, getText("#slow")));
+                return later.get().contains("Note:");
+            });
             assertEquals("Slow\n\nNote: the page opened a new tab at " + origin + "/slow, which the browser tool "
-                    + "closed. It does not follow new tabs; use navigate to open one.", later);
+                    + "closed. It does not follow new tabs; use navigate to open one.", later.get());
         } finally {
             release.countDown();
             PlaywrightBrowserTool.closeSession(agent.name);
@@ -1318,8 +1318,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
     // ─── JCLAW-1283: the screen sits below the page, in a SOCKS5 proxy ─────────────────
 
-    /** How many reads a connection the proxy refused is given to appear at the fixture anyway. */
-    private static final int SETTLE_READS = 30;
     private static final int FRAME_INTERVAL_MS = 150;
 
     /**
@@ -1333,6 +1331,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
         private final ServerSocket listener;
         private final Map<String, String> pages;
         private final AtomicInteger connections = new AtomicInteger();
+        private final AtomicInteger framesSent = new AtomicInteger();
 
         WsSite(Map<String, String> pages) throws IOException {
             this.pages = pages;
@@ -1350,6 +1349,10 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
         int connections() {
             return connections.get();
+        }
+
+        int framesSent() {
+            return framesSent.get();
         }
 
         @Override
@@ -1395,7 +1398,9 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                     while (!socket.isClosed()) {
                         out.write(new byte[] {(byte) 0x81, 1, 'x'}); // one unmasked text frame carrying "x"
                         out.flush();
-                        Thread.sleep(FRAME_INTERVAL_MS);
+                        framesSent.incrementAndGet();
+                        // A live socket's frames are spread over time, so some arrive while no tool call runs.
+                        SimulatedDelay.of(FRAME_INTERVAL_MS);
                     }
                     return;
                 }
@@ -1420,11 +1425,6 @@ class PlaywrightToolTest extends TransactionalUnitTest {
 
     private static String evaluate(String expression) {
         return "{\"action\":\"evaluate\",\"expression\":\"" + expression + "\"}";
-    }
-
-    private static boolean waitFor(BooleanSupplier until) throws InterruptedException {
-        for (int i = 0; i < 100 && !until.getAsBoolean(); i++) Thread.sleep(50);
-        return until.getAsBoolean();
     }
 
     /**
@@ -1472,8 +1472,8 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                         var page = context.newPage();
                         page.navigate(origin + "/plain");
                         page.evaluate(scenario.getValue());
-                        assertTrue(waitFor(() -> blocked.connections() > before),
-                                "control: " + scenario.getKey() + " reaches the fixture unscreened");
+                        AwaitFixture.await().untilAsserted(() -> assertTrue(blocked.connections() > before,
+                                "control: " + scenario.getKey() + " reaches the fixture unscreened"));
                         context.close();
                     }
                 }
@@ -1489,12 +1489,13 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                         // hence the polling read rather than a sleep. Each result may carry the refusal.
                         var heard = new StringBuilder(executeAt(tool, origin, evaluate(scenario.getValue())));
                         assertTrue(heard.toString().startsWith("started"), scenario.getKey() + " started");
-                        for (int i = 0; i < SETTLE_READS && !heard.toString().contains("refused requests to"); i++) {
-                            Thread.sleep(100);
-                            heard.append(executeAt(tool, origin, getText("h1")));
-                        }
-                        assertTrue(heard.toString().contains("refused requests to"),
-                                scenario.getKey() + ": the model is told of the refusal, got " + heard);
+                        AwaitFixture.await().pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+                            if (!heard.toString().contains("refused requests to")) {
+                                heard.append(executeAt(tool, origin, getText("h1")));
+                            }
+                            assertTrue(heard.toString().contains("refused requests to"),
+                                    scenario.getKey() + ": the model is told of the refusal, got " + heard);
+                        });
                         assertEquals(before, blocked.connections(), scenario.getKey() + " reached the fixture");
                     }
                 } finally {
@@ -1525,10 +1526,11 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             try {
                 assertTrue(executeAt(tool, origin, navigateTo(origin + "/plain")).startsWith("Page: plain"));
                 var heard = new StringBuilder(executeAt(tool, origin, evaluate(starts("new Worker('/metadata.js')"))));
-                for (int i = 0; i < SETTLE_READS && !heard.toString().contains("169.254.169.254"); i++) {
-                    Thread.sleep(100);
-                    heard.append(executeAt(tool, origin, getText("h1")));
-                }
+                AwaitFixture.await().pollInterval(Duration.ofMillis(50)).untilAsserted(() -> {
+                    if (!heard.toString().contains("169.254.169.254")) heard.append(executeAt(tool, origin, getText("h1")));
+                    assertTrue(heard.toString().contains("169.254.169.254"),
+                            "the worker's socket never reached the proxy: " + heard);
+                });
                 assertTrue(heard.toString().contains("refused requests to: 169.254.169.254"),
                         "the worker's socket reached the proxy and was refused there: " + heard);
             } finally {
@@ -1584,7 +1586,10 @@ class PlaywrightToolTest extends TransactionalUnitTest {
                         + " s.onmessage = () => window.__frames++"))).startsWith("started"));
 
                 var first = frames(tool, origin);
-                Thread.sleep(1_000);
+                int sent = site.framesSent();
+                // No tool call runs during this wait, so what the page counts next arrived between two calls.
+                AwaitFixture.await().untilAsserted(() -> assertTrue(site.framesSent() >= sent + 4,
+                        "the site never sent four more frames: " + site.framesSent() + " after " + sent));
                 var second = frames(tool, origin);
                 assertTrue(second > first && second >= 3,
                         "frames kept arriving between two tool calls: " + first + " -> " + second);
