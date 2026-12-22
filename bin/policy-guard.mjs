@@ -3,9 +3,9 @@
 // refs a push carries. Contract and exit codes: bin/README.md.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: node bin/policy-guard.mjs hook        (a PreToolUse event on stdin; prints a deny decision or nothing)
@@ -33,7 +33,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -48,6 +48,9 @@ export const REASONS = {
   skipTests: "JCLAW_SKIP_TESTS is a human's bypass, never an agent's (AGENTS.md Policy): let the pre-push tests run.",
   stash: "git stash with untracked files round-trips other sessions' work through the stash (AGENTS.md Policy): verify "
     + "in a detached worktree holding HEAD plus your diff instead.",
+  fork: "A JClaw session does no work in the play1 fork (AGENTS.md Policy): its code, commits and releases belong to a "
+    + "fork session, and a change there reaches the jars every running instance loads. Reading it is fine. File a PF "
+    + "ticket for the defect and hand it to a fork session, or tell the operator it is ready.",
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
@@ -435,10 +438,35 @@ function setsHooksPath(rest) {
   return rest[k + 1] !== undefined && rest[k + 1] !== ".githooks";
 }
 
+// A path with its symlinks resolved as far as it exists, so a link into the fork or a file not yet written there is
+// judged by where it lands.
+function landing(path) {
+  let head = path;
+  const tail = [];
+  while (!existsSync(head)) {
+    const parent = dirname(head);
+    if (parent === head) return path;
+    tail.unshift(basename(head));
+    head = parent;
+  }
+  return join(realpathSync(head), ...tail);
+}
+
+function inFork(path, ctx) {
+  if (!ctx.forkDir) return false;
+  const fork = landing(resolve(ctx.forkDir));
+  const target = landing(resolve(ctx.cwd ?? "/", path));
+  return target === fork || target.startsWith(fork + sep);
+}
+
+const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
+  "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
+
 function gitRule(cmd, ctx) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
+  if (FORK_GIT_WRITES.has(sub) && inFork(where, ctx)) return deny("fork");
   if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
@@ -700,6 +728,7 @@ function liveContext(cwd) {
   };
   return {
     cwd,
+    forkDir: "/opt/play1",
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
     serverArgv: () => {
@@ -715,9 +744,15 @@ function liveContext(cwd) {
 }
 
 /** The refusal for a PreToolUse event, or null. */
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
 export function hookVerdict(event, ctx = liveContext(event.cwd ?? process.cwd())) {
   const input = event.tool_input ?? {};
   if (event.tool_name === "Bash") return commandVerdict(input.command ?? "", ctx);
+  if (EDIT_TOOLS.has(event.tool_name)) {
+    const path = input.file_path ?? input.notebook_path;
+    return typeof path === "string" && inFork(path, ctx) ? deny("fork") : null;
+  }
   return JIRA_TRANSITION.test(event.tool_name ?? "") ? transitionVerdict(input) : null;
 }
 

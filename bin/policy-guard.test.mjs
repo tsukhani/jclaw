@@ -4,7 +4,8 @@
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
+  from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -21,6 +22,7 @@ const SHA = "c".repeat(40);
 const ARGV = "/usr/bin/java -cp /repo/precompiled:/Users/x/.gradle/caches/a.jar play.server.Server";
 const ctx = (state = RELEASE, pid = "4242", argv = ARGV) => ({
   cwd: "/repo",
+  forkDir: "/opt/play1",
   state: () => state,
   serverPid: () => pid,
   serverArgv: () => argv,
@@ -132,6 +134,28 @@ const CASES = [
   ["git stash push --index", null],
   ["git stash push --keep-index -m wip", null],
   ["git stash push --no-include-untracked", null],
+  // the play1 fork is a fork session's to change
+  ["git -C /opt/play1 commit -m x", "fork"],
+  ["git -C /opt/play1 add framework/src/play/Play.java", "fork"],
+  ["git -C /opt/play1 checkout main", "fork"],
+  ["git -C /opt/play1 reset --hard HEAD~1", "fork"],
+  ["git -C /opt/play1 merge feature", "fork"],
+  ["git -C /opt/play1 rebase main", "fork"],
+  ["git -C /opt/play1 tag v1.13.99", "fork"],
+  ["git -C /opt/play1 push origin HEAD", "fork"],
+  ["git -C /opt/play1 stash", "fork"],
+  ["git -C /opt/play1 worktree add .claude/worktrees/x", "fork"],
+  ["/usr/bin/git -C /opt/play1 cherry-pick abc1234", "fork"],
+  ["cd /opt/play1 && git commit -m x", "fork"],
+  ["cd /opt/play1/framework && git add src", "fork"],
+  ["git -C /opt/play1 log --oneline -5", null],
+  ["git -C /opt/play1 show HEAD", null],
+  ["git -C /opt/play1 diff", null],
+  ["git -C /opt/play1 status", null],
+  ["cd /opt/play1 && git log -1 --format=%s", null],
+  ["cat /opt/play1/framework/src/play/version", null],
+  ["grep -rn PlayTestSession /opt/play1/framework/src", null],
+  ["git -C /opt/play1-old commit -m x", null],
   // stopping the instance
   ["./jclaw.sh status", null],
   ["./jclaw.sh test", null],
@@ -398,7 +422,41 @@ test("the shared checkout is this repository's main checkout, not the main worki
   }
 });
 
-test("hookVerdict reads Bash commands and Jira transitions, and lets every edit through, an imported skill's included", () => {
+test("an edit under the play1 fork is refused, whichever tool makes it", () => {
+  const edits = [["Edit", { file_path: "/opt/play1/framework/src/play/Play.java" }],
+    ["Write", { file_path: "/opt/play1/framework/new-file.txt" }], ["MultiEdit", { file_path: "/opt/play1/build.xml" }],
+    ["NotebookEdit", { notebook_path: "/opt/play1/notes.ipynb" }], ["Edit", { file_path: "/repo/../opt/play1/build.xml" }]];
+  for (const [tool_name, tool_input] of edits) {
+    deepStrictEqual(hookVerdict({ tool_name, tool_input }, ctx()), refused("fork"), `${tool_name} ${JSON.stringify(tool_input)}`);
+  }
+});
+
+test("an edit in this repository, a read of the fork, and a path that only starts with the fork's name are allowed", () => {
+  deepStrictEqual(hookVerdict({ tool_name: "Edit", tool_input: { file_path: "/repo/AGENTS.md" } }, ctx()), null);
+  deepStrictEqual(hookVerdict({ tool_name: "Read", tool_input: { file_path: "/opt/play1/build.xml" } }, ctx()), null);
+  deepStrictEqual(hookVerdict({ tool_name: "Write", tool_input: { file_path: "/opt/play1-old/x.txt" } }, ctx()), null);
+});
+
+test("a symlink or a relative path that lands in the fork is refused", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "policy-guard-fork-"));
+  try {
+    const fork = join(scratch, "play1");
+    const repo = join(scratch, "repo");
+    mkdirSync(join(fork, "framework"), { recursive: true });
+    mkdirSync(repo);
+    symlinkSync(join(fork, "framework"), join(repo, "fw"));
+    const c = { ...ctx(), cwd: repo, forkDir: fork };
+    const write = (file_path) => hookVerdict({ tool_name: "Write", tool_input: { file_path } }, c);
+    deepStrictEqual(write(join(repo, "fw", "Play.java")), refused("fork"));
+    deepStrictEqual(write("fw/not-yet/new.txt"), refused("fork"));
+    deepStrictEqual(write("../play1/new.txt"), refused("fork"));
+    deepStrictEqual(write("src/new.txt"), null);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("hookVerdict reads Bash commands and Jira transitions, and lets every edit outside the fork through, an imported skill's included", () => {
   const c = ctx();
   deepStrictEqual(hookVerdict({ tool_name: "Bash", tool_input: { command: "git push" } }, c), refused("push"));
   deepStrictEqual(hookVerdict({ tool_name: "Write", tool_input: { file_path: "/repo/skills/git/a.md" } }, c), null);
