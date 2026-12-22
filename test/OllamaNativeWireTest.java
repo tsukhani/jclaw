@@ -24,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import services.ConfigService;
+import services.EventLogger;
+import services.EventLogger.Captured;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 import utils.LatencyStats;
@@ -374,10 +376,46 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertEquals(Arrays.asList("Hi", null), outcome.contents());
     }
 
+    // ─── A line the wire cannot read (JF-1273) ──────────────────────────
+
+    @Test
+    void twoUnreadableLinesLogOneWarningNamingTheProviderAndTheStreamStillCompletes() {
+        var provider = provider("http://127.0.0.1:1/v1", true);
+        var outcome = new StreamOutcome[1];
+        var logged = EventLogger.captureForTest(() -> outcome[0] = streamOutcome(provider, """
+                not json
+                {"model":"m","message":{"role":"assistant","content":"Hi"},"done":false}
+                [1, 2]
+                {"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}
+                """));
+
+        assertEquals(List.of(), outcome[0].errors());
+        assertTrue(outcome[0].completed());
+        assertEquals(Arrays.asList("Hi", null), outcome[0].contents());
+        assertEquals(List.of(new Captured("WARN", "llm", null, null, "Skipped a frame of a stream from "
+                + provider.config().name() + " that JClaw could not read, so the reply may be missing what it carried; "
+                + "later ones in this stream are skipped without a warning: not json",
+                "com.google.gson.JsonSyntaxException: com.google.gson.stream.MalformedJsonException: Use "
+                        + "JsonReader.setStrictness(Strictness.LENIENT) to accept malformed JSON at line 1 column 6 path $ "
+                        + "See https://github.com/google/gson/blob/main/Troubleshooting.md#malformed-json")), logged);
+    }
+
+    @Test
+    void aCleanStreamFromTheDaemonLogsNothing() {
+        var outcome = new StreamOutcome[1];
+        var logged = EventLogger.captureForTest(() -> outcome[0] = streamOutcome(LOCAL_STREAM));
+
+        assertTrue(outcome[0].completed());
+        assertEquals(List.of(), logged);
+    }
+
     private record StreamOutcome(List<String> contents, boolean completed, List<Throwable> errors) { }
 
     private StreamOutcome streamOutcome(String ndjson) {
-        var provider = provider("http://127.0.0.1:1/v1", true);
+        return streamOutcome(provider("http://127.0.0.1:1/v1", true), ndjson);
+    }
+
+    private StreamOutcome streamOutcome(OllamaProvider provider, String ndjson) {
         var contents = new ArrayList<String>();
         var errors = new ArrayList<Throwable>();
         var completed = new boolean[1];

@@ -311,13 +311,15 @@ public final class OllamaNativeWire implements ChatWire {
         // own slot in ToolCallChunkMerger — the per-call index the OpenAI shape promises.
         var nextToolCallIndex = new AtomicInteger();
         var sawToolCalls = new AtomicBoolean();
+        var warned = new AtomicBoolean();
         OkHttpLlmHttpDriver.streamNdjson(client, uri(), HttpKeys.BEARER_PREFIX + provider.config().apiKey(), json, site,
                 line -> {
                     ChatCompletionChunk chunk;
                     try {
                         chunk = toChunk(JsonParser.parseString(line).getAsJsonObject(),
                                 nextToolCallIndex, sawToolCalls, channel);
-                    } catch (RuntimeException _) {
+                    } catch (RuntimeException e) {
+                        if (warned.compareAndSet(false, true)) provider.warnUnreadableFrame(line, e);
                         return; // not a chat object; skipped, as the SSE path skips a malformed frame
                     }
                     onChunk.accept(chunk);

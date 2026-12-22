@@ -40,6 +40,7 @@ import utils.LatencyTrace;
 import utils.LlmErrorTemplates;
 import utils.LlmErrorTemplates.Remedy;
 import utils.PlayConfig;
+import utils.SecretRedactor;
 import utils.Strings;
 
 import java.io.IOException;
@@ -66,6 +67,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 /**
  * Abstract base for LLM provider integrations. Implements shared OpenAI-compatible
@@ -112,6 +114,15 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     private static final String JSON_COMPLETION_TOKENS_DETAILS = "completion_tokens_details";
     // OpenAI tool-call type — the only value the spec defines today.
     private static final String TYPE_FUNCTION = "function";
+
+    /**
+     * The most characters of an unreadable frame its warning quotes: enough to show the frame's shape, and short enough
+     * that the whole warning fits the {@link EventLogger#MESSAGE_MAX_CHARS} the event log keeps of a message.
+     */
+    private static final int UNREADABLE_FRAME_EXCERPT_CHARS = 200;
+
+    /** Whatever would break a log line: controls, tab included, and Unicode's line and paragraph separators. */
+    private static final Pattern LINE_BREAKS = Pattern.compile("[" + Strings.LINE_BREAK_CHARS + "]+");
 
     // Why: park retry waits on a platform-thread scheduler so a burst of 429s doesn't
     // wedge the LLM virtual-thread dispatcher under JDK-8373224 (Thread.sleep on many
@@ -510,11 +521,14 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         public void stream(OkHttpClient client, String json, CallSite site,
                            Consumer<ChatCompletionChunk> onChunk, Runnable onComplete, Consumer<Throwable> onError,
                            Consumer<Runnable> publishCancel, @Nullable String channel) {
+            var warned = new AtomicBoolean();
             OkHttpLlmHttpDriver.streamSse(client, uri(), HttpKeys.BEARER_PREFIX + config.apiKey(), json, site,
                     data -> {
                         // The server closes the stream right after the [DONE]
                         // sentinel, so we skip parsing it here.
                         if ("[DONE]".equals(data)) return;
+                        // An empty data line carries nothing to lose, so it is skipped without the warning below.
+                        if (data.isBlank()) return;
                         ChatCompletionChunk chunk;
                         // Parse once; augmentChunkUsage reuses the tree rather than re-parsing the final-usage chunk.
                         try {
@@ -522,13 +536,36 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             var parsed = gson.fromJson(root, ChatCompletionChunk.class);
                             if (parsed == null) return;
                             chunk = augmentChunkUsage(parsed, root);
-                        } catch (RuntimeException _) {
+                        } catch (RuntimeException e) {
+                            if (warned.compareAndSet(false, true)) warnUnreadableFrame(data, e);
                             return; // a malformed frame is skipped; a failure handling a parsed one ends the stream
                         }
                         onChunk.accept(chunk);
                     },
                     onComplete, onError, publishCancel, channel);
         }
+    }
+
+    /**
+     * Warns that a stream from this provider sent {@code frame}, which its wire could not read and skips, so the reply
+     * may lack what the frame carried. A wire warns for the first such frame of a stream only: a provider sending a
+     * shape JClaw cannot read sends it in every frame, which can be every token.
+     */
+    void warnUnreadableFrame(String frame, RuntimeException reason) {
+        EventLogger.warn("llm", ("Skipped a frame of a stream from %s that JClaw could not read, so the reply may be "
+                + "missing what it carried; later ones in this stream are skipped without a warning: %s")
+                .formatted(config.name(), loggable(frame, UNREADABLE_FRAME_EXCERPT_CHARS)),
+                loggable(reason.toString(), Strings.ERROR_SNIPPET_MAX_CHARS));
+    }
+
+    /**
+     * {@code text} the provider sent, cut to {@code max} characters for a log line. Its credentials, this provider's
+     * key included, are masked before the cut, which could leave too little of one for the redactor to know it; its
+     * line breaks become spaces, so none of it starts a log line of its own.
+     */
+    private String loggable(String text, int max) {
+        var masked = Strings.redactAndTruncate(SecretRedactor.redact(text), config.apiKey());
+        return Strings.truncate(LINE_BREAKS.matcher(masked).replaceAll(" "), max);
     }
 
     // ─── Synchronous chat ────────────────────────────────────────────────
