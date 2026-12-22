@@ -92,10 +92,10 @@ class TelegramInboundTurnTest extends UnitTest {
 
         TelegramInboundTurn.receive("telegram-dispatch", BINDING_ID, TOKEN, "42", null, message, false);
 
-        assertTrue(await(() -> mock.requests().stream()
+        AwaitFixture.await().untilAsserted(() -> assertTrue(mock.requests().stream()
                         .anyMatch(r -> r.method().equalsIgnoreCase("sendMessage")
-                                && r.body().contains("an error occurred"))),
-                "the sender must be told the turn failed, not just the log: " + mock.requests());
+                                && r.body().contains("an error occurred")),
+                "the sender must be told the turn failed, not just the log: " + mock.requests()));
     }
 
     // ── JCLAW-1296: a reply carries the replied-to message into the user turn ──
@@ -875,16 +875,18 @@ class TelegramInboundTurnTest extends UnitTest {
                         "text":"the build is green\""""), Update.class));
 
                 var marked = "[Forwarded from Bo]\n> the build is green";
-                assertTrue(await(() -> !requests.isEmpty()), "the forward's turn never reached the model");
+                AwaitFixture.await().untilAsserted(() ->
+                        assertFalse(requests.isEmpty(), "the forward's turn never reached the model"));
                 assertEquals(List.of(marked), userTexts(requests.getFirst()));
                 var peerId = AgentRunner.telegramConversationPeerId("42", "private", "42", null);
                 Long conversationId = Tx.run(() -> ConversationService.find(agent, "telegram", peerId).id);
-                assertTrue(await(() -> Tx.run(() -> Message.count("conversation.id = ?1 AND role = ?2",
-                        conversationId, "user")) == 1), "the forward's turn never stored its user turn");
+                AwaitFixture.await().untilAsserted(() -> assertEquals(1L, Tx.run(() -> Message.count(
+                        "conversation.id = ?1 AND role = ?2", conversationId, "user")),
+                        "the forward's turn never stored its user turn"));
                 assertEquals(List.of(marked), Tx.run(() -> JPA.em().createQuery(
                         "SELECT m.content FROM Message m WHERE m.conversation.id = :id AND m.role = 'user'",
                         String.class).setParameter("id", conversationId).getResultList()));
-                assertTrue(await(() -> !ConversationQueue.isBusy(conversationId)), "the turn never ended");
+                AwaitFixture.awaitIdle(conversationId);
             } finally {
                 Tx.run(() -> {
                     TelegramBinding binding = TelegramBinding.findById(bindingId);
@@ -1166,10 +1168,15 @@ class TelegramInboundTurnTest extends UnitTest {
                     """, Update.class), "jclaw_bot", 555L);
 
             TelegramInboundTurn.run(BINDING_ID, TOKEN, "42", agent, named);
+            // Each run queues its message from a thread of its own, so the second goes only once the first has queued.
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1,
+                    ConversationQueue.snapshot(convo.id, "telegram").pending().size(),
+                    "the first message never queued"));
             TelegramInboundTurn.run(BINDING_ID, TOKEN, "42", agent, unnamed);
 
-            assertTrue(await(() -> ConversationQueue.snapshot(convo.id, "telegram").pending().size() == 2),
-                    "both messages wait behind the running turn");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(2,
+                    ConversationQueue.snapshot(convo.id, "telegram").pending().size(),
+                    "both messages wait behind the running turn"));
             var waiting = ConversationQueue.snapshot(convo.id, "telegram").pending();
             assertEquals(java.util.Arrays.asList("Mei Lin Tan", null),
                     waiting.stream().map(ConversationQueue.PendingView::senderName).toList());
@@ -1205,9 +1212,10 @@ class TelegramInboundTurnTest extends UnitTest {
                 return found == null ? null : found.id;
             });
             assertNotNull(conversationId, "the turn ran in the owner's DM conversation");
-            assertTrue(await(() -> Tx.run(() -> Message.count("conversation.id = ?1 AND role = ?2 AND content = ?3",
-                    conversationId, "assistant", HeldModel.REPLY)) == 1), "the turn never answered");
-            assertTrue(await(() -> !ConversationQueue.isBusy(conversationId)), "the turn never ended");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1L, Tx.run(() -> Message.count(
+                    "conversation.id = ?1 AND role = ?2 AND content = ?3", conversationId, "assistant",
+                    HeldModel.REPLY)), "the turn never answered"));
+            AwaitFixture.awaitIdle(conversationId);
             assertEquals(1, model.calls.get(), "the turn reached the model once");
             assertEquals(Boolean.valueOf(storedReadOutsideContent(conversationId)), markWhenCalled.of(conversationId),
                     "the mark is in place before the model runs");
@@ -1227,14 +1235,5 @@ class TelegramInboundTurnTest extends UnitTest {
         assertNotNull(message);
         assertEquals(chatType, message.chatType());
         return TelegramInboundTurn.turnText(message);
-    }
-
-    private static boolean await(java.util.function.BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(50);
-        }
-        return false;
     }
 }
