@@ -37,7 +37,8 @@ import java.util.Map;
 /**
  * JF-1353: the cost response carries each subscription's fee and value over 7 days, 30 days and all time, fleet-wide,
  * each turn priced at Ollama's published price for when it ran. JF-1375: measured from the start date, the verdicts get
- * windows of their own, while the windows the tables bill stay cut at the reset.
+ * windows of their own, while the windows the tables bill stay cut at the reset. JF-1390: the credit period's estimate
+ * counts from when Ollama began charging in dollars, when that is later than the period's start.
  */
 class ChatCostSubscriptionValueTest extends FunctionalTest {
 
@@ -46,6 +47,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     private static final List<String> PROVIDER_KEYS = List.of(".baseUrl", ".apiKey", ".paymentModality",
             ".subscriptionMonthlyUsd", ".subscriptionStartedAt", ".subscriptionMeasureFrom");
     private static final String MEASURE_FROM = "provider.ollama-cloud.subscriptionMeasureFrom";
+    private static final String CHARGED_FROM_KEY = "usage.ollama-cloud.chargedFrom";
     private static final double CENT = 1e-6;
     private static final String PER_TOKEN = "jf1353-pertoken";
 
@@ -80,6 +82,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     void forgetTheSubscription() {
         ConfigService.delete(RESET_KEY);
         ConfigService.delete(OllamaCloudRates.CONFIG_KEY);
+        ConfigService.delete(CHARGED_FROM_KEY);
         for (var suffix : PROVIDER_KEYS) {
             ConfigService.delete("provider." + OLLAMA + suffix);
             ConfigService.delete("provider." + PER_TOKEN + suffix);
@@ -411,6 +414,28 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, credit.get("value").getAsDouble(), CENT);
         assertEquals(310_000, credit.get("unpricedTokens").getAsLong());
         assertEquals(4, window(ollama, "all").get("turns").getAsInt(), "All still starts at the start date");
+    }
+
+    @Test
+    void theCreditPeriodCountsFromWhenOllamaBeganChargingWhenThatIsLater() {
+        seedTurns();
+        var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        ConfigService.set(CHARGED_FROM_KEY, "{\"periodFrom\":\"%s\",\"chargedFrom\":\"%s\"}".formatted(periodFrom, at(4)));
+        SubscriptionUsage.clearForTest(OLLAMA);
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(30, ChronoUnit.DAYS), null), null,
+                Instant.now()));
+
+        var credit = ollama(cost("")).getAsJsonObject("creditPeriod");
+        assertEquals(at(4).toString(), credit.get("from").getAsString());
+        assertEquals(3, credit.get("turns").getAsInt(), "the 03:00 turn and the one 25 days back ran before charging began");
+        assertEquals(0.1848 + 0.03, credit.get("value").getAsDouble(), CENT);
+        assertEquals(310_000, credit.get("unpricedTokens").getAsLong());
+
+        choose("start-date");
+        var estimate = ollama(cost("")).getAsJsonObject("verdictCreditPeriod");
+        assertEquals(at(4).toString(), estimate.get("from").getAsString(), "measured from the start date too");
+        assertEquals(3, estimate.get("turns").getAsInt());
     }
 
     @Test

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { RouterProviderCredit } from '~/types/api'
 import {
-  billingPeriod, periodEstimate, verdictWindows, type SubscriptionValue, type SubscriptionWindow,
+  billingPeriod, formatDays, money, periodEstimate, ratio, verdictWindows, type SubscriptionValue, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 
 /**
@@ -102,6 +102,53 @@ describe('billingPeriod (JF-1375)', () => {
   it('takes JClaw\'s estimate from the period start once measured from the start date', () => {
     const measured = sub({ measureFrom: 'start-date', verdictWindows: FROM_START, verdictCreditPeriod: WHOLE_PERIOD })
     expect(billingPeriod(measured, reading(268.5))!.estimate).toEqual(WHOLE_PERIOD)
+  })
+})
+
+/**
+ * JF-1390: Ollama began charging the account in dollars five days into the period, so the fee counts from then. The live
+ * reading of 2026-12-22: $8.04317 spent by 14:16:20Z, charged from 03:00Z of a period that began Dec 17, 11:15:41Z.
+ */
+describe('billingPeriod from when charging began (JF-1390)', () => {
+  const PERIOD_FROM = '2026-12-17T11:15:41Z'
+  const PERIOD_UNTIL = '2027-01-17T11:15:41Z'
+  const CHARGED_FROM = '2026-12-22T03:00:00Z'
+  const LIVE = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12 }
+
+  function live(creditChargedFrom: string | null | undefined, fetchedAt = '2026-12-22T14:16:20Z') {
+    return {
+      credit: { allowanceUsd: 300, includedUsd: 291.95683, periodFrom: PERIOD_FROM, periodUntil: PERIOD_UNTIL, purchasedUsd: null },
+      creditChargedFrom,
+      fetchedAt,
+    }
+  }
+
+  it('counts the fee from when charging began, and the period\'s days from its start', () => {
+    const p = billingPeriod(sub({ creditPeriod: LIVE }), live(CHARGED_FROM))!
+    expect([money(p.spent), money(p.feeSoFar), ratio(p.spent, p.feeSoFar), p.kind]).toEqual(['$8.04', '$1.57', '5.14×', 'worth'])
+    expect([formatDays(p.elapsedDays), formatDays(p.periodDays!), p.chargedFrom, formatDays(p.chargedDays!)])
+      .toEqual(['5.1', '31', CHARGED_FROM, '0.5'])
+    expect(p.feeSoFar).toBeCloseTo(100 * (11 * 3600 + 16 * 60 + 20) / 86_400 / 30, 12)
+    expect(p.estimate).toEqual(LIVE)
+  })
+
+  it('stops counting the fee at the period\'s end', () => {
+    const p = billingPeriod(sub(), live(CHARGED_FROM, '2027-01-20T00:00:00Z'))!
+    const charged = (Date.parse(PERIOD_UNTIL) - Date.parse(CHARGED_FROM)) / 86_400_000
+    expect(p.chargedDays).toBeCloseTo(charged, 12)
+    expect(p.feeSoFar).toBeCloseTo(100 * charged / 30, 12)
+  })
+
+  it('reads as before for a period charged from its start, or with no moment learnt', () => {
+    const before = billingPeriod(sub(), live(undefined))!
+    expect(before).toEqual({
+      from: PERIOD_FROM, until: PERIOD_UNTIL, spent: 300 - 291.95683, allowance: 300,
+      feeSoFar: 100 * before.elapsedDays / 30, elapsedDays: before.elapsedDays, periodDays: 31, kind: 'not-worth',
+      estimate: CUT_PERIOD,
+    })
+    for (const moment of [null, PERIOD_FROM, '2026-12-17T11:15:40Z', 'not a time']) {
+      expect(billingPeriod(sub(), live(moment)), String(moment)).toEqual(before)
+    }
   })
 })
 

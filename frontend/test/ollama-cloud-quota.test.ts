@@ -28,6 +28,7 @@ function withWindows(): RouterProviderUsage {
       weekly: new Date(now + 3 * DAY + MINUTE).toISOString(),
     },
     credit: { includedUsd: null, allowanceUsd: null, periodFrom: null, periodUntil: null, purchasedUsd: 0 },
+    creditChargedFrom: null,
     creditUsed: null,
     fetchedAt: new Date(now).toISOString(),
   }
@@ -49,13 +50,14 @@ function monthly(): RouterProviderUsage {
       periodUntil: new Date(now + 14 * DAY + MINUTE).toISOString(),
       purchasedUsd: 25,
     },
+    creditChargedFrom: null,
     creditUsed: 0.275,
     fetchedAt: new Date(now).toISOString(),
   }
 }
 
 function status(...providers: RouterProviderUsage[]): RouterStatus {
-  return { available: true, downshiftAt: 0.75, exhaustedAt: 0.95, providers, unavailable: {} }
+  return { available: true, downshiftAt: 0.75, exhaustedAt: 0.95, providers, unavailable: {}, timezone: 'UTC' }
 }
 
 let answer: RouterStatus

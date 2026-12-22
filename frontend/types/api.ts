@@ -1641,6 +1641,8 @@ export interface RouterProviderUsage {
   /** When each window resets, for the windows whose reset the provider reported. */
   resetsAt: Record<string, string>
   credit: RouterProviderCredit | null
+  /** When ollama.com began charging the account in dollars within the credit period, later than its start; null when charged from the start or not known. */
+  creditChargedFrom: string | null
   /** Used share of the included credit, 0 to 1, which the budget guard reads beside the windows; null when the plan reports no included credit left, or an allowance missing or 0. */
   creditUsed: number | null
   fetchedAt: string | null
@@ -1653,6 +1655,8 @@ export interface RouterStatus {
   /** The providers the router's lists name, then every other provider with a usage source. */
   providers: RouterProviderUsage[]
   unavailable: Record<string, string>
+  /** The zone Settings shows times in. */
+  timezone: string
 }
 
 /**

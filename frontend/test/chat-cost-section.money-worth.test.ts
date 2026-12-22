@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
@@ -6,13 +6,14 @@ import { clearNuxtData } from '#app'
 import ChatCostSection from '~/components/ChatCostSection.vue'
 import type { Agent } from '~/types/api'
 import { formatDateTime } from '~/utils/schedule'
-import type { MeasureFrom, SubscriptionModel, SubscriptionValue, SubscriptionWindow } from '~/utils/subscription-value'
+import { formatDay, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindow } from '~/utils/subscription-value'
 import { until } from './until'
 
 /**
  * JF-1353: the Ollama Cloud card on Chat Cost, per mockup M6's states. The server sends each window's fee and its value
  * at Ollama's published rates; the card shows the three verdicts, the selected window's figures, the plan's credit and
- * each model's worth, fleet-wide. JF-1375: where the verdicts are measured from, and the billing period's verdict.
+ * each model's worth, fleet-wide. JF-1375: where the verdicts are measured from, and the billing period's verdict. JF-1390:
+ * the billing period's fee from when Ollama began charging in dollars.
  */
 
 const AGENTS: Agent[] = [
@@ -106,6 +107,8 @@ function stub(opts: {
   resetAt?: string | null
   /** Answers a `POST /api/config`: null saves it, a string refuses it with that message. */
   config?: (body: { key: string, value: string }) => string | null
+  /** The zone the router status says Settings shows times in. */
+  timezone?: string
 }) {
   const providers = opts.providers ?? [{ name: 'ollama-cloud', monthly: 100 }]
   registerEndpoint('/api/providers', () => providers.map(p => ({
@@ -139,7 +142,8 @@ function stub(opts: {
   const plan = opts.plan === undefined ? CREDIT_PLAN : opts.plan
   registerEndpoint('/api/router/status', () => {
     const reading = typeof plan === 'function' ? plan() : plan
-    return { available: true, downshiftAt: 0.75, exhaustedAt: 0.95, unavailable: {}, providers: reading ? [reading] : [] }
+    return { available: true, downshiftAt: 0.75, exhaustedAt: 0.95, unavailable: {}, providers: reading ? [reading] : [],
+      ...(opts.timezone ? { timezone: opts.timezone } : {}) }
   })
 }
 
@@ -967,6 +971,63 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
         await until(() => wrapper.find('[data-testid="subscription-plan"]').text() === c.label)
         await flushPromises()
         expect(wrapper.find('[data-testid="verdict-period"]').exists()).toBe(false)
+      }
+      finally {
+        wrapper.unmount()
+      }
+    }
+  })
+
+  /** The live reading of 2026-12-22: charged in dollars from 03:00Z, five days into a period that began Dec 17, 11:15:41Z. */
+  const CHARGED_LATE = {
+    ...CREDIT_PLAN,
+    credit: { ...CREDIT_PLAN.credit, includedUsd: 291.95683, periodFrom: '2026-12-17T11:15:41Z', periodUntil: '2027-01-17T11:15:41Z' },
+    creditChargedFrom: '2026-12-22T03:00:00Z',
+    fetchedAt: '2026-12-22T14:16:20Z',
+  }
+
+  function chargedLate(): SubscriptionValue {
+    const sub = worthIt()
+    sub.creditPeriod = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12 }
+    return sub
+  }
+
+  it('counts the fee from when Ollama began charging, named in the app\'s zone (JF-1390)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-12-22T14:16:20Z'))
+    stub({ subscriptions: [chargedLate()], plan: CHARGED_LATE, timezone: 'Asia/Kuala_Lumpur' })
+    const wrapper = await mountPanel()
+    try {
+      expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5.1 of 31 days', state: 'Worth it',
+        figures: '5.14× · +$6.48',
+        amounts: '$8.04 spent vs $1.57 fee since charging began 22 Dec, 11:00 am · JClaw\'s estimate $3.42' })
+      expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
+        'Billing period · 5.1 of 31 days: Worth it Credit spent $8.04 Fee so far $1.57 Ratio · net 5.14× · +$6.48 '
+        + 'JClaw\'s estimate $3.42 '
+        + 'Dec 17, 2026 – Jan 17, 2027, 5.1 days so far. Ollama began charging this account in dollars on 22 Dec, 11:00 am, '
+        + 'so the fee counts from then: $100.00/mo × 0.5 ÷ 30. '
+        + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $8.04 of $300.00, for the '
+        + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
+        + 'this verdict is never Can\'t tell. '
+        + `JClaw's estimate is what its own Ollama Cloud turns since ${formatDay('2026-12-22T03:00:00Z')} would cost at Ollama's `
+        + 'published rates.')
+    }
+    finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('reads as before when Ollama charged from the period\'s start or no moment is known (JF-1390)', async () => {
+    for (const creditChargedFrom of [null, CREDIT_PLAN.credit.periodFrom]) {
+      clearNuxtData()
+      stub({ subscriptions: [worthIt()], plan: { ...READ_FIVE_DAYS_IN, creditChargedFrom }, timezone: 'Asia/Kuala_Lumpur' })
+      const wrapper = await mountPanel()
+      try {
+        expect(await billingRow(wrapper), String(creditChargedFrom)).toEqual({ label: 'Billing period · 5 of 31 days',
+          state: 'Worth it', figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far · JClaw\'s estimate $25.30' })
+        expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
+          .toContain('Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30.')
       }
       finally {
         wrapper.unmount()

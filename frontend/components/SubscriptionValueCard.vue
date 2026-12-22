@@ -77,6 +77,7 @@ const win = computed(() =>
 const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ?? null)
 // The reading Credits used shows, so the two never disagree.
 const billing = computed(() => billingPeriod(props.sub, reading.value))
+const zone = computed(() => status.value?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
 // Credits used and the billing-period row weigh one estimate of JClaw's own turns, measured as the verdicts are.
 const estimate = computed(() => periodEstimate(props.sub))
 // Measured from the start date, the figures and tables below still bill the windows the reset cuts.
@@ -284,6 +285,7 @@ const filterNote = computed(() => {
           :monthly-usd="sub.monthlyUsd"
           :display-name="displayName"
           :publisher="publisher"
+          :zone="zone"
         />
       </div>
       <p

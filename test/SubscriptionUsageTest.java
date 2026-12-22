@@ -1,3 +1,4 @@
+import jakarta.persistence.PersistenceException;
 import llm.LlmProvider.LlmException;
 import llm.LlmTypes.ProviderConfig;
 import llm.ProviderRegistry;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1449: reading the request history the same endpoint answers with since the windows went.
  * JF-1238: reading the windows, their resets and the credit from {@code /api/balance}, and the history by model.
  * JF-1355: a credit plan's used included credit is the guard's pressure.
+ * JF-1390: when ollama.com began charging a credit plan's account in dollars, learnt from the 24h history and kept.
  */
 class SubscriptionUsageTest extends UnitTest {
 
@@ -124,6 +126,7 @@ class SubscriptionUsageTest extends UnitTest {
     @AfterEach
     void clear() {
         SubscriptionUsage.clearForTest(provider);
+        ConfigService.delete(chargedFromKey());
     }
 
     private ProviderConfig ollamaCloud() {
@@ -637,15 +640,16 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void withIncludedCreditTheRouterAsksOnceAMinuteForTheBalanceAlone() {
+    void withIncludedCreditTheRouterAsksOnceAMinuteForTheBalanceAndOnceAnHourForTheDay() {
         var seen = new CopyOnWriteArrayList<String>();
         var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
         readRouterAt(start, client);
         readRouterAt(start.plusSeconds(59), client);
-        assertEquals(List.of(BALANCE), seen, "the credit decides, so the 7d view is not read for limits; a read inside its minute stands");
+        assertEquals(List.of(BALANCE, DAY), seen, "the credit decides, so the 7d view is not read for limits; the 24h one "
+                + "says when charging began; a read inside its minute stands");
         readRouterAt(start.plusSeconds(61), client);
-        assertEquals(List.of(BALANCE, BALANCE), seen, "a credit plan's guard is on, so a minute-old read is stale");
+        assertEquals(List.of(BALANCE, DAY, BALANCE), seen, "a credit plan's guard is on, so a minute-old read is stale");
     }
 
     @Test
@@ -658,7 +662,7 @@ class SubscriptionUsageTest extends UnitTest {
             readRouterAt(start, client);
             SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.QUOTA_EXHAUSTED));
             readRouterAt(start.plusSeconds(10), client);
-            assertEquals(List.of(BALANCE, BALANCE), seen, "a 402 says the credit may be spent: read it again at once");
+            assertEquals(List.of(BALANCE, DAY, BALANCE), seen, "a 402 says the credit may be spent: read it again at once");
         } finally {
             unregister();
         }
@@ -674,9 +678,9 @@ class SubscriptionUsageTest extends UnitTest {
             readRouterAt(start, client);
             SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.RATE_LIMITED));
             readRouterAt(start.plusSeconds(10), client);
-            assertEquals(List.of(BALANCE), seen, "a 429 is no spent window on a plan without windows");
+            assertEquals(List.of(BALANCE, DAY), seen, "a 429 is no spent window on a plan without windows");
             readRouterAt(start.plusSeconds(61), client);
-            assertEquals(List.of(BALANCE, BALANCE), seen, "the minute's read still comes");
+            assertEquals(List.of(BALANCE, DAY, BALANCE), seen, "the minute's read still comes");
         } finally {
             unregister();
         }
@@ -785,6 +789,232 @@ class SubscriptionUsageTest extends UnitTest {
         assertNotNull(router);
         assertEquals(Map.of("weekly", 0.4), router.windows());
         assertEquals(List.of(WEEK, BALANCE), seen);
+    }
+
+    /** The credit period of the account read on 2026-12-22, $8.04317 of $300 spent by 14:16:20Z. */
+    private static final Instant PERIOD_FROM = Instant.parse("2026-12-17T11:15:41Z");
+    private static final String PERIOD_BALANCE = balance(PERIOD_FROM);
+    private static final Instant READ_AT = Instant.parse("2026-12-22T14:16:20Z");
+
+    /** The live shape: counts only until 02:00–03:00Z, charged from 03:00Z. */
+    private static final String LATE_START = day(countsOnly("2026-12-22T01:00:00Z"), countsOnly("2026-12-22T02:00:00Z"),
+            charged("2026-12-22T03:00:00Z"), charged("2026-12-22T04:00:00Z"), idle("2026-12-22T05:00:00Z"),
+            charged("2026-12-22T14:00:00Z"));
+    private static final String ALL_CHARGED = day(charged("2026-12-22T12:00:00Z"), charged("2026-12-22T13:00:00Z"),
+            charged("2026-12-22T14:00:00Z"));
+    private static final String LATE_START_RECORD =
+            "{\"periodFrom\":\"2026-12-17T11:15:41Z\",\"chargedFrom\":\"2026-12-22T03:00:00Z\"}";
+
+    @Test
+    void aCreditPlansRouterReadLearnsWhenChargingBeganFromTheHourlyHistoryAndKeepsIt() {
+        var seen = new CopyOnWriteArrayList<String>();
+
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, seen));
+
+        assertEquals(List.of(BALANCE, DAY), seen);
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals(LATE_START_RECORD, ConfigService.get(chargedFromKey()));
+    }
+
+    @Test
+    void aPeriodChargedFromItsStartLearnsNothingAndKeepsNoRecord() {
+        var seen = new CopyOnWriteArrayList<String>();
+
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, ALL_CHARGED, seen));
+
+        assertEquals(List.of(BALANCE, DAY), seen);
+        assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertNull(ConfigService.get(chargedFromKey()));
+    }
+
+    @Test
+    void withNoCountsOnlyHourOrNoChargedHourAfterTheLastOneNothingIsLearnt() {
+        var cases = Map.of(
+                "no buckets", day(),
+                "idle hours only", day(idle("2026-12-22T12:00:00Z"), idle("2026-12-22T13:00:00Z")),
+                "counts only", day(countsOnly("2026-12-22T12:00:00Z"), countsOnly("2026-12-22T13:00:00Z")),
+                "idle after the last counts-only hour", day(countsOnly("2026-12-22T12:00:00Z"), idle("2026-12-22T13:00:00Z")),
+                "counts only after the charged hours", day(charged("2026-12-22T12:00:00Z"), countsOnly("2026-12-22T13:00:00Z")),
+                "no history in the body", "{\"range\":\"24h\"}");
+        cases.forEach((what, body) -> {
+            SubscriptionUsage.clearForTest(provider);
+            var seen = new CopyOnWriteArrayList<String>();
+            readRouterAt(READ_AT, routed(PERIOD_BALANCE, body, seen));
+            assertEquals(List.of(BALANCE, DAY), seen, what);
+            assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM), what);
+            assertNull(ConfigService.get(chargedFromKey()), what);
+        });
+    }
+
+    @Test
+    void anHourIsCountsOnlyWhenItHasRequestsAndNoGroupCarriesADollarFigure() {
+        var mixed = hour("2026-12-22T02:00:00Z", 40,
+                "{\"model\":\"glm-5.4\",\"request_count\":20},{\"model\":\"kimi-k3\",\"request_count\":20,\"usage_usd\":0.2}");
+        var body = day(countsOnly("2026-12-22T00:00:00Z"), idle("2026-12-22T01:00:00Z"), mixed, charged("2026-12-22T03:00:00Z"));
+
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, body, new CopyOnWriteArrayList<>()));
+
+        assertEquals(Instant.parse("2026-12-22T02:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM),
+                "an hour with one charged model is charged, and an idle hour is neither");
+    }
+
+    @Test
+    void onlyHoursEndingAfterThePeriodStartCount() {
+        var body = day(countsOnly("2026-12-22T01:00:00Z"), charged("2026-12-22T02:00:00Z"));
+        var endsAtTheStart = Instant.parse("2026-12-22T02:00:00Z");
+        readRouterAt(READ_AT, routed(balance(endsAtTheStart), body, new CopyOnWriteArrayList<>()));
+        assertNull(SubscriptionUsage.chargedFrom(provider, endsAtTheStart), "a counts-only hour ending at the start is last period's");
+
+        SubscriptionUsage.clearForTest(provider);
+        var endsJustAfter = endsAtTheStart.minusSeconds(1);
+        readRouterAt(READ_AT, routed(balance(endsJustAfter), body, new CopyOnWriteArrayList<>()));
+        assertEquals(endsAtTheStart, SubscriptionUsage.chargedFrom(provider, endsJustAfter));
+    }
+
+    @Test
+    void theMomentStandsOnceTheDaysWindowHasScrolledPastIt() {
+        var seen = new CopyOnWriteArrayList<String>();
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, seen));
+
+        readRouterAt(READ_AT.plus(Duration.ofHours(25)), routed(PERIOD_BALANCE, ALL_CHARGED, seen));
+
+        assertEquals(List.of(BALANCE, DAY, BALANCE, DAY), seen);
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals(LATE_START_RECORD, ConfigService.get(chargedFromKey()));
+    }
+
+    @Test
+    void theMomentIsReadBackAfterARestart() {
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+        SubscriptionUsage.clearForTest(provider);
+
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+
+        SubscriptionUsage.clearForTest(provider);
+        ConfigService.set(chargedFromKey(), "{\"periodFrom\":\"2026-12-17T11:15:41Z\",\"chargedFrom\":\"2026-12-20T09:00:00Z\"}");
+        assertEquals(Instant.parse("2026-12-20T09:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM),
+                "a record an earlier process wrote");
+
+        SubscriptionUsage.clearForTest(provider);
+        ConfigService.set(chargedFromKey(), "{\"periodFrom\":\"2026-12-17T11:15:41Z\"}");
+        assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM), "a record without its moment is none");
+    }
+
+    @Test
+    void withinOnePeriodTheMomentOnlyMovesLater() {
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+
+        var pausedAgain = day(countsOnly("2026-12-22T05:00:00Z"), charged("2026-12-22T06:00:00Z"));
+        readRouterAt(READ_AT.plus(Duration.ofHours(1)), routed(PERIOD_BALANCE, pausedAgain, new CopyOnWriteArrayList<>()));
+        assertEquals(Instant.parse("2026-12-22T06:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+
+        var earlier = day(countsOnly("2026-12-22T01:00:00Z"), charged("2026-12-22T02:00:00Z"));
+        readRouterAt(READ_AT.plus(Duration.ofHours(2)), routed(PERIOD_BALANCE, earlier, new CopyOnWriteArrayList<>()));
+        assertEquals(Instant.parse("2026-12-22T06:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals("{\"periodFrom\":\"2026-12-17T11:15:41Z\",\"chargedFrom\":\"2026-12-22T06:00:00Z\"}",
+                ConfigService.get(chargedFromKey()));
+    }
+
+    @Test
+    void aRecordForAnotherPeriodIsIgnoredThenReplacedOnceANewTransitionIsSeen() {
+        var lastPeriod = "{\"periodFrom\":\"2026-11-17T11:15:41Z\",\"chargedFrom\":\"2026-11-20T03:00:00Z\"}";
+        ConfigService.set(chargedFromKey(), lastPeriod);
+
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, ALL_CHARGED, new CopyOnWriteArrayList<>()));
+        assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals(lastPeriod, ConfigService.get(chargedFromKey()), "nothing new is learnt, so nothing is written");
+
+        readRouterAt(READ_AT.plus(Duration.ofHours(1)), routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        assertEquals(LATE_START_RECORD, ConfigService.get(chargedFromKey()));
+        assertNull(SubscriptionUsage.chargedFrom(provider, Instant.parse("2026-11-17T11:15:41Z")));
+    }
+
+    @Test
+    void theHourlyHistoryIsReadAtMostOnceAnHour() {
+        var seen = new CopyOnWriteArrayList<String>();
+        var client = routed(PERIOD_BALANCE, LATE_START, seen);
+        readRouterAt(READ_AT, client);
+        readRouterAt(READ_AT.plusSeconds(61), client);
+        readRouterAt(READ_AT.plusSeconds(3599), client);
+        assertEquals(List.of(BALANCE, DAY, BALANCE, BALANCE), seen, "the balance each minute, the history within the hour once");
+
+        SubscriptionUsage.clearForTest(provider);
+        seen.clear();
+        readRouterAt(READ_AT, client);
+        readRouterAt(READ_AT.plusSeconds(3600), client);
+        assertEquals(List.of(BALANCE, DAY, BALANCE, DAY), seen, "an hour on, the history again");
+    }
+
+    @Test
+    void aRefusedHistoryReadLeavesTheMomentAndIsAskedAgainOnceTheBackOffHasPassed() {
+        readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>()));
+        var seen = new CopyOnWriteArrayList<String>();
+        var refused = routed(Map.of("/api/balance", Reply.ok(PERIOD_BALANCE), "/api/usage", new Reply(429, "{}", "30")), seen);
+        var hourOn = READ_AT.plus(Duration.ofHours(1));
+
+        readRouterAt(hourOn, refused);
+        readRouterAt(hourOn.plusSeconds(29), refused);
+        assertEquals(List.of(BALANCE, DAY), seen, "nothing is asked while backing off");
+        assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+
+        readRouterAt(hourOn.plusSeconds(61), refused);
+        assertEquals(List.of(BALANCE, DAY, BALANCE, DAY), seen, "a 429 is no answer, so the next read past it asks again");
+        assertEquals(LATE_START_RECORD, ConfigService.get(chargedFromKey()));
+    }
+
+    @Test
+    void aMomentThatCannotBeKeptStandsUntilARestartAndIsLogged() {
+        ConfigService.failWritesForTest(chargedFromKey());
+        try {
+            var unwritable = assertThrows(PersistenceException.class, () -> ConfigService.set(chargedFromKey(), "{}"));
+            var events = EventLogger.captureForTest(
+                    () -> readRouterAt(READ_AT, routed(PERIOD_BALANCE, LATE_START, new CopyOnWriteArrayList<>())));
+
+            assertEquals(List.of("WARN Could not keep when ollama.com began charging provider '" + provider + "' ("
+                    + unwritable.getClass().getSimpleName() + "); the moment stands until a restart"), events.stream()
+                    .filter(e -> e.message().contains("began charging")).map(e -> e.level() + " " + e.message()).toList());
+            assertEquals(Instant.parse("2026-12-22T03:00:00Z"), SubscriptionUsage.chargedFrom(provider, PERIOD_FROM));
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+        SubscriptionUsage.clearForTest(provider);
+        assertNull(SubscriptionUsage.chargedFrom(provider, PERIOD_FROM), "the write failed, so a restart has nothing to read");
+    }
+
+    private String chargedFromKey() {
+        return "usage." + provider + ".chargedFrom";
+    }
+
+    private static String balance(Instant periodFrom) {
+        return """
+                {"included":{"balance_usd":291.95683,"allowance_usd":300,"period":{"from":"%s","until":"%s"}},\
+                "purchased":{"balance_usd":0}}""".formatted(periodFrom, periodFrom.plus(Duration.ofDays(31)));
+    }
+
+    /** A 24h read in the shape ollama.com answered for {@code group_by=model} on 2026-12-22. */
+    private static String day(String... buckets) {
+        return "{\"range\":\"24h\",\"granularity\":\"hour\",\"group_by\":\"model\",\"buckets\":["
+                + String.join(",", buckets) + "]}";
+    }
+
+    /** An hour as ollama.com reported each before it began charging the account in dollars: counts, no usage_usd. */
+    private static String countsOnly(String from) {
+        return hour(from, 40, "{\"model\":\"glm-5.4\",\"request_count\":40}");
+    }
+
+    private static String charged(String from) {
+        return hour(from, 40, "{\"model\":\"glm-5.4\",\"request_count\":40,\"usage_usd\":0.61}");
+    }
+
+    private static String idle(String from) {
+        return hour(from, 0, "");
+    }
+
+    private static String hour(String from, int requests, String groups) {
+        var start = Instant.parse(from);
+        return "{\"from\":\"%s\",\"until\":\"%s\",\"request_count\":%d,\"groups\":[%s]}"
+                .formatted(start, start.plus(Duration.ofHours(1)), requests, groups);
     }
 
     /** The router's read, synchronously: {@code current()} refreshes on a virtual thread the canned transport cannot reach. */

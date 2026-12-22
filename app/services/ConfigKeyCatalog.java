@@ -300,6 +300,7 @@ public final class ConfigKeyCatalog {
             upload.maxFileBytes
             upload.maxFiles
             upload.maxImageBytes
+            usage.*.chargedFrom
             verification.enabled
             verification.skipTools
             video.maxInlineMb

@@ -147,7 +147,7 @@ export interface BillingPeriod {
   /** The provider's count of the included credit spent: the allowance less what is left. */
   spent: number
   allowance: number
-  /** monthly × `elapsedDays` ÷ 30. */
+  /** monthly × `chargedDays` ÷ 30 when charging began late, else monthly × `elapsedDays` ÷ 30. */
   feeSoFar: number
   /** Fractional days since `from`, never more than the period's length. */
   elapsedDays: number
@@ -156,15 +156,21 @@ export interface BillingPeriod {
   kind: Exclude<VerdictKind, 'cant-tell'>
   /** JClaw's own turns over the period at the published rates; null without them. */
   estimate: SubscriptionCreditPeriod | null
+  /** When the provider began charging the account in dollars, set only when later than `from`. */
+  chargedFrom?: string
+  /** Fractional days the fee counts since `chargedFrom`, never past the period's end; set with it. */
+  chargedDays?: number
 }
 
 /**
  * A credit plan's billing period up to the provider's reading: its own count of the credit spent against the fee for the
- * days elapsed by then. The count is the provider's, not an estimate, and account-wide, so there is no Can't tell. Null
- * unless the reading is a credit plan with an allowance above 0, what is left of it and a period start, and a fee is set.
+ * days elapsed by then, counted from when it began charging the account in dollars when that is later than the period's
+ * start. The count is the provider's, not an estimate, and account-wide, so there is no Can't tell. Null unless the
+ * reading is a credit plan with an allowance above 0, what is left of it and a period start, and a fee is set.
  */
 export function billingPeriod(sub: SubscriptionValue,
-  reading: Pick<RouterProviderUsage, 'credit' | 'fetchedAt'> | null): BillingPeriod | null {
+  reading: Pick<RouterProviderUsage, 'credit' | 'fetchedAt'> & Partial<Pick<RouterProviderUsage, 'creditChargedFrom'>>
+    | null): BillingPeriod | null {
   const c = reading?.credit
   const asOf = reading?.fetchedAt
   if (!c || !asOf || c.allowanceUsd === null || c.allowanceUsd <= 0 || c.includedUsd === null || !c.periodFrom
@@ -173,8 +179,12 @@ export function billingPeriod(sub: SubscriptionValue,
   const periodDays = c.periodUntil ? (Date.parse(c.periodUntil) - from) / DAY_MS : null
   const elapsed = Math.max(0, (Date.parse(asOf) - from) / DAY_MS)
   const elapsedDays = periodDays === null ? elapsed : Math.min(elapsed, periodDays)
+  const chargedFrom = reading.creditChargedFrom ?? null
+  const unchargedDays = chargedFrom ? (Date.parse(chargedFrom) - from) / DAY_MS : Number.NaN
+  const late = unchargedDays > 0
+  const feeDays = late ? Math.max(0, elapsedDays - unchargedDays) : elapsedDays
   const spent = Math.max(0, c.allowanceUsd - c.includedUsd)
-  const feeSoFar = sub.monthlyUsd * elapsedDays / 30
+  const feeSoFar = sub.monthlyUsd * feeDays / 30
   return {
     from: c.periodFrom,
     until: c.periodUntil,
@@ -185,6 +195,7 @@ export function billingPeriod(sub: SubscriptionValue,
     periodDays,
     kind: spent >= feeSoFar ? 'worth' : 'not-worth',
     estimate: periodEstimate(sub),
+    ...(late && chargedFrom ? { chargedFrom, chargedDays: feeDays } : {}),
   }
 }
 

@@ -22,8 +22,9 @@ import java.util.stream.Collectors;
 
 /**
  * JF-1353: each subscription window's fee and its turns' value at Ollama's published prices, each turn priced at the
- * rate for when it ran. JF-1375: the verdict windows a plan measured from its start date gets beside them. Pure: the
- * clock, the prices and the turns are the test's.
+ * rate for when it ran. JF-1375: the verdict windows a plan measured from its start date gets beside them. JF-1390: the
+ * credit period's estimate from when its provider began charging in dollars. Pure: the clock, the prices and the turns
+ * are the test's.
  */
 class SubscriptionValueTest extends UnitTest {
 
@@ -254,6 +255,39 @@ class SubscriptionValueTest extends UnitTest {
         assertEquals(periodFrom.toString(), credit.from());
         assertEquals(1, credit.turns());
         assertEquals(0.2, credit.value(), CENT);
+    }
+
+    @Test
+    void aPeriodChargedLateCountsJClawsEstimateFromWhenChargingBegan() {
+        var periodFrom = periodFrom(Instant.parse("2026-12-17T00:00:00Z"));
+        var chargedFrom = Instant.parse("2026-12-21T13:00:00Z");
+
+        var value = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom, MeasureFrom.RESET, chargedFrom),
+                TURNS, null, NOW);
+
+        var credit = value.creditPeriod();
+        assertEquals("2026-12-21T13:00:00Z", credit.from());
+        assertEquals(3, credit.turns(), "the clef turns at 13:00 and 13:30 and the flash turn at 14:00; none before");
+        assertEquals(0.1848 + 0.24 + CLEF_INPUT, credit.value(), CENT);
+        assertEquals(10, credit.unpricedTokens());
+
+        var measured = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom, MeasureFrom.START_DATE,
+                chargedFrom), TURNS, Instant.parse("2026-12-21T13:30:00Z"), NOW);
+        assertEquals("2026-12-21T13:30:00Z", measured.creditPeriod().from(), "a later reset still cuts it");
+        assertEquals("2026-12-21T13:00:00Z", measured.verdictCreditPeriod().from(), "measured from the start date too");
+        assertEquals(3, measured.verdictCreditPeriod().turns());
+    }
+
+    @Test
+    void aChargedMomentNoLaterThanThePeriodStartChangesNothing() {
+        var periodFrom = Instant.parse("2026-12-17T00:00:00Z");
+        var today = compute(plan("2026-03-17"), TURNS, null, NOW);
+
+        for (var chargedFrom : List.of(periodFrom, periodFrom.minusSeconds(1))) {
+            var value = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom(periodFrom),
+                    MeasureFrom.RESET, chargedFrom), TURNS, null, NOW);
+            assertEquals(today, value, chargedFrom::toString);
+        }
     }
 
     @Test

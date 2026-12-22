@@ -3,6 +3,7 @@
 // is the provider's, not an estimate, so it is never Can't tell; it is account-wide, so JClaw's estimate of its own turns
 // shows beside it.
 import TextTip from '~/components/TextTip.vue'
+import { dayClock } from '~/utils/outline-time'
 import {
   bound, formatDay, formatDays, formatSpan, money, ratio, signedMoney, VERDICT_LOOK, type BillingPeriod,
 } from '~/utils/subscription-value'
@@ -13,6 +14,8 @@ const props = defineProps<{
   displayName: string
   /** Who counts the credit and publishes the rates, "Ollama" for Ollama Cloud. */
   publisher: string
+  /** The zone Settings shows times in, which names when charging began. */
+  zone: string
 }>()
 
 const look = computed(() => VERDICT_LOOK[props.period.kind])
@@ -27,6 +30,12 @@ const label = computed(() => {
 const span = computed(() => {
   const p = props.period
   return p.until ? formatSpan(p.from, p.until) : `Since ${formatDay(p.from)}`
+})
+const charged = computed(() => {
+  const p = props.period
+  return p.chargedFrom && p.chargedDays !== undefined
+    ? { at: dayClock(p.chargedFrom, props.zone, new Date()), days: p.chargedDays }
+    : null
 })
 </script>
 
@@ -62,7 +71,7 @@ const span = computed(() => {
     <span
       class="block font-mono text-xs text-fg-primary"
       data-testid="verdict-amounts"
-    >{{ money(period.spent) }} spent vs {{ money(period.feeSoFar) }} fee so far<template v-if="period.estimate">
+    >{{ money(period.spent) }} spent vs {{ money(period.feeSoFar) }} {{ charged ? `fee since charging began ${charged.at}` : 'fee so far' }}<template v-if="period.estimate">
       · JClaw's estimate {{ bound(period.estimate) }}{{ money(period.estimate.value) }}</template></span>
     <span
       class="mt-0.5 block text-xs text-fg-primary"
@@ -104,7 +113,12 @@ const span = computed(() => {
             </dd>
           </template>
         </dl>
-        <p>
+        <p v-if="charged">
+          {{ span }}, {{ formatDays(period.elapsedDays) }} days so far. {{ publisher }} began charging this account in
+          dollars on {{ charged.at }}, so the fee counts from then: {{ money(monthlyUsd) }}/mo × {{ formatDays(charged.days) }}
+          ÷ 30.
+        </p>
+        <p v-else>
           {{ span }}, {{ formatDays(period.elapsedDays) }} days so far; the fee so far is {{ money(monthlyUsd) }}/mo ×
           {{ formatDays(period.elapsedDays) }} ÷ 30.
         </p>

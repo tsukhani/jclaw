@@ -91,14 +91,22 @@ public final class SubscriptionValue {
     /**
      * A subscription as Chat Cost bills it.
      *
-     * @param credit its provider's last credit reading; null without one
+     * @param credit      its provider's last credit reading; null without one
+     * @param chargedFrom when its provider began charging the account in dollars this credit period; null when not learnt
      */
     public record Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
-                       SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom) {
+                       SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom, @Nullable Instant chargedFrom) {
 
-        /** When its provider's current credit period began. */
+        public Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
+                    SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom) {
+            this(provider, monthlyUsd, startedAt, credit, measureFrom, null);
+        }
+
+        /** When its provider's current credit period began, or began charging in dollars when that is later. */
         @Nullable Instant creditFrom() {
-            return credit != null ? credit.periodFrom() : null;
+            var periodFrom = credit != null ? credit.periodFrom() : null;
+            if (periodFrom == null) return null;
+            return chargedFrom != null && chargedFrom.isAfter(periodFrom) ? chargedFrom : periodFrom;
         }
 
         /** Measured from its start date: the verdicts then ignore the reset. */
@@ -132,7 +140,10 @@ public final class SubscriptionValue {
                          long tokens, long cached, @Nullable Double value, long unpricedTokens,
                          List<String> unpricedModels, List<ModelValue> models) {}
 
-    /** JClaw's own turns since the later of the credit period's start and the reset, at most a 31-day period ago. */
+    /**
+     * JClaw's own turns since the latest of the credit period's start, when its provider began charging in dollars and
+     * the reset, at most a 31-day period ago.
+     */
     public record CreditPeriod(String from, double value, long unpricedTokens, int turns) {}
 
     /**
@@ -158,7 +169,7 @@ public final class SubscriptionValue {
 
     /** What a held figure was built from: a change in any of it rebuilds the figure. */
     private record Key(@Nullable Instant ratesFetchedAt, @Nullable LocalDate startedAt, double monthlyUsd,
-                       @Nullable Instant resetAt, boolean fromStartDate) {}
+                       @Nullable Instant resetAt, boolean fromStartDate, @Nullable Instant creditFrom) {}
 
     private static final Map<String, Held> HELD = new ConcurrentHashMap<>();
 
@@ -185,9 +196,11 @@ public final class SubscriptionValue {
             var config = provider.config();
             if (config.paymentModality() != PaymentModality.SUBSCRIPTION) continue;
             var snapshot = SubscriptionUsage.snapshots().get(config.name());
+            var credit = snapshot != null ? snapshot.credit() : null;
+            var periodFrom = credit != null ? credit.periodFrom() : null;
             plans.add(new Plan(config.name(), config.subscriptionMonthlyUsd().doubleValue(),
-                    config.subscriptionStartedAt(), snapshot != null ? snapshot.credit() : null,
-                    measureFrom(config.name())));
+                    config.subscriptionStartedAt(), credit, measureFrom(config.name()),
+                    periodFrom != null ? SubscriptionUsage.chargedFrom(config.name(), periodFrom) : null));
         }
         if (plans.isEmpty()) return List.of();
         var names = plans.stream().map(Plan::provider).collect(Collectors.toSet());
@@ -314,7 +327,7 @@ public final class SubscriptionValue {
 
     private static Key key(Plan plan, OllamaCloudRates.@Nullable Table table, @Nullable Instant resetAt) {
         return new Key(table != null ? table.fetchedAt() : null, plan.startedAt(), plan.monthlyUsd(), resetAt,
-                plan.fromStartDate());
+                plan.fromStartDate(), plan.creditFrom());
     }
 
     private static boolean fresh(@Nullable Held held, Key key, Instant now) {

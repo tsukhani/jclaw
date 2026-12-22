@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import play.test.FunctionalTest;
 import services.ConfigService;
 import services.NotificationBus;
+import services.TimezoneResolver;
 import services.Tx;
 import services.decision.JevApi;
 
@@ -37,6 +38,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * request thread is out of reach of a canned transport. {@code SubscriptionUsageTest} covers the read.
  * JF-1238: {@code GET /api/router/status} answers a seeded reading, which it serves without a read.
  * JF-1355: and a credit plan's reading with the share of its included credit used.
+ * JF-1390: and when charging in dollars began within its credit period, with the zone Chat Cost names it in.
  */
 class ApiRouterControllerTest extends FunctionalTest {
 
@@ -209,11 +211,45 @@ class ApiRouterControllerTest extends FunctionalTest {
                     {"provider":"%s","prepaid":%s,"usageSource":true,"listed":false,"windows":{},"resetsAt":{},
                      "credit":{"includedUsd":60.0,"allowanceUsd":300.0,"periodFrom":"2026-12-01T00:00:00Z",
                                "periodUntil":"2027-01-01T00:00:00Z","purchasedUsd":25.0},
-                     "creditUsed":0.8,"fetchedAt":"2026-12-22T09:00:00Z"}""".formatted(name,
+                     "creditChargedFrom":null,"creditUsed":0.8,"fetchedAt":"2026-12-22T09:00:00Z"}""".formatted(name,
                     ModelRouter.isPrepaid(ProviderRegistry.get(name).config()))), entry);
         } finally {
             unregister(name);
         }
+    }
+
+    @Test
+    void aCreditPlansStatusNamesWhenChargingBeganInItsPeriodAndTheZoneTimesAreShownIn() {
+        var name = "arc-cf-" + UUID.randomUUID().toString().substring(0, 8);
+        var chargedFromKey = "usage." + name + ".chargedFrom";
+        register(name, "https://ollama.com/v1");
+        try {
+            Tx.run(() -> ConfigService.set(chargedFromKey,
+                    "{\"periodFrom\":\"2026-12-17T11:15:41Z\",\"chargedFrom\":\"2026-12-22T03:00:00Z\"}"));
+            var credit = new Credit(291.95683, 300.0, Instant.parse("2026-12-17T11:15:41Z"),
+                    Instant.parse("2027-01-17T11:15:41Z"), 0.0);
+            SubscriptionUsage.putSnapshotForTest(name, new Snapshot(Map.of(), Map.of(), credit, null,
+                    Instant.parse("2026-12-22T14:16:20Z")));
+
+            var status = JsonParser.parseString(getContent(GET("/api/router/status"))).getAsJsonObject();
+            assertEquals("2026-12-22T03:00:00Z", providerEntry(status, name).get("creditChargedFrom").getAsString());
+            assertEquals(TimezoneResolver.appZone().getId(), status.get("timezone").getAsString());
+
+            SubscriptionUsage.putSnapshotForTest(name, new Snapshot(Map.of(), Map.of(), new Credit(300.0, 300.0,
+                    Instant.parse("2027-01-17T11:15:41Z"), Instant.parse("2027-02-17T11:15:41Z"), 0.0), null,
+                    Instant.parse("2027-01-17T12:00:00Z")));
+            var nextPeriod = JsonParser.parseString(getContent(GET("/api/router/status"))).getAsJsonObject();
+            assertEquals(JsonNull.INSTANCE, providerEntry(nextPeriod, name).get("creditChargedFrom"),
+                    "the record is last period's");
+        } finally {
+            Tx.run(() -> ConfigService.delete(chargedFromKey));
+            unregister(name);
+        }
+    }
+
+    private static JsonObject providerEntry(JsonObject status, String provider) {
+        return status.getAsJsonArray("providers").asList().stream().map(JsonElement::getAsJsonObject)
+                .filter(p -> p.get("provider").getAsString().equals(provider)).findFirst().orElseThrow();
     }
 
     private static JsonElement entry(String provider, boolean listed) {
@@ -221,7 +257,7 @@ class ApiRouterControllerTest extends FunctionalTest {
                 {"provider":"%s","prepaid":%s,"usageSource":true,"listed":%s,"windows":{"session":0.454,"weekly":0.753},
                  "resetsAt":{"session":"2026-12-17T19:30:00Z","weekly":"2026-12-21T00:00:00Z"},
                  "credit":{"includedUsd":null,"allowanceUsd":null,"periodFrom":null,"periodUntil":null,"purchasedUsd":0.0},
-                 "creditUsed":null,"fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(provider,
+                 "creditChargedFrom":null,"creditUsed":null,"fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(provider,
                 ModelRouter.isPrepaid(ProviderRegistry.get(provider).config()), listed));
     }
 

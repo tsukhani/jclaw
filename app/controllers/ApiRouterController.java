@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.ConfigService;
+import services.TimezoneResolver;
 import utils.ApiResponses;
 
 import java.time.Instant;
@@ -39,28 +40,31 @@ public class ApiRouterController extends Controller {
     private static final String READ_ROUTER = "read the model router's status and usage";
 
     /**
-     * @param usageSource whether JClaw can read this provider's quota; without it only failed calls tell
-     * @param listed      whether one of the router's lists names the provider; Settings > Model Router shows only
-     *                    these, and Settings > LLM Providers shows the quota of the others on their cards
-     * @param windows     used fraction per quota window, empty when unknown
-     * @param resetsAt    when each window resets, for the windows whose reset the provider reported
-     * @param credit      the plan's credit balances, null when it reported none
-     * @param creditUsed  used share of the included credit, in [0, 1], which the budget guard reads beside the
-     *                    windows; null when the plan reports no included credit left, or an allowance missing or 0
+     * @param usageSource       whether JClaw can read this provider's quota; without it only failed calls tell
+     * @param listed            whether one of the router's lists names the provider; Settings > Model Router shows
+     *                          only these, and Settings > LLM Providers shows the quota of the others on their cards
+     * @param windows           used fraction per quota window, empty when unknown
+     * @param resetsAt          when each window resets, for the windows whose reset the provider reported
+     * @param credit            the plan's credit balances, null when it reported none
+     * @param creditChargedFrom when ollama.com began charging the account in dollars within {@code credit}'s period,
+     *                          later than its start; null when the plan was charged from the start or it is not known
+     * @param creditUsed        used share of the included credit, in [0, 1], which the budget guard reads beside the
+     *                          windows; null when the plan reports no included credit left, or an allowance missing or 0
      */
     public record ProviderUsage(String provider, boolean prepaid, boolean usageSource, boolean listed,
                                 Map<String, Double> windows, Map<String, Instant> resetsAt,
-                                SubscriptionUsage.@Nullable Credit credit, @Nullable Double creditUsed,
-                                @Nullable String fetchedAt) {}
+                                SubscriptionUsage.@Nullable Credit credit, @Nullable String creditChargedFrom,
+                                @Nullable Double creditUsed, @Nullable String fetchedAt) {}
 
     /**
      * @param unavailable     providers or models a quota failure has benched, with the time each returns
      * @param classifierAlert the classifier's alert while it has failed {@link ClassifierHealth#ALERT_AFTER} turns in a
      *                        row, else null
+     * @param timezone        the zone Settings shows times in, which Chat Cost names {@code creditChargedFrom} in
      */
     public record RouterStatusResponse(boolean available, double downshiftAt, double exhaustedAt,
                                        List<ProviderUsage> providers, Map<String, String> unavailable,
-                                       ClassifierHealth.@Nullable Alert classifierAlert) {}
+                                       ClassifierHealth.@Nullable Alert classifierAlert, String timezone) {}
 
     /**
      * @param partial true for the span still running, the newest
@@ -125,9 +129,12 @@ public class ApiRouterController extends Controller {
             if (provider == null) continue;
             var config = provider.config();
             var usage = SubscriptionUsage.fresh(config);
+            var credit = usage != null ? usage.credit() : null;
+            var periodFrom = credit != null ? credit.periodFrom() : null;
+            var chargedFrom = periodFrom != null ? SubscriptionUsage.chargedFrom(name, periodFrom) : null;
             providers.add(new ProviderUsage(name, ModelRouter.isPrepaid(config), SubscriptionUsage.hasUsageSource(config),
                     listed.contains(name), usage != null ? usage.windows() : Map.of(), usage != null ? usage.resetsAt() : Map.of(),
-                    usage != null ? usage.credit() : null, usage != null ? usage.creditUsed() : null,
+                    credit, chargedFrom != null ? chargedFrom.toString() : null, usage != null ? usage.creditUsed() : null,
                     usage != null ? usage.fetchedAt().toString() : null));
         }
         var unavailable = new LinkedHashMap<String, String>();
@@ -135,7 +142,8 @@ public class ApiRouterController extends Controller {
         var classifier = policy.classifier();
         renderJSON(GSON.toJson(new RouterStatusResponse(policy.available(), policy.downshiftAt(),
                 policy.exhaustedAt(), providers, unavailable,
-                ClassifierHealth.alertFor(classifier != null ? classifier.describe() : null))));
+                ClassifierHealth.alertFor(classifier != null ? classifier.describe() : null),
+                TimezoneResolver.appZone().getId())));
     }
 
     /**

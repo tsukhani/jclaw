@@ -7,7 +7,9 @@ import llm.LlmTypes.ProviderConfig;
 import llm.ProviderRegistry;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
+import services.ConfigService;
 import services.EventLogger;
+import services.Tx;
 import utils.AppClock;
 import utils.HttpFactories;
 import utils.HttpKeys;
@@ -18,10 +20,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +39,8 @@ import java.util.concurrent.TimeUnit;
  * used fraction of each window as {@code limits.<window>.usage} on 2026-09-17 and request counts only from
  * 2026-10-15 (JCLAW-1449), so the router's read also takes the 7d request history, through that view's own cache
  * entry, and its {@code limits} win whenever a body carries them. It skips the 7d read when the balance carries a
- * used share of included credit, so a monthly plan costs one read a minute of the account's ten. Request history
+ * used share of included credit, so a monthly plan costs one read a minute of the account's ten, plus a 24h read an
+ * hour from which {@link #chargedFrom(String, Instant)} learns when charging in dollars began. Request history
  * is read for {@code range} {@code 24h}, {@code 7d} or {@code 30d}, grouped by model. Routing reads the cached
  * value and never waits on the fetch; a refresh starts in the background once the value is a minute old, or an
  * hour old while it carries neither windows nor included credit. ollama.com allows an account 10 reads a minute
@@ -217,6 +222,16 @@ public final class SubscriptionUsage {
     /** Providers already warned about it; never cleared, so the warning is once per process. */
     private static final Set<String> GUARD_OFF_WARNED = ConcurrentHashMap.newKeySet();
 
+    /** The record {@code usage.<provider>.chargedFrom} keeps: when charging began in the period from {@code periodFrom}. */
+    private record ChargedFrom(Instant periodFrom, Instant chargedFrom) {}
+
+    /** Loaded, and no record kept. */
+    private static final ChargedFrom NO_CHARGED_FROM = new ChargedFrom(Instant.EPOCH, Instant.EPOCH);
+    static final Duration CHARGED_FROM_RECHECK = Duration.ofHours(1);
+    private static final Map<String, ChargedFrom> CHARGED_FROM = new ConcurrentHashMap<>();
+    private static final Map<String, Instant> CHARGED_FROM_READ = new ConcurrentHashMap<>();
+    private static final Object CHARGED_FROM_LOCK = new Object();
+
     private SubscriptionUsage() {}
 
     public static boolean hasUsageSource(ProviderConfig config) {
@@ -315,7 +330,95 @@ public final class SubscriptionUsage {
         var snapshot = new Snapshot(windows, resetsAt, credit, null, AppClock.now());
         SNAPSHOTS.put(key, snapshot);
         noteGuard(config.name(), snapshot);
+        var periodFrom = credit != null ? credit.periodFrom() : null;
+        if (periodFrom != null) detectChargedFrom(config, periodFrom);
         return snapshot;
+    }
+
+    /**
+     * Learn from the 24h history when ollama.com began charging the account in dollars this period, at most once
+     * an hour. Before then its buckets carry request counts with no {@code usage_usd} (seen 2026-12-22, JF-1390).
+     */
+    private static void detectChargedFrom(ProviderConfig config, Instant periodFrom) {
+        var provider = config.name();
+        var now = AppClock.now();
+        var last = CHARGED_FROM_READ.get(provider);
+        if (last != null && last.plus(CHARGED_FROM_RECHECK).isAfter(now) || backingOff(provider)) return;
+        CHARGED_FROM_READ.put(provider, now);
+        var day = history(config, Range.DAY);
+        if (day == null) {
+            // A 429 is no answer: ask again once it has passed rather than an hour on.
+            if (backingOff(provider)) CHARGED_FROM_READ.remove(provider, now);
+            return;
+        }
+        var found = firstChargedHour(day.buckets(), periodFrom);
+        if (found != null) rememberChargedFrom(provider, periodFrom, found);
+    }
+
+    /**
+     * The {@code from} of the first charged bucket after the period's last counts-only one; null without either. A
+     * bucket is in the period when it ends after {@code periodFrom}, counts-only when it has requests and no group
+     * carries a {@code usage_usd}, and charged when any group does.
+     */
+    private static @Nullable Instant firstChargedHour(List<Bucket> buckets, Instant periodFrom) {
+        var inPeriod = buckets.stream().filter(b -> b.until().isAfter(periodFrom))
+                .sorted(Comparator.comparing(Bucket::from)).toList();
+        int lastCountsOnly = -1;
+        for (int i = 0; i < inPeriod.size(); i++) {
+            var b = inPeriod.get(i);
+            if (b.requestCount() > 0 && b.groups().stream().allMatch(g -> g.usageUsd() == null)) lastCountsOnly = i;
+        }
+        if (lastCountsOnly < 0) return null;
+        for (int i = lastCountsOnly + 1; i < inPeriod.size(); i++) {
+            var b = inPeriod.get(i);
+            if (b.groups().stream().anyMatch(g -> g.usageUsd() != null)) return b.from();
+        }
+        return null;
+    }
+
+    /** Keep {@code found} unless the record for this period already holds it or a later moment. */
+    private static void rememberChargedFrom(String provider, Instant periodFrom, Instant found) {
+        if (!found.isAfter(periodFrom)) return;
+        synchronized (CHARGED_FROM_LOCK) {
+            var known = storedChargedFrom(provider);
+            if (known != null && known.periodFrom().equals(periodFrom) && !found.isAfter(known.chargedFrom())) return;
+            CHARGED_FROM.put(provider, new ChargedFrom(periodFrom, found));
+            var record = new JsonObject();
+            record.addProperty("periodFrom", periodFrom.toString());
+            record.addProperty("chargedFrom", found.toString());
+            try {
+                // Its own transaction: a failed write must not doom the request or job that read the balance.
+                Tx.inOwnTransaction(() -> ConfigService.set("usage." + provider + ".chargedFrom", record.toString()));
+            } catch (RuntimeException e) {
+                EventLogger.warn("router", ("Could not keep when ollama.com began charging provider '%s' (%s); the "
+                        + "moment stands until a restart").formatted(provider, e.getClass().getSimpleName()));
+            }
+        }
+    }
+
+    /**
+     * When ollama.com began charging {@code provider}'s account in dollars within the credit period that began at
+     * {@code periodFrom}: null unless a counts-only hour of that period was followed by a charged one.
+     */
+    public static @Nullable Instant chargedFrom(String provider, Instant periodFrom) {
+        var known = storedChargedFrom(provider);
+        return known != null && known.periodFrom().equals(periodFrom) ? known.chargedFrom() : null;
+    }
+
+    private static @Nullable ChargedFrom storedChargedFrom(String provider) {
+        var known = CHARGED_FROM.get(provider);
+        if (known == null) {
+            var loaded = parseChargedFrom(ConfigService.get("usage." + provider + ".chargedFrom"));
+            known = Objects.requireNonNullElse(CHARGED_FROM.putIfAbsent(provider, loaded), loaded);
+        }
+        return known == NO_CHARGED_FROM ? null : known;
+    }
+
+    private static ChargedFrom parseChargedFrom(@Nullable String json) {
+        var root = json != null ? jsonObject(json) : null;
+        var periodFrom = root != null ? instant(root, "periodFrom") : null;
+        var chargedFrom = root != null ? instant(root, "chargedFrom") : null;
+        return periodFrom != null && chargedFrom != null ? new ChargedFrom(periodFrom, chargedFrom) : NO_CHARGED_FROM;
     }
 
     /** The 7d read's windows when it carries any, else the balance's. */
@@ -620,6 +723,8 @@ public final class SubscriptionUsage {
         RETRY_AFTER.remove(provider);
         UNAVAILABLE_UNTIL.keySet().removeIf(k -> k.equals(provider) || k.startsWith(provider + "/"));
         FETCH_LOCKS.keySet().removeIf(k -> k.provider().equals(provider));
+        CHARGED_FROM.remove(provider);
+        CHARGED_FROM_READ.remove(provider);
     }
 
     /** Never stale while a 429 holds the provider off, so no read is started before its {@code Retry-After}. */
