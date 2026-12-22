@@ -123,14 +123,20 @@ const startLine = computed(() => {
             {{ figures }}
           </dd>
         </dl>
-        <p>
+        <p v-if="window.startKind === 'none'">
+          No turn has been recorded yet, so this window has no fee to weigh yet.
+        </p>
+        <p v-else>
           {{ formatSpan(window.from, window.to) }}, {{ formatDays(window.days) }} days; the fee is
           {{ money(monthlyUsd) }}/mo × {{ formatDays(window.days) }} ÷ 30.
           <template v-if="startLine">
             {{ startLine }}
           </template>
         </p>
-        <p v-if="window.tokens === 0">
+        <p v-if="window.tokens === 0 && window.startKind === 'none'">
+          No {{ displayName }} turns yet.
+        </p>
+        <p v-else-if="window.tokens === 0">
           No {{ displayName }} turns in these {{ formatDays(window.days) }} days, so nothing offsets the fee.
         </p>
         <p v-else-if="window.unpricedTokens > 0">

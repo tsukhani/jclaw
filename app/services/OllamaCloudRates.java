@@ -1,5 +1,6 @@
 package services;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Ollama Cloud's published per-model prices, read from ollama.com/pricing's table by the price refresh (JF-1353).
@@ -229,9 +231,24 @@ public final class OllamaCloudRates {
      * gets its current prices; a stored model it leaves out keeps its prices until
      * {@link PricingRefreshService#RETIRE_AFTER_READS} reads spanning {@link PricingRefreshService#RETIRE_AFTER} have
      * missed it, the rule a provider's model list follows, and is then dropped. A page listing no model, or fewer than
-     * half the stored ones, is taken for a broken page and keeps the table, so a redesign never wipes good prices.
+     * half the stored ones, is taken for a broken page and keeps the table, so a redesign never wipes good prices; a
+     * short list that comes back the same on as many reads over as long is a real shrink, and becomes the table.
+     *
+     * <p>Under a lock across the read, the edit and the write, so a manual refresh during the nightly one cannot lose
+     * the other's missed-read counts.
      */
     public static Refreshed refresh(@Nullable String html) {
+        REFRESH.lock();
+        try {
+            return refreshLocked(html);
+        } finally {
+            REFRESH.unlock();
+        }
+    }
+
+    private static final ReentrantLock REFRESH = new ReentrantLock();
+
+    private static Refreshed refreshLocked(@Nullable String html) {
         if (html == null) {
             return new Refreshed(0, List.of("Failed to fetch Ollama Cloud's prices from " + URL
                     + ", so the stored prices were kept"));
@@ -243,12 +260,18 @@ public final class OllamaCloudRates {
         if (listed.isEmpty()) {
             return new Refreshed(0, List.of(URL + " listed no model prices, so the stored prices were kept"));
         }
-        if (listed.size() * 2 < stored.size()) {
-            return new Refreshed(0, List.of(("%s listed %d model prices, fewer than half the %d stored, so the stored "
-                    + "prices were kept").formatted(URL, listed.size(), stored.size())));
-        }
         var now = AppClock.now();
         var warnings = new ArrayList<>(page.warnings());
+        if (root != null && listed.size() * 2 < stored.size()) {
+            var shrink = shortRead(root, listed, now);
+            if (shrink == null) {
+                return new Refreshed(0, List.of(("%s listed %d model prices, fewer than half the %d stored, so the "
+                        + "stored prices were kept").formatted(URL, listed.size(), stored.size())));
+            }
+            warnings.add(("%s listed the same %d model prices on %d reads since %s, so they replaced the %d stored")
+                    .formatted(URL, listed.size(), shrink.reads(), shrink.since(), stored.size()));
+            stored = new JsonObject();
+        }
         var models = new JsonObject();
         listed.forEach((name, rates) -> models.add(name, modelJson(rates)));
         for (var e : stored.entrySet()) {
@@ -272,6 +295,39 @@ public final class OllamaCloudRates {
         out.add("models", models);
         ConfigService.set(CONFIG_KEY, GsonHolder.GSON.toJson(out));
         return new Refreshed(listed.size(), warnings);
+    }
+
+    private static final String PENDING_SHORT = "pendingShort";
+
+    /** A short list a read found, and how many reads since when have found the same one. */
+    private record Shrink(Instant since, int reads) {}
+
+    /**
+     * Count a short read of {@code listed} against the short list {@code root} holds: the same names extend its count, and
+     * other names start a new one. Returns the count once it reaches {@link PricingRefreshService#RETIRE_AFTER_READS} reads
+     * spanning {@link PricingRefreshService#RETIRE_AFTER}, so the short list becomes the table; else stores the count with
+     * the table unchanged and returns null.
+     */
+    private static @Nullable Shrink shortRead(JsonObject root, Map<String, ModelRates> listed, Instant now) {
+        var names = new JsonArray();
+        listed.keySet().stream().map(n -> n.toLowerCase(Locale.ROOT)).sorted().forEach(names::add);
+        var pending = root.get(PENDING_SHORT) instanceof JsonObject p && names.equals(p.get("models")) ? p : null;
+        var since = pending != null ? instant(pending.get("since")) : null;
+        var first = since != null ? since : now;
+        var reads = (pending != null && pending.get("reads") instanceof JsonElement r && r.isJsonPrimitive()
+                ? r.getAsInt() : 0) + 1;
+        if (reads >= PricingRefreshService.RETIRE_AFTER_READS
+                && Duration.between(first, now).compareTo(PricingRefreshService.RETIRE_AFTER) >= 0) {
+            return new Shrink(first, reads);
+        }
+        var counted = new JsonObject();
+        counted.add("models", names);
+        counted.addProperty("since", first.toString());
+        counted.addProperty("reads", reads);
+        var kept = root.deepCopy();
+        kept.add(PENDING_SHORT, counted);
+        ConfigService.set(CONFIG_KEY, GsonHolder.GSON.toJson(kept));
+        return null;
     }
 
     private static boolean containsIgnoringCase(Map<String, ?> map, String key) {

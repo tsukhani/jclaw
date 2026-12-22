@@ -712,6 +712,24 @@ class ApiMetricsControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"since\":"), "expected since field, got: " + body);
     }
 
+    /**
+     * A chat row's modelProvider is its conversation's provider as the database has it, not the one its usage record
+     * names: the record's is in usageJson, and the dashboard reads it there.
+     */
+    @Test
+    void aChatRowsModelProviderIsItsConversationsProvider() {
+        login();
+        seedAgentWithUsage("cost-test-owner", "web", "erin",
+                "{\"prompt\":10,\"completion\":5,\"total\":15,\"modelProvider\":\"ollama-cloud\",\"modelId\":\"m\"}");
+
+        var response = GET("/api/metrics/cost");
+        assertIsOk(response);
+        var rows = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("rows");
+
+        assertEquals(1, rows.size());
+        assertEquals("openrouter", rows.get(0).getAsJsonObject().get("modelProvider").getAsString());
+    }
+
     @Test
     void costReturnsAssistantMessagesWithUsage() {
         login();

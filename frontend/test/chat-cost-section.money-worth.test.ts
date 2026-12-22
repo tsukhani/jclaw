@@ -622,15 +622,39 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
   }
 
   it('bills an unused subscription each window\'s fee from the server, in its no-usage row, the Total and the Combined total', async () => {
+    // A start date 2.5 days back cuts every window, so each fee differs from the client's own 7, 30 and all-days sums.
+    const started = '2026-12-20T00:00:00Z'
     const sub = worthIt()
-    sub.windows = [win('7d', {}), win('30d', {}), win('all', {})]
+    sub.startedAt = '2026-12-20'
+    sub.windows = (['7d', '30d', 'all'] as const).map(k => win(k, { from: started, days: 2.5, fee: 100 * 2.5 / 30, startKind: 'start-date' }))
     sub.creditPeriod = null
     stub({ subscriptions: [sub], rows: [] })
     const wrapper = await mountPanel()
     try {
-      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['ollama-cloud · no usage', '$23.33'], total: '$23.33', combined: '$23.33' })
-      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['ollama-cloud · no usage', '$100'], total: '$100', combined: '$100' })
-      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['ollama-cloud · no usage', '$933.33'], total: '$933.33', combined: '$933.33' })
+      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('judges All not worth it before any turn, with no zero-day span', async () => {
+    const sub = worthIt()
+    sub.startedAt = null
+    sub.firstTurnAt = null
+    sub.windows = [win('7d', {}), win('30d', {}),
+      win('all', { from: '2026-12-22T12:00:00Z', days: 0, fee: 0, startKind: 'none' })]
+    sub.creditPeriod = null
+    stub({ subscriptions: [sub], rows: [] })
+    const wrapper = await mountPanel()
+    try {
+      expect(verdict(wrapper, 'all').label).toBe('All time')
+      expect(verdict(wrapper, 'all').state).toBe('Not worth it')
+      const tip = await tipOf(wrapper.find('[data-testid="verdict-all"]').element as HTMLElement, 'verdict-tip-all')
+      expect(tip).toContain('No turn has been recorded yet, so this window has no fee to weigh yet. No Ollama Cloud turns yet.')
+      expect(tip).not.toContain('0 days')
     }
     finally {
       wrapper.unmount()

@@ -699,6 +699,8 @@ public class ApiMetricsController extends Controller {
      *   <li>{@code since} — ISO-8601 instant lower bound (inclusive). Default:
      *       30 days before now. The frontend's window selector (7d/30d/all-time)
      *       drives this.</li>
+     *   <li>{@code subscriptions} — {@code true} adds each subscription's money's-worth figures, which Chat Cost
+     *       shows and Chat Compression does not need.</li>
      *   <li>{@code agentId}, {@code channelType} — optional server-side filters.
      *       The dashboard does interactive filter changes client-side from a
      *       single window load, so these are only used by callers that want a
@@ -708,10 +710,10 @@ public class ApiMetricsController extends Controller {
      *
      * <p>Response shape: {@code {"since": "ISO", "resetAt": "ISO" or null, "rows": [{"timestamp": "ISO",
      * "agentId": N, "channelType": "...", "usageJson": "{...}", "modelProvider": "..."}, ...],
-     * "subscriptions": [...]}}. {@code modelProvider} is the provider the record names, else its conversation's or
-     * agent's. {@code subscriptions} is {@link SubscriptionValue#forFleet}: each subscription's fee and value over 7 days,
-     * 30 days and all time, fleet-wide whatever {@code since} and the filters are (JF-1353); an agent other than main
-     * gets none.
+     * "subscriptions": [...]}}. {@code modelProvider} is a chat reply's conversation's provider, and a task reply's or
+     * {@code /btw} answer's recorded one. {@code subscriptions} is empty unless {@code subscriptions=true} asks for it:
+     * then {@link SubscriptionValue#forFleet}, each subscription's fee and value over 7 days, 30 days and all time,
+     * fleet-wide whatever {@code since} and the filters are (JF-1353); an agent other than main gets none.
      * {@code usageJson} is the original Message column verbatim so the
      * frontend's TS types ({@code MessageUsage}) deserialize without
      * conversion; carries every pricing/token field the cost helpers need.
@@ -738,11 +740,14 @@ public class ApiMetricsController extends Controller {
         String channelType = (channelTypeParam != null && !channelTypeParam.isBlank())
                 ? channelTypeParam : null;
 
-        var rows = UsageTurns.since(since, agentId, channelType).stream()
+        var read = UsageTurns.since(since, agentId, channelType);
+        var rows = read.stream()
                 .map(r -> new CostRow(r.at().toString(), r.agentId(), r.channelType(), r.usageJson(), r.provider()))
                 .toList();
-        var subscriptions = RequestPrincipal.isOperatorOrMainAgent()
-                ? SubscriptionValue.forFleet(resetAt, AppClock.now())
+        var fleetWide = agentId == null && channelType == null;
+        var subscriptions = "true".equals(params.get("subscriptions")) && RequestPrincipal.isOperatorOrMainAgent()
+                ? SubscriptionValue.forFleet(resetAt, AppClock.now(), fleetWide ? since : null,
+                        fleetWide ? read : List.of())
                 : List.<SubscriptionValue.ProviderValue>of();
 
         renderJSON(GSON.toJson(new CostResponse(since.toString(), resetAt != null ? resetAt.toString() : null, rows,

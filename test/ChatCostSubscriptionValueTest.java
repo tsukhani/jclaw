@@ -184,8 +184,9 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         return one.id;
     }
 
+    /** The cost response with the subscriptions' figures, which Chat Cost asks for. */
     private JsonObject cost(String query) {
-        var response = GET("/api/metrics/cost" + query);
+        var response = GET("/api/metrics/cost" + query + (query.isEmpty() ? "?" : "&") + "subscriptions=true");
         assertIsOk(response);
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
@@ -374,6 +375,60 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     @Test
+    void aThirtyOneDayCreditPeriodReadsBackToItsFirstDay() {
+        var one = agent("jf1353-period");
+        var periodFrom = Instant.now().minus(30 * 24 + 12, ChronoUnit.HOURS);
+        reply(one, Instant.now().minus(30 * 24 + 6, ChronoUnit.HOURS), "kimi-k3.1-pro", 100_000, 0, 0);
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(31, ChronoUnit.DAYS), null), null,
+                Instant.now()));
+
+        var credit = ollama(cost("")).getAsJsonObject("creditPeriod");
+
+        assertEquals(periodFrom.toString(), credit.get("from").getAsString());
+        assertEquals(1, credit.get("turns").getAsInt(), "the turn on the period's first day, 30 days and 6 hours back");
+        assertEquals(0.2, credit.get("value").getAsDouble(), CENT);
+    }
+
+    @Test
+    void theSubscriptionsFiguresComeOnlyWhenAsked() {
+        seedTurns();
+
+        var response = GET("/api/metrics/cost");
+
+        assertIsOk(response);
+        assertEquals(new JsonArray(), JsonParser.parseString(getContent(response)).getAsJsonObject()
+                .getAsJsonArray("subscriptions"));
+    }
+
+    @Test
+    void withoutAStartDateOrAnOllamaTurnAllTimeStartsAtTheEarliestTurnOfAnyProvider() {
+        ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
+        llm.ProviderRegistry.refresh();
+        var other = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = "jf1353-openrouter";
+            agent.modelProvider = "openrouter";
+            agent.modelId = "x/y";
+            agent.enabled = true;
+            agent.save();
+            return agent;
+        });
+        var at = Instant.now().minus(12, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        record(other, at, usage("openrouter", "x/y", 1_000));
+
+        var ollama = ollama(cost(""));
+
+        var all = window(ollama, "all");
+        assertEquals("earliest-turn", all.get("startKind").getAsString());
+        assertEquals(at.toString(), all.get("from").getAsString());
+        assertEquals(0, all.get("turns").getAsInt());
+        var days = Duration.between(at, Instant.parse(all.get("to").getAsString())).toMillis() / 86_400_000d;
+        assertEquals(100 * days / 30, all.get("fee").getAsDouble(), CENT);
+        assertTrue(ollama.get("firstTurnAt").isJsonNull());
+    }
+
+    @Test
     void withoutACreditReadingThereIsNoCreditPeriod() {
         seedTurns();
 
@@ -435,7 +490,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         request.headers.put(RequestPrincipal.AGENT_ID_HEADER,
                 new Http.Header(RequestPrincipal.AGENT_ID_HEADER, String.valueOf(custom.id)));
         try {
-            var response = GET(request, "/api/metrics/cost");
+            var response = GET(request, "/api/metrics/cost?subscriptions=true");
             assertIsOk(response);
             var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
             assertEquals(new JsonArray(), body.getAsJsonArray("subscriptions"));

@@ -22,8 +22,10 @@ public final class UsageTurns {
     public static final String TASK_CHANNEL = "task";
 
     /**
-     * One usage record. {@code provider} is the one the record names, else its conversation's, else its agent's: a
-     * failover or a task's own model pin can make the record's differ.
+     * One usage record. {@code provider} is a chat reply's conversation's provider, as the database has it, and a task
+     * reply's or {@code /btw} answer's recorded one ({@link #recordedProvider}), since a task's model pin or a failover
+     * can make it differ from its agent's or conversation's. A caller that needs a chat reply's recorded provider reads
+     * it with {@link #recordedProvider}.
      */
     public record Row(Instant at, Long agentId, String channelType, String usageJson, String provider) {}
 
@@ -65,7 +67,11 @@ public final class UsageTurns {
                 .setParameter("since", since);
         if (agentId != null) query.setParameter("agentId", agentId);
         if (channelType != null) query.setParameter("channelType", channelType);
-        return rows(query.getResultList());
+        var rows = new ArrayList<Row>();
+        for (var r : query.getResultList()) {
+            rows.add(new Row((Instant) r[0], (Long) r[1], (String) r[2], (String) r[3], (String) r[4]));
+        }
+        return rows;
     }
 
     @SuppressWarnings("java:S2077")

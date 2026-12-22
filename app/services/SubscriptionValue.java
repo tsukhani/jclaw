@@ -21,6 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -35,9 +36,11 @@ import java.util.stream.Collectors;
  * provider's first turn, else the earliest turn of any provider, so an unused subscription's fee still shows. The panel
  * shows these fees, so the verdict weighs exactly what the panel bills.
  *
- * <p>A request reads no usage older than 30 days: All's figures before then are held per provider, and rebuilt in full
- * from every turn when the prices, the start date, the fee or the reset change, and at most every {@link #REBUILD_EVERY}
- * otherwise, so a deleted conversation leaves the figure by then.
+ * <p>A request reads the last 30 days of usage, or back to the start of a credit period of up to 31 days, once: All's
+ * figures before then are held per provider. The request that finds them missing, stale or built for other prices, start
+ * date, fee or reset rebuilds them, one rebuild at a time, reading back to the start date or the reset, or to the first
+ * turn of any provider when a subscription has no start date; it does so at most every {@link #REBUILD_EVERY} otherwise,
+ * so a deleted conversation leaves the figure by then.
  */
 public final class SubscriptionValue {
 
@@ -46,6 +49,8 @@ public final class SubscriptionValue {
     private static final double DAY_MS = Duration.ofDays(1).toMillis();
     private static final double PER_MILLION = 1_000_000d;
     private static final Duration READ_BACK = Duration.ofDays(30);
+    /** The longest credit period Ollama bills, a calendar month, so its first day is never left out. */
+    private static final Duration CREDIT_READ_BACK = Duration.ofDays(31);
     static final Duration REBUILD_EVERY = Duration.ofMinutes(10);
 
     /** One turn's usage record: when it ran, the provider it counts under, and its usage JSON. */
@@ -79,7 +84,7 @@ public final class SubscriptionValue {
                          long tokens, long cached, @Nullable Double value, long unpricedTokens,
                          List<String> unpricedModels, List<ModelValue> models) {}
 
-    /** JClaw's own turns since the latest of the credit period's start, the reset and {@link #READ_BACK} ago. */
+    /** JClaw's own turns since the later of the credit period's start and the reset, at most a 31-day period ago. */
     public record CreditPeriod(String from, double value, long unpricedTokens, int turns) {}
 
     /**
@@ -107,6 +112,16 @@ public final class SubscriptionValue {
 
     /** Every subscription provider's windows, fleet-wide, read from the database as of {@code now}. */
     public static List<ProviderValue> forFleet(@Nullable Instant resetAt, Instant now) {
+        return forFleet(resetAt, now, null, List.of());
+    }
+
+    /**
+     * As {@link #forFleet(Instant, Instant)}, given the fleet-wide usage rows the caller already read from
+     * {@code readFrom}, so rows that cover what this needs are not read again.
+     */
+    public static List<ProviderValue> forFleet(@Nullable Instant resetAt, Instant now, @Nullable Instant readFrom,
+                                               List<UsageTurns.Row> read) {
+        var reader = new Reader(readFrom, read);
         var zone = TimezoneResolver.appZone();
         var plans = new ArrayList<Plan>();
         for (var provider : ProviderRegistry.listAll()) {
@@ -123,30 +138,111 @@ public final class SubscriptionValue {
         Function<String, OllamaCloudRates.@Nullable Table> ratesFor =
                 name -> OllamaCloudRates.PROVIDER.equals(name) ? table : null;
 
-        var stale = plans.stream()
-                .filter(p -> !fresh(HELD.get(p.provider()), key(p, ratesFor.apply(p.provider()), resetAt), now))
-                .toList();
-        if (!stale.isEmpty()) {
+        var mine = held(plans, ratesFor, names, reader, resetAt, now, zone);
+        var recentFrom = now.minus(READ_BACK);
+        for (var plan : plans) {
+            var creditFloor = creditFloor(plan, now);
+            if (creditFloor != null && creditFloor.isBefore(recentFrom)) recentFrom = creditFloor;
+        }
+        if (resetAt != null && resetAt.isAfter(recentFrom)) recentFrom = resetAt;
+        var recent = parts(turns(reader.since(recentFrom), names));
+        var out = new ArrayList<ProviderValue>();
+        for (var plan : plans) {
+            out.add(value(plan, Objects.requireNonNull(mine.get(plan.provider())), recent,
+                    ratesFor.apply(plan.provider()), resetAt, now, zone));
+        }
+        return out;
+    }
+
+    private static final ReentrantLock REBUILD = new ReentrantLock();
+
+    /**
+     * Each plan's held All figures, rebuilding those missing or stale. One rebuild runs at a time: a request that finds
+     * one running uses the figures already held when they were built for its prices, start date, fee and reset, and
+     * waits for the rebuild otherwise. A rebuilt figure is held only while no newer one is, so a request that read the
+     * settings before a change never replaces the figure built after it; each request uses the figures it built.
+     */
+    private static Map<String, Held> held(List<Plan> plans,
+                                          Function<String, OllamaCloudRates.@Nullable Table> ratesFor,
+                                          Set<String> names, Reader reader, @Nullable Instant resetAt, Instant now,
+                                          ZoneId zone) {
+        var mine = new LinkedHashMap<String, Held>();
+        var stale = stale(plans, ratesFor, resetAt, now, mine);
+        if (stale.isEmpty()) return mine;
+        var mustWait = stale.stream().anyMatch(p -> {
+            var held = HELD.get(p.provider());
+            return held == null || !held.key().equals(key(p, ratesFor.apply(p.provider()), resetAt));
+        });
+        if (!REBUILD.tryLock()) {
+            if (!mustWait) {
+                stale.forEach(p -> mine.put(p.provider(), Objects.requireNonNull(HELD.get(p.provider()))));
+                return mine;
+            }
+            REBUILD.lock();
+        }
+        try {
+            stale = stale(stale, ratesFor, resetAt, now, mine);
+            if (stale.isEmpty()) return mine;
             var since = stale.stream().map(p -> lowerBound(p, resetAt, zone)).min(Comparator.naturalOrder())
                     .orElse(Instant.EPOCH);
-            var rows = UsageTurns.since(since, null, null);
+            var rows = reader.since(since);
             var earliest = rows.stream().map(UsageTurns.Row::at).filter(at -> !at.isAfter(now))
                     .min(Comparator.naturalOrder()).orElse(null);
             var parts = parts(turns(rows, names));
             for (var plan : stale) {
-                HELD.put(plan.provider(), hold(plan, parts, earliest, ratesFor.apply(plan.provider()), resetAt, now,
-                        zone));
+                var built = hold(plan, parts, earliest, ratesFor.apply(plan.provider()), resetAt, now, zone);
+                HELD.compute(plan.provider(), (_, held) ->
+                        held == null || !held.builtAt().isAfter(built.builtAt()) ? built : held);
+                mine.put(plan.provider(), built);
+            }
+            return mine;
+        } finally {
+            REBUILD.unlock();
+        }
+    }
+
+    /** The plans whose held figures are missing or stale; each other plan's are put in {@code fresh}. */
+    private static List<Plan> stale(List<Plan> plans, Function<String, OllamaCloudRates.@Nullable Table> ratesFor,
+                                    @Nullable Instant resetAt, Instant now, Map<String, Held> fresh) {
+        var out = new ArrayList<Plan>();
+        for (var plan : plans) {
+            var held = HELD.get(plan.provider());
+            if (fresh(held, key(plan, ratesFor.apply(plan.provider()), resetAt), now)) {
+                fresh.put(plan.provider(), Objects.requireNonNull(held));
+            } else {
+                out.add(plan);
             }
         }
-        var readFrom = now.minus(READ_BACK);
-        var recent = parts(turns(UsageTurns.since(resetAt != null && resetAt.isAfter(readFrom) ? resetAt : readFrom,
-                null, null), names));
-        var out = new ArrayList<ProviderValue>();
-        for (var plan : plans) {
-            var held = Objects.requireNonNull(HELD.get(plan.provider()));
-            out.add(value(plan, held, recent, ratesFor.apply(plan.provider()), resetAt, now, zone));
-        }
         return out;
+    }
+
+    /** Usage read once per request: a read from an earlier point serves every later one. */
+    private static final class Reader {
+        private @Nullable Instant from;
+        private List<UsageTurns.Row> rows;
+
+        Reader(@Nullable Instant from, List<UsageTurns.Row> rows) {
+            this.from = from;
+            this.rows = rows;
+        }
+
+        List<UsageTurns.Row> since(Instant at) {
+            var readFrom = from;
+            if (readFrom == null || at.isBefore(readFrom)) {
+                rows = UsageTurns.since(at, null, null);
+                from = at;
+                return rows;
+            }
+            return rows.stream().filter(r -> !r.at().isBefore(at)).toList();
+        }
+    }
+
+    /** The earliest a plan's credit period figure reaches back: its start, at most one period ago; null with none. */
+    private static @Nullable Instant creditFloor(Plan plan, Instant now) {
+        var creditFrom = plan.creditFrom();
+        if (creditFrom == null) return null;
+        var periodAgo = now.minus(CREDIT_READ_BACK);
+        return creditFrom.isBefore(periodAgo) ? periodAgo : creditFrom;
     }
 
     private static Key key(Plan plan, OllamaCloudRates.@Nullable Table table, @Nullable Instant resetAt) {
@@ -166,14 +262,15 @@ public final class SubscriptionValue {
     }
 
     /**
-     * Only the rows that can count for a subscription: most rows are another provider's, and an unparsed one that names
-     * none of {@code providers} anywhere cannot hold a part of theirs, failover included.
+     * The rows that can count for a subscription, each under the provider its record names. Most rows are another
+     * provider's, and one whose conversation is none of {@code providers} and whose record names none of them anywhere
+     * cannot hold a part of theirs, failover included, so it is never parsed.
      */
     private static List<Turn> turns(List<UsageTurns.Row> rows, Set<String> providers) {
         var out = new ArrayList<Turn>();
         for (var r : rows) {
             if (providers.contains(r.provider()) || providers.stream().anyMatch(r.usageJson()::contains)) {
-                out.add(new Turn(r.at(), r.provider(), r.usageJson()));
+                out.add(new Turn(r.at(), UsageTurns.recordedProvider(r.usageJson(), r.provider()), r.usageJson()));
             }
         }
         return out;
@@ -186,7 +283,8 @@ public final class SubscriptionValue {
     /**
      * The windows of each plan over {@code turns}, as of {@code now}, built in full: a pure function of its arguments, so
      * a test can pin the clock and the prices. {@code ratesFor} gives a provider's published prices, or null when it has
-     * none. {@code turns} must reach back to each plan's start date, or to the first turn when it has none.
+     * none. {@code turns} holds every provider's turns, back to each plan's start date, or, for a plan with none, to the
+     * first turn of any provider, which All then starts at when the plan's provider has no turn.
      */
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
@@ -290,8 +388,8 @@ public final class SubscriptionValue {
         if (creditFrom == null || table == null) return null;
         var from = creditFrom;
         if (resetAt != null && resetAt.isAfter(from)) from = resetAt;
-        var readFrom = now.minus(READ_BACK);
-        if (readFrom.isAfter(from)) from = readFrom;
+        var periodAgo = now.minus(CREDIT_READ_BACK);
+        if (periodAgo.isAfter(from)) from = periodAgo;
         var acc = new Acc();
         var start = from;
         parts.stream().filter(p -> !p.at().isBefore(start)).forEach(acc::add);

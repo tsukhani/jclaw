@@ -232,12 +232,26 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     @Test
-    void aCreditPeriodOlderThanThirtyDaysIsCountedFromThirtyDaysAgoTheOldestTurnAReadReaches() {
+    void aThirtyOneDayCreditPeriodCountsFromItsFirstDay() {
+        var periodFrom = NOW.minus(Duration.ofHours(30 * 24 + 12));
+        var onItsFirstDay = turn(NOW.minus(Duration.ofHours(30 * 24 + 6)).toString(), "kimi-k3.1-pro", 100_000, 0, 0,
+                100_000);
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom);
+
+        var credit = compute(plan, List.of(onItsFirstDay), null, NOW).creditPeriod();
+
+        assertEquals(periodFrom.toString(), credit.from());
+        assertEquals(1, credit.turns());
+        assertEquals(0.2, credit.value(), CENT);
+    }
+
+    @Test
+    void aCreditStartOlderThanOnePeriodIsCountedFromThirtyOneDaysAgo() {
         var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), Instant.parse("2026-11-01T00:00:00Z"));
 
         var credit = compute(plan, TURNS, null, NOW).creditPeriod();
 
-        assertEquals("2026-11-22T15:00:00Z", credit.from());
+        assertEquals("2026-11-21T15:00:00Z", credit.from());
         assertEquals(6, credit.turns());
     }
 

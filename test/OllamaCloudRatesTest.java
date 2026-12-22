@@ -219,6 +219,75 @@ class OllamaCloudRatesTest extends UnitTest {
         assertEquals(new ModelRates(new Rates(9.99, null, null), null), storedModels().get("clef"));
     }
 
+    private static final String TWO = OllamaPricingFixture.page(OllamaPricingFixture.row("clef", "$0.24", "-", "-"),
+            OllamaPricingFixture.row("kimi-k3.1-pro", "$2.00", "$0.20", "$10.00"));
+    private static final OllamaCloudRates.Refreshed REFUSED_TWO = new OllamaCloudRates.Refreshed(0, List.of(
+            "https://ollama.com/pricing listed 2 model prices, fewer than half the 5 stored, so the stored prices were "
+                    + "kept"));
+
+    private static Map<String, ModelRates> twoModels() {
+        return Map.of("clef", fiveModels().get("clef"), "kimi-k3.1-pro", fiveModels().get("kimi-k3.1-pro"));
+    }
+
+    @Test
+    void theSameShortListOnThreeReadsSpanningFortySevenHoursBecomesTheTable() {
+        readAt(READ_AT, OllamaPricingFixture.fivePage());
+        var first = READ_AT.plus(Duration.ofHours(1));
+
+        assertEquals(REFUSED_TWO, readAt(first, TWO));
+        assertEquals(REFUSED_TWO, readAt(first.plus(Duration.ofHours(1)), TWO));
+        assertEquals(new OllamaCloudRates.Table(fiveModels(), READ_AT), OllamaCloudRates.stored(),
+                "two reads keep the table");
+
+        var third = first.plus(Duration.ofHours(47));
+        assertEquals(new OllamaCloudRates.Refreshed(2, List.of("https://ollama.com/pricing listed the same 2 model "
+                + "prices on 3 reads since " + first + ", so they replaced the 5 stored")), readAt(third, TWO));
+        assertEquals(new OllamaCloudRates.Table(twoModels(), third), OllamaCloudRates.stored());
+    }
+
+    @Test
+    void threeReadsOfTheShortListWithinFortySevenHoursKeepTheTable() {
+        readAt(READ_AT, OllamaPricingFixture.fivePage());
+        var first = READ_AT.plus(Duration.ofHours(1));
+
+        readAt(first, TWO);
+        readAt(first.plus(Duration.ofHours(1)), TWO);
+        assertEquals(REFUSED_TWO, readAt(first.plus(Duration.ofHours(47)).minusSeconds(1), TWO));
+
+        assertEquals(new OllamaCloudRates.Table(fiveModels(), READ_AT), OllamaCloudRates.stored());
+    }
+
+    @Test
+    void aDifferentShortListStartsTheCountOver() {
+        readAt(READ_AT, OllamaPricingFixture.fivePage());
+        var first = READ_AT.plus(Duration.ofHours(1));
+        var otherTwo = OllamaPricingFixture.page(OllamaPricingFixture.row("clef", "$0.24", "-", "-"),
+                OllamaPricingFixture.row("gpt-oss:120b", "$0.15", "$0.014", "$0.60"));
+
+        readAt(first, TWO);
+        readAt(first.plus(Duration.ofHours(1)), otherTwo);
+        readAt(first.plus(Duration.ofHours(2)), TWO);
+
+        assertEquals(new OllamaCloudRates.Refreshed(0, List.of("https://ollama.com/pricing listed 2 model prices, fewer "
+                        + "than half the 5 stored, so the stored prices were kept")),
+                readAt(first.plus(Duration.ofHours(48)), TWO), "two reads of this list since it came back");
+        assertEquals(new OllamaCloudRates.Table(fiveModels(), READ_AT), OllamaCloudRates.stored());
+    }
+
+    @Test
+    void aFullReadStartsTheShortListCountOver() {
+        readAt(READ_AT, OllamaPricingFixture.fivePage());
+        var first = READ_AT.plus(Duration.ofHours(1));
+
+        readAt(first, TWO);
+        readAt(first.plus(Duration.ofHours(1)), TWO);
+        var full = first.plus(Duration.ofHours(2));
+        readAt(full, OllamaPricingFixture.fivePage());
+
+        assertEquals(REFUSED_TWO, readAt(first.plus(Duration.ofHours(48)), TWO), "one short read since the full one");
+        assertEquals(new OllamaCloudRates.Table(fiveModels(), full), OllamaCloudRates.stored());
+    }
+
     @Test
     void aPageListingNoModelOrNoPageAtAllKeepsTheStoredPrices() {
         readAt(READ_AT, OllamaPricingFixture.fivePage());

@@ -87,10 +87,12 @@ export function hasPublishedRates(sub: SubscriptionValue | undefined): sub is Su
 export type VerdictKind = 'worth' | 'not-worth' | 'cant-tell'
 
 /**
- * Priced value at or above the fee is worth it even with tokens unpriced, since those can only add to it. Only for a fee
- * above 0: with none set there is nothing to weigh, and the card shows no verdict (spec decision c).
+ * A window with no usage is not worth it, even with no days to accrue a fee in (All before any turn). Otherwise priced
+ * value at or above the fee is worth it even with tokens unpriced, since those can only add to it. Only for a fee above
+ * 0: with none set there is nothing to weigh, and the card shows no verdict (spec decision c).
  */
 export function verdictKind(w: SubscriptionWindow): VerdictKind {
+  if (w.tokens === 0) return 'not-worth'
   if ((w.value ?? 0) >= w.fee) return 'worth'
   return w.unpricedTokens > 0 ? 'cant-tell' : 'not-worth'
 }
@@ -113,6 +115,7 @@ export function windowTitle(w: SubscriptionWindow, startedAt: string | null): st
 
 /** A window as a sentence names it: "the last 30 days", "the 10 days since Dec 12, 2026". */
 export function windowPeriod(w: SubscriptionWindow): string {
+  if (w.startKind === 'none') return 'all time'
   if (w.key !== 'all' && w.startKind === 'window') return WINDOW_LABEL[w.key].replace('Last', 'the last')
   return `the ${formatDays(w.days)} days since ${formatDay(w.from)}`
 }

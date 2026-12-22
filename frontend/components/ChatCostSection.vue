@@ -184,8 +184,9 @@ const sinceParam = computed(() => {
   return new Date(ms).toISOString()
 })
 
+// `subscriptions` asks for the money's-worth figures, which Chat Compression's read of the same rows leaves out.
 const { data: costData, refresh, pending, status: costStatus } = useFetch<CostResponse>('/api/metrics/cost', {
-  query: { since: sinceParam },
+  query: { since: sinceParam, subscriptions: 'true' },
   default: () => ({ since: '', rows: [] }),
   watch: [sinceParam],
 })
