@@ -17,6 +17,7 @@ import models.TelegramBinding;
 import models.WhatsAppBinding;
 import models.WhatsAppConversationWindow;
 import models.WhatsAppTransport;
+import org.awaitility.core.ThrowingRunnable;
 import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +42,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -86,6 +88,8 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             Connection.TRANSACTION_SERIALIZABLE, "SERIALIZABLE");
     /** The channels whose messages reach an agent through a binding, which a turn's reply and a stop's notice go to. */
     private static final Set<String> BOUND_CHANNELS = Set.of("telegram", "slack", "whatsapp");
+    /** The window in which a hand-over or a second notice that came too soon would show. */
+    private static final Duration HAND_OVER = Duration.ofMillis(500);
 
     private final CountDownLatch modelCalled = new CountDownLatch(1);
     private HttpServer llmServer;
@@ -113,11 +117,10 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         ConfigService.set("provider." + provider + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"Uncommitted stop\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -141,7 +144,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
 
         whileTheSyncPrologueHoldsItsRequest(convo, ASK,
                 () -> stop.set(readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "web"))));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         awaitCommitted(convo.id, "user: " + ASK);
 
         assertEquals(OperatorStop.STOPPED, stop.get());
@@ -159,7 +162,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                     readingCommittedRowsOnly(() -> ConversationQueue.stopOperatorTurn(convo.id, "web")));
         });
         assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
         assertEquals(expected, committedRows(convo.id, "id"), "as the chat page lists them");
@@ -176,13 +179,13 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
 
                 whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> stop.set(readingCommittedRowsOnly(
                         () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram"))));
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 awaitCommitted(convo.id, "user: " + ASK);
+                awaitSentTexts(telegram, 1);
                 // The notice goes out off the stop's thread: 500 ms lets a second one that was coming arrive.
-                Thread.sleep(500);
+                holdsFor(HAND_OVER, () -> assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram)));
 
                 assertEquals(OperatorStop.STOPPED, stop.get());
-                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
                 assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"));
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -208,15 +211,15 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                 awaitCommitted(convo.id, MARKER);
                 awaitSentTexts(telegram, 1);
                 // The marker's thread hands the conversation on as soon as the marker commits: 500 ms lets that show.
-                Thread.sleep(500);
-
-                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram),
-                        "no reply goes out while the notice is still being sent");
-                assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
-                assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                holdsFor(HAND_OVER, () -> {
+                    assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram),
+                            "no reply goes out while the notice is still being sent");
+                    assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
+                    assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                });
                 noticeSent.countDown();
                 assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the notice was sent");
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 awaitSentTexts(telegram, 2);
 
                 assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), sentTexts(telegram));
@@ -244,15 +247,15 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                             () -> ConversationQueue.stopOperatorTurn(convo.id, "telegram")));
                     awaitSentTexts(telegram, 1);
                     // The notice's thread hands the conversation on as soon as the send returns: 500 ms lets that show.
-                    Thread.sleep(500);
-
-                    assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
-                    assertEquals(1, ConversationQueue.getQueueSize(convo.id),
-                            "the next message waits for the marker of the request still being written");
-                    assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                    holdsFor(HAND_OVER, () -> {
+                        assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
+                        assertEquals(1, ConversationQueue.getQueueSize(convo.id),
+                                "the next message waits for the marker of the request still being written");
+                        assertEquals(1, modelCalled.getCount(), "the next message has not run");
+                    });
                 });
                 assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the marker was written");
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 awaitSentTexts(telegram, 2);
 
                 assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), sentTexts(telegram));
@@ -309,7 +312,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             assertEquals(0, ConversationQueue.getQueueSize(convo.id), "the stop dropped the queued utterance");
             assertTrue(ConversationQueue.isBusy(convo.id), "the conversation waits for the request's marker");
         });
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"),
                 "the dropped utterance never ran");
@@ -328,7 +331,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                 assertEquals(OperatorStop.STOPPED, Tx.run(() -> ConversationQueue.stopOperatorTurn(convo.id, "web")));
             });
             assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
         }
 
         var expected = rows(EARLIER_ROWS, "user: " + ASK, MARKER, "user: " + NEXT, "assistant: " + NEXT_REPLY);
@@ -350,7 +353,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                             Tx.run(() -> ConversationQueue.stopOperatorTurn(convo.id, "telegram")));
                 });
                 assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran");
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
                 awaitSentTexts(telegram, 2);
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -383,7 +386,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
 
         stopWhileTheRequestIsWritten(convo, false);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(rows(EARLIER_ROWS, "user: " + ASK, MARKER), committedRows(convo.id, "id"));
     }
@@ -393,7 +396,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
 
         stopWhileTheRequestIsWritten(convo, true);
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(EARLIER_ROWS, committedRows(convo.id, "id"));
         assertTrue(ConversationQueue.tryAcquire(convo.id, message(convo, NEXT)), "a new message takes the conversation");
@@ -406,7 +409,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
 
         stopWhileTheRequestIsWritten(convo, true, NEXT, () -> { });
         assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the queued message ran");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(rows(EARLIER_ROWS, "user: " + NEXT, "assistant: " + NEXT_REPLY), committedRows(convo.id, "id"));
     }
@@ -419,7 +422,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         // for its commit. This one lands between the commit and the marker.
         stopWhileTheRequestIsWritten(convo, false, null, () -> onItsOwnThread(
                 () -> assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id))))));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertNull(Tx.run(() -> ConversationService.findById(convo.id)));
         assertEquals(List.of(), committedRows(convo.id, "id"));
@@ -439,7 +442,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             try {
                 stopWhileTheRequestIsWritten(convo, false, NEXT, () -> lockTheConversationUntil(convo.id, markerFailed));
                 assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the queued message ran");
-                awaitIdle(convo.id);
+                AwaitFixture.awaitIdle(convo.id);
             } catch (InterruptedException e) {
                 throw new AssertionError(e);
             }
@@ -529,15 +532,15 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
             awaitCommitted(convo.id, MARKER);
             api.awaitSent(1);
             // The marker's thread hands the conversation on as soon as the marker commits: 500 ms lets that show.
-            Thread.sleep(500);
-
-            assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent(),
-                    "no reply goes out while the notice is still being sent");
-            assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
-            assertEquals(1, modelCalled.getCount(), "the next message has not run");
+            holdsFor(HAND_OVER, () -> {
+                assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent(),
+                        "no reply goes out while the notice is still being sent");
+                assertEquals(1, ConversationQueue.getQueueSize(convo.id), "the next message waits for the notice");
+                assertEquals(1, modelCalled.getCount(), "the next message has not run");
+            });
             noticeSent.countDown();
             assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the notice was sent");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             api.awaitSent(2);
 
             assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), api.sent());
@@ -564,15 +567,15 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
                     () -> ConversationQueue.stopOperatorTurn(convo.id, api.channelType)));
             api.awaitSent(1);
             // The notice's thread hands the conversation on as soon as the send returns: 500 ms lets that show.
-            Thread.sleep(500);
-
-            assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent());
-            assertEquals(1, ConversationQueue.getQueueSize(convo.id),
-                    "the next message waits for the marker of the request still being written");
-            assertEquals(1, modelCalled.getCount(), "the next message has not run");
+            holdsFor(HAND_OVER, () -> {
+                assertEquals(List.of(AgentRunner.STOP_NOTICE), api.sent());
+                assertEquals(1, ConversationQueue.getQueueSize(convo.id),
+                        "the next message waits for the marker of the request still being written");
+                assertEquals(1, modelCalled.getCount(), "the next message has not run");
+            });
         });
         assertTrue(modelCalled.await(30, TimeUnit.SECONDS), "the next message ran once the marker was written");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         api.awaitSent(2);
 
         assertEquals(List.of(AgentRunner.STOP_NOTICE, NEXT_REPLY), api.sent());
@@ -636,8 +639,9 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         }
 
         /** Waits, up to 10 s, until {@code count} messages were sent. */
-        void awaitSent(int count) throws InterruptedException {
-            for (int i = 0; i < 200 && sent.size() < count; i++) Thread.sleep(50);
+        void awaitSent(int count) {
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(sent.size() >= count,
+                    "only " + sent.size() + " of " + count + " messages were sent"));
         }
 
         @Override
@@ -934,8 +938,9 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /** Waits, up to 10 s, until the mock Telegram server has received {@code count} messages. */
-    private static void awaitSentTexts(MockTelegramServer telegram, int count) throws InterruptedException {
-        for (int i = 0; i < 200 && sentTexts(telegram).size() < count; i++) Thread.sleep(50);
+    private static void awaitSentTexts(MockTelegramServer telegram, int count) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
+                sentTexts(telegram).size() >= count, "only " + sentTexts(telegram) + " of " + count + " were sent"));
     }
 
     /** Whether {@code latch} opened within {@code seconds}. */
@@ -969,12 +974,17 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /** The stopped turn's prologue commits after the stop returns: waits, up to 10 s, for {@code row} to commit. */
-    private static void awaitCommitted(Long conversationId, String row) throws InterruptedException {
-        for (int i = 0; i < 200 && !committedRows(conversationId, "id").contains(row); i++) Thread.sleep(50);
+    private static void awaitCommitted(Long conversationId, String row) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            var rows = committedRows(conversationId, "id");
+            assertTrue(rows.contains(row), row + " never committed: " + rows);
+        });
     }
 
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation was released");
+    /** Fails as soon as {@code check} does within {@code window}: what must not happen in it never does. */
+    private static void holdsFor(Duration window, ThrowingRunnable check) {
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFast("broken within " + window.toMillis() + " ms", check)
+                .untilAsserted(check);
     }
 }
