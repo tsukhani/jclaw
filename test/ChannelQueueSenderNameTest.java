@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 
 /**
  * JF-889: a Slack or WhatsApp message that waits behind a busy turn keeps its sender's name, which the Queue panel
@@ -141,17 +140,13 @@ class ChannelQueueSenderNameTest extends UnitTest {
         })) {
             var warnings = EventLogger.captureMatchingForTest(
                     e -> "WARN".equals(e.level()) && e.message().startsWith(warningsAbout), _ -> {
-                        try {
-                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
-                            awaitHeld(binding, "U604");
-                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U605", null));
-                            awaitHeld(binding, "U605");
-                            SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
+                        SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
+                        awaitHeld(binding, "U604");
+                        SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U605", null));
+                        awaitHeld(binding, "U605");
+                        SlackInbound.dispatchEvent(binding, slackEvent(channelId, "U604", null));
 
-                            assertEquals(Arrays.asList(null, null, null), waitingSenderNames(convo, "slack", 3));
-                        } catch (InterruptedException e) {
-                            throw new IllegalStateException(e);
-                        }
+                        assertEquals(Arrays.asList(null, null, null), waitingSenderNames(convo, "slack", 3));
                     });
 
             assertEquals(List.of("U604", "U605"), slack.asked());
@@ -231,8 +226,10 @@ class ChannelQueueSenderNameTest extends UnitTest {
 
                     QueueDrainOrchestrator.runOwned(convo.id, held, batch);
 
-                    assertTrue(await(() -> queued.size() == 1 && !ConversationQueue.isBusy(convo.id)),
-                            "the drained run called the probe once and ended");
+                    AwaitFixture.await().untilAsserted(() -> {
+                        assertEquals(1, queued.size(), "the drained run called the probe once");
+                        assertFalse(ConversationQueue.isBusy(convo.id), "the drained run ended");
+                    });
                 });
             } finally {
                 ConversationQueue.forgetForTest(convo.id);
@@ -286,10 +283,10 @@ class ChannelQueueSenderNameTest extends UnitTest {
         return convo;
     }
 
-    private static List<@Nullable String> waitingSenderNames(Conversation convo, String channel, int count)
-            throws InterruptedException {
-        assertTrue(await(() -> ConversationQueue.snapshot(convo.id, channel).pending().size() == count),
-                "every message waits behind the running turn");
+    private static List<@Nullable String> waitingSenderNames(Conversation convo, String channel, int count) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(count,
+                ConversationQueue.snapshot(convo.id, channel).pending().size(),
+                "every message waits behind the running turn"));
         return ConversationQueue.snapshot(convo.id, channel).pending().stream()
                 .map(ConversationQueue.PendingView::senderName).toList();
     }
@@ -325,9 +322,9 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     /** Waits until the member's lookup has left its answer, a failure's included. */
-    private static void awaitHeld(SlackBinding binding, String userId) throws InterruptedException {
-        assertTrue(await(() -> SlackMemberNames.held(binding.id, binding.teamId, userId) != null),
-                "the lookup of " + userId + " answered");
+    private static void awaitHeld(SlackBinding binding, String userId) {
+        AwaitFixture.await().untilAsserted(() -> assertNotNull(
+                SlackMemberNames.held(binding.id, binding.teamId, userId), "the lookup of " + userId + " answered"));
     }
 
     private static void awaitLatch(CountDownLatch latch) {
@@ -340,9 +337,10 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     /** The stored rows' sender names once {@code count} are stored, as a restart restores them. */
-    private static List<@Nullable String> restoredSenderNames(Conversation convo, int count) throws InterruptedException {
-        assertTrue(await(() -> Tx.run(() -> PendingInbound.count("conversation.id = ?1", convo.id)) == count),
-                "every waiting message is stored");
+    private static List<@Nullable String> restoredSenderNames(Conversation convo, int count) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals((long) count,
+                Tx.run(() -> PendingInbound.count("conversation.id = ?1", convo.id)),
+                "every waiting message is stored"));
         var restored = Tx.run(() -> ConversationQueue.restoreLine(
                 PendingInbound.find("conversation.id = ?1 ORDER BY id", convo.id).fetch()));
         return restored.stream().map(r -> r.message().senderName()).toList();
@@ -395,14 +393,5 @@ class ChannelQueueSenderNameTest extends UnitTest {
         return new WhatsAppInboundMessage("jf889-" + System.nanoTime(), from, groupJid,
                 WhatsAppInboundMessage.CHAT_GROUP, null, WhatsAppInboundMessage.MessageType.TEXT,
                 "@bot is the pool open?", null, null, List.of(), true, null, senderName);
-    }
-
-    private static boolean await(BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(50);
-        }
-        return false;
     }
 }
