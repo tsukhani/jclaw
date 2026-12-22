@@ -356,7 +356,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
       expect(cost.text()).toBe('—Cost unknown')
       expect(cost.find('[aria-hidden="true"]').text()).toBe('—')
       expect(cost.attributes('title')).toBeUndefined()
-      expect(await costTip(cost)).toBe('1 of 1 turns ran with no recorded price, so their cost is unknown')
+      expect(await costTip(cost)).toBe('1 of 1 turns or fallback calls ran with no recorded price, so their cost is unknown')
       expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
     }
     finally {
@@ -385,7 +385,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
       const cost = wrapper.find('[data-testid="per-token-cost-gpt-4.1"]')
       expect(cost.text()).toBe('$2.0000')
       expect(cost.attributes('title')).toBeUndefined()
-      expect(await costTip(cost)).toBe('1 of 2 turns ran with no recorded price, so their cost is unknown')
+      expect(await costTip(cost)).toBe('1 of 2 turns or fallback calls ran with no recorded price, so their cost is unknown')
     }
     finally {
       wrapper.unmount()

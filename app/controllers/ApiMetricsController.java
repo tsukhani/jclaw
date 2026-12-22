@@ -733,7 +733,8 @@ public class ApiMetricsController extends Controller {
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = CostResponse.class)))
     @Operation(summary = "List per-turn, /btw and task-run cost rows since a timestamp for client-side aggregation, "
             + "with each subscription's fee and value at its provider's published prices over 7 days, 30 days and all "
-            + "time; an agent other than main reads only its own turns and no subscription value")
+            + "time when subscriptions=true asks for it; an agent other than main reads only its own turns and no "
+            + "subscription value")
     @AgentAccess(OWN_ONLY)
     public static void cost() {
         var resetAt = costResetAt();

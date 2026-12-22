@@ -53,9 +53,9 @@ export const REASONS = {
     + "Grep tools; in the shell cat, head, tail, grep, rg, ls, wc, diff, stat, find without -exec or -delete, unzip -l "
     + "or -p, jar tf and javap; and git log, show, diff, status, rev-parse, ls-files, for-each-ref (refs/tags for its "
     + "tags), log -g refs/stash and status --ignored. Any other shell command that names a path in the fork, runs "
-    + "there or writes into it is refused, a mention in its text included: edit a JClaw file that names the fork "
-    + "with the Edit tool. File a PF ticket for the defect and hand it to a fork session, or tell the operator it is "
-    + "ready.",
+    + "there or writes into it is refused, a mention in its text included, except in a git message: edit a JClaw "
+    + "file that names the fork with the Edit tool. File a PF ticket for the defect and hand it to a fork session, or "
+    + "tell the operator it is ready.",
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",

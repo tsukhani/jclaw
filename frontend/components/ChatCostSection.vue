@@ -419,7 +419,7 @@ const unfilteredPerTokenBreakdown = computed<FleetCostBreakdown>(() =>
 function perModelCostTitle(m: FleetCostPerModel): string | undefined {
   const lines = [
     formatBilledSplit(m.split),
-    m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.parts} turns ran with no recorded price, so their cost is unknown` : null,
+    m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.parts} turns or fallback calls ran with no recorded price, so their cost is unknown` : null,
   ].filter(Boolean)
   return lines.length ? lines.join('\n') : undefined
 }
