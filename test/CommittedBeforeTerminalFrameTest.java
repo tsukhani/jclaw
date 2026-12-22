@@ -459,17 +459,14 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
     }
 
     /** Wait for the watchers' turn in {@code conversationId} to end, whatever ended it. */
-    private void awaitTerminal(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 1_500 && heard.get(conversationId).isEmpty(); i++) Thread.sleep(20);
-        assertFalse(heard.get(conversationId).isEmpty(), "the watchers' turn never ended");
+    private void awaitTerminal(Long conversationId) {
+        AwaitFixture.await().untilAsserted(() ->
+                assertEquals(1, heard.get(conversationId).size(), "the watchers' turn never ended"));
     }
 
     /** A terminal callback runs after the release, and a drained turn after that: wait for the conversation to idle. */
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
-        for (int i = 0; i < 100 && ConversationTurnStream.current(conversationId) != null; i++) Thread.sleep(20);
-        assertNull(ConversationTurnStream.current(conversationId), "no turn is left open");
+    private static void awaitIdle(Long conversationId) {
+        AwaitFixture.awaitTurnEnded(conversationId);
     }
 
     /** The turn's own stream: how it ended, and whether a token reached it. */
