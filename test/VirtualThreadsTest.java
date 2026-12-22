@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.VirtualThreads;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -36,27 +37,29 @@ class VirtualThreadsTest extends UnitTest {
     }
 
     @Test
-    void gracefulShutdown_waitsForInFlightTaskToComplete() {
-        // Submit a task that completes quickly; shutdown must wait for it, not
+    void gracefulShutdown_waitsForInFlightTaskToComplete() throws InterruptedException {
+        // A task still running when shutdown begins; shutdown must wait for it, not
         // force-terminate. Confirms the happy path of awaitTermination.
         ScheduledExecutorService exec = VirtualThreads.newSingleThreadScheduledExecutor();
         var ran = new AtomicInteger(0);
-        var done = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        var taskFailure = new AtomicReference<Throwable>();
         exec.submit(() -> {
+            started.countDown();
             try {
-                Thread.sleep(50);
+                AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(exec::isShutdown);
                 ran.incrementAndGet();
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            } finally {
-                done.countDown();
+            } catch (Throwable t) {
+                taskFailure.set(t);
             }
         });
+        assertTrue(started.await(5, TimeUnit.SECONDS), "the task never started");
 
         VirtualThreads.gracefulShutdown(exec, "test-inflight");
 
         assertTrue(exec.isShutdown());
         assertTrue(exec.isTerminated());
+        assertNull(taskFailure.get());
         assertEquals(1, ran.get(), "in-flight task must run to completion");
     }
 
@@ -95,29 +98,53 @@ class VirtualThreadsTest extends UnitTest {
     }
 
     @Test
-    void runAll_rethrowsAFailureOnlyAfterTheOtherTasksFinish() {
+    void runAll_rethrowsAFailureOnlyAfterTheOtherTasksFinish() throws InterruptedException {
+        var failed = new CountDownLatch(1);
+        var releaseSlow = new CountDownLatch(1);
         var slowOneFinished = new AtomicBoolean();
         Runnable fails = () -> {
+            failed.countDown();
             throw new IllegalStateException("telegram is down");
         };
         Runnable slow = () -> {
-            sleepUninterrupted(200);
+            awaitUninterrupted(releaseSlow);
             slowOneFinished.set(true);
         };
+        var thrown = new AtomicReference<Throwable>();
+        var caller = Thread.ofPlatform().start(() -> {
+            try {
+                VirtualThreads.runAll("test-fail", List.of(fails, slow));
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
 
-        var thrown = assertThrows(IllegalStateException.class, () -> VirtualThreads.runAll("test-fail", List.of(fails, slow)));
+        assertTrue(failed.await(5, TimeUnit.SECONDS), "the failing task never ran");
+        AwaitFixture.await().during(Duration.ofMillis(100)).atMost(Duration.ofSeconds(5))
+                .failFast("runAll returned before the other task finished", () -> !caller.isAlive())
+                .until(caller::isAlive);
+        releaseSlow.countDown();
+        caller.join(5000);
 
-        assertEquals("telegram is down", thrown.getMessage());
+        assertFalse(caller.isAlive());
+        assertInstanceOf(IllegalStateException.class, thrown.get());
+        assertEquals("telegram is down", thrown.get().getMessage());
         assertTrue(slowOneFinished.get(), "runAll returned before the other task finished");
     }
 
     @Test
     void runAll_reportsEveryFailureWithTheFirstInListOrderOnTop() {
+        var slackThread = new AtomicReference<Thread>();
         Runnable telegram = () -> {
-            sleepUninterrupted(100);
+            // Fails only once slack's task has failed and its thread has ended, so slack fails first in time.
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> {
+                var slackRan = slackThread.get();
+                return slackRan != null && !slackRan.isAlive();
+            });
             throw new IllegalStateException("telegram is down");
         };
         Runnable slack = () -> {
+            slackThread.set(Thread.currentThread());
             throw new IllegalArgumentException("slack refused the token");
         };
 
@@ -145,10 +172,11 @@ class VirtualThreadsTest extends UnitTest {
         var taskSawInterrupt = new AtomicBoolean();
         var taskFinished = new AtomicBoolean();
         var callerFlagAfter = new AtomicBoolean();
+        var releaseTask = new CountDownLatch(1);
         Runnable task = () -> {
             taskStarted.countDown();
             try {
-                Thread.sleep(300);
+                if (!releaseTask.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
             } catch (InterruptedException _) {
                 taskSawInterrupt.set(true);
             }
@@ -161,6 +189,12 @@ class VirtualThreadsTest extends UnitTest {
 
         assertTrue(taskStarted.await(5, TimeUnit.SECONDS));
         caller.interrupt();
+        // The task runs on until the caller has taken its interrupt and gone back to waiting for it.
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(1)).untilAsserted(() -> {
+            assertFalse(caller.isInterrupted(), "the caller never took its interrupt");
+            assertNotEquals(Thread.State.RUNNABLE, caller.getState(), "the caller is still handling its interrupt");
+        });
+        releaseTask.countDown();
         caller.join(5000);
 
         assertFalse(caller.isAlive());
@@ -185,9 +219,9 @@ class VirtualThreadsTest extends UnitTest {
         assertEquals("test-context-0", threadName.get());
     }
 
-    private static void sleepUninterrupted(long millis) {
+    private static void awaitUninterrupted(CountDownLatch latch) {
         try {
-            Thread.sleep(millis);
+            if (!latch.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
         } catch (InterruptedException e) {
             throw new IllegalStateException("interrupted", e);
         }
