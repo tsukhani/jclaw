@@ -273,6 +273,17 @@ const CASES = [
   ["python3 bin/x.py", null],
   ["cd -- docs && rm x.md", null],
   ["GIT_EXTERNAL_DIFF=./x.sh git diff", null],
+  // the second review's forms an honest mistake can take: a versioned interpreter, the program given as the file of
+  // its input, and a bare pushd, which swaps to the directory under the top of its stack
+  ["ls /opt/play1 && cat w.py | python3.12", "fork"],
+  ["ls /opt/play1 && /opt/homebrew/bin/perl5.34 < w.pl", "fork"],
+  ["cat /opt/play1/x.py | python3 /dev/stdin", "fork"],
+  ["ls /opt/play1 && python3 /dev/fd/0 < w.py", "fork"],
+  ["pushd /opt/play1; pushd /tmp; pushd; rm build.xml", "fork"],
+  ["python3.12 bin/x.py", null],
+  ["python3 /dev/stdin <<'EOF'\nprint(1)\nEOF", null],
+  ["head /opt/play1/build.xml | python3 bin/count.py", null],
+  ["pushd docs && pushd && rm x.md", null],
   // a JClaw file whose text names the fork is the Edit tool's: the shell cannot tell that text from a path it writes
   ["sed -i '' 's|/opt/play1|/opt/fork|' AGENTS.md", "fork"],
   ["head -20 /opt/play1/build.xml", null],

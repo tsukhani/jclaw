@@ -684,11 +684,13 @@ function gitPaths(cmd) {
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// A shell or interpreter given no program as an argument reads one from its input, which the guard cannot see.
-const INTERPRETERS = new Set([...SHELLS, "python", "python3", "node", "perl", "ruby", "php", "deno", "bun", "lua",
-  "osascript", "jshell", "groovy"]);
-const readsProgramFromInput = (cmd) => INTERPRETERS.has(basename(cmd.words[0] ?? ""))
-  && cmd.words.slice(1).every((w) => w.startsWith("-"));
+// A shell or interpreter given no program as an argument, or its input as a file, reads its program from that input,
+// which the guard cannot see. A version suffix names the same interpreter: python3.12, perl5.34, lua5.4.
+const INTERPRETERS = new Set([...SHELLS, "python", "node", "perl", "ruby", "php", "deno", "bun", "lua", "osascript",
+  "jshell", "groovy"]);
+const INPUT_FILE = /^(?:\/dev\/stdin|\/dev\/fd\/\d+|\/proc\/self\/fd\/\d+)$/;
+const readsProgramFromInput = (cmd) => INTERPRETERS.has(basename(cmd.words[0] ?? "").replace(/[\d.]+$/, ""))
+  && (cmd.words.slice(1).every((w) => w.startsWith("-")) || cmd.words.slice(1).some((w) => INPUT_FILE.test(w)));
 
 /** What reaches the fork: its path written in a word, a path landing in it, or a parent or a glob that may reach it. */
 function forkProbe(ctx) {
@@ -789,7 +791,8 @@ export function commandVerdict(line, ctx) {
       let k = 0;
       while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
       if (args[k] === "--") k++;
-      const target = name === "popd" ? "-" : args[k];
+      // A bare pushd swaps to the directory under the top of its stack, as popd returns to one.
+      const target = name === "popd" || (name === "pushd" && args[k] === undefined) ? "-" : args[k];
       // CDPATH can send a bare name anywhere, and pushd +N or -N to a directory on its stack.
       const searched = /^[^/.~]/.test(target ?? "") && (Boolean(ctx.cdpath) || /\bCDPATH\b/.test(line));
       if (target === undefined) dir = homedir();

@@ -494,9 +494,10 @@ The command layer refuses:
   words are not known until it runs (an expansion, `xargs`' arguments, a `cd` it cannot resolve) is taken to reach it
   as well, and the fork's path written in a command's text or heredoc counts as naming it, except in git's messages;
   so a JClaw file whose text names the fork is changed with the Edit tool. `env -S`'s string is read as the command
-  it runs; a brace counts as a glob, and `/*` reaches the fork; a shell or interpreter given no program as an
-  argument reads one from its input and counts as unknown; and `pushd +N` and a bare name a `CDPATH` resolves are
-  directories it cannot name. git in the fork also refuses an attached `-c`, `--config-env`, and environment that
+  it runs; a brace counts as a glob, and `/*` reaches the fork; a shell or interpreter, by any version of its name
+  (`python3.12`), given no program as an argument or its input as a file (`/dev/stdin`, `/dev/fd/0`) reads its
+  program from that input and counts as unknown; and a bare `pushd`, `pushd +N` and a bare name a `CDPATH` resolves
+  are directories it cannot name. git in the fork also refuses an attached `-c`, `--config-env`, and environment that
   makes a read run a program or write a file (`GIT_CONFIG_*`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `PAGER`,
   `GIT_SSH*`, `GIT_EXEC_PATH`, `GIT_ASKPASS`, `GIT_TRACE*`) named anywhere in the line.
 
@@ -516,7 +517,10 @@ not an agent that writes a refused command into a script and runs it, though the
 unless it skips hooks. Not checked: a `sed` into a skill, Codex's `apply_patch` edits, `kill $(pgrep …)`, `kill` of
 pid -1 (every process), a `jclaw.sh` a shell runs after options of its own (`bash -x jclaw.sh stop`) or through
 `source`, a `pkill` option after the pattern, which GNU's option ordering accepts on Linux, and a path to the fork
-that a program builds while it runs or reads from a file. If the guard itself
+that a program builds while it runs or reads from a file. Nor, on the operator's word (JF-1382), the ways into the fork
+that only a deliberate writer takes: `env` options in a cluster (`-iS`) or a shortened `--split-string`; git steered
+through `HOME`, `XDG_CONFIG_HOME`, `GIT_PROXY_COMMAND`, `LESSOPEN` or a file the line `source`s; and an interpreter
+the guard does not list, such as `tclsh` or `Rscript`, or a program `awk -f` or `sed -f` reads. If the guard itself
 fails, the hook refuses only calls that mention what it guards, and the ref layer refuses the push.
 
 ## upgrade-rehearsal.sh
