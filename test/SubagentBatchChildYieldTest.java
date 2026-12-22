@@ -11,6 +11,7 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.SubagentRun;
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ import utils.GsonHolder;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -83,11 +85,10 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -185,14 +186,10 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
         assertFalse(((SubagentRun) SubagentRun.findById(Long.parseLong(runA))).yielded);
     }
 
-    private static void awaitFinished(long runId) throws InterruptedException {
-        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            SubagentRun run = SeparateTx.run(() -> SubagentRun.findById(runId));
-            if (run.status != SubagentRun.Status.RUNNING) return;
-            Thread.sleep(20);
-        }
-        fail("run " + runId + " did not finish within 10s");
+    private static void awaitFinished(long runId) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                SubagentRun.Status.COMPLETED, SeparateTx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status),
+                "run " + runId + "'s status"));
     }
 
     private static String outcome(String runId, String reply) {
@@ -235,22 +232,17 @@ class SubagentBatchChildYieldTest extends TransactionalUnitTest {
 
     /** Until the parent's yield on child A has taken hold: claimed its outcome (fixed) or marked it yielded (unfixed). */
     private void awaitTheYieldOnChildA(Long conversationId) {
-        var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            if (!spawnedRunIds.isEmpty()) {
+        try {
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> {
+                if (spawnedRunIds.isEmpty()) return false;
                 var runA = Long.parseLong(spawnedRunIds.getFirst());
                 var claimed = !ToolContext.withConversation(conversationId, SubagentSpawnTool::outstandingForCurrentScope)
                         .contains(runA);
-                if (claimed || Tx.run(() -> ((SubagentRun) SubagentRun.findById(runA)).yielded)) return;
-            }
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+                return claimed || Tx.run(() -> ((SubagentRun) SubagentRun.findById(runA)).yielded);
+            });
+        } catch (ConditionTimeoutException _) {
+            holdFailure.set("the parent's yield on child A never took hold within 10s");
         }
-        holdFailure.set("the parent's yield on child A never took hold within 10s");
     }
 
     private static String textOf(JsonObject message) {

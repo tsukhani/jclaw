@@ -36,10 +36,10 @@ import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -71,7 +71,7 @@ class SubagentChildBootstrapFailureTest extends UnitTest {
     }
 
     @AfterEach
-    void putBack() throws InterruptedException {
+    void putBack() {
         McpAllowlist.failNewAgentGrantsForTest(0);
         SubagentSpawnTool.failChildSetupStepForTest(null, 0);
         SubagentSpawnTool.doomChildSetupForTest(0);
@@ -476,23 +476,21 @@ class SubagentChildBootstrapFailureTest extends UnitTest {
         ConfigService.set("provider." + name + ".models",
                 "[{\"id\":\"" + MODEL + "\",\"name\":\"Stub\",\"contextWindow\":100000,\"maxTokens\":4096}]");
         // refresh() returns at once while another thread's refresh runs, and that one may predate these writes.
-        for (var i = 0; i < 50 && ProviderRegistry.get(name) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(name) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
+        });
         return name;
     }
 
     /** The run's status once it has ended and left the registry, which it does in its thread's {@code finally}. */
-    private static SubagentRun.Status awaitEnded(Long runId) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        SubagentRun.Status status;
-        do {
-            status = Tx.run(() -> SubagentRun.<SubagentRun>findById(runId).status);
-            if (status != SubagentRun.Status.RUNNING && !SubagentRegistry.activeRunIds().contains(runId)) return status;
-            Thread.sleep(20);
-        } while (System.nanoTime() < deadline);
-        return fail("run " + runId + " did not end within 10s; last status " + status);
+    private static SubagentRun.Status awaitEnded(Long runId) {
+        var status = new AtomicReference<SubagentRun.Status>();
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            status.set(Tx.run(() -> SubagentRun.<SubagentRun>findById(runId).status));
+            assertNotEquals(SubagentRun.Status.RUNNING, status.get(), "run " + runId + " never ended");
+            assertFalse(SubagentRegistry.activeRunIds().contains(runId), "run " + runId + " never left the registry");
+        });
+        return status.get();
     }
 }
