@@ -49,6 +49,12 @@ public final class ProviderRegistry {
     /** {@code provider.<name>.subscriptionStartedAt}: the day the subscription began, an ISO date (JF-1353). */
     public static final String SUBSCRIPTION_STARTED_AT_SUFFIX = ".subscriptionStartedAt";
 
+    /**
+     * {@code provider.<name>.subscriptionMeasureFrom}: where Chat Cost's money's-worth verdicts start, {@code reset} or
+     * {@code start-date} (JF-1375). Chat Cost reads it; the registry does not.
+     */
+    public static final String SUBSCRIPTION_MEASURE_FROM_SUFFIX = ".subscriptionMeasureFrom";
+
     /** Providers whose {@code provider.*} credentials are image-generation only (JCLAW-225, BFL Flux)
      *  and must NOT be registered as chat LlmProviders — they don't speak {@code /chat/completions}.
      *  The {@code services.imagegen} clients read their {@code provider.bfl.*} keys directly. */

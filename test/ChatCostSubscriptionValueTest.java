@@ -36,14 +36,16 @@ import java.util.Map;
 
 /**
  * JF-1353: the cost response carries each subscription's fee and value over 7 days, 30 days and all time, fleet-wide,
- * each turn priced at Ollama's published price for when it ran.
+ * each turn priced at Ollama's published price for when it ran. JF-1375: measured from the start date, the verdicts get
+ * windows of their own, while the windows the tables bill stay cut at the reset.
  */
 class ChatCostSubscriptionValueTest extends FunctionalTest {
 
     private static final String OLLAMA = "ollama-cloud";
     private static final String RESET_KEY = "cost.metrics.resetAt";
     private static final List<String> PROVIDER_KEYS = List.of(".baseUrl", ".apiKey", ".paymentModality",
-            ".subscriptionMonthlyUsd", ".subscriptionStartedAt");
+            ".subscriptionMonthlyUsd", ".subscriptionStartedAt", ".subscriptionMeasureFrom");
+    private static final String MEASURE_FROM = "provider.ollama-cloud.subscriptionMeasureFrom";
     private static final double CENT = 1e-6;
     private static final String PER_TOKEN = "jf1353-pertoken";
 
@@ -131,7 +133,15 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     private static List<SubscriptionValue.ProviderValue> forFleet(Instant now) {
-        return Tx.run(() -> SubscriptionValue.forFleet(null, now));
+        return forFleet(null, now);
+    }
+
+    private static List<SubscriptionValue.ProviderValue> forFleet(Instant resetAt, Instant now) {
+        return Tx.run(() -> SubscriptionValue.forFleet(resetAt, now));
+    }
+
+    private static SubscriptionValue.ProviderValue ollamaValue(List<SubscriptionValue.ProviderValue> values) {
+        return values.stream().filter(v -> v.provider().equals(OLLAMA)).findFirst().orElseThrow();
     }
 
     private static SubscriptionValue.Window window(List<SubscriptionValue.ProviderValue> values, String key) {
@@ -203,6 +213,35 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
             if (w.getAsJsonObject().get("key").getAsString().equals(key)) return w.getAsJsonObject();
         }
         throw new AssertionError("no " + key + " window: " + subscription);
+    }
+
+    private static JsonObject verdict(JsonObject subscription, String key) {
+        for (var w : subscription.getAsJsonArray("verdictWindows")) {
+            if (w.getAsJsonObject().get("key").getAsString().equals(key)) return w.getAsJsonObject();
+        }
+        throw new AssertionError("no " + key + " verdict window: " + subscription);
+    }
+
+    private void choose(String measureFrom) {
+        assertIsOk(POST("/api/config", "application/json",
+                "{\"key\":\"" + MEASURE_FROM + "\",\"value\":\"" + measureFrom + "\"}"));
+    }
+
+    private static double days(JsonObject window) {
+        return Duration.between(Instant.parse(window.get("from").getAsString()),
+                Instant.parse(window.get("to").getAsString())).toMillis() / 86_400_000d;
+    }
+
+    /** The windows a reset at 04:00 on {@link #weekday} gives, whatever the verdicts are measured from. */
+    private void assertCutAtTheReset(JsonObject ollama) {
+        for (var key : List.of("7d", "30d", "all")) {
+            var w = window(ollama, key);
+            assertEquals(at(4).toString(), w.get("from").getAsString(), key);
+            assertEquals("reset", w.get("startKind").getAsString(), key);
+            assertEquals(100 * days(w) / 30, w.get("fee").getAsDouble(), CENT, key);
+            assertEquals(3, w.get("turns").getAsInt(), key);
+            assertEquals(0.1848 + 0.03, w.get("value").getAsDouble(), CENT, key);
+        }
     }
 
     private static List<String> strings(JsonArray array) {
@@ -497,5 +536,135 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         } finally {
             clearCookies();
         }
+    }
+
+    @Test
+    void untilAChoiceIsMadeTheVerdictsWeighTheWindowsCutAtTheReset() {
+        seedTurns();
+        ConfigService.set(RESET_KEY, at(4).toString());
+
+        var ollama = ollama(cost(""));
+
+        assertEquals("reset", ollama.get("measureFrom").getAsString());
+        assertTrue(ollama.get("verdictWindows").isJsonNull());
+        assertTrue(ollama.get("verdictCreditPeriod").isJsonNull());
+        assertCutAtTheReset(ollama);
+        var now = Instant.now();
+        var unset = ollamaValue(forFleet(at(4), now));
+        ConfigService.set(MEASURE_FROM, "reset");
+        assertEquals(unset, ollamaValue(forFleet(at(4), now)), "choosing the last reset changes nothing");
+    }
+
+    @Test
+    void measuredFromTheStartDateTheVerdictsCountFromItWhileTheRowsWindowsAndFeesStayCutAtTheReset() {
+        seedTurns();
+        ConfigService.set(RESET_KEY, at(4).toString());
+        var underReset = cost("");
+
+        choose("start-date");
+        var underStart = cost("");
+
+        assertEquals(underReset.get("since"), underStart.get("since"));
+        assertEquals(underReset.get("resetAt"), underStart.get("resetAt"));
+        assertEquals(underReset.getAsJsonArray("rows"), underStart.getAsJsonArray("rows"));
+        var ollama = ollama(underStart);
+        assertEquals("start-date", ollama.get("measureFrom").getAsString());
+        assertCutAtTheReset(ollama);
+
+        var week = verdict(ollama, "7d");
+        assertEquals(Instant.parse(week.get("to").getAsString()).minus(Duration.ofDays(7)).toString(),
+                week.get("from").getAsString());
+        assertEquals("window", week.get("startKind").getAsString());
+        assertEquals(4, week.get("turns").getAsInt(), "the 03:00 turn counts, though it ran before the reset");
+        assertEquals(0.1848 + 0.0924 + 0.03, week.get("value").getAsDouble(), CENT);
+        var startOfDay = started.atStartOfDay(TimezoneResolver.appZone()).toInstant().toString();
+        for (var key : List.of("30d", "all")) {
+            var w = verdict(ollama, key);
+            assertEquals(startOfDay, w.get("from").getAsString(), key);
+            assertEquals("start-date", w.get("startKind").getAsString(), key);
+            assertEquals(100 * days(w) / 30, w.get("fee").getAsDouble(), CENT, key);
+            assertEquals(4, w.get("turns").getAsInt(), "the turn 25 days back ran before the start: " + key);
+            assertEquals(0.1848 + 0.0924 + 0.03, w.get("value").getAsDouble(), CENT, key);
+            assertEquals(310_000, w.get("unpricedTokens").getAsLong(), key);
+        }
+
+        var now = Instant.now();
+        var measuredFromStart = ollamaValue(forFleet(at(4), now));
+        ConfigService.set(MEASURE_FROM, "reset");
+        var measuredFromReset = ollamaValue(forFleet(at(4), now));
+        assertEquals(measuredFromReset.windows(), measuredFromStart.windows(), "the fees the tables bill");
+        assertEquals(measuredFromReset.creditPeriod(), measuredFromStart.creditPeriod());
+        assertNull(measuredFromReset.verdictWindows());
+    }
+
+    @Test
+    void measuredFromTheStartDateJClawsCreditEstimateCountsFromThePeriodStartPastTheReset() {
+        seedTurns();
+        ConfigService.set(RESET_KEY, at(4).toString());
+        var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS);
+        var periodUntil = periodFrom.plus(30, ChronoUnit.DAYS);
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodUntil, null), null, Instant.now()));
+        assertTrue(ollama(cost("")).get("verdictCreditPeriod").isJsonNull(), "under the last reset");
+
+        choose("start-date");
+        var ollama = ollama(cost(""));
+
+        var reading = ollama.getAsJsonObject("credit");
+        assertEquals(300d, reading.get("allowanceUsd").getAsDouble(), CENT);
+        assertEquals(270d, reading.get("includedUsd").getAsDouble(), CENT);
+        assertEquals(periodFrom.toString(), reading.get("periodFrom").getAsString());
+        assertEquals(periodUntil.toString(), reading.get("periodUntil").getAsString());
+        var cut = ollama.getAsJsonObject("creditPeriod");
+        assertEquals(at(4).toString(), cut.get("from").getAsString(), "creditPeriod keeps its meaning");
+        assertEquals(3, cut.get("turns").getAsInt());
+        var estimate = ollama.getAsJsonObject("verdictCreditPeriod");
+        assertEquals(periodFrom.toString(), estimate.get("from").getAsString());
+        assertEquals(5, estimate.get("turns").getAsInt());
+        assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, estimate.get("value").getAsDouble(), CENT);
+        assertEquals(310_000, estimate.get("unpricedTokens").getAsLong());
+    }
+
+    @Test
+    void measuredFromTheStartDateWithNoStartDateTheVerdictsAreTheResets() {
+        ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
+        llm.ProviderRegistry.refresh();
+        seedTurns();
+        ConfigService.set(RESET_KEY, at(4).toString());
+
+        choose("start-date");
+        var ollama = ollama(cost(""));
+
+        assertEquals("start-date", ollama.get("measureFrom").getAsString());
+        assertTrue(ollama.get("verdictWindows").isJsonNull());
+        assertTrue(ollama.get("verdictCreditPeriod").isJsonNull());
+        assertCutAtTheReset(ollama);
+    }
+
+    @Test
+    void aChangedChoiceRebuildsTheHeldFiguresAtOnce() {
+        seedTurns();
+        var now = Instant.now();
+        assertNull(ollamaValue(forFleet(at(4), now)).verdictWindows());
+
+        ConfigService.set(MEASURE_FROM, "start-date");
+
+        var all = ollamaValue(forFleet(at(4), now.plusSeconds(1))).verdictWindows().getLast();
+        assertEquals("all", all.key());
+        assertEquals(4, all.turns());
+    }
+
+    @Test
+    void removingTheChoiceMeasuresFromTheLastResetAgain() {
+        seedTurns();
+        ConfigService.set(RESET_KEY, at(4).toString());
+        choose("start-date");
+
+        assertIsOk(DELETE("/api/config/" + MEASURE_FROM));
+
+        var ollama = ollama(cost(""));
+        assertEquals("reset", ollama.get("measureFrom").getAsString());
+        assertTrue(ollama.get("verdictWindows").isJsonNull());
+        assertCutAtTheReset(ollama);
     }
 }

@@ -1,11 +1,9 @@
 <script setup lang="ts">
-// One window's money's-worth verdict and its tip (M6-02, M6-03). The state is said in words and by its icon, and the tint
-// only repeats it (WCAG 1.4.1); built as SUBAGENT_STATUS_BADGE builds a status, a shade darker for the text.
-import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
+// One window's money's-worth verdict and its tip (M6-02, M6-03), in VERDICT_LOOK's state looks.
 import TextTip from '~/components/TextTip.vue'
 import {
-  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, ratio, signedMoney, verdictKind, windowTitle,
-  type SubscriptionWindow,
+  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, ratio, signedMoney, VERDICT_LOOK, verdictKind,
+  windowTitle, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 import { formatDateTime } from '~/utils/schedule'
 
@@ -18,28 +16,7 @@ const props = defineProps<{
   publisher: string
 }>()
 
-const LOOK = {
-  'worth': {
-    label: 'Worth it',
-    icon: CheckCircleIcon,
-    box: 'bg-emerald-100 dark:bg-emerald-400/10 border-emerald-300 dark:border-emerald-400/20',
-    text: 'text-emerald-800 dark:text-emerald-300',
-  },
-  'not-worth': {
-    label: 'Not worth it',
-    icon: XCircleIcon,
-    box: 'bg-red-100 dark:bg-red-400/10 border-red-300 dark:border-red-400/20',
-    text: 'text-red-800 dark:text-red-300',
-  },
-  'cant-tell': {
-    label: 'Can\'t tell',
-    icon: QuestionMarkCircleIcon,
-    box: 'bg-amber-100 dark:bg-amber-400/10 border-amber-300 dark:border-amber-400/20',
-    text: 'text-amber-800 dark:text-amber-300',
-  },
-} as const
-
-const look = computed(() => LOOK[verdictKind(props.window)])
+const look = computed(() => VERDICT_LOOK[verdictKind(props.window)])
 const value = computed(() => props.window.value ?? 0)
 const net = computed(() => value.value - props.window.fee)
 const figures = computed(() =>

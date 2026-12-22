@@ -191,6 +191,7 @@ public final class ConfigKeyCatalog {
             provider.*.local
             provider.*.models
             provider.*.paymentModality
+            provider.*.subscriptionMeasureFrom
             provider.*.subscriptionMonthlyUsd
             provider.*.subscriptionStartedAt
             provider.*.useNativeApi

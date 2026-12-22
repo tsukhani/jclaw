@@ -3,6 +3,7 @@
  * against the fee each window accrues, as `GET /api/metrics/cost` sends it in `subscriptions`. The server prices each
  * turn at the rate for when it ran and accrues each window's fee, so the panel only formats and compares.
  */
+import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
 
 export type SubscriptionWindowKey = '7d' | '30d' | 'all'
 
@@ -58,6 +59,25 @@ export interface SubscriptionWindow {
   models: SubscriptionModel[]
 }
 
+export interface SubscriptionCreditPeriod {
+  from: string
+  value: number
+  unpricedTokens: number
+  turns: number
+}
+
+/** The provider's own credit figures, as its last reading gave them; each null when the plan does not report it. */
+export interface SubscriptionCreditReading {
+  allowanceUsd: number | null
+  /** Included credit left this period. */
+  includedUsd: number | null
+  periodFrom: string | null
+  periodUntil: string | null
+}
+
+/** `provider.<name>.subscriptionMeasureFrom` (JF-1375): where the verdicts start. */
+export type MeasureFrom = 'reset' | 'start-date'
+
 export interface SubscriptionValue {
   provider: string
   monthlyUsd: number
@@ -65,10 +85,18 @@ export interface SubscriptionValue {
   startedAt: string | null
   firstTurnAt: string | null
   ratesFetchedAt: string | null
-  /** 7d, 30d and all, in that order. */
+  /** 7d, 30d and all, in that order, cut at the reset: the fees Chat Cost's tables bill. */
   windows: SubscriptionWindow[]
   /** JClaw's own value since the plan's credit period began, or since the reset when that is later. */
-  creditPeriod: { from: string, value: number, unpricedTokens: number, turns: number } | null
+  creditPeriod: SubscriptionCreditPeriod | null
+  /** The operator's choice, as stored. */
+  measureFrom: MeasureFrom
+  /** 7d, 30d and all measured from the start date, ignoring the reset; null unless measured from a start date that is set. */
+  verdictWindows: SubscriptionWindow[] | null
+  /** As `creditPeriod`, but not cut at the reset; null where `verdictWindows` is. */
+  verdictCreditPeriod: SubscriptionCreditPeriod | null
+  /** The provider's last credit reading; null without one. */
+  credit: SubscriptionCreditReading | null
 }
 
 export const WINDOW_ORDER: SubscriptionWindowKey[] = ['7d', '30d', 'all']
@@ -85,6 +113,87 @@ export function hasPublishedRates(sub: SubscriptionValue | undefined): sub is Su
 }
 
 export type VerdictKind = 'worth' | 'not-worth' | 'cant-tell'
+
+/**
+ * Each verdict's state, said in words and by its icon, the tint only repeating it (WCAG 1.4.1); built as
+ * SUBAGENT_STATUS_BADGE builds a status, a shade darker for the text.
+ */
+export const VERDICT_LOOK = {
+  'worth': {
+    label: 'Worth it',
+    icon: CheckCircleIcon,
+    box: 'bg-emerald-100 dark:bg-emerald-400/10 border-emerald-300 dark:border-emerald-400/20',
+    text: 'text-emerald-800 dark:text-emerald-300',
+  },
+  'not-worth': {
+    label: 'Not worth it',
+    icon: XCircleIcon,
+    box: 'bg-red-100 dark:bg-red-400/10 border-red-300 dark:border-red-400/20',
+    text: 'text-red-800 dark:text-red-300',
+  },
+  'cant-tell': {
+    label: 'Can\'t tell',
+    icon: QuestionMarkCircleIcon,
+    box: 'bg-amber-100 dark:bg-amber-400/10 border-amber-300 dark:border-amber-400/20',
+    text: 'text-amber-800 dark:text-amber-300',
+  },
+} as const
+
+/** The windows the verdicts weigh: measured from the start date when the operator chose it and one is set. */
+export function verdictWindows(sub: SubscriptionValue): SubscriptionWindow[] {
+  return sub.measureFrom === 'start-date' && sub.verdictWindows ? sub.verdictWindows : sub.windows
+}
+
+/** JClaw's own value over the billing period, measured from where the verdicts are. */
+export function periodEstimate(sub: SubscriptionValue): SubscriptionCreditPeriod | null {
+  return sub.measureFrom === 'start-date' && sub.verdictCreditPeriod ? sub.verdictCreditPeriod : sub.creditPeriod
+}
+
+const DAY_MS = 86_400_000
+
+export interface BillingPeriod {
+  from: string
+  until: string | null
+  /** The provider's count of the included credit spent: the allowance less what is left. */
+  spent: number
+  allowance: number
+  /** monthly × `elapsedDays` ÷ 30. */
+  feeSoFar: number
+  /** Fractional days since `from`, never more than the period's length. */
+  elapsedDays: number
+  /** Null when the reading gives no end. */
+  periodDays: number | null
+  kind: Exclude<VerdictKind, 'cant-tell'>
+  /** JClaw's own turns over the period at the published rates; null without them. */
+  estimate: SubscriptionCreditPeriod | null
+}
+
+/**
+ * A credit plan's billing period so far: the provider's count of the credit spent against the fee for the days elapsed,
+ * as of `now`. The count is exact and account-wide, so there is no Can't tell. Null unless the reading is a credit plan
+ * with an allowance, what is left of it and a period start, and a fee is set.
+ */
+export function billingPeriod(sub: SubscriptionValue, now: string): BillingPeriod | null {
+  const c = sub.credit
+  if (!c || c.allowanceUsd === null || c.includedUsd === null || !c.periodFrom || sub.monthlyUsd <= 0) return null
+  const from = Date.parse(c.periodFrom)
+  const periodDays = c.periodUntil ? (Date.parse(c.periodUntil) - from) / DAY_MS : null
+  const elapsed = Math.max(0, (Date.parse(now) - from) / DAY_MS)
+  const elapsedDays = periodDays === null ? elapsed : Math.min(elapsed, periodDays)
+  const spent = Math.max(0, c.allowanceUsd - c.includedUsd)
+  const feeSoFar = sub.monthlyUsd * elapsedDays / 30
+  return {
+    from: c.periodFrom,
+    until: c.periodUntil,
+    spent,
+    allowance: c.allowanceUsd,
+    feeSoFar,
+    elapsedDays,
+    periodDays,
+    kind: spent >= feeSoFar ? 'worth' : 'not-worth',
+    estimate: periodEstimate(sub),
+  }
+}
 
 /**
  * A window with no usage is not worth it, even with no days to accrue a fee in (All before any turn). Otherwise priced

@@ -1,9 +1,12 @@
+import llm.routing.SubscriptionUsage;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.OllamaCloudRates;
 import services.OllamaCloudRates.ModelRates;
 import services.OllamaCloudRates.Rates;
 import services.SubscriptionValue;
+import services.SubscriptionValue.CreditReading;
+import services.SubscriptionValue.MeasureFrom;
 import services.SubscriptionValue.Plan;
 import services.SubscriptionValue.ProviderValue;
 import services.SubscriptionValue.Turn;
@@ -20,7 +23,8 @@ import java.util.stream.Collectors;
 
 /**
  * JF-1353: each subscription window's fee and its turns' value at Ollama's published prices, each turn priced at the
- * rate for when it ran. Pure: the clock, the prices and the turns are the test's.
+ * rate for when it ran. JF-1375: the verdict windows a plan measured from its start date gets beside them. Pure: the
+ * clock, the prices and the turns are the test's.
  */
 class SubscriptionValueTest extends UnitTest {
 
@@ -72,9 +76,17 @@ class SubscriptionValueTest extends UnitTest {
         return all.getFirst();
     }
 
+    private static SubscriptionUsage.Credit periodFrom(Instant from) {
+        return new SubscriptionUsage.Credit(null, null, from, null, null);
+    }
+
     private static Plan plan(String startedAt) {
+        return plan(startedAt, MeasureFrom.RESET);
+    }
+
+    private static Plan plan(String startedAt, MeasureFrom measureFrom) {
         return new Plan(OLLAMA, 100, startedAt == null ? null : LocalDate.parse(startedAt),
-                Instant.parse("2026-12-17T00:00:00Z"));
+                periodFrom(Instant.parse("2026-12-17T00:00:00Z")), measureFrom);
     }
 
     private static Window window(ProviderValue value, String key) {
@@ -236,7 +248,7 @@ class SubscriptionValueTest extends UnitTest {
         var periodFrom = NOW.minus(Duration.ofHours(30 * 24 + 12));
         var onItsFirstDay = turn(NOW.minus(Duration.ofHours(30 * 24 + 6)).toString(), "kimi-k3.1-pro", 100_000, 0, 0,
                 100_000);
-        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom);
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom(periodFrom), MeasureFrom.RESET);
 
         var credit = compute(plan, List.of(onItsFirstDay), null, NOW).creditPeriod();
 
@@ -247,7 +259,8 @@ class SubscriptionValueTest extends UnitTest {
 
     @Test
     void aCreditStartOlderThanOnePeriodIsCountedFromThirtyOneDaysAgo() {
-        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), Instant.parse("2026-11-01T00:00:00Z"));
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
+                periodFrom(Instant.parse("2026-11-01T00:00:00Z")), MeasureFrom.RESET);
 
         var credit = compute(plan, TURNS, null, NOW).creditPeriod();
 
@@ -284,7 +297,7 @@ class SubscriptionValueTest extends UnitTest {
     void aProviderWithoutPublishedPricesGetsItsFeesAndNoValue() {
         var other = new Turn(Instant.parse("2026-12-21T14:00:00Z"), "other-sub",
                 "{\"prompt\":1000,\"completion\":10,\"total\":1010,\"modelId\":\"m\"}");
-        var all = SubscriptionValue.compute(List.of(new Plan("other-sub", 30, null, null)), List.of(other), null, NOW,
+        var all = SubscriptionValue.compute(List.of(new Plan("other-sub", 30, null, null, MeasureFrom.RESET)), List.of(other), null, NOW,
                 ZoneOffset.UTC, name -> null);
 
         var value = all.getFirst();
@@ -359,5 +372,117 @@ class SubscriptionValueTest extends UnitTest {
         var week = window(compute(plan("2026-03-17"), turns, null, NOW), "7d");
         assertEquals(1, week.turns());
         assertEquals(0.1848, week.value(), CENT);
+    }
+
+    private static Window verdict(ProviderValue value, String key) {
+        return value.verdictWindows().stream().filter(w -> w.key().equals(key)).findFirst().orElseThrow();
+    }
+
+    @Test
+    void theLastResetIsTheDefaultChoiceAndSendsNoVerdictWindowsOfItsOwn() {
+        var value = compute(plan("2026-03-17"), TURNS, Instant.parse("2026-12-16T00:00:00Z"), NOW);
+
+        assertEquals("reset", value.measureFrom());
+        assertNull(value.verdictWindows());
+        assertNull(value.verdictCreditPeriod());
+    }
+
+    @Test
+    void measuredFromTheStartDateTheVerdictsCountEveryTurnSinceItWhileTheWindowsStayCutAtTheReset() {
+        var reset = Instant.parse("2026-12-16T00:00:00Z");
+        var underReset = compute(plan("2026-03-17"), TURNS, reset, NOW);
+
+        var value = compute(plan("2026-03-17", MeasureFrom.START_DATE), TURNS, reset, NOW);
+
+        assertEquals("start-date", value.measureFrom());
+        assertEquals(underReset.windows(), value.windows(), "the windows and fees Chat Cost's tables bill");
+        assertEquals(underReset.creditPeriod(), value.creditPeriod());
+        assertEquals("reset", window(value, "all").startKind());
+        assertEquals(5, window(value, "all").turns());
+
+        var week = verdict(value, "7d");
+        assertEquals("2026-12-15T15:00:00Z", week.from());
+        assertEquals("window", week.startKind());
+        assertEquals(100d * 7 / 30, week.fee(), CENT);
+        assertEquals(5, week.turns());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, week.value(), CENT);
+        var month = verdict(value, "30d");
+        assertEquals("2026-11-22T15:00:00Z", month.from());
+        assertEquals("window", month.startKind());
+        assertEquals(100d, month.fee(), CENT);
+        assertEquals(6, month.turns(), "the kimi turn of Dec 1 counts, though it ran before the reset");
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 1.5, month.value(), CENT);
+        var all = verdict(value, "all");
+        assertEquals("2026-03-17T00:00:00Z", all.from());
+        assertEquals("2026-12-22T15:00:00Z", all.to());
+        assertEquals("start-date", all.startKind());
+        assertEquals(280.625, all.days(), CENT);
+        assertEquals(100 * 280.625 / 30, all.fee(), CENT);
+        assertEquals(7, all.turns(), "every turn since Mar 17, the dated one of Oct 1 included");
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 1.5 + 0.03, all.value(), CENT);
+        assertEquals(310_000 + 10, all.unpricedTokens());
+    }
+
+    @Test
+    void measuredFromAStartDateInsideThirtyDaysTheVerdictsStartThereWhateverTheReset() {
+        var now = Instant.parse("2026-12-22T00:00:00Z");
+
+        var value = compute(plan("2026-12-12", MeasureFrom.START_DATE), TURNS, Instant.parse("2026-12-20T00:00:00Z"),
+                now);
+
+        assertEquals("2026-12-15T00:00:00Z", verdict(value, "7d").from());
+        assertEquals("window", verdict(value, "7d").startKind());
+        for (var key : List.of("30d", "all")) {
+            var w = verdict(value, key);
+            assertEquals("2026-12-12T00:00:00Z", w.from(), key);
+            assertEquals("start-date", w.startKind(), key);
+            assertEquals(100d * 10 / 30, w.fee(), CENT, key);
+            assertEquals(5, w.turns(), key);
+        }
+        assertEquals("2026-12-20T00:00:00Z", window(value, "all").from());
+        assertEquals(4, window(value, "all").turns());
+    }
+
+    @Test
+    void measuredFromTheStartDateJClawsCreditPeriodEstimateCountsFromThePeriodStartPastTheReset() {
+        var value = compute(plan("2026-03-17", MeasureFrom.START_DATE), TURNS, Instant.parse("2026-12-20T00:00:00Z"),
+                NOW);
+
+        var cut = value.creditPeriod();
+        assertEquals("2026-12-20T00:00:00Z", cut.from(), "creditPeriod keeps its meaning");
+        assertEquals(4, cut.turns());
+        var estimate = value.verdictCreditPeriod();
+        assertEquals("2026-12-17T00:00:00Z", estimate.from());
+        assertEquals(5, estimate.turns());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, estimate.value(), CENT);
+        assertEquals(310_000 + 10, estimate.unpricedTokens());
+    }
+
+    @Test
+    void measuredFromTheStartDateWithNoStartDateTheVerdictsAreTheResets() {
+        var reset = Instant.parse("2026-12-20T00:00:00Z");
+        var underReset = compute(plan(null), TURNS, reset, NOW);
+
+        var value = compute(plan(null, MeasureFrom.START_DATE), TURNS, reset, NOW);
+
+        assertEquals("start-date", value.measureFrom());
+        assertNull(value.verdictWindows());
+        assertNull(value.verdictCreditPeriod());
+        assertEquals(underReset.windows(), value.windows());
+    }
+
+    @Test
+    void theProvidersCreditReadingComesWithItsFigures() {
+        var from = Instant.parse("2026-12-17T12:00:00Z");
+        var until = Instant.parse("2027-01-17T12:00:00Z");
+        var creditPlan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
+                new SubscriptionUsage.Credit(268.2, 300d, from, until, 5d), MeasureFrom.RESET);
+        var sessionPlan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
+                new SubscriptionUsage.Credit(null, null, null, null, 5d), MeasureFrom.RESET);
+
+        assertEquals(new CreditReading(300d, 268.2, "2026-12-17T12:00:00Z", "2027-01-17T12:00:00Z"),
+                compute(creditPlan, TURNS, null, NOW).credit());
+        assertEquals(new CreditReading(null, null, null, null), compute(sessionPlan, TURNS, null, NOW).credit());
+        assertNull(compute(new Plan(OLLAMA, 100, null, null, MeasureFrom.RESET), TURNS, null, NOW).credit());
     }
 }

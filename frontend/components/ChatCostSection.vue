@@ -1322,6 +1322,7 @@ defineExpose({ refresh })
                   :filterable="subscriptionFilterable && (selectedSubscriptionProvider === p.name || subscriptionProvidersWithUsage.has(p.name))"
                   :pressed="selectedSubscriptionProvider === p.name"
                   @toggle="onSubscriptionChipClick(p.name)"
+                  @measure-from-saved="refresh()"
                 />
                 <div
                   v-else

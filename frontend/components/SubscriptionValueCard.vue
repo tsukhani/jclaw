@@ -5,12 +5,13 @@
 // channel filters narrow the tables below it, never these figures (D9).
 import { InformationCircleIcon } from '@heroicons/vue/16/solid'
 import TextTip from '~/components/TextTip.vue'
+import SubscriptionPeriodVerdict from '~/components/SubscriptionPeriodVerdict.vue'
 import SubscriptionVerdict from '~/components/SubscriptionVerdict.vue'
 import type { RouterStatus } from '~/types/api'
 import {
-  bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
-  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, WINDOW_ORDER, windowPeriod, windowTitle,
-  type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
+  billingPeriod, bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
+  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, verdictWindows, WINDOW_ORDER, windowPeriod,
+  windowTitle, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
 const props = defineProps<{
@@ -26,7 +27,7 @@ const props = defineProps<{
   filterable: boolean
   pressed: boolean
 }>()
-const emit = defineEmits<{ toggle: [] }>()
+const emit = defineEmits<{ toggle: [], measureFromSaved: [] }>()
 
 const TIP = 'w-80 max-w-[calc(100vw-16px)]'
 
@@ -66,11 +67,44 @@ const credits = computed(() => {
 
 // Spec decision (c): with no monthly fee there is nothing to weigh the value against.
 const hasFee = computed(() => props.sub.monthlyUsd > 0)
-const verdicts = computed(() =>
-  WINDOW_ORDER.map(key => props.sub.windows.find(w => w.key === key)).filter(w => w !== undefined))
+// The choice moves only the verdicts: the figures below and Chat Cost's tables keep the windows cut at the reset.
+const verdicts = computed(() => {
+  const windows = verdictWindows(props.sub)
+  return WINDOW_ORDER.map(key => windows.find(w => w.key === key)).filter(w => w !== undefined)
+})
 const win = computed(() =>
   props.sub.windows.find(w => w.key === props.selectedWindow) ?? props.sub.windows[props.sub.windows.length - 1]!)
 const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ?? null)
+// As of the server's now: the credit reading in the same response is as of then.
+const billing = computed(() => billingPeriod(props.sub, allWindow.value?.to ?? new Date().toISOString()))
+
+const MEASURE_FROM_CHOICES: { value: MeasureFrom, label: string }[] = [
+  { value: 'start-date', label: 'Your start date' },
+  { value: 'reset', label: 'The last reset' },
+]
+// With no start date, the server measures from the reset whatever the choice, so there is nothing to choose.
+const canChooseMeasureFrom = computed(() => hasFee.value && !!props.sub.startedAt)
+// The choice just made, shown until the refreshed figures carry it.
+const choosing = ref<MeasureFrom | null>(null)
+const measureFrom = computed<MeasureFrom>(() => choosing.value ?? props.sub.measureFrom)
+watch(() => props.sub, (sub) => {
+  if (sub.measureFrom === choosing.value) choosing.value = null
+})
+const { mutate, loading: measureSaving, error: measureError } = useApiMutation()
+
+async function chooseMeasureFrom(choice: MeasureFrom) {
+  if (choice === measureFrom.value || measureSaving.value) return
+  choosing.value = choice
+  const saved = await mutate('/api/config', {
+    method: 'POST',
+    body: { key: `provider.${props.sub.provider}.subscriptionMeasureFrom`, value: choice },
+  })
+  if (saved === null) {
+    choosing.value = null
+    return
+  }
+  emit('measureFromSaved')
+}
 
 const period = computed(() => windowPeriod(win.value))
 const heading = computed(() => windowTitle(win.value, props.sub.startedAt))
@@ -158,9 +192,46 @@ const filterNote = computed(() => {
         </span>
       </div>
 
-      <h4 class="mt-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
-        Money's worth
-      </h4>
+      <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
+          Money's worth
+        </h4>
+        <div
+          v-if="canChooseMeasureFrom"
+          role="group"
+          :aria-labelledby="`measure-from-${sub.provider}`"
+          class="flex items-center gap-2"
+          data-testid="measure-from"
+        >
+          <span
+            :id="`measure-from-${sub.provider}`"
+            class="text-xs text-fg-muted"
+          >Measure from</span>
+          <span class="inline-flex items-center border border-border overflow-hidden">
+            <button
+              v-for="c in MEASURE_FROM_CHOICES"
+              :key="c.value"
+              type="button"
+              class="px-2 py-0.5 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="measureFrom === c.value ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :aria-pressed="measureFrom === c.value"
+              :disabled="measureSaving"
+              :data-testid="`measure-from-${c.value}`"
+              @click="chooseMeasureFrom(c.value)"
+            >
+              {{ c.label }}
+            </button>
+          </span>
+        </div>
+      </div>
+      <p
+        v-if="measureError"
+        role="alert"
+        class="mt-1 text-xs text-red-700 dark:text-red-400"
+        data-testid="measure-from-error"
+      >
+        {{ measureError }}
+      </p>
       <p
         v-if="!hasFee"
         class="mt-1.5 text-xs text-fg-primary"
@@ -191,6 +262,17 @@ const filterNote = computed(() => {
           />
         </li>
       </ul>
+      <div
+        v-if="hasFee && billing"
+        class="mt-2"
+      >
+        <SubscriptionPeriodVerdict
+          :period="billing"
+          :monthly-usd="sub.monthlyUsd"
+          :display-name="displayName"
+          :publisher="publisher"
+        />
+      </div>
       <p
         v-if="filterNote"
         class="mt-1.5 text-xs text-fg-primary"
@@ -242,7 +324,10 @@ const filterNote = computed(() => {
         Rates read from {{ publisher }}'s pricing page {{ formatDay(sub.ratesFetchedAt) }}.
       </p>
 
-      <h4 class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide">
+      <h4
+        class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide"
+        data-testid="subscription-window-heading"
+      >
         {{ heading }}
       </h4>
       <dl
