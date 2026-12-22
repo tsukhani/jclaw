@@ -12,7 +12,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import services.ConfigService;
-import services.ConversationQueue;
 import services.ConversationService;
 import utils.CircuitBreakers;
 
@@ -187,18 +186,13 @@ class StreamingAgentRunnerViewTest extends TransactionalUnitTest {
         AgentRunner.runStreaming(convo.agent, convo.id, surface, convo.peerId, "What time is it?", isCancelled, cb, null);
         try {
             assertTrue(terminated.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
-            awaitIdle(convo.id);
+            // A channel turn releases after its terminal callback, and a turn's thread may still be in its finally.
+            AwaitFixture.awaitIdle(convo.id);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
         return error.get();
-    }
-
-    /** A channel turn releases after its terminal callback, and a turn's thread may still be in its finally. */
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 100 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
     }
 
     private static List<String> roles(Long conversationId) {

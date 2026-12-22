@@ -255,7 +255,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             rest.countDown();
             end.countDown();
         }
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
         marker(convo.id);
 
         var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
@@ -302,7 +302,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             rest.countDown();
         }
         assertTrue(tab.ended.await(15, TimeUnit.SECONDS));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
         marker(convo.id);
         assertEquals(List.of(STOPPED, MARK), ConversationTurnStreamTest.data(sink.awaitData(MARK)).subList(2, 4));
         unsubscribe.run();
@@ -325,7 +325,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             rest.countDown();
         }
         assertTrue(tab.ended.await(15, TimeUnit.SECONDS));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
 
         assertEquals(List.of("user Say hello", "assistant Hel\n\n" + ConversationService.STOPPED_REPLY_NOTE),
                 rows(convo.id));
@@ -354,7 +354,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             rest.countDown();
         }
         assertTrue(tab.ended.await(15, TimeUnit.SECONDS));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
 
         assertEquals(List.of("user Say hello", "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
         unsubscribe.run();
@@ -487,7 +487,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         var heard = ConversationTurnStreamTest.data(sink.awaitUntil(
                 events -> events.stream().filter(e -> "complete".equals(type(e.data()))).count() == 2,
                 "heard both turns end"));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
         var types = heard.stream().map(StreamingAgentRunnerTurnStreamTest::type).toList();
         int firstComplete = types.indexOf("complete");
         int secondInit = types.lastIndexOf("init");
@@ -529,7 +529,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             var heard = ConversationTurnStreamTest.data(sink.awaitUntil(
                     events -> events.stream().filter(e -> "complete".equals(type(e.data()))).count() == 2,
                     "heard both turns end"));
-            awaitIdle(convo.id);
+            AwaitFixture.awaitTurnEnded(convo.id);
 
             assertEquals(new QueueAtTerminal(1, true), atTerminal.get(),
                     "the turn still owned the conversation, its next message waiting, as it published its terminal");
@@ -572,7 +572,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
             var heard = ConversationTurnStreamTest.data(sink.awaitUntil(
                     events -> events.stream().filter(e -> "complete".equals(type(e.data()))).count() == 2,
                     "heard both turns end"));
-            awaitIdle(convo.id);
+            AwaitFixture.awaitTurnEnded(convo.id);
 
             assertEquals(REPLY, result.get().response());
             assertEquals(new QueueAtTerminal(1, true), atTerminal.get(),
@@ -620,7 +620,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
                             _ -> ended.countDown(), ended::countDown),
                     tab, null, null);
             assertTrue(ended.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitTurnEnded(convo.id);
         } finally {
             stopObserving.run();
             stopObservingFrames.run();
@@ -757,7 +757,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         run.join(60_000);
 
         assertInstanceOf(RunCancelledException.class, thrown.get());
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
         marker(convo.id);
         assertEquals(List.of(STOPPED, MARK), ConversationTurnStreamTest.data(sink.awaitData(MARK)));
         assertEquals(0, calls.get(), "the checkpoint comes before the model");
@@ -1314,7 +1314,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         thread.join(60_000);
         if (failure.get() != null) throw new AssertionError(failure.get());
         assertNotNull(result.get(), "the background turn must finish");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitTurnEnded(convo.id);
         return result.get();
     }
 
@@ -1324,15 +1324,9 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         AgentRunner.runStreaming(convo.agent, convo.id, surface, convo.peerId, "What time is it?", isCancelled,
                 tab.callbacks(), null);
         assertTrue(tab.ended.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
-        awaitIdle(convo.id);
+        // The terminal callback runs after the release, but the turn's thread may still be in its finally.
+        AwaitFixture.awaitTurnEnded(convo.id);
         return tab.error.get();
-    }
-
-    /** The terminal callback runs after the release, but the turn's thread may still be in its finally. */
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 100 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
-        for (int i = 0; i < 100 && ConversationTurnStream.current(conversationId) != null; i++) Thread.sleep(20);
     }
 
     /** The turn's own stream: records each frame it gets as the JSON the chat stream's builders make of it. */
