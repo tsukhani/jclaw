@@ -64,8 +64,7 @@ class ToolCallLoopRunnerStreamingTest extends TransactionalUnitTest {
     private List<ToolRegistry.Tool> originalTools;
 
     @BeforeEach
-    void setup() throws Exception {
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();

@@ -35,8 +35,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
     private MockWebServer server;
 
     @BeforeEach
-    void setUp() throws Exception {
-        Thread.sleep(200);
+    void setUp() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
     }
