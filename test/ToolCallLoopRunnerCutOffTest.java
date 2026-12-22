@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonSyntaxException;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
@@ -107,6 +108,25 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
         assertEquals(List.of("user:" + QUESTION, "assistant->w1", "tool<-w1", "assistant->w2", "tool<-w2",
                 "assistant:" + ANSWER), stored(convo));
         assertFalse(lastAssistant(convo).truncated);
+    }
+
+    // Arguments cut off under a finish reason that says nothing of a limit: the call runs, and the registry refuses it
+    // (JF-1321, JF-1382).
+    @Test
+    void aSyncLoneCallWhoseTruncatedArgumentsNoLimitFlaggedGetsTheMalformedArgumentsResultAndTheTurnGoesOn()
+            throws Exception {
+        var convo = turnScriptedAs(cutOff("tool_calls"), text(ANSWER));
+
+        var result = runSync(convo);
+
+        assertEquals(ANSWER, result.response());
+        assertFalse(result.truncated());
+        assertEquals(2, bodies.size());
+        assertEquals(List.of("user:" + QUESTION, CLOCK, "assistant->cut", "tool<-cut"), sentAfterSystem(bodies.get(1)),
+                "no note: the call ran, and its result went back to the model");
+        assertEquals(malformedArgumentsResult(), toolResult(bodies.get(1), "cut"));
+        assertEquals(List.of("user:" + QUESTION, "assistant->cut", "tool<-cut", "assistant:" + ANSWER), stored(convo));
+        assertFalse(Files.exists(workspacePath()), "the filesystem tool never ran");
     }
 
     @Test
@@ -271,6 +291,22 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedLoneCallWhoseTruncatedArgumentsNoLimitFlaggedGetsTheMalformedArgumentsResultAfterToolResults()
+            throws Exception {
+        var convo = turnScriptedAs(write("w1", "writeFile", "Part one.\n"), cutOff("tool_calls"), text(ANSWER));
+
+        var turn = runStreamed(convo);
+
+        assertNull(turn.error.get());
+        assertEquals(ANSWER, turn.completed.get());
+        assertEquals(3, bodies.size());
+        assertEquals(List.of("user:" + QUESTION, CLOCK, "assistant->w1", "tool<-w1", "assistant->cut", "tool<-cut"),
+                sentAfterSystem(bodies.get(2)));
+        assertEquals(malformedArgumentsResult(), toolResult(bodies.get(2), "cut"));
+        assertEquals("Part one.\n", workspaceFile(), "the truncated write never ran");
+    }
+
+    @Test
     void aStreamedFirstRoundResendTheProviderRefusesEndsTheTurnWithTheError() throws Exception {
         var convo = turnScriptedAs(cutOff("length"), REFUSED);
 
@@ -408,12 +444,25 @@ class ToolCallLoopRunnerCutOffTest extends TransactionalUnitTest {
 
     /** A filesystem write whose arguments stop partway through, as an output limit leaves them. */
     private static String cutOff(String finishReason) {
+        return toolCall("cut", cutOffArguments(), finishReason);
+    }
+
+    private static String cutOffArguments() {
         var args = new JsonObject();
         args.addProperty("action", "writeFile");
         args.addProperty("path", FILE);
         args.addProperty("content", "Part one.\nPart two.\nPart three.\n");
         var whole = args.toString();
-        return toolCall("cut", whole.substring(0, whole.length() - 12), finishReason);
+        return whole.substring(0, whole.length() - 12);
+    }
+
+    /** ToolRegistry's answer to arguments it cannot parse, with Gson's own parse error. */
+    private static String malformedArgumentsResult() {
+        var parseError = assertThrows(JsonSyntaxException.class, () -> JsonParser.parseString(cutOffArguments()))
+                .getMessage();
+        return ("Error: Tool 'filesystem' received malformed arguments (likely truncated by the model's output "
+                + "token limit). Try breaking the task into smaller steps — for example, write large files in "
+                + "multiple smaller operations instead of one big call. Parse error: %s").formatted(parseError);
     }
 
     private static String toolCall(String id, String arguments, String finishReason) {
