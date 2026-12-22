@@ -1119,7 +1119,7 @@ final class StreamingAgentRunner {
         // messages carry transcripts or captions in place of the refused media, so the tool-call
         // continuation loop below goes on from them rather than sending the refused media again.
         var round1 = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
-                maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, media, true,
+                maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, overflow, media, true,
                 roundOneFallback, kept != null ? kept.call() : null);
         if (round1 == null) return; // canceled mid-stream
         var accumulator = round1.accumulator();
@@ -1145,8 +1145,8 @@ final class StreamingAgentRunner {
             // The promoted call starts round 1 again, from its checkpoint.
             AgentRunner.checkSubagentCancel(conversation);
             var promotedRound = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
-                    maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, media, false, fallback,
-                    null);
+                    maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, overflow, media, false,
+                    fallback, null);
             if (promotedRound == null) return; // canceled mid-stream
             accumulator = promotedRound.accumulator();
             messages = promotedRound.messages();
@@ -1158,19 +1158,8 @@ final class StreamingAgentRunner {
             var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools,
                     primary, roundOneFallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(),
                     channelType, sink, overflow);
-            var refused = accumulator;
-            accumulator = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, refused);
+            accumulator = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, accumulator);
             if (accumulator == null) return; // canceled mid-stream
-            // Round 1 left its 5xx retry to the smaller resend; when the trim found nothing to drop, no call was made,
-            // so the retry is made here.
-            if (accumulator == refused && retriesTransient(refused)) {
-                EventLogger.warn("llm", agent.name, null, "Retrying streaming after transient error");
-                accumulator = StreamedCall.start(primary, roundOneFallback, effectiveModelIdForCall, messages, tools,
-                        cb.onToken(), cb.onReasoning(), maxTokens, thinkingMode, channelType);
-                if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) {
-                    return;
-                }
-            }
         }
 
         // The AUDIO_PASSTHROUGH_OUTCOME log already fired inside the helper; here we only surface a
@@ -1300,9 +1289,9 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * Run the round-1 streaming call and retry once on transient HTTP 5xx errors.
-     * Returns {@code null} when cancellation fired during either await. A
-     * {@code started} call, already dispatched, is awaited in place of the first.
+     * Run the round-1 streaming call and retry once on transient HTTP 5xx errors, unless the turn's smaller resend takes
+     * the retry's place ({@link #smallerResendFollows}). Returns {@code null} when cancellation fired during either
+     * await. A {@code started} call, already dispatched, is awaited in place of the first.
      *
      * <p>JCLAW-1182: the dispatch is secondary-aware, the way the synchronous loop's has been
      * since JCLAW-300. It fails over only while the user cannot see the switch: on a breaker
@@ -1314,7 +1303,8 @@ final class StreamingAgentRunner {
             @Nullable List<ToolDef> tools,
             AgentRunner.StreamingCallbacks cb, @Nullable Integer maxTokens,
             @Nullable String thinkingMode, @Nullable String channelType,
-            AtomicBoolean isCancelled, Agent agent, LlmProvider.@Nullable Fallback fallback,
+            AtomicBoolean isCancelled, Agent agent, Conversation conversation,
+            ContextWindowManager.OverflowBudget overflow, LlmProvider.@Nullable Fallback fallback,
             LlmProvider.@Nullable StreamAccumulator started)
             throws InterruptedException {
         var accumulator = started != null ? started : StreamedCall.start(
@@ -1323,11 +1313,15 @@ final class StreamingAgentRunner {
 
         if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) return null;
 
-        // A 5xx that is, or carries behind a fallback's failure, the primary's refusal for length is left to the turn's
-        // smaller resend to the primary, as this retry would resend what the primary refused; the caller makes the
-        // retry in its place when the trim finds nothing to drop.
-        if (retriesTransient(accumulator) && !ToolCallLoopRunner.overflowed(primary, accumulator)) {
-            EventLogger.warn("llm", agent.name, null, "Retrying streaming after transient error");
+        // Retry once on transient 5xx errors. Matched on the class the driver attaches
+        // (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches.
+        // JCLAW-1188: a breaker's refusal is not transient — retrying re-enters the same open
+        // breaker and can spend a HALF_OPEN permit the first refusal was waiting on.
+        // An unread call has retried already, as the sync engine's does.
+        if (!StreamedCall.unread() && accumulator.error() instanceof LlmProvider.LlmException.ServerError
+                && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)
+                && !smallerResendFollows(agent, conversation, primary, messages, tools, overflow, accumulator)) {
+            EventLogger.warn("llm", agent.name, channelType, "Retrying streaming after transient error");
             accumulator = StreamedCall.start(
                     primary, fallback, effectiveModelIdForCall, messages, tools,
                     cb.onToken(), cb.onReasoning(), maxTokens, thinkingMode, channelType);
@@ -1337,14 +1331,19 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * Whether round 1 retries {@code acc} once, unchanged: a transient 5xx on a read call. Matched on the class the
-     * driver attaches (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches. A breaker's
-     * refusal is not transient: retrying re-enters the same open breaker and can spend a HALF_OPEN permit the first
-     * refusal was waiting on (JCLAW-1188). An unread call has retried already, as the sync engine's does.
+     * Whether the turn's overflow recovery answers {@code acc}, a round-1 call on {@code messages}, with a smaller resend
+     * to {@code primary}: before any output, it failed in the primary's own refusal for length, or in a fallback's
+     * failure carrying it, and the trim has something to drop. Round 1's 5xx retry would resend what the primary
+     * refused, so the resend takes its place; when the trim has nothing to drop, no resend follows and the retry is made.
      */
-    private static boolean retriesTransient(LlmProvider.StreamAccumulator acc) {
-        return !StreamedCall.unread() && acc.error() instanceof LlmProvider.LlmException.ServerError
-                && !(acc.error() instanceof LlmProvider.LlmException.BreakerOpen);
+    private static boolean smallerResendFollows(Agent agent, Conversation conversation, LlmProvider primary,
+                                                List<ChatMessage> messages, @Nullable List<ToolDef> tools,
+                                                ContextWindowManager.OverflowBudget overflow,
+                                                LlmProvider.StreamAccumulator acc) {
+        var refusal = ContextWindowManager.refusalBy(primary, acc.error());
+        // Round 1 carries no tool images, so the recovery's trim adds nothing to messages.
+        return refusal != null && !acc.deltaSent() && overflow.wouldTrim(messages, agent, conversation, primary, tools,
+                ContextWindowManager.Additions.NONE, refusal);
     }
 
     /**
@@ -1359,15 +1358,16 @@ final class StreamingAgentRunner {
             @Nullable List<ToolDef> tools,
             AgentRunner.StreamingCallbacks cb, @Nullable Integer maxTokens,
             @Nullable String thinkingMode, @Nullable String channelType,
-            AtomicBoolean isCancelled, Agent agent, Conversation conversation, StreamedMediaRetry media,
+            AtomicBoolean isCancelled, Agent agent, Conversation conversation,
+            ContextWindowManager.OverflowBudget overflow, StreamedMediaRetry media,
             boolean firstCall, LlmProvider.@Nullable Fallback fallback,
             LlmProvider.@Nullable StreamAccumulator started) throws InterruptedException {
         var acc = streamFirstRoundWithRetry(primary, effectiveModelId, messages, tools, cb, maxTokens,
-                thinkingMode, channelType, isCancelled, agent, fallback, started);
+                thinkingMode, channelType, isCancelled, agent, conversation, overflow, fallback, started);
         if (acc == null) return null;
         return media.settle(agent, conversation, primary, firstCall, messages, acc, rewritten ->
                 streamFirstRoundWithRetry(primary, effectiveModelId, rewritten, tools, cb, maxTokens,
-                        thinkingMode, channelType, isCancelled, agent, fallback, null));
+                        thinkingMode, channelType, isCancelled, agent, conversation, overflow, fallback, null));
     }
 
     /**

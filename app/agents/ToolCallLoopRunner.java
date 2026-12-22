@@ -482,12 +482,29 @@ public final class ToolCallLoopRunner {
             var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave,
                     ContextWindowManager.refusalBy(primary, e));
             if (trimmed == null) throw e;
+            // Nothing else notes a fallback's failure on this path, and the turn no longer ends on it.
+            SubscriptionUsage.noteFailure(e);
+            logFallbackFailure(agent, conversation.channelType, primary, fallback, e);
             var resend = withNote(weave.apply(trimmed), note);
             logOverflowRetry(agent, conversation.channelType, sendMessages, resend);
             var retryMaxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, resend, tools);
             return LlmProvider.chatStreamedWithFailover(primary, fallback, modelId, resend, tools,
                     retryMaxTokens, thinkingMode, conversation.channelType);
         }
+    }
+
+    /**
+     * Logs {@code failure}, the fallback's after {@code primary} refused for length, which the smaller resend to the
+     * primary answers in its place, unless it is a refusal for length too: the turn no longer ends on it, so nothing else
+     * would show a fallback that is down or whose key was revoked.
+     */
+    private static void logFallbackFailure(Agent agent, @Nullable String channel, LlmProvider primary,
+                                           LlmProvider.@Nullable Fallback fallback, @Nullable Throwable failure) {
+        if (failure == null || fallback == null || ContextWindowManager.contextWindowRefusal(failure) != null) return;
+        EventLogger.warn("llm", agent.name, channel,
+                "%s / %s failed after %s refused the request as longer than the context window: %s".formatted(
+                        fallback.provider().config().name(), fallback.modelId(), primary.config().name(),
+                        failure.getMessage()));
     }
 
     private static void logOverflowRetry(Agent agent, @Nullable String channel, List<ChatMessage> refused,
@@ -1078,6 +1095,10 @@ public final class ToolCallLoopRunner {
         if (overflowed(ctx.provider(), accumulator)) {
             var recovered = recoverOverflowedStream(ctx, view, note, accumulator);
             if (recovered == null) return null;
+            // A later call took the place of this failure, which continuationFailure would otherwise note, as round 1
+            // notes its own before its recovery.
+            var superseded = accumulator.error();
+            if (recovered != accumulator && superseded != null) SubscriptionUsage.noteFailure(superseded);
             var refusal = refusedForLength(recovered);
             if (refusal != null) throw refusal;
             accumulator = recovered;
@@ -1174,6 +1195,10 @@ public final class ToolCallLoopRunner {
                 ctx.overflow().trimForRetry(view, ctx.agent(), ctx.conversation(), ctx.provider(), ctx.tools(), images,
                         sizedBy));
         if (trimmed == null) return attempt;
+        // Its caller notes refused's failure; the fallback asked alone failed here, where only the resend sees it.
+        var failed = attempt.error();
+        if (attempt != refused && failed != null) SubscriptionUsage.noteFailure(failed);
+        logFallbackFailure(ctx.agent(), ctx.channelType(), ctx.provider(), ctx.fallback(), failed);
         var resend = withNote(images.apply(trimmed), note);
         logOverflowRetry(ctx.agent(), ctx.channelType(), sent, resend);
         var modelId = Objects.requireNonNull(

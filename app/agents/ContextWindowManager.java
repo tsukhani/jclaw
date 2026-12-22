@@ -545,6 +545,18 @@ public final class ContextWindowManager {
             tokens = budget;
             return fitToBudget(refused, agent, conv, provider, tools, budget, additions);
         }
+
+        /**
+         * Whether {@link #trimForRetry} with these arguments would return a list to resend. Sets no budget and changes
+         * neither {@code additions} nor the chat, so a caller can weigh the resend before the turn spends its one.
+         */
+        boolean wouldTrim(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
+                          @Nullable List<ToolDef> tools, Additions additions,
+                          LlmErrorTemplates.@Nullable Failure refusal) {
+            if (tokens != null) return false;
+            int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools, refusal);
+            return fit(refused, agent, conv, provider, tools, budget, additions).changes();
+        }
     }
 
     /**
@@ -557,14 +569,29 @@ public final class ContextWindowManager {
     static @Nullable List<ChatMessage> fitToBudget(List<ChatMessage> messages, Agent agent, Conversation conv,
                                                    LlmProvider provider, @Nullable List<ToolDef> tools, int budget,
                                                    Additions additions) {
+        var fit = fit(messages, agent, conv, provider, tools, budget, additions);
+        if (!fit.asText()) return fit.cut().reported();
+        additions.toText();
+        var kept = fit.cut().reported();
+        return kept != null ? kept : messages;
+    }
+
+    /** The cut {@link #fitToBudget} makes and whether it sends the additions as text, neither applied nor reported. */
+    private static Fit fit(List<ChatMessage> messages, Agent agent, Conversation conv, LlmProvider provider,
+                           @Nullable List<ToolDef> tools, int budget, Additions additions) {
         var cut = cut(messages, agent, conv, provider, tools, budget, additions);
         var text = additions.asText();
-        if (cut.tokens() <= budget || text == additions) return cut.reported();
+        if (cut.tokens() <= budget || text == additions) return new Fit(cut, false);
         var asText = cut(messages, agent, conv, provider, tools, budget, text);
-        if (asText.tokens() > budget && asText.tokens() >= cut.tokens()) return cut.reported();
-        additions.toText();
-        var kept = asText.reported();
-        return kept != null ? kept : messages;
+        if (asText.tokens() > budget && asText.tokens() >= cut.tokens()) return new Fit(cut, false);
+        return new Fit(asText, true);
+    }
+
+    private record Fit(Cut cut, boolean asText) {
+        /** Whether the request changes: a message is cut or dropped, or the additions go as text. */
+        boolean changes() {
+            return asText || cut.kept() != null;
+        }
     }
 
     /** {@code t} when it is a provider's refusal of a request longer than the model's context window, else null. */

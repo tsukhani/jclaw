@@ -22,6 +22,7 @@ import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
 import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
+import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -58,6 +59,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static org.awaitility.Awaitility.await;
 
@@ -122,6 +124,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         }
         if (!registered.isEmpty()) ProviderRegistry.refresh();
         providers.forEach(name -> CircuitBreakers.remove(LlmResilience.breakerName(name)));
+        providers.forEach(SubscriptionUsage::clearForTest);
     }
 
     // ─── sync loop ───────────────────────────────────────────────────────────
@@ -344,6 +347,42 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "fallback", "primary"), calls);
         assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
                 sent(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aSyncFallbackOutOfCreditAfterThePrimaryRefusedIsLoggedAndBenchedWhileTheResendAnswers() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("Answer after the fallback failed.")));
+        var fallback = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
+        var fallbackName = fallback.config().name();
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var outcome = capturing(e -> e.message().startsWith(fallbackName), events,
+                () -> runSyncLoop(primary, fallback, "web"));
+
+        assertEquals("Answer after the fallback failed.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of(fallbackName + " / " + MODEL + " failed after " + primary.config().name()
+                        + " refused the request as longer than the context window: HTTP 402: " + outOfCredit().body()),
+                messagesStartingWith(events, fallbackName + " / "), "the resend answers in its place, so it is logged");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
+    }
+
+    @Test
+    void aSyncFallbackThatAlsoRefusedForLengthIsNotLoggedAsAFailureBesideTheResend() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("Answer after trimming.")));
+        var fallback = provider("fallback", serve("fallback", calls, refusal(), text("never sent")));
+        var fallbackName = fallback.config().name();
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var outcome = capturing(e -> e.message().startsWith(fallbackName), events,
+                () -> runSyncLoop(primary, fallback, "web"));
+
+        assertEquals("Answer after trimming.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of(), messagesStartingWith(events, fallbackName), "a refusal for length is not a failure");
     }
 
     @Test
@@ -628,6 +667,71 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedContinuationFallbackOutOfCreditAfterThePrimaryRefusedIsLoggedAndBenchedWhileTheResendAnswers()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("Answer after the fallback failed.")));
+        var fallback = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
+        var fallbackName = fallback.config().name();
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var result = capturing(e -> e.message().startsWith(fallbackName), events,
+                () -> runContinuation(primary, fallback));
+
+        assertEquals("Answer after the fallback failed.", result);
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of(fallbackName + " / " + MODEL + " failed after " + primary.config().name()
+                        + " refused the request as longer than the context window: HTTP 402: " + outOfCredit().body()),
+                messagesStartingWith(events, fallbackName + " / "), "the resend answers in its place, so it is logged");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
+    }
+
+    @Test
+    void aStreamedContinuationFallbackOutOfCreditWithNothingToTrimEndsTheTurnOnItBenchedOnce() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("never sent")));
+        var fallback = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
+        var fallbackName = fallback.config().name();
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var thrown = assertThrows(LlmProvider.LlmException.class, () -> capturing(
+                e -> e.message().startsWith(fallbackName), events, () -> runContinuation(primary,
+                        new LlmProvider.Fallback(fallback, MODEL), _ -> {},
+                        List.of(ChatMessage.system(SYSTEM), ChatMessage.user(CURRENT)))));
+
+        assertEquals("HTTP 402: " + outOfCredit().body(), thrown.getMessage());
+        assertEquals(List.of("primary", "fallback"), calls, "the question alone leaves the trim nothing to drop");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
+        assertEquals(List.of(), messagesStartingWith(events, fallbackName + " / "), "no resend answers in its place");
+    }
+
+    @Test
+    void aStreamedContinuationWhoseFallbackAskedAloneIsOutOfCreditIsBenchedAndResentTrimmedToThePrimary()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
+        var fallbackName = secondary.config().name();
+        var builds = new AtomicInteger();
+        var fallback = new LlmProvider.Fallback(secondary, MODEL).sending(messages -> {
+            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
+            return messages;
+        });
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var result = capturing(e -> e.message().startsWith(fallbackName), events,
+                () -> runContinuation(provider("primary", primary), fallback, _ -> {}));
+
+        assertEquals("Answer after the fallback failed.", result);
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size());
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
+                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(1)));
+    }
+
+    @Test
     void aStreamedContinuationWhoseFallbackAskedAloneFailsAfterItsFirstDeltaIsNotResent() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text("never sent"));
@@ -851,6 +955,126 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals("Answer after the retry.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
         assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+    }
+
+    @Test
+    void aFirstStreamedRoundRetriedAfterAPlain5xxIsNotRetriedAgainWhenTheRetryRefusesForLengthWithNothingToTrim()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverError(), serverErrorRefusingForLength(), text("never sent"));
+        var name = register("primary", primary);
+        var convo = conversation(persistAgent(name, null), "web");
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.completed.get());
+        assertEquals(contextWindowMessage(name), TurnFrames.error(harness.error.get()).get("content"));
+        assertEquals(List.of("primary", "primary"), calls, "round 1 retries a 5xx once");
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseRetryMeetsThePrimarysRefusalWithNothingToTrimIsNotRetriedAgain() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverError(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), serverError(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = conversation(persistAgent(primaryName, fallbackName), "web");
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.completed.get());
+        assertEquals("HTTP 500: " + serverError().body(), harness.error.get().getMessage());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls, "round 1 retries a 5xx once");
+    }
+
+    @Test
+    void aFirstStreamedRoundRetriedWithNothingToTrimLeavesLaterRoundsUntrimmed() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), toolCall("tc2"),
+                text("Answer after two tool rounds."));
+        var secondary = serve("fallback", calls, serverError(), toolCall("tc1"), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = conversation(persistAgent(primaryName, fallbackName), "web");
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after two tool rounds.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback", "primary", "primary"), calls);
+        var last = sent(primary.bodies.get(3));
+        assertEquals(List.of("user:" + CURRENT, CLOCK, "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
+                last.subList(1, last.size()), "no trim spent the turn's budget, so no round is left out");
+        assertEquals(sent(primary.bodies.get(0)).getFirst(), last.getFirst(), "the system prompt carries no trim notice");
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseFallbackRefusesForLengthAfterThePrimaryFailedForAnotherReasonIsRetriedOnceUntrimmed()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverError(), text("The primary answered the retry in full."));
+        var secondary = serve("fallback", calls, serverErrorRefusingForLength(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("The primary answered the retry in full.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
+                "only the fallback refused for length, so the primary is sent the same request again");
+    }
+
+    @Test
+    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaIsRetriedOnceUntrimmed() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, textThenServerErrorRefusingForLength("Partial answer"),
+                text("Answer after the retry."), text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the retry.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
+                "no smaller resend follows a refusal after output, so the retry is made as before");
+    }
+
+    @Test
+    void aFirstStreamedRoundFallbackOutOfCreditAfterThePrimaryRefusedIsLoggedAndBenchedOnce() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, outOfCredit(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+        var events = new ArrayList<EventLogger.Captured>();
+
+        var harness = capturing(e -> e.message().startsWith(fallbackName), events, () -> {
+            var turn = stream(convo);
+            assertTrue(turn.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+            return turn;
+        });
+
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the fallback failed.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of(fallbackName + " / " + MODEL + " failed after " + primaryName
+                        + " refused the request as longer than the context window: HTTP 402: " + outOfCredit().body()),
+                messagesStartingWith(events, fallbackName + " / "), "the resend answers in its place, so it is logged");
+        assertEquals(1, messagesStartingWith(events, fallbackName + " is out of credit").size(),
+                "noted once, though both round 1 and its recovery see it");
+        assertTrue(SubscriptionUsage.isMarkedUnavailable(fallbackName, MODEL), "the fallback is benched");
     }
 
     @Test
@@ -1235,6 +1459,14 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 + "\"type\":\"server_error\"}}\n\n");
     }
 
+    /** {@link #textThenServerError} whose error frame refuses the request for length. */
+    private static Reply textThenServerErrorRefusingForLength(String delta) {
+        return new Reply(200, "data: {\"id\":\"c1\",\"model\":\"" + MODEL + "\",\"choices\":[{\"index\":0,"
+                + "\"delta\":{\"role\":\"assistant\",\"content\":\"" + delta + "\"}}]}\n\n"
+                + "data: {\"error\":{\"message\":\"This model's maximum context length is 100000 tokens.\","
+                + "\"type\":\"server_error\",\"code\":\"context_length_exceeded\"}}\n\n");
+    }
+
     private static Reply serverError() {
         return new Reply(500, """
                 {"error":{"message":"The server had an error while processing your request.","type":"server_error"}}""");
@@ -1245,6 +1477,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         return new Reply(500, """
                 {"error":{"message":"This model's maximum context length is 100000 tokens.","type":"server_error",\
                 "code":"context_length_exceeded"}}""");
+    }
+
+    /** A 402, which benches the provider as out of credit. */
+    private static Reply outOfCredit() {
+        return new Reply(402, """
+                {"error":{"message":"Insufficient credits on this account.","type":"insufficient_quota"}}""");
     }
 
     private static Reply unauthorized() {
@@ -1505,6 +1743,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,
                                    java.util.function.Consumer<String> statuses) throws Exception {
+        return runContinuation(primary, fallback, statuses, history());
+    }
+
+    private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,
+                                   java.util.function.Consumer<String> statuses, List<ChatMessage> history)
+            throws Exception {
         var agent = persistAgent(primary.config().name(), null);
         var convo = conversation(agent, "web");
         AgentRunner.StreamingCallbacks cb = new AgentRunner.StreamingCallbacks(
@@ -1516,11 +1760,32 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class);
         m.setAccessible(true);
         return onVirtualThread(() ->
-                ((ToolCallLoopRunner.LoopOutcome) m.invoke(null, ctx, history(), List.of(call("tc1")), "", 0)).content());
+                ((ToolCallLoopRunner.LoopOutcome) m.invoke(null, ctx, history, List.of(call("tc1")), "", 0)).content());
     }
 
     private interface Invocation<T> {
         T call() throws Exception;
+    }
+
+    /** {@code body}'s result, with every event {@code match} accepts, logged on any thread meanwhile, added to {@code into}. */
+    private static <T> T capturing(Predicate<EventLogger.Captured> match, List<EventLogger.Captured> into,
+                                   Invocation<T> body) throws Exception {
+        var result = new AtomicReference<T>();
+        var error = new AtomicReference<Exception>();
+        into.addAll(EventLogger.captureMatchingForTest(match, _ -> {
+            try {
+                result.set(body.call());
+            } catch (Exception e) {
+                error.set(e);
+            }
+        }));
+        if (error.get() != null) throw error.get();
+        return result.get();
+    }
+
+    /** The messages among {@code events} that start with {@code prefix}. */
+    private static List<String> messagesStartingWith(List<EventLogger.Captured> events, String prefix) {
+        return events.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith(prefix)).toList();
     }
 
     private static <T> T onVirtualThread(Invocation<T> body) throws Exception {
