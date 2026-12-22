@@ -1492,13 +1492,12 @@ class SideQuestionTest extends UnitTest {
         }
         turn.join(30_000);
         assertNull(turnFailure.get());
-        // The turn replies on a thread of its own, and its seal ends the stream, then clears the status.
-        for (int i = 0; i < 400 && !slack.calls().getLast().equals("status "); i++) Thread.sleep(25);
 
         assertEquals(List.of("status is typing...", "post " + Commands.SIDE_ANSWER_LABEL + SIDE), besideTheTurn);
-        // The turn's reply streams after the side answer, and only the turn's own end clears the status.
-        assertEquals(List.of("status is typing...", "post " + Commands.SIDE_ANSWER_LABEL + SIDE,
-                "start Step two moves the data.", "end stream", "status "), slack.calls());
+        // The turn's reply streams after the side answer, on its own thread, and only the turn's end clears the status.
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("status is typing...",
+                "post " + Commands.SIDE_ANSWER_LABEL + SIDE, "start Step two moves the data.", "end stream", "status "),
+                slack.calls()));
     }
 
     // --- helpers ---
@@ -1919,8 +1918,7 @@ class SideQuestionTest extends UnitTest {
         onFreshThread(() -> asOperator(convo, () -> AgentRunner.processInboundForAgentStreaming(convo.agent, "telegram",
                 convo.peerId, text, _ -> sink)));
         sink.awaitEnd();
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convo.id); i++) Thread.sleep(25);
-        assertFalse(ConversationQueue.isBusy(convo.id), "the turn never ended");
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     private static boolean isSideQuestion(JsonObject request) {
