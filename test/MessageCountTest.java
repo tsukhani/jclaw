@@ -108,7 +108,7 @@ class MessageCountTest extends FunctionalTest {
                     "application/json", "{}");
             assertIsOk(requeued);
             assertEquals("{\"result\":\"started\"}", getContent(requeued));
-            awaitIdle(chat.id);
+            AwaitFixture.awaitIdle(chat.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + INCLUDED_LINE,
                     "assistant " + HeldModel.REPLY), transcript(chat.id));
@@ -322,7 +322,7 @@ class MessageCountTest extends FunctionalTest {
     }
 
     /** Starts a side of {@code chat} with {@code question} and waits for its turn; the side's id. */
-    private long side(Seeded chat, String question) throws InterruptedException {
+    private long side(Seeded chat, String question) {
         assertIsOk(POST("/api/chat/turn", "application/json",
                 "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"/side %s\"}"
                         .formatted(chat.agentId, chat.id, question)));
@@ -332,7 +332,7 @@ class MessageCountTest extends FunctionalTest {
             return sides.getFirst().id;
         });
         used.add(sideId);
-        awaitIdle(sideId);
+        AwaitFixture.awaitIdle(sideId);
         return sideId;
     }
 
@@ -440,11 +440,6 @@ class MessageCountTest extends FunctionalTest {
                 int.class, HarnessEvent.class);
         persist.setAccessible(true);
         persist.invoke(null, runId, seq, new HarnessEvent(HarnessEvent.STEP, text, null));
-    }
-
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
     }
 
     private static List<String> transcript(long conversationId) {

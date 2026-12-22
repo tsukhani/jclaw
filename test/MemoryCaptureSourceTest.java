@@ -34,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 
 /**
  * JF-76: what a turn's memories cite as their source is the USER row the turn answers: the one it saved, else the notice
@@ -321,17 +320,14 @@ class MemoryCaptureSourceTest extends UnitTest {
         });
     }
 
-    private static void awaitReply(Long conversationId, String text) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!replied(conversationId, text) && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(replied(conversationId, text), "the drained turn never ended on " + text);
-    }
-
-    private static boolean replied(Long conversationId, String text) {
-        return !ConversationQueue.isBusy(conversationId) && Tx.run(() -> {
-            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", conversationId,
-                    MessageRole.ASSISTANT.value).fetch(1);
-            return !rows.isEmpty() && text.equals(rows.getFirst().content);
+    private static void awaitReply(Long conversationId, String text) {
+        AwaitFixture.await().untilAsserted(() -> {
+            assertFalse(ConversationQueue.isBusy(conversationId), "the drained turn never ended on " + text);
+            assertEquals(text, Tx.run(() -> {
+                List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC",
+                        conversationId, MessageRole.ASSISTANT.value).fetch(1);
+                return rows.isEmpty() ? null : rows.getFirst().content;
+            }), "the drained turn's reply");
         });
     }
 
