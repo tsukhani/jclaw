@@ -1,0 +1,5 @@
+# Bulk deletes of a search-indexed entity that are exempt from removing their Lucene documents in the same file
+# (JF-1364). A JPQL or SQL bulk delete skips @PostRemove, so the documents stay searchable unless the code removes
+# them (AGENTS.md Known pitfalls). SearchIndexBulkDeleteConformanceTest fails on a file whose bulk deletes of a scope
+# outnumber its removals from that scope, unless a line here covers the difference, and on a line no shortfall needs.
+# file under app/ | index scope | count | why these documents go some other way
