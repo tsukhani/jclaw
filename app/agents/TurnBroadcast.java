@@ -8,6 +8,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.SubagentRegistry;
 import utils.AppClock;
 
 import java.time.Instant;
@@ -32,7 +33,8 @@ import java.util.function.Supplier;
  * instead: what it had not committed is gone, and a reply after the flag is one the fenced sink dropped. A frame before
  * the terminal first commits the turn's stop marker while the turn still owns its conversation, so a view that reads
  * the saved rows on {@code stopped} finds it: a streamed turn's runner writes it only at its next cancel checkpoint,
- * and a stop that set the flag wrote it already (JF-677).
+ * and a stop that set the flag wrote it already (JF-677). A subagent run killed during a tool round sets its turn's flag
+ * too, and its frame commits no marker, as its runner writes none for a kill.
  *
  * <p>A broadcast with a {@link Tab} builds each frame once for the tab and the watchers both (JF-209).
  */
@@ -44,6 +46,8 @@ public final class TurnBroadcast {
     private final boolean owns;
     private final @Nullable AtomicBoolean cancelled;
     private final @Nullable Tab tab;
+    /** The subagent run whose turn this is, read on the turn's thread as the broadcast is made; null for any other. */
+    private final SubagentRegistry.@Nullable RunScope run;
     private volatile ConversationTurnStream.@Nullable Turn turn;
     private volatile @Nullable Instant startedAt;
     private volatile @Nullable Long ownerTurn;
@@ -55,6 +59,7 @@ public final class TurnBroadcast {
         this.owns = owns;
         this.cancelled = cancelled;
         this.tab = tab;
+        run = cancelled == null ? null : SubagentRegistry.currentRun();
     }
 
     /**
@@ -295,7 +300,9 @@ public final class TurnBroadcast {
     /** {@link #watched} for a frame before the terminal, which commits the turn's stop marker first. */
     private ConversationTurnStream.@Nullable Turn watchedMidTurn() {
         var open = openTurn();
-        if (open != null && cancelled()) commitStopMarker(open);
+        // A kill sets the flag while the run's tools run (ParallelToolExecutor.forwardKill), and the marker says the user
+        // stopped the turn: a timeout kills a run too.
+        if (open != null && cancelled() && (run == null || !run.stopRequested())) commitStopMarker(open);
         return watched();
     }
 

@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.RunCancelledException;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
@@ -41,6 +42,7 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -567,6 +569,33 @@ class StreamedTurnRoundsTest extends UnitTest {
             var outcome = SubagentRegistry.callAsRun(runId, () -> runOnCallerThread(convo, false));
 
             assertKilled(outcome, convo.id, runId);
+            assertEquals(1, bodies.size(), "no model call follows the killed round");
+            assertEquals(List.of("user: " + ASK), rows(convo.id),
+                    "a kill during the tools stops the turn's writes too, and leaves no stop marker");
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    /** The sync engine's rule the streamed turn keeps, for a session child, whose native turn runs on that engine. */
+    @Test
+    void aChildRunsSyncTurnKilledDuringAToolRoundLeavesNoStopMarker() {
+        script.addAll(List.of(json(toolCall()), json(reply("Never sent."))));
+        var convo = seedConversation(provider);
+        var runId = seedRunningRunIn(convo);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        try {
+            // The kill reaches the turn's own flag off this thread; waiting for it here means the call's end finds it set.
+            toolHook = () -> {
+                var turnFlag = Objects.requireNonNull(ToolContext.turnCancel(), "test precondition: the turn's flag");
+                SubagentRegistry.requestStop(runId);
+                AwaitFixture.await().untilTrue(turnFlag);
+            };
+
+            var kill = assertThrows(RunCancelledException.class,
+                    () -> SubagentRegistry.callAsRun(runId, () -> AgentRunner.run(convo.agent, convo, ASK)));
+
+            assertEquals("Subagent run " + runId + " canceled by operator", kill.getMessage());
             assertEquals(1, bodies.size(), "no model call follows the killed round");
             assertEquals(List.of("user: " + ASK), rows(convo.id),
                     "a kill during the tools stops the turn's writes too, and leaves no stop marker");
