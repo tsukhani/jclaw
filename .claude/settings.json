@@ -4,7 +4,12 @@
     "code-review@claude-plugins-official": false,
     "feature-dev@claude-plugins-official": false,
     "commit-commands@claude-plugins-official": false,
-    "claude-md-management@claude-plugins-official": false
+    "claude-md-management@claude-plugins-official": false,
+    "visual-explainer@visual-explainer-marketplace": false,
+    "ralph-loop@claude-plugins-official": false,
+    "frontend-design@claude-plugins-official": false,
+    "skill-creator@claude-plugins-official": false,
+    "claude-code-setup@claude-plugins-official": false
   },
   "hooks": {
     "PreToolUse": [
