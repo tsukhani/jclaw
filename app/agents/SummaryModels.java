@@ -6,6 +6,7 @@ import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.TokenUsageEstimator;
 import llm.routing.ModelRouter;
 import models.Agent;
@@ -36,8 +37,10 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
             return provider.config().name() + "/" + modelId;
         }
 
+        /** The model as its provider lists it, with the smaller window the provider reported for it in its place. */
         public @Nullable ModelInfo info() {
-            return provider.config().models().stream().filter(m -> m.id().equals(modelId)).findFirst().orElse(null);
+            return ReportedWindows.applyTo(provider.config().name(),
+                    provider.config().models().stream().filter(m -> m.id().equals(modelId)).findFirst().orElse(null));
         }
     }
 

@@ -9,6 +9,7 @@ import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
 import llm.OllamaProvider;
 import llm.OpenAiProvider;
+import llm.ReportedWindows;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.SocketEffect;
@@ -562,6 +563,7 @@ class LlmProviderFailoverTest extends UnitTest {
                     "the window the primary reported stays readable for a resend to it");
         } finally {
             forgetBreakers(primaryName, secondaryName);
+            ReportedWindows.clearForTest(primaryName);
         }
     }
 

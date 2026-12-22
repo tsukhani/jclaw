@@ -46,13 +46,30 @@ export interface ContextUsage {
 
 /**
  * A mid-turn reading: the prompt alone, since the call's completion is already inside the next call's prompt. The
- * summary point is the previous turn's, so the meter keeps its scale while the reply streams.
+ * summary point, its window and the model they were worked out on are the previous turn's, so the meter keeps its
+ * scale while the reply streams.
  */
 function liveContextUsage(tokens: number, prior: MessageUsage | null): MessageUsage {
   return {
     prompt: tokens, lastPrompt: tokens, completion: 0, total: tokens, reasoning: 0, cached: 0, durationMs: 0,
     compactAt: prior?.compactAt, contextWindow: prior?.contextWindow,
+    modelProvider: prior?.modelProvider, modelId: prior?.modelId,
   }
+}
+
+/**
+ * The window the context meter fills toward: the one Settings lists for the selected model, or the smaller one the
+ * latest reply on that model ran on, which the model's server reported (JF-1275). `listed` as given when neither
+ * applies.
+ */
+export function meterWindow(
+  usage: MessageUsage | null,
+  selected: { providerName: string | null, modelId: string | null },
+  listed: number | null,
+): number | null {
+  const measured = usage?.contextWindow
+  if (!measured || (listed && measured >= listed)) return listed
+  return usage.modelProvider === selected.providerName && usage.modelId === selected.modelId ? measured : listed
 }
 
 export function useChatUsageMeter(

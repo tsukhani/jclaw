@@ -3,7 +3,7 @@ import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
 import type { Message } from '~/types/api'
 import { billedSplitOf, type MessageUsage } from '~/utils/usage-cost'
-import { useChatUsageMeter, type UseChatUsageMeter } from '~/composables/useChatUsageMeter'
+import { meterWindow, useChatUsageMeter, type UseChatUsageMeter } from '~/composables/useChatUsageMeter'
 import type { MessageUsageRow } from '~/utils/conversation-messages'
 
 function assistant(usage: Partial<MessageUsage>): Message {
@@ -33,6 +33,44 @@ function mountMeter(msgs: Message[] = [], streamingInit = false, earlier: Messag
 // 10,000 × $3.00/M + 500 × $6.00/M = $0.033.
 const REPLY = { prompt: 100_000, completion: 1_000, promptPrice: 1.0, completionPrice: 2.0, modelId: 'kimi-k2.5', modelProvider: 'ollama-cloud' }
 const SIDE = { prompt: 10_000, completion: 500, promptPrice: 3.0, completionPrice: 6.0, modelId: 'other-model', modelProvider: 'fallback' } as MessageUsage
+
+// The model the chat has selected, and the identity a turn on it records.
+const SELECTED = { providerName: 'llama-local', modelId: 'qwen3' }
+const SLOT = { modelProvider: 'llama-local', modelId: 'qwen3' }
+
+describe('meterWindow (JF-1275)', () => {
+  it('is the smaller window the selected model\'s latest turn ran on, which its server reported', () => {
+    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, 262_144))
+      .toBe(32_768)
+  })
+
+  it('is that window one token below the listed one, and the listed one when the turn ran on it or on more', () => {
+    const on = (contextWindow: number) => ({ prompt: 1, completion: 1, contextWindow, ...SLOT }) as MessageUsage
+    expect(meterWindow(on(262_143), SELECTED, 262_144)).toBe(262_143)
+    expect(meterWindow(on(262_144), SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow(on(262_145), SELECTED, 262_144)).toBe(262_144)
+  })
+
+  it('is the listed window when the latest turn ran on another model or another provider', () => {
+    const smaller = { prompt: 1, completion: 1, contextWindow: 32_768 }
+    expect(meterWindow({ ...smaller, ...SLOT, modelId: 'other' } as MessageUsage, SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow({ ...smaller, ...SLOT, modelProvider: 'ollama-local' } as MessageUsage, SELECTED, 262_144))
+      .toBe(262_144)
+  })
+
+  it('is the listed window when no turn has usage or its usage records no window', () => {
+    expect(meterWindow(null, SELECTED, 262_144)).toBe(262_144)
+    expect(meterWindow({ prompt: 1, completion: 1, ...SLOT } as MessageUsage, SELECTED, 262_144)).toBe(262_144)
+  })
+
+  it('is the window the selected model\'s turn ran on when Settings lists none, and null with neither', () => {
+    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, null))
+      .toBe(32_768)
+    expect(meterWindow({ prompt: 1, completion: 1, contextWindow: 32_768, ...SLOT } as MessageUsage, SELECTED, 0))
+      .toBe(32_768)
+    expect(meterWindow(null, SELECTED, null)).toBeNull()
+  })
+})
 
 describe('useChatUsageMeter', () => {
   it('latestAssistantUsage picks the most recent assistant turn with usage', () => {
@@ -69,6 +107,14 @@ describe('useChatUsageMeter', () => {
     const { api } = mountMeter([earlier, user(), live], true)
 
     expect(api.contextUsage.value).toMatchObject({ prompt: 31_000, compactAt: 150_000, measuredWindow: 1_048_576 })
+  })
+
+  it('keeps the model a streaming reply\'s context was measured on, so the meter keeps its window', () => {
+    const earlier = assistant({ prompt: 20_000, lastPrompt: 20_000, completion: 100, contextWindow: 32_768, ...SLOT })
+    const live = { role: 'assistant', content: 'working', _contextTokens: 21_000 } as Message
+    const { api } = mountMeter([earlier, user(), live], true)
+
+    expect(meterWindow(api.latestAssistantUsage.value, SELECTED, 262_144)).toBe(32_768)
   })
 
   it('reads a streaming reply\'s context frame until its usage lands', () => {

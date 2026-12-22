@@ -22,6 +22,7 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.OpenAiProvider;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.TokenUsageEstimator;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
@@ -37,6 +38,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.SessionCompactor;
 import utils.CircuitBreakers;
 import utils.LatencyTrace;
 import utils.LlmErrorTemplates.Failure;
@@ -60,6 +62,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import static org.awaitility.Awaitility.await;
@@ -96,6 +99,15 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
      * lacks: over the whole request in the estimate's tokens, so only the conversion by its count leaves MIDDLE out.
      */
     private static final int STREAMED_REPORTED_WINDOW = 40_960;
+    /**
+     * About 40,000 tokens: with it, any turn's request is over {@link #STREAMED_REPORTED_WINDOW}'s trim target, and
+     * without it, a turn's full system prompt and tools beside a few short messages are well under it.
+     */
+    private static final String LONG_BRIEF = "The long brief about the harbour survey. ".repeat(5000);
+    /** A catalog window that keeps even {@link #LONG_BRIEF} under the prologue's trim and the summary trigger. */
+    private static final int LARGE_WINDOW = 1_000_000;
+    /** The prompt size a slot refusing {@link #LONG_BRIEF} reports, near the estimate's own count of that request. */
+    private static final int SLOT_COUNT = 60_000;
     private static final String GENERIC_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** The current-time block a streamed turn sends after the question, whose text changes each minute. */
@@ -117,6 +129,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() {
         ConfigService.delete(ToolResultPruner.USER_PREVIEW_PERCENT_KEY);
+        CompactionDefaults.reset();
         servers.forEach(s -> s.stop(0));
         for (var name : registered) {
             ConfigService.delete("provider." + name + ".baseUrl");
@@ -126,6 +139,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         if (!registered.isEmpty()) ProviderRegistry.refresh();
         providers.forEach(name -> CircuitBreakers.remove(LlmResilience.breakerName(name)));
         providers.forEach(SubscriptionUsage::clearForTest);
+        providers.forEach(ReportedWindows::clearForTest);
     }
 
     // ─── sync loop ───────────────────────────────────────────────────────────
@@ -1297,6 +1311,66 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 sentAfterSystem(primary.bodies.get(1)));
     }
 
+    // ─── a window the provider reported, on later turns (JF-1275) ──────────
+
+    @Test
+    void aLaterStreamedTurnIsTrimmedToTheWindowLlamaCppReportedBeforeItIsSentAndIsNotRefused() throws Exception {
+        withoutSummaries();
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serveSlot("primary", calls, llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, SLOT_COUNT),
+                text("First answer."), text("Second answer."));
+        var name = register("primary", slot, LARGE_WINDOW);
+        var convo = seededConversation(persistAgent(name, null), LONG_BRIEF, SHORT_ANSWER);
+
+        assertEquals("First answer.", streamedTurn(convo));
+        assertEquals("Second answer.", streamedTurn(convo));
+
+        assertEquals(List.of("primary", "primary", "primary"), calls, "the later turn is not refused");
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, "assistant:First answer.",
+                "user:" + CURRENT, CLOCK), sentAfterSystem(slot.bodies.get(2)),
+                "the later turn leaves the long brief out before it is sent");
+        assertEquals(STREAMED_REPORTED_WINDOW, contextWindowOfTheLatestReply(convo),
+                "the later turn's usage reads the window the slot reported");
+    }
+
+    @Test
+    void aLaterSyncTurnIsTrimmedToTheWindowLlamaCppReportedBeforeItIsSentAndIsNotRefused() throws Exception {
+        withoutSummaries();
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serveSlot("primary", calls, llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, SLOT_COUNT),
+                text("First answer."), text("Second answer."));
+        var name = register("primary", slot, LARGE_WINDOW);
+        var convo = seededConversation(persistAgent(name, null), LONG_BRIEF, SHORT_ANSWER);
+
+        assertEquals("First answer.", syncTurn(convo));
+        assertEquals("Second answer.", syncTurn(convo));
+
+        assertEquals(List.of("primary", "primary", "primary"), calls, "the later turn is not refused");
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, "assistant:First answer.",
+                "user:" + CURRENT, CLOCK), sentAfterSystem(slot.bodies.get(2)),
+                "the later turn leaves the long brief out before it is sent");
+        assertEquals(STREAMED_REPORTED_WINDOW, contextWindowOfTheLatestReply(convo),
+                "the later turn's usage reads the window the slot reported");
+    }
+
+    @Test
+    void aLaterTurnOnAProviderThatReportedNoWindowIsSentWholeAndRefusedOnceAsBefore() throws Exception {
+        withoutSummaries();
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serveSlot("primary", calls, refusal(), text("First answer."), text("Second answer."));
+        var name = register("primary", slot, LARGE_WINDOW);
+        var convo = seededConversation(persistAgent(name, null), LONG_BRIEF, SHORT_ANSWER);
+
+        assertEquals("First answer.", streamedTurn(convo));
+        assertEquals("Second answer.", streamedTurn(convo));
+
+        assertEquals(List.of("primary", "primary", "primary", "primary"), calls,
+                "each turn is refused once and resent smaller");
+        assertEquals("user:" + LONG_BRIEF, sentAfterSystem(slot.bodies.get(2)).getFirst(),
+                "the later turn is sent with the long brief, which the catalog's window takes");
+        assertEquals(LARGE_WINDOW, contextWindowOfTheLatestReply(convo));
+    }
+
     // ─── the trim itself ─────────────────────────────────────────────────────
 
     @Test
@@ -1379,6 +1453,59 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals((int) (estimate / 2 * 0.75), budget,
                 "the provider counted the request at twice the slot, so the slot holds half the estimate, more than "
                         + "the slot itself");
+    }
+
+    @Test
+    void aProviderCountingFewerTokensThanTheEstimateStillHoldsMoreOfThemOnceItsWindowIsLearned() throws Exception {
+        var messages = history();
+        int estimate = estimate(messages);
+        int slot = REPORTED_WINDOW - 4096;
+        var provider = offlineProviderThatReported(REPORTED_WINDOW);
+
+        int budget = overflowBudget(messages, provider,
+                offlineRefusal(provider.config().name(), REPORTED_WINDOW, 2 * slot));
+
+        assertEquals((int) (estimate / 2 * 0.75), budget,
+                "the refusal's own count converts the window it reports, which the provider learned from it raw");
+    }
+
+    @Test
+    void aRefusalReportingNoWindowIsResentWithinTheWindowTheProviderReportedEarlier() throws Exception {
+        var messages = history();
+        assertTrue(estimate(messages) > REPORTED_WINDOW, "precondition: the estimate is over the reported window");
+        var provider = offlineProviderThatReported(REPORTED_WINDOW);
+        var settingsOnly = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, provider.config().name(), MODEL, null, WINDOW,
+                null, null);
+
+        int budget = overflowBudget(messages, provider, settingsOnly);
+
+        assertEquals((int) ((REPORTED_WINDOW - 4096) * 0.75), budget);
+    }
+
+    @Test
+    void aSyncCallTheSlotRefusesTeachesTheProviderTheWindowItReported() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW));
+        var provider = provider("primary", slot);
+
+        assertThrows(LlmProvider.LlmException.class,
+                () -> provider.chat(MODEL, history(), null, null, null, null));
+
+        assertEquals(REPORTED_WINDOW, ReportedWindows.of(provider.config().name(), MODEL));
+    }
+
+    @Test
+    void aWindowTheFallbackReportedIsLearnedForTheFallbackAlone() throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = provider("primary", serve("primary", calls, refusal(), text("Answer.")));
+        var secondary = provider("fallback", serve("fallback", calls,
+                llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history)), text("never sent")));
+
+        runSyncLoop(primary, secondary, "web", history);
+
+        assertNull(ReportedWindows.of(primary.config().name(), MODEL));
+        assertEquals(REPORTED_WINDOW, ReportedWindows.of(secondary.config().name(), MODEL));
     }
 
     @Test
@@ -1619,14 +1746,34 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     /** {@link #serve} that runs {@code onRequest} once each request has arrived, before it is answered. */
     private ScriptedLlm serve(String label, List<String> calls, Runnable onRequest, Reply... replies)
             throws IOException {
-        var bodies = new CopyOnWriteArrayList<String>();
         var next = new AtomicInteger();
+        return serveAnswering(label, calls, onRequest,
+                _ -> replies[Math.min(next.getAndIncrement(), replies.length - 1)]);
+    }
+
+    /**
+     * A slot with no room for {@link #LONG_BRIEF}: every request carrying it gets {@code refusal}, as llama.cpp refuses a
+     * prompt over its window whatever the request before it was, and the others get the next of {@code answers}.
+     */
+    private ScriptedLlm serveSlot(String label, List<String> calls, Reply refusal, Reply... answers)
+            throws IOException {
+        var next = new AtomicInteger();
+        return serveAnswering(label, calls, () -> {}, body -> body.contains("The long brief about the harbour survey.")
+                ? refusal
+                : answers[Math.min(next.getAndIncrement(), answers.length - 1)]);
+    }
+
+    /** A chat endpoint answering each request with what {@code answer} makes of its body. */
+    private ScriptedLlm serveAnswering(String label, List<String> calls, Runnable onRequest,
+                                       Function<String, Reply> answer) throws IOException {
+        var bodies = new CopyOnWriteArrayList<String>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
-            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(body);
             calls.add(label);
             onRequest.run();
-            var reply = replies[Math.min(next.getAndIncrement(), replies.length - 1)];
+            var reply = answer.apply(body);
             if (reply.status() == 200 && reply.body().startsWith("data: ")) {
                 var frames = reply.body().getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -1657,6 +1804,15 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 List.of(new ModelInfo(MODEL, "Test", WINDOW, 4096, false))));
     }
 
+    /** An offline provider of its own that has reported a window of {@code window} for {@link #MODEL}. */
+    private OpenAiProvider offlineProviderThatReported(int window) {
+        var name = "jf127-offline-" + System.nanoTime();
+        providers.add(name);
+        ReportedWindows.learn(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, name, MODEL, null, WINDOW, window, null));
+        return new OpenAiProvider(new ProviderConfig(name, "http://127.0.0.1:1/v1", "sk-test",
+                List.of(new ModelInfo(MODEL, "Test", WINDOW, 4096, false))));
+    }
+
     private static OpenAiProvider offlineProvider() {
         return new OpenAiProvider(new ProviderConfig("jf127-offline", "http://127.0.0.1:1/v1", "sk-test",
                 List.of(new ModelInfo(MODEL, "Test", WINDOW, 4096, false))));
@@ -1668,13 +1824,22 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** {@link #register(String, ScriptedLlm)} for a model listed with {@code capabilities}, JSON members led by a comma. */
     private String register(String label, ScriptedLlm llm, String capabilities) {
+        return register(label, llm, WINDOW, capabilities);
+    }
+
+    /** {@link #register(String, ScriptedLlm)} for a model listed with a window of {@code window}. */
+    private String register(String label, ScriptedLlm llm, int window) {
+        return register(label, llm, window, "");
+    }
+
+    private String register(String label, ScriptedLlm llm, int window, String capabilities) {
         var name = "jf127-" + label + "-" + System.nanoTime();
         providers.add(name);
         registered.add(name);
         ConfigService.set("provider." + name + ".baseUrl", llm.baseUrl());
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
         ConfigService.set("provider." + name + ".models", "[{\"id\":\"" + MODEL + "\",\"name\":\"Test\",\"contextWindow\":"
-                + WINDOW + ",\"maxTokens\":4096" + capabilities + "}]");
+                + window + ",\"maxTokens\":4096" + capabilities + "}]");
         ProviderRegistry.refresh();
         return name;
     }
@@ -1707,8 +1872,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** A web conversation whose stored history is the oldest question and {@code answer}. */
     private static Conversation seededConversation(Agent agent, String answer) {
+        return seededConversation(agent, OLDEST, answer);
+    }
+
+    /** A web conversation whose stored history is {@code question} and {@code answer}. */
+    private static Conversation seededConversation(Agent agent, String question, String answer) {
         var convo = ConversationService.create(agent, "web", "jf127-peer-" + System.nanoTime());
-        for (var row : List.of(ChatMessage.user(OLDEST), ChatMessage.assistant(answer))) {
+        for (var row : List.of(ChatMessage.user(question), ChatMessage.assistant(answer))) {
             var msg = new Message();
             msg.conversation = convo;
             msg.role = row.role();
@@ -1942,6 +2112,39 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         AgentRunner.runStreaming(convo.agent, convo.id, convo.channelType, convo.peerId, CURRENT,
                 new AtomicBoolean(false), cb, null);
         return h;
+    }
+
+    /**
+     * Leaves every summary out: a conversation past the smaller window a slot reported is due one, whose calls the slot
+     * would answer too, and these turns test the trim that follows.
+     */
+    private static void withoutSummaries() {
+        ConfigService.set(SessionCompactor.MIN_SUMMARY_TOKENS_KEY, String.valueOf(Integer.MAX_VALUE));
+    }
+
+    /** The reply of a streamed turn asking {@link #CURRENT} on {@code convo}, once the turn has ended. */
+    private static String streamedTurn(Conversation convo) throws InterruptedException {
+        var harness = stream(convo);
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        AwaitFixture.awaitTurnEnded(convo.id);
+        return harness.completed.get();
+    }
+
+    /** The reply of a sync turn asking {@link #CURRENT} on {@code convo}, as a channel runs one. */
+    private static String syncTurn(Conversation convo) throws Exception {
+        var reply = onVirtualThread(() -> AgentRunner.run(convo.agent, convo, CURRENT).response());
+        AwaitFixture.awaitTurnEnded(convo.id);
+        return reply;
+    }
+
+    /** The context window the usage of {@code convo}'s latest reply records. */
+    private static int contextWindowOfTheLatestReply(Conversation convo) {
+        return SeparateTx.run(() -> {
+            Message reply = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id DESC", convo.id,
+                    MessageRole.ASSISTANT.value).first();
+            return JsonParser.parseString(reply.usageJson).getAsJsonObject().get("contextWindow").getAsInt();
+        });
     }
 
     private static int overflowBudget(List<ChatMessage> messages, LlmProvider provider) throws Exception {

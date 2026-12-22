@@ -2027,8 +2027,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
         if (reply.statusCode() >= 400 && reply.statusCode() < 500) {
             var body = sanitizeErrorBody(reply.body(), config.apiKey());
+            var failure = site.classifying(reply.statusCode(), reply.body());
+            ReportedWindows.learn(failure);
             throw new LlmException.ClientError("HTTP %d from %s: %s".formatted(reply.statusCode(), config.name(), body),
-                    site.classifying(reply.statusCode(), reply.body()), reply.statusCode(), body);
+                    failure, reply.statusCode(), body);
         }
 
         return new AttemptOutcome(null, new LlmException.ServerError("HTTP %d from %s: %s".formatted(

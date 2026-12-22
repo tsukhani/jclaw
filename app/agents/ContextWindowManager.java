@@ -625,18 +625,22 @@ public final class ContextWindowManager {
     }
 
     /**
-     * {@link #OVERFLOW_RETRY_SHARE} of the smallest of {@code refused}'s estimate, the catalog window's trim target
-     * and the trim target of the window {@code refusal} reports ({@link #reportedCeiling}).
+     * {@link #OVERFLOW_RETRY_SHARE} of the smallest of {@code refused}'s estimate, the model's window's trim target
+     * and the trim target of the window {@code refusal} reports ({@link #reportedCeiling}). When {@code refusal} reports
+     * one, the model's window is the catalog's: the provider has just learned the reported one from it, raw
+     * ({@link llm.ReportedWindows}), and the refusal's own count converts it better.
      */
     static int overflowBudget(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
                               @Nullable List<ToolDef> tools, LlmErrorTemplates.@Nullable Failure refusal) {
         int estimate = adjustedPromptTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
                 estimateProviderPromptTokens(agent, conv, provider, refused, tools));
-        var modelInfo = ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null);
+        int reported = reportedCeiling(refusal, provider, estimate);
+        var modelInfo = (reported != Integer.MAX_VALUE
+                ? ModelResolver.listedModelInfo(agent, conv, provider)
+                : ModelResolver.resolveModelInfo(agent, conv, provider)).orElse(null);
         int ceiling = modelInfo != null && modelInfo.contextWindow() > 0
                 ? modelInfo.contextWindow() - reservationFor(modelInfo.contextWindow())
                 : estimate;
-        int reported = reportedCeiling(refusal, provider, estimate);
         return (int) (Math.min(Math.min(estimate, ceiling), reported) * OVERFLOW_RETRY_SHARE);
     }
 

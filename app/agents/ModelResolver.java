@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
 import llm.routing.RoutedTurn;
 import models.Agent;
 import models.Conversation;
@@ -109,11 +110,23 @@ public final class ModelResolver {
         return Optional.ofNullable(modelInfo(agent, provider, modelId));
     }
 
+    /** {@link #resolveModelInfo} with the window the catalog lists, not one the provider reported. */
+    static Optional<ModelInfo> listedModelInfo(Agent agent, Conversation conv, LlmProvider provider) {
+        var modelId = effectiveModelId(agent, conv);
+        if (modelId == null) return Optional.empty();
+        return Optional.ofNullable(listed(agent, provider, modelId));
+    }
+
     /**
      * {@code modelId} as {@code provider} lists it, less each input {@code agent}'s media switches turn off
-     * ({@link MediaSwitches#applyTo}); null when the provider does not list it.
+     * ({@link MediaSwitches#applyTo}), with the smaller window the provider reported for it in place of the listed one
+     * ({@link ReportedWindows#applyTo}); null when the provider does not list it.
      */
     public static @Nullable ModelInfo modelInfo(@Nullable Agent agent, LlmProvider provider, String modelId) {
+        return ReportedWindows.applyTo(provider.config().name(), listed(agent, provider, modelId));
+    }
+
+    private static @Nullable ModelInfo listed(@Nullable Agent agent, LlmProvider provider, String modelId) {
         var listed = provider.config().models().stream().filter(m -> modelId.equals(m.id())).findFirst().orElse(null);
         return MediaSwitches.of(agent).applyTo(listed);
     }

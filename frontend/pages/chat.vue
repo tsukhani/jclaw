@@ -38,7 +38,7 @@ import { fetchMessagesAfter } from '~/utils/conversation-messages'
 import type { Agent, AgentSkill, AgentTool, ChatQuote, ChecklistItem, Conversation, Message, ConfigResponse, Prompt, SlashCommand } from '~/types/api'
 import { useChatComposer } from '~/composables/useChatComposer'
 import { useChatMessageActions } from '~/composables/useChatMessageActions'
-import { useChatUsageMeter } from '~/composables/useChatUsageMeter'
+import { meterWindow, useChatUsageMeter } from '~/composables/useChatUsageMeter'
 import { useChatAttachments } from '~/composables/useChatAttachments'
 import { useChatScroll } from '~/composables/useChatScroll'
 import { useChatConversation, type ChatConversationLoadHooks } from '~/composables/useChatConversation'
@@ -195,6 +195,7 @@ const {
 const {
   selectedAgent,
   currentConversation,
+  resolvedModel,
   selectedModelInfo,
   selectedModelKey,
   thinkingSupported,
@@ -714,16 +715,19 @@ function refetchPendingSelfEditRecords(): Promise<LiveSelfEditRecord[]> | undefi
 // streaming and the side answers' usage useChatBtw reads.
 const {
   shouldShowModelSwitchIndicator,
+  latestAssistantUsage,
   contextUsage,
   conversationCumulativeTokens,
   conversationCostSummary,
 } = useChatUsageMeter(displayMessages, streaming, earlierUsages, btw.usages)
 
+const meterContextWindow = computed(() => meterWindow(latestAssistantUsage.value, resolvedModel.value,
+  (selectedModelInfo.value?.contextWindow as number | undefined) ?? null))
+
 // A summary point worked out on another model's window would misstate the one now selected.
 const meterCompactAt = computed(() => {
   const u = contextUsage.value
-  const window = (selectedModelInfo.value?.contextWindow as number | undefined) ?? null
-  return u.compactAt != null && u.measuredWindow === window ? u.compactAt : null
+  return u.compactAt != null && u.measuredWindow === meterContextWindow.value ? u.compactAt : null
 })
 
 // The meter's counts come from the open conversation's row, fetched when the 50 conversations the page lists do not
@@ -1546,7 +1550,7 @@ function exportConversation() {
                 v-if="!isEmptyChat"
                 :prompt-tokens="contextUsage.prompt"
                 :completion-tokens="contextUsage.completion"
-                :context-window="(selectedModelInfo?.contextWindow as number | undefined) ?? null"
+                :context-window="meterContextWindow"
                 :compact-at="meterCompactAt"
                 :summarized-since-reply="meterSummarizedSinceReply"
                 :cumulative-tokens="conversationCumulativeTokens"

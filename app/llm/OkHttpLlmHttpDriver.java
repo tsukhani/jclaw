@@ -269,6 +269,7 @@ final class OkHttpLlmHttpDriver {
     private static LlmProvider.LlmException failureOf(int status, String messagePrefix, String body,
                                                       String authHeader, CallSite site) {
         var failure = site.classifying(status, body);
+        ReportedWindows.learn(failure);
         var sanitized = sanitizeErrorBody(body, authHeader);
         var message = messagePrefix + sanitized;
         if (status == 429) return new LlmProvider.LlmException.RateLimited(message, null, failure);

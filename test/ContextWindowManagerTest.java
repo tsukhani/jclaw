@@ -11,6 +11,7 @@ import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.LlmTypes.Usage;
 import llm.OpenAiProvider;
+import llm.ReportedWindows;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
@@ -22,6 +23,8 @@ import services.ConversationService;
 import services.EventLogger;
 import services.SessionCompactor;
 import tools.ConversationSearchTool;
+import utils.LlmErrorTemplates.Failure;
+import utils.LlmErrorTemplates.Remedy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -50,10 +53,13 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     private static final String PROV = "cwm-prov";
     private static final String MODEL = "cwm-model";
 
+    private final List<String> reportedBy = new ArrayList<>();
+
     @AfterEach
     void cleanup() {
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + PROV + "." + MODEL);
         ConfigService.delete(ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + PROV);
+        reportedBy.forEach(ReportedWindows::clearForTest);
     }
 
     // ─── reflection helpers ──────────────────────────────────────────────────
@@ -156,6 +162,19 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
                 List.of(new ModelInfo("model-1", "Model 1", contextWindow, maxTokens, false))));
     }
 
+    /**
+     * A provider listing {@code model-1} with a window of 1,000,000 and a reply cap of 100,000, which has reported a
+     * window of {@code window} for it.
+     */
+    private LlmProvider providerThatReported(int window) {
+        var name = "cwm-reported-" + System.nanoTime();
+        reportedBy.add(name);
+        ReportedWindows.learn(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, name, "model-1", null, 1_000_000, window,
+                null));
+        return new OpenAiProvider(new ProviderConfig(name, "http://test", "key",
+                List.of(new ModelInfo("model-1", "Model 1", 1_000_000, 100_000, false))));
+    }
+
     private static Agent agentUsing(String modelId) {
         var a = new Agent();
         a.name = "cwm-test";
@@ -244,6 +263,14 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     }
 
     @Test
+    void effectiveMaxTokensFitsTheReplyInAWindowTheProviderReported() throws Exception {
+        var reported = effectiveMaxTokens(agentUsing("model-1"), providerThatReported(2000), SMALL_PROMPT);
+
+        assertEquals(effectiveMaxTokens(agentUsing("model-1"), providerWith(2000, 100_000), SMALL_PROMPT), reported);
+        assertTrue(reported < 2000, "the reported window bounds the reply, not the catalog's 1,000,000: " + reported);
+    }
+
+    @Test
     void effectiveMaxTokensBoundedByContextFit() throws Exception {
         int min = intConst("MIN_OUTPUT_TOKENS");
         // Small window, huge configured cap → the context-fit bound wins, so the
@@ -308,6 +335,24 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         assertEquals("[1 earlier message of this conversation is left out of this request to fit the model's context "
                 + "window. It is still stored, and conversation_search with includeCurrent set to true can find it.]",
                 trimNotice(1, true));
+    }
+
+    @Test
+    void theTrimFitsAWindowTheProviderReportedAsItFitsACatalogWindowOfThatSize() throws Exception {
+        var messages = longHistory();
+        var provider = providerThatReported(4000);
+
+        var out = trim(messages, agentUsing("model-1"), provider, List.of());
+
+        assertTrue(out.size() < messages.size(), "the history must not fit the reported window's 2,000-token target");
+        assertEquals(trim(messages, agentUsing("model-1"), providerWith(4000, 8000), List.of()), out);
+    }
+
+    @Test
+    void theTrimLeavesAListTheCatalogWindowTakesWholeWhenNoWindowWasReported() throws Exception {
+        var messages = longHistory();
+
+        assertSame(messages, trim(messages, agentUsing("model-1"), providerWith(1_000_000, 8000), List.of()));
     }
 
     @Test

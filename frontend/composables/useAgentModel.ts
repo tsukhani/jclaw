@@ -50,6 +50,8 @@ export interface CommandPick {
 export interface UseAgentModel {
   selectedAgent: ComputedRef<Agent | undefined>
   currentConversation: ComputedRef<Conversation | null>
+  /** The model the next turn runs on: the router's latest pick on Auto. */
+  resolvedModel: ComputedRef<{ providerName: string | null, modelId: string | null }>
   selectedModelInfo: ComputedRef<ProviderModel | null>
   selectedModelKey: ComputedRef<string>
   thinkingSupported: ComputedRef<boolean>
@@ -500,6 +502,7 @@ export function useAgentModel(deps: UseAgentModelDeps): UseAgentModel {
   return {
     selectedAgent,
     currentConversation,
+    resolvedModel,
     selectedModelInfo,
     selectedModelKey,
     thinkingSupported,

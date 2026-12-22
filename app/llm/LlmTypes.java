@@ -470,6 +470,13 @@ public final class LlmTypes {
                     cachedReadPrice, cacheWritePrice, thinkingLevels, alwaysThinks);
         }
 
+        /** This model with a context window of {@code window}. */
+        public ModelInfo withContextWindow(int window) {
+            return new ModelInfo(id, name, window, maxTokens, supportsThinking, supportsVision, supportsAudio,
+                    supportsVideo, supportsTools, promptPrice, completionPrice, cachedReadPrice, cacheWritePrice,
+                    thinkingLevels, alwaysThinks);
+        }
+
         /**
          * Resolve the effective list of reasoning-effort levels this model accepts.
          * Returns the model's explicit list when non-empty, otherwise
