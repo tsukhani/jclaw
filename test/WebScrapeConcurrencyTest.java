@@ -13,10 +13,15 @@ import tools.WebScrapeTool;
 import utils.RobotsCache;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +43,10 @@ class WebScrapeConcurrencyTest extends UnitTest {
 
     private static final String CFG_CONCURRENCY = "web_scrape.concurrency";
     private static final String SEED = "https://conc.test/";
+    private static final String[] PAGES = {
+            "https://a.conc.test/p", "https://b.conc.test/p", "https://c.conc.test/p", "https://d.conc.test/p"};
+    /** How long a held page waits for the others before answering anyway: inside the client's 20 s call timeout. */
+    private static final Duration GIVE_UP = Duration.ofSeconds(5);
 
     private final ScrapeClientSwap swap = new ScrapeClientSwap();
     private final ScrapeConfigGuard config = new ScrapeConfigGuard();
@@ -77,9 +86,7 @@ class WebScrapeConcurrencyTest extends UnitTest {
 
     /** Four subdomains, so no two share a pacing slot. */
     private void seedFourHosts() {
-        routes.put(SEED, page("Home",
-                "https://a.conc.test/p", "https://b.conc.test/p",
-                "https://c.conc.test/p", "https://d.conc.test/p"));
+        routes.put(SEED, page("Home", PAGES));
         for (var h : List.of("a", "b", "c", "d")) {
             routes.put("https://" + h + ".conc.test/p", page(h.toUpperCase()));
         }
@@ -89,19 +96,19 @@ class WebScrapeConcurrencyTest extends UnitTest {
     void aLevelIsFetchedConcurrently() {
         config.set(CFG_CONCURRENCY, "4");
         seedFourHosts();
-        routes.holdMillis = 250;
+        routes.holdUntilOpenTogether(4, GIVE_UP, PAGES);
 
         scrape("{\"url\":\"" + SEED + "\",\"maxDepth\":1}");
 
-        assertTrue(routes.maxInFlight.get() > 1,
-                "level must overlap; peak in-flight was " + routes.maxInFlight.get());
+        assertEquals(4, routes.maxInFlight.get(), "the level's four pages must be fetched at once");
     }
 
     @Test
     void concurrencyOneKeepsTheCrawlStrictlySequential() {
         config.set(CFG_CONCURRENCY, "1");
         seedFourHosts();
-        routes.holdMillis = 100;
+        // No second page opens in a sequential crawl, so each holds the full 100 ms, in which a parallel one would.
+        routes.holdUntilOpenTogether(2, Duration.ofMillis(100), PAGES);
 
         scrape("{\"url\":\"" + SEED + "\",\"maxDepth\":1}");
 
@@ -113,7 +120,7 @@ class WebScrapeConcurrencyTest extends UnitTest {
     void theCapIsClampedSoConfigCannotAskForUnboundedFanOut() {
         config.set(CFG_CONCURRENCY, "9999");
         seedFourHosts();
-        routes.holdMillis = 150;
+        routes.holdUntilOpenTogether(4, GIVE_UP, PAGES);
 
         scrape("{\"url\":\"" + SEED + "\",\"maxDepth\":1}");
 
@@ -126,22 +133,21 @@ class WebScrapeConcurrencyTest extends UnitTest {
     @Test
     void pageOrderIsDiscoveryOrderNotCompletionOrder() {
         config.set(CFG_CONCURRENCY, "4");
-        // First link is slowest, last is fastest: completion order is the reverse of
+        // Each link answers only once the one after it has: completion order is the reverse of
         // discovery order, so any output ordered by completion would show it.
-        routes.put(SEED, page("Home",
-                "https://a.conc.test/p", "https://b.conc.test/p",
-                "https://c.conc.test/p", "https://d.conc.test/p"));
+        routes.put(SEED, page("Home", PAGES));
         routes.put("https://a.conc.test/p", page("AAA"));
         routes.put("https://b.conc.test/p", page("BBB"));
         routes.put("https://c.conc.test/p", page("CCC"));
         routes.put("https://d.conc.test/p", page("DDD"));
-        routes.perUrlHoldMillis.put("https://a.conc.test/p", 400L);
-        routes.perUrlHoldMillis.put("https://b.conc.test/p", 300L);
-        routes.perUrlHoldMillis.put("https://c.conc.test/p", 200L);
-        routes.perUrlHoldMillis.put("https://d.conc.test/p", 50L);
+        routes.answerAfter("https://a.conc.test/p", "https://b.conc.test/p");
+        routes.answerAfter("https://b.conc.test/p", "https://c.conc.test/p");
+        routes.answerAfter("https://c.conc.test/p", "https://d.conc.test/p");
 
         var out = scrape("{\"url\":\"" + SEED + "\",\"maxDepth\":1}");
 
+        assertEquals(List.of(SEED, "https://d.conc.test/p", "https://c.conc.test/p", "https://b.conc.test/p",
+                "https://a.conc.test/p"), routes.answered, "test precondition: the pages answered last to first");
         // The JCLAW-1091 harness compares runs; a result whose page order varies by
         // completion timing is not comparable.
         assertTrue(out.indexOf("## https://a.conc.test/p") < out.indexOf("## https://b.conc.test/p"));
@@ -165,13 +171,38 @@ class WebScrapeConcurrencyTest extends UnitTest {
 
     static final class RouteInterceptor implements Interceptor {
         private final Map<String, String> bodies = new HashMap<>();
-        final Map<String, Long> perUrlHoldMillis = new HashMap<>();
         final List<String> hits = new ArrayList<>();
+        /** The routed URLs in the order their answers left this interceptor. */
+        final List<String> answered = new CopyOnWriteArrayList<>();
         final AtomicInteger inFlight = new AtomicInteger();
         final AtomicInteger maxInFlight = new AtomicInteger();
-        volatile long holdMillis = 0;
+        private final Set<String> held = ConcurrentHashMap.newKeySet();
+        private volatile int parties = Integer.MAX_VALUE;
+        /** Opens, and stays open, once {@code parties} requests are in flight at once. */
+        private volatile CountDownLatch openTogether = new CountDownLatch(1);
+        private volatile Duration maxHold = Duration.ZERO;
+        /** url → the URL whose answer it waits for. */
+        private final Map<String, String> answersAfter = new HashMap<>();
+        private final Map<String, CountDownLatch> answeredLatches = new ConcurrentHashMap<>();
 
         void put(String url, String body) { bodies.put(url, body); }
+
+        /** Holds each of {@code urls} until {@code parties} of them are open at once, or {@code max} has passed. */
+        void holdUntilOpenTogether(int parties, Duration max, String... urls) {
+            held.addAll(List.of(urls));
+            openTogether = new CountDownLatch(1);
+            maxHold = max;
+            this.parties = parties;
+        }
+
+        /** Holds {@code url}'s answer until {@code first} has answered, or {@code GIVE_UP} has passed. */
+        void answerAfter(String url, String first) {
+            answersAfter.put(url, first);
+        }
+
+        private CountDownLatch answeredLatch(String url) {
+            return answeredLatches.computeIfAbsent(url, _ -> new CountDownLatch(1));
+        }
 
         List<String> pageHits() {
             synchronized (hits) {
@@ -191,16 +222,22 @@ class WebScrapeConcurrencyTest extends UnitTest {
             }
             int now = inFlight.incrementAndGet();
             maxInFlight.accumulateAndGet(now, Math::max);
+            if (now >= parties) openTogether.countDown();
             try {
-                long hold = perUrlHoldMillis.getOrDefault(url, holdMillis);
-                if (hold > 0) {
-                    Thread.sleep(hold);
+                if (held.contains(url)) {
+                    openTogether.await(maxHold.toMillis(), TimeUnit.MILLISECONDS);
+                }
+                var first = answersAfter.get(url);
+                if (first != null) {
+                    answeredLatch(first).await(GIVE_UP.toMillis(), TimeUnit.MILLISECONDS);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("interrupted", e);
             } finally {
                 inFlight.decrementAndGet();
+                answered.add(url);
+                answeredLatch(url).countDown();
             }
             return new Response.Builder()
                     .request(chain.request()).protocol(Protocol.HTTP_1_1)
