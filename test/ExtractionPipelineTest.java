@@ -5,6 +5,8 @@ import com.google.gson.JsonPrimitive;
 import memory.TemporalExpressions;
 import memory.ontology.OntologySchema;
 import models.MemoryAuthorType;
+import okhttp3.Call;
+import okhttp3.EventListener;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -34,6 +36,7 @@ import services.grapheval.StoredRun;
 import utils.HttpFactories;
 
 import java.nio.file.Files;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -682,6 +685,7 @@ class ExtractionPipelineTest extends UnitTest {
             var sent = new CopyOnWriteArrayList<Request>();
             var bodies = new CopyOnWriteArrayList<JsonObject>();
             var hang = new AtomicBoolean();
+            var canceled = new CountDownLatch(1);
             Interceptor ollama = chain -> {
                 sent.add(chain.request());
                 var path = chain.request().url().encodedPath();
@@ -693,13 +697,7 @@ class ExtractionPipelineTest extends UnitTest {
                     chain.request().body().writeTo(buffer);
                     var body = JsonParser.parseString(buffer.readUtf8()).getAsJsonObject();
                     bodies.add(body);
-                    if (hang.get()) {
-                        try {
-                            Thread.sleep(1_300);
-                        } catch (InterruptedException _) {
-                            Thread.currentThread().interrupt();
-                        }
-                    }
+                    if (hang.get()) answerOnceGivenUp(canceled);
                     var answers = new JsonObject();
                     for (var q : body.getAsJsonObject("questions").entrySet()) {
                         answers.add(q.getKey(), answer(q.getValue().getAsJsonObject().getAsJsonObject("criteria").keySet(),
@@ -712,7 +710,7 @@ class ExtractionPipelineTest extends UnitTest {
                 return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
                         .message("canned").body(ResponseBody.create(json, MediaType.get("application/json"))).build();
             };
-            var client = new OkHttpClient.Builder().addInterceptor(ollama).build();
+            var client = clientOpeningOnCancel(ollama, canceled);
 
             var answered = HttpFactories.callWith(client, () -> run(TEXT, spans("Dana Reyes"),
                     Decider.ollama(base, "tev1", 5_000)));
@@ -733,12 +731,8 @@ class ExtractionPipelineTest extends UnitTest {
             assertEquals(1, sent.stream().skip(before)
                     .filter(r -> r.url().encodedPath().equals("/v1/systemone")).count(),
                     "a loaded model's timeout is not asked again: it counts against the shared breaker");
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (sent.stream().noneMatch(r -> r.url().encodedPath().equals("/api/generate"))
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(20);
-            }
-            assertTrue(sent.stream().anyMatch(r -> r.url().encodedPath().equals("/api/generate")), "the timeout pinned tev1");
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertTrue(
+                    sent.stream().anyMatch(r -> r.url().encodedPath().equals("/api/generate")), "the timeout pinned tev1"));
             // Let the pin finish so it cannot answer for a later test's pin of the same model.
             HttpFactories.callWith(client, () -> OllamaDecision.pin(base, "tev1"))
                     .get(10, TimeUnit.SECONDS);
@@ -754,6 +748,7 @@ class ExtractionPipelineTest extends UnitTest {
         try {
             var paths = new CopyOnWriteArrayList<String>();
             var asked = new AtomicInteger();
+            var canceled = new CountDownLatch(1);
             Interceptor ollama = chain -> {
                 var path = chain.request().url().encodedPath();
                 paths.add(path);
@@ -762,13 +757,7 @@ class ExtractionPipelineTest extends UnitTest {
                     var buffer = new Buffer();
                     chain.request().body().writeTo(buffer);
                     var body = JsonParser.parseString(buffer.readUtf8()).getAsJsonObject();
-                    if (asked.incrementAndGet() == 1) {
-                        try {
-                            Thread.sleep(1_300);
-                        } catch (InterruptedException _) {
-                            Thread.currentThread().interrupt();
-                        }
-                    }
+                    if (asked.incrementAndGet() == 1) answerOnceGivenUp(canceled);
                     var answers = new JsonObject();
                     for (var q : body.getAsJsonObject("questions").entrySet()) {
                         answers.add(q.getKey(), answer(q.getValue().getAsJsonObject().getAsJsonObject("criteria").keySet(),
@@ -781,7 +770,7 @@ class ExtractionPipelineTest extends UnitTest {
                 return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
                         .message("canned").body(ResponseBody.create(json, MediaType.get("application/json"))).build();
             };
-            var client = new OkHttpClient.Builder().addInterceptor(ollama).build();
+            var client = clientOpeningOnCancel(ollama, canceled);
 
             var run = HttpFactories.callWith(client, () -> run(TEXT, spans("Dana Reyes"),
                     Decider.ollama(base, "tev1", 1_000)));
@@ -792,6 +781,25 @@ class ExtractionPipelineTest extends UnitTest {
             assertEquals(1, paths.stream().filter("/api/generate"::equals).count(), "the model loaded between the two");
         } finally {
             DecisionBreakers.reset();
+        }
+    }
+
+    /** A client {@code ollama} answers for, which opens {@code canceled} once it gives a call up, as a call's timeout does. */
+    private static OkHttpClient clientOpeningOnCancel(Interceptor ollama, CountDownLatch canceled) {
+        return new OkHttpClient.Builder().addInterceptor(ollama).eventListener(new EventListener() {
+            @Override
+            public void canceled(Call call) {
+                canceled.countDown();
+            }
+        }).build();
+    }
+
+    /** For a model that hangs: returns once the client has given the call up, so the answer comes too late. */
+    private static void answerOnceGivenUp(CountDownLatch canceled) {
+        try {
+            if (!canceled.await(30, TimeUnit.SECONDS)) throw new AssertionError("the client never gave the call up");
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
         }
     }
 
