@@ -284,9 +284,12 @@ describe('Agents page — edit flow opens form and pulls per-agent state', () =>
     expect(text).toContain('Shell Allowlist')
 
     // Workspace editor renders with AGENT.md content.
-    const textareas = component.findAll<HTMLTextAreaElement>('textarea')
-    expect(textareas.length).toBeGreaterThan(0)
-    expect(textareas[0]!.element.value).toContain('helper instructions')
+    // The file comes by its own request, which can land after the form's fields.
+    await vi.waitFor(() => {
+      const textareas = component.findAll<HTMLTextAreaElement>('textarea')
+      expect(textareas.length).toBeGreaterThan(0)
+      expect(textareas[0]!.element.value).toContain('helper instructions')
+    })
 
     // JF-245: waiting messages follow the channel, so the agent has no Queue Mode card.
     expect(component.find('[data-testid="agent-queue-mode"]').exists()).toBe(false)
@@ -1085,7 +1088,7 @@ describe('Agents page — workspace file edit/save', () => {
     await openHelperEdit(component)
 
     const textarea = () => component.find<HTMLTextAreaElement>('textarea')
-    expect(textarea().element.value).toContain('helper instructions')
+    await vi.waitFor(() => expect(textarea().element.value).toContain('helper instructions'))
 
     // Click the SOUL.md tab — the workspace tabs are buttons whose text
     // matches the filename.
@@ -1110,8 +1113,10 @@ describe('Agents page — workspace file edit/save', () => {
     // preview renders the loaded markdown (renderMarkdown wraps plain text in <p>).
     expect(component.find('textarea').exists()).toBe(true)
     const preview = () => component.find('.md-preview')
-    expect(preview().exists()).toBe(true)
-    expect(preview().html()).toContain('helper instructions')
+    await vi.waitFor(() => {
+      expect(preview().exists()).toBe(true)
+      expect(preview().html()).toContain('helper instructions')
+    })
 
     // Hide the editor → preview-only.
     await toggle('Toggle editor')!.trigger('click')
