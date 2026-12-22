@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.UnitTest;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -220,8 +221,9 @@ class TelegramStreamingSinkTest extends UnitTest {
             catch (Exception e) { throw new RuntimeException(e); }
         });
 
-        // Let the awaiter enter the future.get() call, then complete it.
-        Thread.sleep(10);
+        // Complete the future only once the awaiter is parked in its timed get().
+        AwaitFixture.await().pollInterval(Duration.ofMillis(1)).untilAsserted(() ->
+                assertEquals(Thread.State.TIMED_WAITING, awaitThread.getState(), "the awaiter never parked"));
         future.complete(null);
         awaitThread.join(500);
 
@@ -576,7 +578,7 @@ class TelegramStreamingSinkTest extends UnitTest {
     // === JCLAW-342: typing heartbeat robustness (TTL + 401 circuit-breaker) ===
 
     @Test
-    void typingHeartbeatSelfStopsAtTtl() throws InterruptedException {
+    void typingHeartbeatSelfStopsAtTtl() {
         // With a zero TTL the heartbeat must self-cancel on its first tick even
         // though seal()/cancel() never fire — the safety net for a turn that
         // hangs without ever sealing.
@@ -584,12 +586,9 @@ class TelegramStreamingSinkTest extends UnitTest {
         TelegramStreamingSinkTestHooks.setTypingHeartbeatMaxMs(sink, 0);
         sink.startTypingHeartbeat();
 
-        boolean stopped = false;
-        for (int i = 0; i < 40; i++) {
-            if (!TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink)) { stopped = true; break; }
-            Thread.sleep(50);
-        }
-        assertTrue(stopped, "heartbeat must self-stop once the TTL elapses, even without seal()");
+        AwaitFixture.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                assertFalse(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink),
+                        "heartbeat must self-stop once the TTL elapses, even without seal()"));
     }
 
     @Test

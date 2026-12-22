@@ -1803,10 +1803,9 @@ class TelegramChannelTest extends TransactionalUnitTest {
             assertEquals(List.of("Background file copy still uploading after 300 ms; the turn's send returns without it"),
                     events.stream().filter(e -> e.level().equals("WARN")).map(services.EventLogger.Captured::message)
                             .toList());
-            var deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (answered().size() < 3 && System.nanoTime() < deadline) Thread.sleep(20);
-            assertEquals(List.of("sendphoto", "sendmessage", "senddocument"), answered(),
-                    "the copy still lands once its upload ends");
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                    List.of("sendphoto", "sendmessage", "senddocument"), answered(),
+                    "the copy still lands once its upload ends"));
         } finally {
             TelegramChannel.clearForTest(token);
         }
