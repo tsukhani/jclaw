@@ -34,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -78,6 +79,8 @@ class ChannelReplyOrderTest extends UnitTest {
      * still uploading when the next turn's reply would have gone out had the turn not waited for it.
      */
     private static final long COPY_UPLOAD_MS = 3_000;
+    /** How long a slow channel's ending send or file upload takes, in the sinks that stand in for one. */
+    private static final Duration SEND_WINDOW = Duration.ofSeconds(1);
 
     private HttpServer llmServer;
     private String provider;
@@ -111,11 +114,10 @@ class ChannelReplyOrderTest extends UnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
@@ -231,7 +233,7 @@ class ChannelReplyOrderTest extends UnitTest {
         queueBehindTheModelCall(conversationId, "telegram", PEER);
         turn.join(30_000);
         assertFalse(turn.isAlive(), "the first turn's call never returned");
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertInstanceOf(IllegalStateException.class, failure.get());
         assertEquals("Telegram is down", failure.get().getMessage());
@@ -251,7 +253,7 @@ class ChannelReplyOrderTest extends UnitTest {
         AgentRunner.processInboundForAgentStreaming(agent(), "telegram", peer, ASK, _ -> sink);
         queueBehindTheModelCall(conversationId, "telegram", peer);
         sink.awaitEnd();
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
         assertEquals(List.of("seal " + STORY), sink.events());
@@ -276,7 +278,7 @@ class ChannelReplyOrderTest extends UnitTest {
         queueBehindTheModelCall(conversationId, "telegram", PEER);
         turn.join(30_000);
         assertFalse(turn.isAlive(), "the first turn's call never returned");
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
         assertEquals(List.of(STORY), sent);
@@ -314,7 +316,7 @@ class ChannelReplyOrderTest extends UnitTest {
                     resumedRelease.countDown();
                 }
                 awaitSent(telegram, 4);
-                awaitIdle(conversationId);
+                AwaitFixture.awaitIdle(conversationId);
 
                 assertEquals(ConversationQueue.OperatorStop.STOPPED, stop, "the resumed turn had saved no reply");
                 assertEquals(List.of("(1/2)", "(2/2)", AgentRunner.STOP_NOTICE, REPLY),
@@ -350,7 +352,7 @@ class ChannelReplyOrderTest extends UnitTest {
                 turn.join(30_000);
                 assertFalse(turn.isAlive(), "the first turn's call never returned");
                 awaitSent(telegram, 1);
-                awaitIdle(conversationId);
+                AwaitFixture.awaitIdle(conversationId);
 
                 assertEquals(List.of(ConversationQueue.OperatorStop.IDLE, ConversationQueue.OperatorStop.IDLE), stops);
                 assertEquals(List.of(STORY), sent);
@@ -374,7 +376,7 @@ class ChannelReplyOrderTest extends UnitTest {
         AgentRunner.processInboundForAgentStreaming(agent(), channel, peer, ASK, _ -> sink);
         queueBehindTheModelCall(conversationId, channel, peer);
         sink.awaitEnd();
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(List.of("seal " + STORY), sink.events());
         assertEquals(List.of("user " + ASK, "assistant " + STORY), sink.rowsAtItsEnd(),
@@ -392,7 +394,7 @@ class ChannelReplyOrderTest extends UnitTest {
         AgentRunner.processInboundForAgentStreaming(agent(), "slack", peer, ASK, _ -> sink);
         queueBehindTheModelCall(conversationId, "slack", peer);
         sink.awaitEnd();
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(List.of("error HTTP 400: " + BAD_REQUEST), sink.events());
         assertEquals(List.of("user " + ASK), sink.rowsAtItsEnd(),
@@ -412,7 +414,7 @@ class ChannelReplyOrderTest extends UnitTest {
                 _ -> new SlackStreamingSink(peer, null, "U1", slack, 0L, agent.name));
         queueBehindTheModelCall(conversationId, "slack", peer);
         slack.awaitUpload();
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(List.of("annealing.md"), slack.uploaded);
         assertEquals(List.of("user " + ASK, "assistant " + firstReply), slack.rowsAtUploadEnd,
@@ -445,7 +447,7 @@ class ChannelReplyOrderTest extends UnitTest {
         });
         AgentRunner.startStreaming(agent(), conversationId, "admin", ASK, first, null, null).get(30, TimeUnit.SECONDS);
         assertTrue(nextEnded.await(30, TimeUnit.SECONDS), "the next turn never ended");
-        awaitIdle(conversationId);
+        AwaitFixture.awaitIdle(conversationId);
 
         assertEquals(REPLY, nextReply.get(), "the next request's reply, or why it never started");
         assertEquals(AgentRunner.TurnStart.Outcome.STARTED, nextStart.get().outcome());
@@ -520,7 +522,7 @@ class ChannelReplyOrderTest extends UnitTest {
                 assertFalse(turn.isAlive(), "the first turn's call never returned");
                 if (failure.get() != null) throw new AssertionError(failure.get());
                 var chat = read.read(telegram);
-                awaitIdle(conversationId);
+                AwaitFixture.awaitIdle(conversationId);
                 return chat;
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -634,6 +636,7 @@ class ChannelReplyOrderTest extends UnitTest {
         private final List<String> events = new ArrayList<>(); // guarded by this
         private final CountDownLatch ended = new CountDownLatch(1);
         private volatile List<String> rowsAtItsEnd = List.of();
+        private volatile @Nullable Throwable sendFailure;
         /** Run on the turn's thread as the sink starts to end, while the turn still owns its conversation. */
         volatile Runnable whileEnding = () -> { };
 
@@ -678,14 +681,7 @@ class ChannelReplyOrderTest extends UnitTest {
                 events.add(event);
             }
             whileEnding.run();
-            try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                while (!rows(conversationId).contains("user " + NEXT) && System.nanoTime() < deadline) {
-                    Thread.sleep(20);
-                }
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
+            sendFailure = holdTheSend(conversationId);
             rowsAtItsEnd = rows(conversationId);
             ended.countDown();
         }
@@ -700,6 +696,7 @@ class ChannelReplyOrderTest extends UnitTest {
 
         void awaitEnd() throws InterruptedException {
             assertTrue(ended.await(30, TimeUnit.SECONDS), "the turn never ended its sink; heard " + events());
+            assertNull(sendFailure, "the sink's send");
         }
     }
 
@@ -713,6 +710,7 @@ class ChannelReplyOrderTest extends UnitTest {
         final List<String> uploaded = new CopyOnWriteArrayList<>();
         private final CountDownLatch uploadEnded = new CountDownLatch(1);
         volatile List<String> rowsAtUploadEnd = List.of();
+        private volatile @Nullable Throwable uploadFailure;
 
         SlowUploadSlacker(Long conversationId) {
             this.conversationId = conversationId;
@@ -750,14 +748,7 @@ class ChannelReplyOrderTest extends UnitTest {
         @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
                                             @Nullable String caption) {
             uploaded.add(displayName);
-            try {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                while (!rows(conversationId).contains("user " + NEXT) && System.nanoTime() < deadline) {
-                    Thread.sleep(20);
-                }
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
+            uploadFailure = holdTheSend(conversationId);
             rowsAtUploadEnd = rows(conversationId);
             uploadEnded.countDown();
             return true;
@@ -765,6 +756,7 @@ class ChannelReplyOrderTest extends UnitTest {
 
         void awaitUpload() throws InterruptedException {
             assertTrue(uploadEnded.await(30, TimeUnit.SECONDS), "the sink never uploaded the file");
+            assertNull(uploadFailure, "the sink's upload");
         }
     }
 
@@ -791,21 +783,35 @@ class ChannelReplyOrderTest extends UnitTest {
                 .toList();
     }
 
-    private static void awaitShown(MockTelegramServer telegram, int count) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (shown(telegram).size() < count && System.nanoTime() < deadline) Thread.sleep(20);
-        assertEquals(count, shown(telegram).size(), "Telegram showed " + shown(telegram));
+    private static void awaitShown(MockTelegramServer telegram, int count) {
+        AwaitFixture.await().untilAsserted(() -> {
+            var shown = shown(telegram);
+            assertEquals(count, shown.size(), () -> "Telegram showed " + shown);
+        });
     }
 
-    private static void awaitSent(MockTelegramServer telegram, int count) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (sentTexts(telegram).size() < count && System.nanoTime() < deadline) Thread.sleep(20);
-        assertEquals(count, sentTexts(telegram).size(), "Telegram received " + sentTexts(telegram));
+    private static void awaitSent(MockTelegramServer telegram, int count) {
+        AwaitFixture.await().untilAsserted(() -> {
+            var sent = sentTexts(telegram);
+            assertEquals(count, sent.size(), () -> "Telegram received " + sent);
+        });
     }
 
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        for (int i = 0; i < 600 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the conversation's turns never ended");
+    /**
+     * Holds a send open for {@link #SEND_WINDOW}, as a slow channel's is, and returns what failed in that time:
+     * the waiting message's turn saving its request, which a turn still sending its reply must not let it do.
+     */
+    private static @Nullable Throwable holdTheSend(Long conversationId) {
+        try {
+            AwaitFixture.await().pollInterval(Duration.ofMillis(20))
+                    .during(SEND_WINDOW).atMost(SEND_WINDOW.plusSeconds(5))
+                    .failFast("the waiting message's turn saved its request while the reply was being sent",
+                            () -> rows(conversationId).contains("user " + NEXT))
+                    .until(() -> true);
+            return null;
+        } catch (Throwable t) {
+            return t;
+        }
     }
 
     /** The conversation's rows in order, each as its role and content. */
