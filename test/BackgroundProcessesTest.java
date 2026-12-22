@@ -29,7 +29,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 class BackgroundProcessesTest extends TransactionalUnitTest {
 
@@ -189,9 +189,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
                 .start();
         var link = Files.createLink(dir.resolve("c1-" + UUID.randomUUID() + ".log"), target);
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (sleepers("sleep 4759").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-            assertEquals(1, sleepers("sleep 4759").size(), "the holder is running");
+            awaitRunning("sleep 4759");
 
             assertTrue(BackgroundProcesses.list(List.of(agent)).stream().noneMatch(e -> e.command().endsWith("sleep 4759")),
                     "a process holding a planted hardlink is not listed");
@@ -216,8 +214,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         var victim = Files.createTempFile(workspace, "exec-moved", ".bin");
         var holder = new ProcessBuilder("/bin/sh", "-c", "exec 4<\"$1\"; exec sleep 4761", "sh", victim.toString())
                 .start();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (sleepers("sleep 4761").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
+        awaitRunning("sleep 4761");
         var moved = Files.move(victim, dir.resolve("c1-" + UUID.randomUUID() + ".log"));
         try {
             assertTrue(BackgroundProcesses.list(List.of(agent)).stream().noneMatch(e -> e.command().endsWith("sleep 4761")),
@@ -239,8 +236,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         BackgroundProcesses.recordOutputFile(victim);
         var holder = new ProcessBuilder("/bin/sh", "-c", "exec 4<\"$1\"; exec sleep 4763", "sh", victim.toString())
                 .start();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (sleepers("sleep 4763").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
+        awaitRunning("sleep 4763");
         var moved = Files.move(victim, dir.resolve("c1-" + UUID.randomUUID() + ".log"));
         try {
             assertTrue(BackgroundProcesses.list(List.of(agent)).stream().noneMatch(e -> e.command().endsWith("sleep 4763")),
@@ -344,15 +340,10 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(text.contains("started"), "python3 is not on this host: " + text);
         var server = "http.server %d --bind 127.0.0.1".formatted(port);
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            List<String> listening = List.of();
-            while (listening.isEmpty() && System.nanoTime() < deadline) {
-                listening = BackgroundProcesses.list(List.of(agent)).stream()
-                        .filter(e -> e.command().endsWith(server)).findFirst()
-                        .map(BackgroundProcesses.Entry::listening).orElse(List.of());
-                if (listening.isEmpty()) Thread.sleep(100);
-            }
-            assertEquals(List.of("127.0.0.1:" + port), listening);
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("127.0.0.1:" + port),
+                    BackgroundProcesses.list(List.of(agent)).stream()
+                            .filter(e -> e.command().endsWith(server)).findFirst()
+                            .map(BackgroundProcesses.Entry::listening).orElse(List.of())));
         } finally {
             sleepers(server).forEach(ProcessHandle::destroyForcibly);
         }
@@ -386,19 +377,19 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         return ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), owner));
     }
 
-    private BackgroundProcesses.Entry awaitListed(String command) throws InterruptedException {
+    private BackgroundProcesses.Entry awaitListed(String command) {
         return awaitListed(agent, command);
     }
 
-    private static BackgroundProcesses.Entry awaitListed(Agent owner, String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var found = BackgroundProcesses.list(List.of(owner)).stream()
-                    .filter(e -> e.command().endsWith(command)).findFirst();
-            if (found.isPresent()) return found.get();
-            Thread.sleep(50);
-        }
-        throw new AssertionError(command + " was never listed: " + BackgroundProcesses.list(List.of(owner)));
+    private static BackgroundProcesses.Entry awaitListed(Agent owner, String command) {
+        var listed = new AtomicReference<BackgroundProcesses.Entry>();
+        AwaitFixture.await().untilAsserted(() -> {
+            var entries = BackgroundProcesses.list(List.of(owner));
+            var found = entries.stream().filter(e -> e.command().endsWith(command)).findFirst();
+            assertTrue(found.isPresent(), () -> command + " was never listed: " + entries);
+            listed.set(found.get());
+        });
+        return listed.get();
     }
 
     /** {@code owner}'s conversation, an agent_spawn hand-off's child of {@code parent} when one is given. */
@@ -412,10 +403,12 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         return conversation;
     }
 
-    private static void awaitGone(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!sleepers(command).isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertTrue(sleepers(command).isEmpty(), command + " was stopped");
+    private static void awaitGone(String command) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(), sleepers(command), command + " was stopped"));
+    }
+
+    private static void awaitRunning(String command) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1, sleepers(command).size(), command + " is running"));
     }
 
     private static List<ProcessHandle> sleepers(String... commands) {
