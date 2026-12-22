@@ -6030,9 +6030,10 @@ check_eslint_bin() {
 
 check_wildcard_imports() {
     local found
-    found=$(grep -rlE '^import (static )?[a-z][[:alnum:]_.]*\.\*;' app/ test/ 2>/dev/null || true)
+    # A module import (Java 25, JEP 511) brings in every package the module exports: a wildcard under another name.
+    found=$(grep -rlE -e '^import (static )?[a-z][[:alnum:]_.]*\.\*;' -e '^import module ' app/ test/ 2>/dev/null || true)
     [[ -z "$found" ]] && return 0
-    echo "Wildcard imports are banned in app/ and test/. Found in:"
+    echo "Wildcard imports are banned in app/ and test/, module imports included. Found in:"
     echo "$found"
     return 1
 }
