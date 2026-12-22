@@ -8,6 +8,7 @@ import services.EventLogger;
 import services.Tx;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1569,12 +1570,13 @@ class ConversationTurnStreamTest extends UnitTest {
         var sink = new RecordingSink();
         var unsubscribe = ConversationTurnStream.subscribe(conversation, null, sink);
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            // The writer waits on its queue only once it has written every catch-up frame.
-            while (sink.writer.get() == null || sink.writer.get().getState() != Thread.State.WAITING) {
-                assertTrue(System.nanoTime() < deadline, "the catch-up never finished: " + sink.raw().size());
-                Thread.onSpinWait();
-            }
+            // The writer waits on its queue only once it has written every catch-up frame. Polled every 1 ms, not
+            // the fixture's 10, since many tests wait for a catch-up.
+            AwaitFixture.await().pollInterval(Duration.ofMillis(1)).untilAsserted(() -> {
+                var writer = sink.writer.get();
+                assertNotNull(writer, "the catch-up never started");
+                assertEquals(Thread.State.WAITING, writer.getState(), "the catch-up never finished: " + sink.raw().size());
+            });
             return sink.raw().stream().map(ConversationTurnStreamTest::parse).toList();
         } finally {
             unsubscribe.run();
