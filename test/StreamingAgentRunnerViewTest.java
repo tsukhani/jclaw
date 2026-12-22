@@ -146,9 +146,13 @@ class StreamingAgentRunnerViewTest extends TransactionalUnitTest {
             {"choices":[{"index":0,"message":{"role":"assistant","content":"It is now."},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124}}""";
 
-    /** What a view sees of the stub's turn: one tool round, then the reply, with each call's status frames. */
+    /**
+     * What a view sees of the stub's turn: one tool round, then the reply, with each call's status frames; the two
+     * statuses just before tool_call are the call's start and end, which the turn reports as it runs.
+     */
     private static final List<String> TOOL_TURN = List.of("frame init", "frame token", "frame status", "frame status",
-            "frame tool_call", "frame status", "frame token", "frame status", "frame status", "frame complete");
+            "frame status", "frame status", "frame tool_call", "frame status", "frame token", "frame status",
+            "frame status", "frame complete");
 
     /**
      * {@code view} without its queue cues: the release's goes out on the turn's thread after the terminal callback this
