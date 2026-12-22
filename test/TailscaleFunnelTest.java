@@ -411,13 +411,11 @@ class TailscaleFunnelTest extends UnitTest {
     }
 
     /** Starts a stop on its own thread and returns once it has finished or queued behind the lock. */
-    private Thread startStopAndAwaitIt(FakeRunner fake) throws InterruptedException {
+    private Thread startStopAndAwaitIt(FakeRunner fake) {
         var stopper = Thread.ofPlatform().start(() -> plainStop(fake));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (stopper.isAlive() && stopper.getState() != Thread.State.WAITING) {
-            assertTrue(System.nanoTime() < deadline, "the stop neither finished nor queued behind the enable");
-            Thread.sleep(5);
-        }
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(5)).untilAsserted(() ->
+                assertTrue(!stopper.isAlive() || stopper.getState() == Thread.State.WAITING,
+                        "the stop neither finished nor queued behind the enable"));
         return stopper;
     }
 
