@@ -368,8 +368,10 @@ public final class ModelRouter {
     }
 
     private static String usageText(SubscriptionUsage.Snapshot usage) {
-        var window = usage.fullestWindow();
-        return (window != null ? window + " " : "") + percent(usage.pressure());
+        var fullest = usage.fullest();
+        if (fullest == null) return percent(0);
+        var window = fullest.window();
+        return window != null ? window + " " + percent(fullest.used()) : "credit " + percent(fullest.used()) + " used";
     }
 
     private static String percent(double fraction) {

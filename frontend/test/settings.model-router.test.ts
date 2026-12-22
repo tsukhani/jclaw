@@ -101,6 +101,24 @@ registerEndpoint('/api/router/status', () => ({
     { provider: 'openrouter', prepaid: false, usageSource: false, listed: true, windows: {}, fetchedAt: null },
     // JCLAW-1449: ollama.com answered, but with request counts and no quota windows.
     { provider: 'ollama-cloud-b', prepaid: true, usageSource: true, listed: true, windows: {}, fetchedAt: '2026-10-15T13:17:00Z' },
+    // JF-1355: a monthly plan, which reports no windows; the guard reads its used included credit.
+    {
+      provider: 'ollama-cloud-d',
+      prepaid: true,
+      usageSource: true,
+      listed: true,
+      windows: {},
+      resetsAt: {},
+      credit: {
+        includedUsd: Math.round((1 - monthlyUsed) * 1000) / 10,
+        allowanceUsd: 100,
+        periodFrom: '2026-12-01T00:00:00Z',
+        periodUntil: '2027-01-01T00:00:00Z',
+        purchasedUsd: 0,
+      },
+      creditUsed: monthlyUsed,
+      fetchedAt: '2026-12-22T09:00:00Z',
+    },
     // JF-1238: on no list; the status carries it for its card in LLM Providers.
     { provider: 'ollama-cloud-c', prepaid: true, usageSource: true, listed: false, windows: { session: 0.5, weekly: 0.9 }, fetchedAt: '2026-12-18T09:00:00Z' },
   ],
@@ -109,10 +127,13 @@ registerEndpoint('/api/router/status', () => ({
 }))
 
 let classifierAlert: Record<string, unknown> | null = null
+/** The share of included credit `ollama-cloud-d`'s monthly plan has used. */
+let monthlyUsed = 0.8
 
 beforeEach(() => {
   clearNuxtData()
   classifierAlert = null
+  monthlyUsed = 0.8
   useState('router:classifierAlert').value = null
   useState<boolean>('auth:authenticated').value = true
   posts = []
@@ -131,6 +152,12 @@ beforeEach(() => {
     { key: 'router.chat.models', value: JSON.stringify([{ provider: 'ollama-cloud', model: 'glm-5.3-flash' }]) },
   ]
 })
+
+/** A usage figure's text and the threshold color it shows. */
+function figure(el: { text: () => string, classes: (name: string) => boolean }): string {
+  const tone = el.classes('text-red-700') ? 'red' : el.classes('text-amber-700') ? 'amber' : 'plain'
+  return `${el.text()} ${tone}`
+}
 
 /** An Ollama decision model as GET /api/decision/ollama lists it, stating nothing else. */
 function ollamaModel(name: string) {
@@ -700,20 +727,35 @@ describe('SettingsModelRouterPanel', () => {
     await vi.waitFor(() => expect(posts).toContainEqual({ key: 'router.classifier.timeoutSeconds', value: '3' }), { timeout: 5000 })
   })
 
-  it('shows each listed provider\'s quota windows, and says when a provider has none', async () => {
+  it('shows each listed provider\'s quota windows or used included credit, and says when a provider has neither', async () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
-    const usage = c.find('[data-testid="router-usage"]')
-    expect(usage.text()).toContain('weekly 81%')
-    expect(usage.text()).toContain('No usage API')
-    expect(usage.text()).toContain('No quota windows reported: benched only after an out-of-credit reply')
-    expect(usage.text()).not.toContain('Usage not read yet')
+    const text = (id: string) => c.find(`[data-testid="${id}"]`).text()
+    expect(c.findAll('[data-testid="router-usage-window-ollama-cloud"]').map(figure)).toEqual(['session 2% plain', 'weekly 81% amber'])
+    expect(text('router-usage-note-openrouter')).toBe('No usage API: benched only after an out-of-credit reply')
+    expect(text('router-usage-note-ollama-cloud-b'))
+      .toBe('No quota windows or included credit reported: benched only after an out-of-credit reply')
+    expect(figure(c.find('[data-testid="router-usage-credit-ollama-cloud-d"]'))).toBe('credit 80% used amber')
+    expect(c.find('[data-testid="router-usage-note-ollama-cloud-d"]').exists()).toBe(false)
+  })
+
+  it('colors the used included credit amber at the downshift threshold and red at the exhausted one, and not below', async () => {
+    const seen: string[] = []
+    for (const used of [0.749, 0.75, 0.949, 0.95]) {
+      clearNuxtData()
+      monthlyUsed = used
+      const c = await mountSuspended(Harness)
+      await flushPromises()
+      seen.push(figure(c.find('[data-testid="router-usage-credit-ollama-cloud-d"]')))
+      c.unmount()
+    }
+    expect(seen).toEqual(['credit 75% used plain', 'credit 75% used amber', 'credit 95% used amber', 'credit 95% used red'])
   })
 
   it('shows no quota for a provider none of its lists names', async () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     const rows = c.findAll('[data-testid="router-usage"] > div').map(r => r.find('span').text())
-    expect(rows).toEqual(['ollama-cloud', 'openrouter', 'ollama-cloud-b'])
+    expect(rows).toEqual(['ollama-cloud', 'openrouter', 'ollama-cloud-b', 'ollama-cloud-d'])
   })
 })

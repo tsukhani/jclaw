@@ -9,7 +9,7 @@ import type { RouterProviderUsage, RouterStatus } from '~/types/api'
 /**
  * JF-1238: Ollama Cloud's quota on its Settings card, from GET /api/router/status — each window's used
  * share and the time until it resets, and the plan's credit. The plan with windows is at the figures
- * ollama.com's settings page showed on 2026-12-18.
+ * ollama.com's settings page showed on 2026-12-18. JF-1355: a monthly plan's used included credit is a bar too.
  */
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -28,6 +28,7 @@ function withWindows(): RouterProviderUsage {
       weekly: new Date(now + 3 * DAY + MINUTE).toISOString(),
     },
     credit: { includedUsd: null, allowanceUsd: null, periodFrom: null, periodUntil: null, purchasedUsd: 0 },
+    creditUsed: null,
     fetchedAt: new Date(now).toISOString(),
   }
 }
@@ -48,6 +49,7 @@ function monthly(): RouterProviderUsage {
       periodUntil: new Date(now + 14 * DAY + MINUTE).toISOString(),
       purchasedUsd: 25,
     },
+    creditUsed: 0.275,
     fetchedAt: new Date(now).toISOString(),
   }
 }
@@ -124,12 +126,26 @@ describe('Quota on the Ollama Cloud card (Settings → LLM Providers)', () => {
     expect(c.find('[data-testid="ollama-cloud-quota-included"]').exists()).toBe(false)
   })
 
-  it('shows a monthly plan\'s included credit of its allowance with its renewal, and its purchased credit, without bars', async () => {
+  it('shows a monthly plan\'s used included credit as the bar the guard reads, then its credit left and purchased', async () => {
     answer = status(monthly())
     const c = await mounted()
+    expect(bars(c)).toEqual([{ label: 'Credit usage', now: '27.5', width: '27.5%', tone: 'bg-emerald-500/30' }])
+    expect(c.find('[data-testid="ollama-cloud-quota-credit"]').text()).toBe('27.5% used')
     expect(c.find('[data-testid="ollama-cloud-quota-included"]').text()).toBe('$72.50 left of $100 · renews in 14 days')
     expect(c.find('[data-testid="ollama-cloud-quota-purchased"]').text()).toBe('$25 left')
-    expect(bars(c)).toEqual([])
+  })
+
+  it('turns the credit bar amber at the downshift threshold and red at the exhausted one, and not below either', async () => {
+    const tones: (string | undefined)[][] = []
+    for (const used of [0.749, 0.75, 0.949, 0.95]) {
+      clearNuxtData()
+      const plan = monthly()
+      answer = status({ ...plan, credit: { ...plan.credit!, includedUsd: Math.round((1 - used) * 1000) / 10 }, creditUsed: used })
+      const c = await mounted()
+      tones.push(bars(c).map(b => b.tone))
+      c.unmount()
+    }
+    expect(tones).toEqual([['bg-emerald-500/30'], ['bg-amber-500/50'], ['bg-amber-500/50'], ['bg-red-500/60']])
   })
 
   it('renders nothing for a provider the status does not list, one with no reading, or a reading with nothing to show', async () => {
@@ -148,7 +164,7 @@ describe('Quota on the Ollama Cloud card (Settings → LLM Providers)', () => {
     answer = status(withWindows(), { ...monthly(), provider: 'ollama-cloud-2' })
     const c = await mounted('ollama-cloud-2')
     expect(c.find('[data-testid="ollama-cloud-quota-included"]').text()).toBe('$72.50 left of $100 · renews in 14 days')
-    expect(bars(c)).toEqual([])
+    expect(bars(c).map(b => b.label)).toEqual(['Credit usage'])
   })
 
   it('shows a loading state until the status arrives', async () => {

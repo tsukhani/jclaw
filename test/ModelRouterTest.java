@@ -7,12 +7,15 @@ import llm.routing.RouteDecision.Target;
 import llm.routing.RouterPolicy;
 import llm.routing.RouterPolicy.Candidate;
 import llm.routing.SubscriptionUsage;
+import llm.routing.SubscriptionUsage.Credit;
+import llm.routing.SubscriptionUsage.Snapshot;
 import llm.routing.TaskClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
+import utils.AppClock;
 import utils.CircuitBreakers;
 
 import java.util.ArrayList;
@@ -21,9 +24,10 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * JCLAW-1222: how the router chooses among the operator's models. Each test mints its own provider
- * names — the registry, the usage cache and the breaker registry are all process-global and keep what
- * earlier tests left — and passes its policy explicitly rather than writing router keys.
+ * JCLAW-1222: how the router chooses among the operator's models; JF-1355: a credit plan's used included credit
+ * feeds the budget guard. Each test mints its own provider names — the registry, the usage cache and the breaker
+ * registry are all process-global and keep what earlier tests left — and passes its policy explicitly rather than
+ * writing router keys.
  */
 class ModelRouterTest extends UnitTest {
 
@@ -152,6 +156,69 @@ class ModelRouterTest extends UnitTest {
         var d = route(request(CHAT), chatOnly);
         assertEquals(new Target(perToken, "light"), d.primary(), "per-token is the fallback once the plan is spent");
         assertNull(d.fallback());
+    }
+
+    /** A reading with {@code windows} beside {@code includedUsd} of included credit left of a $100 allowance. */
+    private static Snapshot creditReading(Map<String, Double> windows, double includedUsd) {
+        return new Snapshot(windows, Map.of(), new Credit(includedUsd, 100.0, null, null, 0.0), null, AppClock.now());
+    }
+
+    @Test
+    void onACreditPlanAHeavyClassKeepsItsModelJustBelowDownshiftAndMovesToChatAtIt() {
+        var p = policy(Map.of(
+                TaskClass.CHAT, List.of(new Candidate(sub, "light")),
+                TaskClass.REASONING, List.of(new Candidate(sub, "heavy"), new Candidate(perToken, "heavy"))));
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of(), 25.01));
+        var below = route(request(REASONING), p);
+        assertEquals(new Target(sub, "heavy"), below.primary());
+        assertFalse(below.downshifted());
+        assertEquals(List.of(), below.skipped());
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of(), 25));
+        var at = route(request(REASONING), p);
+        assertEquals(new Target(sub, "light"), at.primary());
+        assertTrue(at.downshifted());
+        assertEquals(new Target(perToken, "heavy"), at.fallback());
+        assertEquals(List.of(sub + "/heavy: credit 75% used ≥ downshift 75%"), at.skipped());
+    }
+
+    @Test
+    void onACreditPlanEveryClassKeepsTheProviderJustBelowExhaustedAndSkipsItAtIt() {
+        var chatOnly = policy(Map.of(TaskClass.CHAT, List.of(new Candidate(sub, "light"), new Candidate(perToken, "light"))));
+        var reasoning = policy(Map.of(
+                TaskClass.CHAT, List.of(new Candidate(sub, "light")),
+                TaskClass.REASONING, List.of(new Candidate(sub, "heavy"), new Candidate(perToken, "heavy"))));
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of(), 5.01));
+        assertEquals(new Target(sub, "light"), route(request(CHAT), chatOnly).primary());
+        assertEquals(new Target(sub, "light"), route(request(REASONING), reasoning).primary(),
+                "below exhausted a heavier class still has the provider's chat model");
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of(), 5));
+        var chat = route(request(CHAT), chatOnly);
+        assertEquals(new Target(perToken, "light"), chat.primary());
+        assertEquals(List.of(sub + "/light: credit 95% used ≥ exhausted 95%"), chat.skipped());
+        var heavy = route(request(REASONING), reasoning);
+        assertEquals(new Target(perToken, "heavy"), heavy.primary());
+        assertNull(heavy.fallback());
+        assertEquals(List.of(sub + "/heavy: credit 95% used ≥ exhausted 95%"), heavy.skipped());
+    }
+
+    @Test
+    void theSkippedReasonNamesWhicheverOfTheCreditAndTheFullestWindowDecides() {
+        var p = policy(Map.of(
+                TaskClass.CHAT, List.of(new Candidate(sub, "light")),
+                TaskClass.REASONING, List.of(new Candidate(sub, "heavy"))));
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of("weekly", 0.5), 20));
+        assertEquals(List.of(sub + "/heavy: credit 80% used ≥ downshift 75%"), route(request(REASONING), p).skipped());
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of("weekly", 0.8), 70));
+        assertEquals(List.of(sub + "/heavy: weekly 80% ≥ downshift 75%"), route(request(REASONING), p).skipped());
+
+        SubscriptionUsage.putSnapshotForTest(sub, creditReading(Map.of("weekly", 0.8), 20));
+        assertEquals(List.of(sub + "/heavy: weekly 80% ≥ downshift 75%"), route(request(REASONING), p).skipped(),
+                "at a tie the window is named");
     }
 
     @Test

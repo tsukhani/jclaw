@@ -36,6 +36,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * range reads ollama.com with whatever {@code ollama-cloud} key is set, and a Play
  * request thread is out of reach of a canned transport. {@code SubscriptionUsageTest} covers the read.
  * JF-1238: {@code GET /api/router/status} answers a seeded reading, which it serves without a read.
+ * JF-1355: and a credit plan's reading with the share of its included credit used.
  */
 class ApiRouterControllerTest extends FunctionalTest {
 
@@ -191,12 +192,36 @@ class ApiRouterControllerTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void aCreditPlansStatusCarriesTheShareOfItsIncludedCreditTheGuardReads() {
+        var name = "arc-cr-" + UUID.randomUUID().toString().substring(0, 8);
+        register(name, "https://ollama.com/v1");
+        try {
+            SubscriptionUsage.putSnapshotForTest(name, new Snapshot(Map.of(), Map.of(),
+                    new Credit(60.0, 300.0, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), 25.0),
+                    null, Instant.parse("2026-12-22T09:00:00Z")));
+            var response = GET("/api/router/status");
+            assertIsOk(response);
+            var entry = JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("providers")
+                    .asList().stream().filter(p -> p.getAsJsonObject().get("provider").getAsString().equals(name))
+                    .findFirst().orElseThrow();
+            assertEquals(JsonParser.parseString("""
+                    {"provider":"%s","prepaid":%s,"usageSource":true,"listed":false,"windows":{},"resetsAt":{},
+                     "credit":{"includedUsd":60.0,"allowanceUsd":300.0,"periodFrom":"2026-12-01T00:00:00Z",
+                               "periodUntil":"2027-01-01T00:00:00Z","purchasedUsd":25.0},
+                     "creditUsed":0.8,"fetchedAt":"2026-12-22T09:00:00Z"}""".formatted(name,
+                    ModelRouter.isPrepaid(ProviderRegistry.get(name).config()))), entry);
+        } finally {
+            unregister(name);
+        }
+    }
+
     private static JsonElement entry(String provider, boolean listed) {
         return JsonParser.parseString("""
                 {"provider":"%s","prepaid":%s,"usageSource":true,"listed":%s,"windows":{"session":0.454,"weekly":0.753},
                  "resetsAt":{"session":"2026-12-17T19:30:00Z","weekly":"2026-12-21T00:00:00Z"},
                  "credit":{"includedUsd":null,"allowanceUsd":null,"periodFrom":null,"periodUntil":null,"purchasedUsd":0.0},
-                 "fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(provider,
+                 "creditUsed":null,"fetchedAt":"2026-12-18T09:00:00Z"}""".formatted(provider,
                 ModelRouter.isPrepaid(ProviderRegistry.get(provider).config()), listed));
     }
 

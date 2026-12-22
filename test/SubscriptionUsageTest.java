@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JCLAW-1222: reading Ollama Cloud's quota windows, and benching what fails for exhausted credit.
  * JCLAW-1449: reading the request history the same endpoint answers with since the windows went.
  * JF-1238: reading the windows, their resets and the credit from {@code /api/balance}, and the history by model.
+ * JF-1355: a credit plan's used included credit is the guard's pressure.
  */
 class SubscriptionUsageTest extends UnitTest {
 
@@ -76,6 +77,23 @@ class SubscriptionUsageTest extends UnitTest {
     private static final String MONTHLY_BALANCE = """
             {"included":{"balance_usd":72.5,"allowance_usd":100,\
             "period":{"from":"2026-12-01T00:00:00Z","until":"2027-01-01T00:00:00Z"}},"purchased":{"balance_usd":25}}""";
+
+    /** A balance with neither quota windows nor included credit: only purchased credit, which the guard leaves alone. */
+    private static final String PURCHASED_ONLY = """
+            {"included":{},"purchased":{"balance_usd":25}}""";
+
+    /** Included credit with an allowance of 0, of which no used share can be taken. */
+    private static final String ZERO_ALLOWANCE = """
+            {"included":{"balance_usd":10,"allowance_usd":0},"purchased":{"balance_usd":0}}""";
+
+    /** An allowance with no included figure left. */
+    private static final String NO_INCLUDED_FIGURE = """
+            {"included":{"allowance_usd":300},"purchased":{"balance_usd":0}}""";
+
+    /** A session window 50% used beside included credit 80% used. */
+    private static final String WINDOWS_AND_CREDIT = """
+            {"included":{"session":{"remaining_percent":50},"balance_usd":60,"allowance_usd":300},\
+            "purchased":{"balance_usd":0}}""";
 
     /** A 7d read in the shape ollama.com documents for {@code group_by=model}, with two malformed groups. */
     private static final String GROUPED_WEEK = """
@@ -156,7 +174,7 @@ class SubscriptionUsageTest extends UnitTest {
         assertEquals(0.454, snapshot.windows().get("session"), 1e-9);
         assertEquals(0.753, snapshot.windows().get("weekly"), 1e-9);
         assertEquals(0.753, snapshot.pressure(), 1e-9);
-        assertEquals("weekly", snapshot.fullestWindow());
+        assertEquals("weekly", snapshot.fullest().window());
         assertEquals(Map.of("session", Instant.parse("2026-12-17T19:30:00Z"), "weekly", Instant.parse("2026-12-21T00:00:00Z")),
                 snapshot.resetsAt());
         assertEquals(new Credit(null, null, null, null, 0.0), snapshot.credit(), "a plan with windows reports its purchased credit only");
@@ -190,17 +208,43 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void aMonthlyPlanCarriesItsCreditAndNoWindowsSoTheGuardIsOff() {
+    void aMonthlyPlanCarriesItsCreditAndNoWindowsAndItsUsedIncludedCreditIsThePressure() {
         var snapshot = new AtomicReference<SubscriptionUsage.Snapshot>();
         var events = EventLogger.captureForTest(() -> snapshot.set(HttpFactories.callWith(
                 routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud()))));
         assertNotNull(snapshot.get());
         assertEquals(Map.of(), snapshot.get().windows());
-        assertEquals(0.0, snapshot.get().pressure(), 1e-9);
+        assertEquals(0.275, snapshot.get().pressure(), 1e-9, "$72.50 left of $100; the $25 purchased does not count");
         assertEquals(Map.of(), snapshot.get().resetsAt());
         assertEquals(new Credit(72.5, 100.0, Instant.parse("2026-12-01T00:00:00Z"), Instant.parse("2027-01-01T00:00:00Z"), 25.0),
                 snapshot.get().credit());
-        assertEquals(1, events.stream().filter(e -> e.message().contains(GUARD_OFF)).count(), events::toString);
+        assertEquals(List.of(), events.stream().filter(e -> e.message().contains("budget guard")).toList(),
+                "a credit plan's guard is on, so nothing says otherwise");
+    }
+
+    @Test
+    void aCreditReadingsPressureIsTheUsedShareOfItsIncludedCredit() {
+        record Case(String what, Map<String, Double> windows, Credit credit, double pressure) {}
+        var cases = List.of(
+                new Case("none used", Map.of(), credit(300.0, 300.0, null), 0),
+                new Case("part used", Map.of(), credit(60.0, 300.0, null), 0.8),
+                new Case("all used", Map.of(), credit(0.0, 300.0, null), 1),
+                new Case("included above the allowance", Map.of(), credit(350.0, 300.0, null), 0),
+                new Case("included below zero", Map.of(), credit(-5.0, 300.0, null), 1),
+                new Case("purchased credit lowers nothing", Map.of(), credit(60.0, 300.0, 500.0), 0.8),
+                new Case("an allowance of 0", Map.of(), credit(10.0, 0.0, null), 0),
+                new Case("no allowance", Map.of(), credit(10.0, null, null), 0),
+                new Case("no included figure", Map.of(), credit(null, 300.0, null), 0),
+                new Case("credit fuller than the windows", Map.of("weekly", 0.4), credit(60.0, 300.0, null), 0.8),
+                new Case("a window fuller than the credit", Map.of("weekly", 0.9), credit(60.0, 300.0, null), 0.9));
+        for (var c : cases) {
+            var snapshot = new SubscriptionUsage.Snapshot(c.windows(), Map.of(), c.credit(), null, AppClock.now());
+            assertEquals(c.pressure(), snapshot.pressure(), 1e-9, c::what);
+        }
+    }
+
+    private static Credit credit(@Nullable Double includedUsd, @Nullable Double allowanceUsd, @Nullable Double purchasedUsd) {
+        return new Credit(includedUsd, allowanceUsd, null, null, purchasedUsd);
     }
 
     @Test
@@ -368,7 +412,7 @@ class SubscriptionUsageTest extends UnitTest {
         var snapshot = rangeAt(Range.DAY, AppClock.now(), canned(200, body, new CopyOnWriteArrayList<>()));
         assertNotNull(snapshot);
         assertEquals(0.8, snapshot.pressure(), 1e-9);
-        assertEquals("weekly", snapshot.fullestWindow());
+        assertEquals("weekly", snapshot.fullest().window());
         assertEquals(5, snapshot.total(), "with no totals the buckets are summed");
     }
 
@@ -413,28 +457,79 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void readingsWithoutLimitsWarnOncePerProcessAndTheirReturnIsLogged() {
+    void readingsWithoutLimitsOrIncludedCreditWarnOncePerProcessAndTheirReturnIsLogged() {
         var events = EventLogger.captureForTest(() -> {
             for (var i = 0; i < 3; i++) {
-                HttpFactories.callWith(routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                HttpFactories.callWith(routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                         () -> SubscriptionUsage.refreshNow(ollamaCloud()));
             }
         });
         var warnings = events.stream().filter(e -> e.message().contains(GUARD_OFF)).toList();
         assertEquals(1, warnings.size(), () -> "warned once across three refreshes: " + events);
         assertEquals("WARN", warnings.getFirst().level());
-        assertTrue(warnings.getFirst().message().contains(provider), warnings::toString);
-        assertTrue(warnings.getFirst().message().contains("402 and 429"), warnings::toString);
+        assertEquals("Usage for provider '" + provider + "' reports neither quota windows nor included credit, so its budget "
+                + "guard is off; the router relies on 402 and 429 replies to bench it", warnings.getFirst().message());
 
         var recovery = EventLogger.captureForTest(() -> HttpFactories.callWith(
                 routed(LEGACY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
-        assertTrue(recovery.stream().anyMatch(e -> e.message().contains("budget guard is back on") && e.message().contains(provider)),
-                () -> "the windows' return is not hidden by the earlier warning: " + recovery);
+        assertEquals(List.of(backOn("quota windows")), guardLines(recovery),
+                "the windows' return is not hidden by the earlier warning");
         assertEquals(0.753, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
 
         var again = EventLogger.captureForTest(() -> HttpFactories.callWith(
-                routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+                routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
         assertTrue(again.stream().noneMatch(e -> e.message().contains(GUARD_OFF)), () -> "once per process: " + again);
+    }
+
+    @Test
+    void includedCreditAppearingAfterAReadingWithNeitherTurnsTheGuardBackOn() {
+        var off = EventLogger.captureForTest(() -> HttpFactories.callWith(
+                routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        assertEquals(1, off.stream().filter(e -> e.message().contains(GUARD_OFF)).count(), off::toString);
+
+        var on = EventLogger.captureForTest(() -> HttpFactories.callWith(
+                routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        assertEquals(List.of(backOn("included credit")), guardLines(on));
+        assertEquals(0.275, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9);
+    }
+
+    @Test
+    void windowsAndIncludedCreditAppearingTogetherAreBothNamedAndTheFullerOneIsThePressure() {
+        HttpFactories.callWith(routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        var on = EventLogger.captureForTest(() -> HttpFactories.callWith(
+                routed(WINDOWS_AND_CREDIT, HISTORY_BODY, new CopyOnWriteArrayList<>()), () -> SubscriptionUsage.refreshNow(ollamaCloud())));
+        assertEquals(List.of(backOn("quota windows and included credit")), guardLines(on));
+        assertEquals(0.8, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9, "credit 80% used beats the session's 50%");
+    }
+
+    @Test
+    void includedCreditWithAnAllowanceOfZeroOrNoIncludedFigureLeavesTheGuardOffAndRecheckedHourly() {
+        for (var body : List.of(ZERO_ALLOWANCE, NO_INCLUDED_FIGURE)) {
+            SubscriptionUsage.clearForTest(provider);
+            var seen = new CopyOnWriteArrayList<String>();
+            var client = routed(body, HISTORY_BODY, seen);
+            var start = AppClock.now();
+            var events = EventLogger.captureForTest(() -> readRouterAt(start, client));
+            var snapshot = SubscriptionUsage.snapshots().get(provider);
+            assertFalse(snapshot.guarded(), body);
+            assertEquals(0.0, snapshot.pressure(), 1e-9, body);
+            assertEquals(List.of("WARN Usage for provider '" + provider + "' reports neither quota windows nor included credit, "
+                    + "so its budget guard is off; the router relies on 402 and 429 replies to bench it"), guardLines(events), body);
+
+            readRouterAt(start.plus(Duration.ofMinutes(59)), client);
+            assertEquals(List.of(BALANCE, WEEK), seen, () -> body + " stands for the hour: " + seen);
+            readRouterAt(start.plus(Duration.ofHours(1)).plusSeconds(1), client);
+            assertEquals(List.of(BALANCE, WEEK, BALANCE, WEEK), seen, () -> body + " is asked again past the hour: " + seen);
+        }
+    }
+
+    private String backOn(String carries) {
+        return "INFO Usage for provider '" + provider + "' carries " + carries + "; its budget guard is back on";
+    }
+
+    private static List<String> guardLines(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> e.message().contains("budget guard")).map(e -> e.level() + " " + e.message()).toList();
     }
 
     @Test
@@ -516,16 +611,22 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void aReadWithoutWindowsLiftsAnEarlierReadingsPressure() {
         SubscriptionUsage.putSnapshotForTest(provider, Map.of("weekly", 0.97));
-        HttpFactories.callWith(routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+        HttpFactories.callWith(routed(PURCHASED_ONLY, HISTORY_BODY, new CopyOnWriteArrayList<>()),
                 () -> SubscriptionUsage.refreshNow(ollamaCloud()));
         assertEquals(0.0, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9,
                 "a reading from before the windows went must not keep the provider benched");
+
+        SubscriptionUsage.putSnapshotForTest(provider, Map.of("weekly", 0.97));
+        HttpFactories.callWith(routed(MONTHLY_BALANCE, HISTORY_BODY, new CopyOnWriteArrayList<>()),
+                () -> SubscriptionUsage.refreshNow(ollamaCloud()));
+        assertEquals(0.275, SubscriptionUsage.snapshots().get(provider).pressure(), 1e-9,
+                "nor beside a credit plan's own reading");
     }
 
     @Test
     void withTheGuardOffTheRouterAsksOnceAnHour() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
+        var client = routed(PURCHASED_ONLY, HISTORY_BODY, seen);
         var start = AppClock.now();
         for (var offset : List.of(Duration.ZERO, Duration.ofMinutes(2), Duration.ofMinutes(30), Duration.ofSeconds(3599))) {
             readRouterAt(start.plus(offset), client);
@@ -536,11 +637,74 @@ class SubscriptionUsageTest extends UnitTest {
     }
 
     @Test
-    void withTheGuardOffACreditFailureDoesNotHastenTheRouterRead() {
+    void withIncludedCreditTheRouterAsksOnceAMinuteForTheBalanceAlone() {
+        var seen = new CopyOnWriteArrayList<String>();
+        var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
+        var start = AppClock.now();
+        readRouterAt(start, client);
+        readRouterAt(start.plusSeconds(59), client);
+        assertEquals(List.of(BALANCE), seen, "the credit decides, so the 7d view is not read for limits; a read inside its minute stands");
+        readRouterAt(start.plusSeconds(61), client);
+        assertEquals(List.of(BALANCE, BALANCE), seen, "a credit plan's guard is on, so a minute-old read is stale");
+    }
+
+    @Test
+    void onACreditPlanAnOutOfCreditReplyBringsTheNextRouterReadForward() {
         try {
             registerOnOllamaCom();
             var seen = new CopyOnWriteArrayList<String>();
             var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
+            var start = AppClock.now();
+            readRouterAt(start, client);
+            SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.QUOTA_EXHAUSTED));
+            readRouterAt(start.plusSeconds(10), client);
+            assertEquals(List.of(BALANCE, BALANCE), seen, "a 402 says the credit may be spent: read it again at once");
+        } finally {
+            unregister();
+        }
+    }
+
+    @Test
+    void onACreditPlanARateLimitDoesNotBringTheRouterReadForward() {
+        try {
+            registerOnOllamaCom();
+            var seen = new CopyOnWriteArrayList<String>();
+            var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
+            var start = AppClock.now();
+            readRouterAt(start, client);
+            SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.RATE_LIMITED));
+            readRouterAt(start.plusSeconds(10), client);
+            assertEquals(List.of(BALANCE), seen, "a 429 is no spent window on a plan without windows");
+            readRouterAt(start.plusSeconds(61), client);
+            assertEquals(List.of(BALANCE, BALANCE), seen, "the minute's read still comes");
+        } finally {
+            unregister();
+        }
+    }
+
+    @Test
+    void withQuotaWindowsARateLimitBringsTheNextRouterReadForward() {
+        try {
+            registerOnOllamaCom();
+            var seen = new CopyOnWriteArrayList<String>();
+            var client = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
+            var start = AppClock.now();
+            readRouterAt(start, client);
+            SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.RATE_LIMITED));
+            readRouterAt(start.plusSeconds(10), client);
+            assertEquals(List.of(BALANCE, WEEK, BALANCE), seen,
+                    "a spent session window surfaces as a 429 first; the 7d view inside its minute comes from the cache");
+        } finally {
+            unregister();
+        }
+    }
+
+    @Test
+    void withTheGuardOffACreditFailureDoesNotHastenTheRouterRead() {
+        try {
+            registerOnOllamaCom();
+            var seen = new CopyOnWriteArrayList<String>();
+            var client = routed(PURCHASED_ONLY, HISTORY_BODY, seen);
             var start = AppClock.now();
             readRouterAt(start, client);
             SubscriptionUsage.noteFailure(quotaFailure(provider, "kimi-k3", Remedy.RATE_LIMITED));
@@ -560,14 +724,14 @@ class SubscriptionUsageTest extends UnitTest {
         var seen = new CopyOnWriteArrayList<String>();
         var withWindows = routed(LEGACY_BALANCE, HISTORY_BODY, seen);
         var start = AppClock.now();
-        readRouterAt(start, routed(MONTHLY_BALANCE, HISTORY_BODY, seen));
+        readRouterAt(start, routed(PURCHASED_ONLY, HISTORY_BODY, seen));
         readRouterAt(start.plus(Duration.ofMinutes(30)), withWindows);
         assertEquals(1, balanceReads(seen), () -> "with the guard off nothing is asked within the hour: " + seen);
 
         var recheck = start.plus(Duration.ofHours(1)).plusSeconds(1);
         var events = EventLogger.captureForTest(() -> readRouterAt(recheck, withWindows));
         assertEquals(2, balanceReads(seen), seen::toString);
-        assertTrue(events.stream().anyMatch(e -> e.message().contains("budget guard is back on")), events::toString);
+        assertEquals(List.of(backOn("quota windows")), guardLines(events));
         readRouterAt(recheck.plusSeconds(30), withWindows);
         assertEquals(2, balanceReads(seen), seen::toString);
         readRouterAt(recheck.plusSeconds(61), withWindows);
@@ -597,7 +761,7 @@ class SubscriptionUsageTest extends UnitTest {
     @Test
     void aWeekReadAMinuteAfterTheRouterReadFetchesThoughTheRouterEntryStandsForTheHour() {
         var seen = new CopyOnWriteArrayList<String>();
-        var client = routed(MONTHLY_BALANCE, HISTORY_BODY, seen);
+        var client = routed(PURCHASED_ONLY, HISTORY_BODY, seen);
         var start = AppClock.now();
         readRouterAt(start, client);
         var later = start.plusSeconds(61);

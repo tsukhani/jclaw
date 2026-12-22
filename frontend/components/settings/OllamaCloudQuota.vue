@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// Ollama Cloud's quota on its provider card (JF-1238): each window's used share and its reset, and the
-// plan's credit, from the reading the model router acts on. Bars take the router's thresholds, so a bar
-// turns amber where the router downshifts and red where it stops using the provider.
+// Ollama Cloud's quota on its provider card (JF-1238): each window's used share and its reset, the used share
+// of the included credit, and the plan's credit, from the reading the model router acts on. Bars take the
+// router's thresholds, so a bar turns amber where the router downshifts and red where it stops using the provider.
 import type { RouterProviderUsage, RouterStatus } from '~/types/api'
 import { timeUntil } from '~/utils/schedule'
 import { formatStatCurrency } from '~/utils/usage-cost'
@@ -23,18 +23,20 @@ function rank(name: string): number {
   return i === -1 ? WINDOW_ORDER.length : i
 }
 
-const windows = computed(() => {
+const bars = computed(() => {
   const u = usage.value
   if (!u) return []
-  return Object.entries(u.windows)
+  const rows: { name: string, used: number, resetsAt: string | null }[] = Object.entries(u.windows)
     .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
     .map(([name, used]) => ({ name, used, resetsAt: u.resetsAt[name] ?? null }))
+  if (u.creditUsed != null) rows.push({ name: 'credit', used: u.creditUsed, resetsAt: null })
+  return rows
 })
 
 const credit = computed(() => usage.value?.credit ?? null)
 const loading = computed(() => !data.value && (status.value === 'idle' || status.value === 'pending'))
 const failed = computed(() => status.value === 'error')
-const shown = computed(() => windows.value.length > 0 || credit.value !== null)
+const shown = computed(() => bars.value.length > 0 || credit.value !== null)
 
 // A minute is the finest step "resets in …" names.
 const nowMs = ref(Date.now())
@@ -109,7 +111,7 @@ const included = computed(() => {
       class="grid items-center gap-x-3 gap-y-1.5 text-xs grid-cols-[auto_minmax(0,1fr)_auto] sm:grid-cols-[12rem_minmax(0,1fr)_auto]"
     >
       <template
-        v-for="w in windows"
+        v-for="w in bars"
         :key="w.name"
       >
         <span class="font-mono text-fg-muted whitespace-nowrap">{{ label(w.name) }}</span>

@@ -34,11 +34,12 @@ import java.util.concurrent.TimeUnit;
  * a monthly plan answers its included and purchased credit and no windows. {@code GET /api/usage} carried the
  * used fraction of each window as {@code limits.<window>.usage} on 2026-09-17 and request counts only from
  * 2026-10-15 (JCLAW-1449), so the router's read also takes the 7d request history, through that view's own cache
- * entry, and its {@code limits} win whenever a body carries them. Request history is read for {@code range}
- * {@code 24h}, {@code 7d} or {@code 30d}, grouped by model. Routing reads the cached value and never waits on the
- * fetch; a refresh starts in the background once the value is a minute old, or an hour old while it carries no
- * windows. ollama.com allows an account 10 reads a minute across both endpoints, so a 429 stops every read of
- * the provider until its {@code Retry-After} has passed.
+ * entry, and its {@code limits} win whenever a body carries them. It skips the 7d read when the balance carries a
+ * used share of included credit, so a monthly plan costs one read a minute of the account's ten. Request history
+ * is read for {@code range} {@code 24h}, {@code 7d} or {@code 30d}, grouped by model. Routing reads the cached
+ * value and never waits on the fetch; a refresh starts in the background once the value is a minute old, or an
+ * hour old while it carries neither windows nor included credit. ollama.com allows an account 10 reads a minute
+ * across both endpoints, so a 429 stops every read of the provider until its {@code Retry-After} has passed.
  *
  * <p><b>Reactive.</b> A call that fails for exhausted credit marks what failed as unavailable for a
  * while. On a host with a usage source only the model is marked — Ollama answers 402 for a model
@@ -85,7 +86,17 @@ public final class SubscriptionUsage {
      * @param purchasedUsd purchased credit left, unexpired only
      */
     public record Credit(@Nullable Double includedUsd, @Nullable Double allowanceUsd, @Nullable Instant periodFrom,
-                         @Nullable Instant periodUntil, @Nullable Double purchasedUsd) {}
+                         @Nullable Instant periodUntil, @Nullable Double purchasedUsd) {
+
+        /**
+         * The used share of the included credit, in [0, 1]; null without an allowance above 0 and an included
+         * figure. Purchased credit is left out: the budget guard protects what the plan includes.
+         */
+        public @Nullable Double usedShare() {
+            if (includedUsd == null || allowanceUsd == null || allowanceUsd <= 0) return null;
+            return Math.clamp(1 - includedUsd / allowanceUsd, 0.0, 1.0);
+        }
+    }
 
     /**
      * @param windows  used fraction of each quota window, in [0, 1], keyed by the provider's window name
@@ -125,15 +136,39 @@ public final class SubscriptionUsage {
             return history != null ? history.otherModelsRequestCount() : 0;
         }
 
-        /** The fullest window decides: whichever runs out first stops the provider. */
+        /** The used share of {@link #fullest()}, 0 when the reading carries neither a window nor included credit. */
         public double pressure() {
-            return windows.values().stream().mapToDouble(Double::doubleValue).max().orElse(0);
+            var fullest = fullest();
+            return fullest != null ? fullest.used() : 0;
         }
 
-        public @Nullable String fullestWindow() {
-            return windows.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse(null);
+        /**
+         * What sets the pressure: the fullest window, or the included credit when its used share is larger, since
+         * whichever runs out first stops the provider. A tie goes to the window. Null when the reading has neither.
+         */
+        public @Nullable Fullest fullest() {
+            var window = windows.entrySet().stream().max(Map.Entry.comparingByValue()).orElse(null);
+            var credit = creditUsed();
+            if (credit != null && (window == null || credit > window.getValue())) return new Fullest(null, credit);
+            return window != null ? new Fullest(window.getKey(), window.getValue()) : null;
+        }
+
+        /** {@link Credit#usedShare()} of this reading's credit, null when it has none. */
+        public @Nullable Double creditUsed() {
+            return credit != null ? credit.usedShare() : null;
+        }
+
+        /** Whether the budget guard has a figure to act on: a quota window or a share of included credit. */
+        public boolean guarded() {
+            return !windows.isEmpty() || creditUsed() != null;
         }
     }
+
+    /**
+     * @param window the window's name, or null for the included credit
+     * @param used   its used share, in [0, 1]
+     */
+    public record Fullest(@Nullable String window, double used) {}
 
     /** A history span {@code /api/usage?range=} accepts; ollama.com answers anything else with a 400. */
     public enum Range {
@@ -159,7 +194,7 @@ public final class SubscriptionUsage {
     private record Balance(Map<String, Double> windows, Map<String, Instant> resetsAt, @Nullable Credit credit) {}
 
     static final Duration TTL = Duration.ofSeconds(60);
-    /** How long the router's own read stands while its provider reports no quota windows. */
+    /** How long the router's own read stands while its provider reports neither quota windows nor included credit. */
     static final Duration GUARD_OFF_RECHECK = Duration.ofHours(1);
     static final Duration MODEL_QUOTA_COOLDOWN = Duration.ofMinutes(60);
     static final Duration PROVIDER_QUOTA_COOLDOWN = Duration.ofMinutes(15);
@@ -177,7 +212,7 @@ public final class SubscriptionUsage {
     private static final Map<String, Instant> UNAVAILABLE_UNTIL = new ConcurrentHashMap<>();
     /** Per provider, since ollama.com's limit is per account across both endpoints. */
     private static final Map<String, Instant> RETRY_AFTER = new ConcurrentHashMap<>();
-    /** Providers whose last router read carried no quota windows. */
+    /** Providers whose last router read gave the guard nothing to act on: see {@link Snapshot#guarded()}. */
     private static final Set<String> GUARD_OFF = ConcurrentHashMap.newKeySet();
     /** Providers already warned about it; never cleared, so the warning is once per process. */
     private static final Set<String> GUARD_OFF_WARNED = ConcurrentHashMap.newKeySet();
@@ -265,7 +300,8 @@ public final class SubscriptionUsage {
         var root = get(config, key, origin + "/api/balance");
         var balance = root != null ? balance(root) : null;
         if (root != null && balance == null) warnOnce(key, "the response carried neither quota windows nor credit");
-        var week = history(config, Range.WEEK);
+        var credit = balance != null ? balance.credit() : null;
+        var week = credit != null && credit.usedShare() != null ? null : history(config, Range.WEEK);
         var usageWindows = week != null ? week.windows() : Map.<String, Double>of();
         if (balance == null && usageWindows.isEmpty()) return null;
         var windows = shownWindows(usageWindows, balance);
@@ -276,9 +312,9 @@ public final class SubscriptionUsage {
             });
             WARNED.remove(key);
         }
-        var snapshot = new Snapshot(windows, resetsAt, balance != null ? balance.credit() : null, null, AppClock.now());
+        var snapshot = new Snapshot(windows, resetsAt, credit, null, AppClock.now());
         SNAPSHOTS.put(key, snapshot);
-        noteGuard(config.name(), !windows.isEmpty());
+        noteGuard(config.name(), snapshot);
         return snapshot;
     }
 
@@ -509,9 +545,10 @@ public final class SubscriptionUsage {
 
     /**
      * Learn from a failed call. Only exhausted credit marks anything; a rate limit on a host with a
-     * usage source just makes the next route re-read the usage, since a spent session window
-     * surfaces as a 429 before the fraction next refreshes. With the guard off there is no fraction
-     * to re-read, so neither failure hastens the hourly read.
+     * usage source whose last reading has quota windows just makes the next route re-read the usage, since a
+     * spent session window surfaces as a 429 before the fraction next refreshes. A reading without windows has
+     * no such window, and each read counts against the account's ten a minute. With the guard off there is no
+     * fraction to re-read, so neither failure hastens the hourly read.
      */
     public static void noteFailure(Throwable failure) {
         if (!(failure instanceof LlmException e)) return;
@@ -530,7 +567,8 @@ public final class SubscriptionUsage {
                 if (usageSource) hastenRead(f.provider());
             }
             case RATE_LIMITED -> {
-                if (usageSource) hastenRead(f.provider());
+                var last = SNAPSHOTS.get(new Key(f.provider(), null));
+                if (usageSource && last != null && !last.windows().isEmpty()) hastenRead(f.provider());
             }
             default -> {
                 // Other failures say nothing about credit.
@@ -624,18 +662,21 @@ public final class SubscriptionUsage {
     }
 
     /**
-     * Track whether the router's read still carries quota windows. Going without them warns once per
-     * process, however many refreshes follow; their return is logged on every recovery.
+     * Track whether the router's read still gives the guard a figure to act on. Going without one warns once per
+     * process, however many refreshes follow; its return is logged on every recovery.
      */
-    private static void noteGuard(String provider, boolean hasWindows) {
-        if (hasWindows) {
+    private static void noteGuard(String provider, Snapshot reading) {
+        if (reading.guarded()) {
             if (GUARD_OFF.remove(provider)) {
-                EventLogger.info("router", "Usage for provider '%s' carries quota windows again; its budget guard is back on"
-                        .formatted(provider));
+                var carries = new ArrayList<String>(2);
+                if (!reading.windows().isEmpty()) carries.add("quota windows");
+                if (reading.creditUsed() != null) carries.add("included credit");
+                EventLogger.info("router", "Usage for provider '%s' carries %s; its budget guard is back on"
+                        .formatted(provider, String.join(" and ", carries)));
             }
         } else if (GUARD_OFF.add(provider) && GUARD_OFF_WARNED.add(provider)) {
-            EventLogger.warn("router", ("Usage for provider '%s' reports no quota windows, so its budget guard is off; "
-                    + "the router relies on 402 and 429 replies to bench it").formatted(provider));
+            EventLogger.warn("router", ("Usage for provider '%s' reports neither quota windows nor included credit, so its "
+                    + "budget guard is off; the router relies on 402 and 429 replies to bench it").formatted(provider));
         }
     }
 

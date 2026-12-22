@@ -588,7 +588,8 @@ function usageTone(fraction: number): string {
       Budget guard
     </h3>
     <p class="text-xs text-fg-muted">
-      Usage is read from each Ollama Cloud provider's own quota windows. Past the downshift threshold, the
+      Usage is read from each Ollama Cloud provider's quota windows, or on a monthly plan from the share of
+      its included credit used. Past the downshift threshold, the
       Summarize, Agent work, Reasoning and Coding classes stop using that provider's models and fall back to
       the Chat list; past the exhausted threshold, no class uses it. A provider that answers a call with
       "out of credit" is also benched for a while.
@@ -667,21 +668,29 @@ function usageTone(fraction: number): string {
         <span class="w-56 max-sm:w-full shrink-0 font-mono text-fg-strong">{{ p.provider }}</span>
         <span class="text-xs text-fg-muted w-28 shrink-0">{{ p.prepaid ? 'Prepaid' : 'Per-token' }}</span>
         <span class="flex-1 min-w-0 text-xs">
-          <template v-if="Object.keys(p.windows).length">
+          <template v-if="Object.keys(p.windows).length || p.creditUsed != null">
             <span
               v-for="(fraction, name) in p.windows"
               :key="name"
               class="mr-3 font-mono"
               :class="usageTone(fraction)"
+              :data-testid="`router-usage-window-${p.provider}`"
             >{{ name }} {{ percent(fraction) }}</span>
+            <span
+              v-if="p.creditUsed != null"
+              class="mr-3 font-mono"
+              :data-testid="`router-usage-credit-${p.provider}`"
+              :class="usageTone(p.creditUsed)"
+            >credit {{ percent(p.creditUsed) }} used</span>
           </template>
           <span
             v-else
             class="text-fg-muted"
+            :data-testid="`router-usage-note-${p.provider}`"
           >{{ !p.usageSource
             ? 'No usage API: benched only after an out-of-credit reply'
             : p.fetchedAt
-              ? 'No quota windows reported: benched only after an out-of-credit reply'
+              ? 'No quota windows or included credit reported: benched only after an out-of-credit reply'
               : 'Usage not read yet' }}</span>
         </span>
       </div>

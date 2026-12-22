@@ -45,10 +45,13 @@ public class ApiRouterController extends Controller {
      * @param windows     used fraction per quota window, empty when unknown
      * @param resetsAt    when each window resets, for the windows whose reset the provider reported
      * @param credit      the plan's credit balances, null when it reported none
+     * @param creditUsed  used share of the included credit, in [0, 1], which the budget guard reads beside the
+     *                    windows; null when the plan reports no included credit left, or an allowance missing or 0
      */
     public record ProviderUsage(String provider, boolean prepaid, boolean usageSource, boolean listed,
                                 Map<String, Double> windows, Map<String, Instant> resetsAt,
-                                SubscriptionUsage.@Nullable Credit credit, @Nullable String fetchedAt) {}
+                                SubscriptionUsage.@Nullable Credit credit, @Nullable Double creditUsed,
+                                @Nullable String fetchedAt) {}
 
     /**
      * @param unavailable     providers or models a quota failure has benched, with the time each returns
@@ -124,7 +127,8 @@ public class ApiRouterController extends Controller {
             var usage = SubscriptionUsage.fresh(config);
             providers.add(new ProviderUsage(name, ModelRouter.isPrepaid(config), SubscriptionUsage.hasUsageSource(config),
                     listed.contains(name), usage != null ? usage.windows() : Map.of(), usage != null ? usage.resetsAt() : Map.of(),
-                    usage != null ? usage.credit() : null, usage != null ? usage.fetchedAt().toString() : null));
+                    usage != null ? usage.credit() : null, usage != null ? usage.creditUsed() : null,
+                    usage != null ? usage.fetchedAt().toString() : null));
         }
         var unavailable = new LinkedHashMap<String, String>();
         SubscriptionUsage.unavailableMarks().forEach((k, until) -> unavailable.put(k, until.toString()));

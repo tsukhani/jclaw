@@ -1639,6 +1639,8 @@ export interface RouterProviderUsage {
   /** When each window resets, for the windows whose reset the provider reported. */
   resetsAt: Record<string, string>
   credit: RouterProviderCredit | null
+  /** Used share of the included credit, 0 to 1, which the budget guard reads beside the windows; null when the plan reports no included credit left, or an allowance missing or 0. */
+  creditUsed: number | null
   fetchedAt: string | null
 }
 
