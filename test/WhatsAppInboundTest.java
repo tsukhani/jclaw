@@ -20,7 +20,6 @@ import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
-import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
@@ -31,7 +30,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 
@@ -855,14 +853,15 @@ class WhatsAppInboundTest extends UnitTest {
                         WhatsAppInboundMessage.MessageType.TEXT, "why?", null, null, List.of(),
                         false, quotedId, null));
 
-                assertTrue(await(() -> sent.contains(HeldModel.REPLY)), "the turn never answered: " + sent);
+                AwaitFixture.await().untilAsserted(
+                        () -> assertTrue(sent.contains(HeldModel.REPLY), "the turn never answered: " + sent));
                 Long conversationId = Tx.run(() -> {
                     Conversation found = Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
                             agent.id, "whatsapp", OWNER_JID).first();
                     return found == null ? null : found.id;
                 });
                 assertNotNull(conversationId, "the turn ran in the owner's DM conversation");
-                assertTrue(await(() -> !ConversationQueue.isBusy(conversationId)), "the turn never ended");
+                AwaitFixture.awaitIdle(conversationId);
                 assertEquals(1, model.calls.get(), "the turn reached the model once");
                 assertEquals(Boolean.valueOf(storedReadOutsideContent(conversationId)),
                         markWhenCalled.of(conversationId), "the mark is in place before the model runs");
@@ -882,14 +881,5 @@ class WhatsAppInboundTest extends UnitTest {
     private static boolean storedReadOutsideContent(long conversationId) {
         return Tx.run(() -> JPA.em().createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id",
                 Boolean.class).setParameter("id", conversationId).getSingleResult());
-    }
-
-    private static boolean await(BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(50);
-        }
-        return false;
     }
 }

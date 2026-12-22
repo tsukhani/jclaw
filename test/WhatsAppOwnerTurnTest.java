@@ -21,11 +21,11 @@ import services.Tx;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
 /**
  * JF-1170: a WhatsApp-Web message from the binding's owner number is the owner's, as a Telegram owner's is. Each turn
@@ -148,7 +148,8 @@ class WhatsAppOwnerTurnTest extends UnitTest {
     private static String commandReply(@Nullable String ownerNumber, WhatsAppInboundMessage msg) throws Exception {
         try (var bound = new Bound(ownerNumber, false)) {
             WhatsAppInbound.dispatchMessage(bound.binding, msg);
-            assertTrue(await(() -> !bound.sent.isEmpty()), "the command was never answered");
+            AwaitFixture.await().untilAsserted(
+                    () -> assertFalse(bound.sent.isEmpty(), "the command was never answered"));
             assertEquals(List.of(), bound.calls, "a command reaches no model");
             return bound.sent.getFirst();
         }
@@ -165,8 +166,9 @@ class WhatsAppOwnerTurnTest extends UnitTest {
             assertTrue(bound.model.called.await(30, TimeUnit.SECONDS), "the first turn never reached the model");
             var conversationId = bound.conversationId(from);
             WhatsAppInbound.dispatchMessage(bound.binding, dm(from, "second"));
-            assertTrue(await(() -> ConversationQueue.snapshot(conversationId, "whatsapp").queueSize() == 1),
-                    "the second message never queued behind the first");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1,
+                    ConversationQueue.snapshot(conversationId, "whatsapp").queueSize(),
+                    "the second message never queued behind the first"));
             bound.model.release();
             bound.awaitReplies(2, from);
             assertEquals(List.of("first", "second"), bound.calls.stream().map(Call::userText).toList());
@@ -200,15 +202,6 @@ class WhatsAppOwnerTurnTest extends UnitTest {
                 "please review", null, null,
                 List.of(new WhatsAppInboundMessage.PendingMedia("m-doc", "application/pdf", 0, "terms.pdf", false)),
                 false, null, null);
-    }
-
-    private static boolean await(BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(50);
-        }
-        return false;
     }
 
     /**
@@ -276,21 +269,19 @@ class WhatsAppOwnerTurnTest extends UnitTest {
         }
 
         /** The conversation the agent keeps with {@code peerId}, once its first turn has opened it. */
-        Long conversationId(String peerId) throws InterruptedException {
-            var found = new Long[1];
-            assertTrue(await(() -> (found[0] = Tx.run(() -> {
+        Long conversationId(String peerId) {
+            return AwaitFixture.await().alias("no conversation with " + peerId).until(() -> Tx.run(() -> {
                 Conversation c = Conversation.find("agent.id = ?1 AND channelType = ?2 AND peerId = ?3",
                         agent.id, "whatsapp", peerId).first();
                 return c == null ? null : c.id;
-            })) != null), "no conversation with " + peerId);
-            return found[0];
+            }), Objects::nonNull);
         }
 
         /** Waits for {@code count} replies in the chat with {@code peerId}, then for its queue to empty. */
-        void awaitReplies(int count, String peerId) throws InterruptedException {
-            assertTrue(await(() -> sent.size() >= count), "expected " + count + " replies, got " + sent);
-            var conversationId = conversationId(peerId);
-            assertTrue(await(() -> !ConversationQueue.isBusy(conversationId)), "the turn never ended");
+        void awaitReplies(int count, String peerId) {
+            AwaitFixture.await().untilAsserted(
+                    () -> assertTrue(sent.size() >= count, "expected " + count + " replies, got " + sent));
+            AwaitFixture.awaitIdle(conversationId(peerId));
         }
 
         private static Call callOf(JsonObject request) {
