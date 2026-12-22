@@ -2,7 +2,13 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
+import llm.routing.SubscriptionUsage;
 import models.Agent;
+import models.MessageRole;
+import models.SideAnswerUsage;
+import models.Task;
+import models.TaskRun;
+import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,6 +18,7 @@ import play.test.FunctionalTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.OllamaCloudRates;
+import services.SubscriptionValue;
 import services.TimezoneResolver;
 import services.Tx;
 import utils.AppClock;
@@ -25,6 +32,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * JF-1353: the cost response carries each subscription's fee and value over 7 days, 30 days and all time, fleet-wide,
@@ -37,6 +45,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     private static final List<String> PROVIDER_KEYS = List.of(".baseUrl", ".apiKey", ".paymentModality",
             ".subscriptionMonthlyUsd", ".subscriptionStartedAt");
     private static final double CENT = 1e-6;
+    private static final String PER_TOKEN = "jf1353-pertoken";
 
     /** A weekday two to four days back, so its peak and off-peak hours are both past and inside every window. */
     private Instant weekday;
@@ -45,6 +54,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
+        SubscriptionValue.forgetForTest();
         ConfigService.delete(RESET_KEY);
         AuthFixture.seedAdminPassword("changeme");
         var day = Instant.now().minus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS);
@@ -68,8 +78,13 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     void forgetTheSubscription() {
         ConfigService.delete(RESET_KEY);
         ConfigService.delete(OllamaCloudRates.CONFIG_KEY);
-        for (var suffix : PROVIDER_KEYS) ConfigService.delete("provider." + OLLAMA + suffix);
+        for (var suffix : PROVIDER_KEYS) {
+            ConfigService.delete("provider." + OLLAMA + suffix);
+            ConfigService.delete("provider." + PER_TOKEN + suffix);
+        }
         llm.ProviderRegistry.refresh();
+        SubscriptionUsage.clearForTest(OLLAMA);
+        SubscriptionValue.forgetForTest();
         clearCookies();
     }
 
@@ -94,21 +109,69 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         });
     }
 
-    private static void reply(Agent agent, Instant at, String model, long prompt, long cached, long completion) {
-        var usage = """
+    private static long reply(Agent agent, Instant at, String model, long prompt, long cached, long completion) {
+        return record(agent, at, """
                 {"prompt":%d,"cached":%d,"completion":%d,"total":%d,"reasoning":0,"modelProvider":"%s","modelId":"%s"}
-                """.formatted(prompt, cached, completion, prompt + completion, OLLAMA, model);
-        AppClock.runWith(Clock.fixed(at, ZoneOffset.UTC), () -> Tx.run(() -> {
+                """.formatted(prompt, cached, completion, prompt + completion, OLLAMA, model));
+    }
+
+    /** A chat reply carrying {@code usage}, in a conversation of its own; returns the conversation's id. */
+    private static long record(Agent agent, Instant at, String usage) {
+        return AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC), () -> Tx.run(() -> {
             var conversation = ConversationService.create(Agent.findById(agent.id), "web", "jf1353-" + at);
             ConversationService.appendAssistantMessage(conversation, "a reply", null, usage);
-            return null;
+            return conversation.id;
         }));
+    }
+
+    private static String usage(String provider, String model, long prompt) {
+        var named = provider == null ? "" : "\"modelProvider\":\"" + provider + "\",";
+        return "{\"prompt\":" + prompt + ",\"cached\":0,\"completion\":0,\"total\":" + prompt + "," + named
+                + "\"modelId\":\"" + model + "\"}";
+    }
+
+    private static List<SubscriptionValue.ProviderValue> forFleet(Instant now) {
+        return Tx.run(() -> SubscriptionValue.forFleet(null, now));
+    }
+
+    private static SubscriptionValue.Window window(List<SubscriptionValue.ProviderValue> values, String key) {
+        var ollama = values.stream().filter(v -> v.provider().equals(OLLAMA)).findFirst().orElseThrow();
+        return ollama.windows().stream().filter(w -> w.key().equals(key)).findFirst().orElseThrow();
+    }
+
+    /** {@code held} equals {@code full}, the costs, summed in another order, to the cent's billionth. */
+    private static void assertSameWindow(SubscriptionValue.Window full, SubscriptionValue.Window held) {
+        assertEquals(full.from(), held.from());
+        assertEquals(full.startKind(), held.startKind());
+        assertEquals(full.fee(), held.fee(), 1e-9);
+        assertEquals(full.turns(), held.turns());
+        assertEquals(full.tokens(), held.tokens());
+        assertEquals(full.cached(), held.cached());
+        assertEquals(full.value(), held.value(), 1e-9);
+        assertEquals(full.unpricedTokens(), held.unpricedTokens());
+        assertEquals(full.unpricedModels(), held.unpricedModels());
+        assertEquals(full.models().size(), held.models().size());
+        for (int i = 0; i < full.models().size(); i++) {
+            var f = full.models().get(i);
+            var h = held.models().stream().filter(m -> m.modelId().equals(f.modelId())).findFirst().orElseThrow();
+            assertEquals(f.tokens(), h.tokens(), f.modelId());
+            assertEquals(f.turns(), h.turns(), f.modelId());
+            if (f.value() == null) {
+                assertNull(h.value(), f.modelId());
+            } else {
+                assertEquals(f.value(), h.value(), 1e-9, f.modelId());
+            }
+        }
     }
 
     /**
      * Agent one: a turn at 14:00 UTC (peak: 200k × $0.30 + 800k × $0.006 + 100k × $1.20 = $0.1848), one at 03:00 UTC
      * (off-peak, half that: $0.0924) and one on a model Ollama does not list. Agent two: a peak turn of a dated build.
      */
+    private static Agent agentById(long id) {
+        return Tx.run(() -> Agent.<Agent>findById(id));
+    }
+
     private long seedTurns() {
         var one = agent("jf1353-one");
         var two = agent("jf1353-two");
@@ -116,7 +179,8 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         reply(one, at(3), "deepseek-v4.1-flash", 1_000_000, 800_000, 100_000);
         reply(one, at(5), "minimax-m3.5", 300_000, 0, 10_000);
         reply(two, at(15), "deepseek-v4.1-flash:1214", 100_000, 0, 0);
-        reply(one, Instant.now().minus(25, ChronoUnit.DAYS), "deepseek-v4.1-flash", 1_000_000, 0, 0);
+        // kimi has no off-peak price, so this turn's value, 100k × $2.00 = $0.20, holds at any hour it runs.
+        reply(one, Instant.now().minus(25, ChronoUnit.DAYS), "kimi-k3.1-pro", 100_000, 0, 0);
         return one.id;
     }
 
@@ -210,7 +274,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     @Test
-    void withoutAStartDateAllTimeStartsAtTheProvidersFirstTurn() {
+    void withoutAStartDateAllTimeStartsAtTheProvidersFirstTurnAndThirtyDaysKeepsItsLength() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
         llm.ProviderRegistry.refresh();
         seedTurns();
@@ -222,6 +286,144 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         assertEquals("first-turn", all.get("startKind").getAsString());
         assertEquals(ollama.get("firstTurnAt").getAsString(), all.get("from").getAsString());
         assertEquals(5, all.get("turns").getAsInt());
+        assertEquals("window", window(ollama, "30d").get("startKind").getAsString());
+        assertEquals(100d, window(ollama, "30d").get("fee").getAsDouble(), CENT);
+    }
+
+    @Test
+    void taskRunAndBtwTurnsCountBesideChatReplies() {
+        var one = agent("jf1353-tasks");
+        var at = at(14);
+        AppClock.runWith(Clock.fixed(at, ZoneOffset.UTC), () -> Tx.run(() -> {
+            var conversation = ConversationService.create(Agent.findById(one.id), "web", "jf1353-btw");
+            var sideAnswer = new SideAnswerUsage();
+            sideAnswer.conversation = conversation;
+            sideAnswer.usageJson = usage(OLLAMA, "kimi-k3.1-pro", 500_000);
+            sideAnswer.save();
+            var task = new Task();
+            task.agent = Agent.findById(one.id);
+            task.name = "jf1353-task";
+            task.description = "a priced task";
+            task.type = Task.Type.IMMEDIATE;
+            task.status = Task.initialStatusFor(Task.Type.IMMEDIATE);
+            task.save();
+            var run = new TaskRun();
+            run.task = task;
+            run.startedAt = at;
+            run.status = TaskRun.Status.COMPLETED;
+            run.completedAt = at;
+            run.durationMs = 100L;
+            run.save();
+            var runReply = new TaskRunMessage();
+            runReply.taskRun = run;
+            runReply.role = MessageRole.ASSISTANT;
+            runReply.content = "a priced task reply";
+            runReply.usageJson = usage(OLLAMA, "kimi-k3.1-pro", 250_000);
+            runReply.createdAt = at;
+            runReply.save();
+            return null;
+        }));
+
+        var week = window(ollama(cost("")), "7d");
+
+        assertEquals(2, week.get("turns").getAsInt());
+        assertEquals(1.0 + 0.5, week.get("value").getAsDouble(), CENT);
+    }
+
+    @Test
+    void aRecordNamingNoProviderCountsUnderItsAgentsAndOneNamingAnotherIsLeftOut() {
+        var one = agent("jf1353-attribution");
+        record(one, at(14), usage(null, "kimi-k3.1-pro", 500_000));
+        record(one, at(15), usage("openrouter", "kimi-k3.1-pro", 700_000));
+
+        var week = window(ollama(cost("")), "7d");
+
+        assertEquals(1, week.get("turns").getAsInt());
+        assertEquals(500_000, week.get("tokens").getAsLong());
+    }
+
+    @Test
+    void aPerTokenProviderGetsNoSubscriptionEntry() {
+        ConfigService.set("provider." + PER_TOKEN + ".baseUrl", "https://example.invalid/v1");
+        ConfigService.set("provider." + PER_TOKEN + ".apiKey", "sk-test");
+        llm.ProviderRegistry.refresh();
+
+        var providers = new ArrayList<String>();
+        cost("").getAsJsonArray("subscriptions").forEach(e -> providers.add(e.getAsJsonObject().get("provider")
+                .getAsString()));
+
+        assertEquals(List.of(OLLAMA), providers);
+    }
+
+    @Test
+    void theCreditPeriodCountsFromItsStartEvenBeforeTheStartDate() {
+        seedTurns();
+        var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS);
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(30, ChronoUnit.DAYS), null), null,
+                Instant.now()));
+
+        var ollama = ollama(cost(""));
+
+        var credit = ollama.getAsJsonObject("creditPeriod");
+        assertEquals(periodFrom.toString(), credit.get("from").getAsString());
+        assertEquals(5, credit.get("turns").getAsInt(), "the turn 25 days back, before the start date, counts");
+        assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, credit.get("value").getAsDouble(), CENT);
+        assertEquals(310_000, credit.get("unpricedTokens").getAsLong());
+        assertEquals(4, window(ollama, "all").get("turns").getAsInt(), "All still starts at the start date");
+    }
+
+    @Test
+    void withoutACreditReadingThereIsNoCreditPeriod() {
+        seedTurns();
+
+        assertTrue(ollama(cost("")).get("creditPeriod").isJsonNull());
+    }
+
+    @Test
+    void theHeldAllTimeFiguresEqualAFullRebuildAfterNewTurns() {
+        var one = seedTurns();
+        var built = Instant.now();
+        forFleet(built);
+        reply(agentById(one), built.plusSeconds(30), "kimi-k3.1-pro", 500_000, 0, 50_000);
+        reply(agentById(one), built.plusSeconds(60), "minimax-m3.5", 1_000, 0, 0);
+        var later = built.plus(2, ChronoUnit.MINUTES);
+
+        var held = window(forFleet(later), "all");
+        SubscriptionValue.forgetForTest();
+        var full = window(forFleet(later), "all");
+
+        assertEquals(6, full.turns());
+        assertSameWindow(full, held);
+    }
+
+    @Test
+    void aDeletedConversationLeavesAllTimeOnlyOnceTheHeldFiguresAreRebuilt() {
+        ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
+        llm.ProviderRegistry.refresh();
+        seedTurns();
+        var old = reply(agent("jf1353-old"), Instant.now().minus(40, ChronoUnit.DAYS), "kimi-k3.1-pro", 500_000, 0, 0);
+        var built = Instant.now();
+        assertEquals(6, window(forFleet(built), "all").turns());
+
+        Tx.run(() -> ConversationService.deleteByIds(List.of(old)));
+
+        assertEquals(6, window(forFleet(built.plus(9, ChronoUnit.MINUTES)), "all").turns(),
+                "held: a request reads no row older than 30 days");
+        assertEquals(5, window(forFleet(built.plus(10, ChronoUnit.MINUTES)), "all").turns(),
+                "rebuilt in full after 10 minutes");
+    }
+
+    @Test
+    void aChangedStartDateRebuildsTheHeldFiguresAtOnce() {
+        seedTurns();
+        var now = Instant.now();
+        assertEquals(4, window(forFleet(now), "all").turns());
+
+        ConfigService.set("provider.ollama-cloud.subscriptionStartedAt", started.minusDays(10).toString());
+        llm.ProviderRegistry.refresh();
+
+        assertEquals(5, window(forFleet(now.plusSeconds(1)), "all").turns());
     }
 
     @Test

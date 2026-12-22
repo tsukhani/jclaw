@@ -9,6 +9,7 @@ import services.SubscriptionValue.ProviderValue;
 import services.SubscriptionValue.Turn;
 import services.SubscriptionValue.Window;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -57,8 +58,9 @@ class SubscriptionValueTest extends UnitTest {
     private static final Turn DATED = turn("2026-10-01T13:00:00Z", "deepseek-v4.1-flash:1214", 100_000, 0, 0, 100_000);
     // clef publishes an input price only: a turn of input alone is priced, $0.24 ...
     private static final Turn CLEF_INPUT_ONLY = turn("2026-12-21T13:00:00Z", "clef", 1_000_000, 0, 0, 1_000_000);
-    // ... and one with output is not, since its output price is unknown, not free.
+    // ... and one with output has its input priced, $0.00024, and its 10 output tokens unpriced: unknown, not free.
     private static final Turn CLEF_WITH_OUTPUT = turn("2026-12-21T13:30:00Z", "clef", 1_000, 0, 10, 1_010);
+    private static final double CLEF_INPUT = 0.00024;
 
     private static final List<Turn> TURNS = List.of(FLASH_AT_PEAK, FLASH_OFF_PEAK_TURN, KIMI_TURN, UNLISTED, DATED,
             CLEF_INPUT_ONLY, CLEF_WITH_OUTPUT);
@@ -93,15 +95,15 @@ class SubscriptionValueTest extends UnitTest {
         assertEquals(5, week.turns());
         assertEquals(1_100_000 + 1_100_000 + 310_000 + 1_000_000 + 1_010, week.tokens());
         assertEquals(1_600_000, week.cached());
-        assertEquals(0.1848 + 0.0924 + 0.24, week.value(), CENT);
-        assertEquals(310_000 + 1_010, week.unpricedTokens());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, week.value(), CENT);
+        assertEquals(310_000 + 10, week.unpricedTokens());
         assertEquals(List.of("clef", "minimax-m3.5"), week.unpricedModels());
 
         var month = window(value, "30d");
         assertEquals("2026-11-22T15:00:00Z", month.from());
         assertEquals(100d, month.fee(), CENT);
         assertEquals(6, month.turns());
-        assertEquals(0.1848 + 0.0924 + 0.24 + 1.5, month.value(), CENT);
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 1.5, month.value(), CENT);
 
         var all = window(value, "all");
         assertEquals("2026-03-17T00:00:00Z", all.from());
@@ -109,7 +111,7 @@ class SubscriptionValueTest extends UnitTest {
         assertEquals(280.625, all.days(), CENT);
         assertEquals(100 * 280.625 / 30, all.fee(), CENT);
         assertEquals(7, all.turns());
-        assertEquals(0.1848 + 0.0924 + 0.24 + 1.5 + 0.03, all.value(), CENT);
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 1.5 + 0.03, all.value(), CENT);
 
         assertEquals("2026-03-17", value.startedAt());
         assertEquals("2026-10-01T13:00:00Z", value.firstTurnAt());
@@ -140,8 +142,9 @@ class SubscriptionValueTest extends UnitTest {
         assertEquals(FLASH_OFF_PEAK, flash.offPeakRates());
 
         var clef = byModel.get("clef");
-        assertEquals(0.24, clef.value(), CENT);
-        assertEquals(1_010, clef.unpricedTokens());
+        assertEquals(0.24 + CLEF_INPUT, clef.value(), CENT);
+        assertEquals(0.24 + CLEF_INPUT, clef.inputCost(), CENT);
+        assertEquals(10, clef.unpricedTokens());
         assertEquals(CLEF, clef.rates());
 
         var unlisted = byModel.get("minimax-m3.5");
@@ -167,16 +170,36 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     @Test
-    void withoutAStartDateAllTimeCountsFromTheProvidersFirstTurn() {
-        var value = compute(plan(null), TURNS, null, NOW);
+    void withoutAStartDateAllTimeCountsFromTheProvidersFirstTurnAndSevenAndThirtyDaysKeepTheirLength() {
+        var recentOnly = List.of(FLASH_AT_PEAK);
+        var value = compute(plan(null), recentOnly, null, NOW);
 
         var all = window(value, "all");
-        assertEquals("2026-10-01T13:00:00Z", all.from());
+        assertEquals("2026-12-21T14:00:00Z", all.from());
         assertEquals("first-turn", all.startKind());
-        assertEquals(7, all.turns());
-        assertEquals("window", window(value, "30d").startKind());
+        assertEquals(1, all.turns());
+        for (var key : List.of("7d", "30d")) {
+            assertEquals("window", window(value, key).startKind(), key);
+        }
+        assertEquals(7d, window(value, "7d").days(), CENT);
+        assertEquals(100d, window(value, "30d").fee(), CENT);
         assertNull(value.startedAt());
-        assertEquals("2026-10-01T13:00:00Z", value.firstTurnAt());
+        assertEquals("2026-12-21T14:00:00Z", value.firstTurnAt());
+    }
+
+    @Test
+    void withoutAStartDateOrAnyTurnOfItsOwnAllTimeCountsFromTheEarliestTurnOfAnyProvider() {
+        var other = new Turn(Instant.parse("2026-09-01T00:00:00Z"), "openrouter",
+                "{\"prompt\":1000,\"completion\":10,\"total\":1010,\"modelProvider\":\"openrouter\",\"modelId\":\"m\"}");
+        var value = compute(plan(null), List.of(other), null, NOW);
+
+        var all = window(value, "all");
+        assertEquals("2026-09-01T00:00:00Z", all.from());
+        assertEquals("earliest-turn", all.startKind());
+        assertEquals(0, all.turns());
+        assertEquals(100 * Duration.between(Instant.parse("2026-09-01T00:00:00Z"), NOW).toMillis() / 86_400_000d / 30,
+                all.fee(), CENT);
+        assertNull(value.firstTurnAt());
     }
 
     @Test
@@ -193,8 +216,8 @@ class SubscriptionValueTest extends UnitTest {
         }
         var credit = value.creditPeriod();
         assertEquals("2026-12-20T00:00:00Z", credit.from());
-        assertEquals(0.1848 + 0.24, credit.value(), CENT);
-        assertEquals(310_000 + 1_010, credit.unpricedTokens());
+        assertEquals(0.1848 + 0.24 + CLEF_INPUT, credit.value(), CENT);
+        assertEquals(310_000 + 10, credit.unpricedTokens());
         assertEquals(4, credit.turns());
     }
 
@@ -203,9 +226,19 @@ class SubscriptionValueTest extends UnitTest {
         var credit = compute(plan("2026-03-17"), TURNS, null, NOW).creditPeriod();
 
         assertEquals("2026-12-17T00:00:00Z", credit.from());
-        assertEquals(0.1848 + 0.0924 + 0.24, credit.value(), CENT);
-        assertEquals(310_000 + 1_010, credit.unpricedTokens());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, credit.value(), CENT);
+        assertEquals(310_000 + 10, credit.unpricedTokens());
         assertEquals(5, credit.turns());
+    }
+
+    @Test
+    void aCreditPeriodOlderThanThirtyDaysIsCountedFromThirtyDaysAgoTheOldestTurnAReadReaches() {
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), Instant.parse("2026-11-01T00:00:00Z"));
+
+        var credit = compute(plan, TURNS, null, NOW).creditPeriod();
+
+        assertEquals("2026-11-22T15:00:00Z", credit.from());
+        assertEquals(6, credit.turns());
     }
 
     @Test
@@ -245,11 +278,62 @@ class SubscriptionValueTest extends UnitTest {
         assertNull(week.value());
         assertEquals(1, week.turns());
         assertEquals(0, week.unpricedTokens(), "no prices at all is not an unpriced model: the card is not drawn");
-        assertEquals("first-turn", week.startKind(), "with no start date, its first turn a day ago starts even 7 days");
-        assertEquals(30d * (25d / 24) / 30, week.fee(), CENT);
+        assertEquals("window", week.startKind(), "with no start date, 7 days keep their length");
+        assertEquals(30d * 7 / 30, week.fee(), CENT);
         assertNull(week.models().getFirst().value());
         assertNull(value.ratesFetchedAt());
         assertNull(value.creditPeriod());
+    }
+
+    @Test
+    void aFailedOverTurnCountsEachPartUnderItsOwnProviderAndOnceAsATurn() {
+        var ollamaWithOpenRouterFallback = new Turn(Instant.parse("2026-12-21T14:00:00Z"), OLLAMA, """
+                {"prompt":1000000,"cached":800000,"completion":100000,"total":1100000,"calls":1,
+                 "modelProvider":"ollama-cloud","modelId":"deepseek-v4.1-flash",
+                 "failover":{"provider":"openrouter","model":"x/y","calls":1,"prompt":5000000,"cached":0,
+                             "cacheCreation":0,"completion":0,"usageSource":"provider"}}
+                """);
+        var openRouterWithOllamaFallback = new Turn(Instant.parse("2026-12-21T15:00:00Z"), "openrouter", """
+                {"prompt":5000000,"cached":0,"completion":0,"total":5000000,"calls":1,
+                 "modelProvider":"openrouter","modelId":"x/y",
+                 "failover":{"provider":"ollama-cloud","model":"kimi-k3.1-pro","calls":1,"prompt":500000,"cached":0,
+                             "cacheCreation":0,"completion":50000,"total":550000,"usageSource":"provider"}}
+                """);
+        var fallbackAnsweredAll = new Turn(Instant.parse("2026-12-21T16:00:00Z"), "openrouter", """
+                {"prompt":0,"cached":0,"completion":0,"total":0,"calls":0,"modelProvider":"openrouter","modelId":"x/y",
+                 "failover":{"provider":"ollama-cloud","model":"kimi-k3.1-pro","calls":2,"prompt":500000,"cached":0,
+                             "cacheCreation":0,"completion":50000,"total":550000,"usageSource":"provider"}}
+                """);
+
+        var week = window(compute(plan(null), List.of(ollamaWithOpenRouterFallback, openRouterWithOllamaFallback,
+                fallbackAnsweredAll), null, NOW), "7d");
+
+        assertEquals(0.1848 + 1.5 + 1.5, week.value(), CENT);
+        assertEquals(1_100_000 + 550_000 + 550_000, week.tokens());
+        assertEquals(2, week.turns(), "its own turn, and the turn the fallback answered whole; not the part of another's");
+    }
+
+    @Test
+    void aUsageRecordWithNoTokensIsLeftOut() {
+        var empty = new Turn(Instant.parse("2026-12-21T14:00:00Z"), OLLAMA, "{\"durationMs\":120}");
+        var zero = turn("2026-12-21T14:30:00Z", "deepseek-v4.1-flash", 0, 0, 0, 0);
+
+        var week = window(compute(plan("2026-03-17"), List.of(empty, zero, FLASH_AT_PEAK), null, NOW), "7d");
+
+        assertEquals(1, week.turns());
+        assertEquals(List.of("deepseek-v4.1-flash"), week.models().stream().map(SubscriptionValue.ModelValue::modelId)
+                .toList());
+    }
+
+    @Test
+    void anOffPeakPriceThePageLeavesOutUnpricesOnlyThatKindOfToken() {
+        var table = new OllamaCloudRates.Table(Map.of("deepseek-v4.1-flash",
+                new ModelRates(FLASH_PEAK, new Rates(0.15, null, 0.60))), NOW);
+        var week = window(SubscriptionValue.compute(List.of(plan("2026-03-17")), List.of(FLASH_OFF_PEAK_TURN), null,
+                NOW, ZoneOffset.UTC, name -> table).getFirst(), "7d");
+
+        assertEquals(0.03 + 0.06, week.value(), CENT);
+        assertEquals(800_000, week.unpricedTokens());
     }
 
     @Test

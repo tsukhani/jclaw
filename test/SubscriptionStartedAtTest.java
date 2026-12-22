@@ -13,8 +13,9 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * JF-1353: {@code provider.<name>.subscriptionStartedAt}, the day a subscription began, from which Chat Cost counts the
- * subscription's fee. A day still to come, or a value that is not a date, is refused at the write.
+ * JF-1353: {@code provider.<name>.subscriptionStartedAt}, the day a subscription began, from which Chat Cost counts every
+ * window's subscription fee. A day still to come, one before 2020, or a value that is not a date, is refused at the
+ * write.
  */
 class SubscriptionStartedAtTest extends FunctionalTest {
 
@@ -105,6 +106,31 @@ class SubscriptionStartedAtTest extends FunctionalTest {
             assertEquals(KEY + " must be a date written YYYY-MM-DD, such as 2026-03-17.", refusal(resp), bad);
         }
         assertEquals("2026-03-17", listedStart());
+    }
+
+    @Test
+    void aDayBefore2020IsRefusedAndTheFirstDayOf2020Saved() {
+        var resp = save("2019-12-31");
+        assertEquals(403, resp.status.intValue(), getContent(resp));
+        assertEquals(KEY + " must be 2020-01-01 or later: 2019-12-31 is before it. Enter the day the subscription began.",
+                refusal(resp));
+        var year0226 = save("0226-03-17");
+        assertEquals(KEY + " must be 2020-01-01 or later: 0226-03-17 is before it. Enter the day the subscription began.",
+                refusal(year0226));
+        assertNull(listedStart());
+
+        assertIsOk(save("2020-01-01"));
+        assertEquals("2020-01-01", listedStart());
+    }
+
+    @Test
+    void removingTheSettingLeavesTheStartUnset() {
+        assertIsOk(save("2026-03-17"));
+
+        assertIsOk(DELETE("/api/config/" + KEY));
+
+        assertNull(ConfigService.get(KEY));
+        assertNull(listedStart());
     }
 
     @Test

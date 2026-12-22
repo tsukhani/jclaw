@@ -14,9 +14,11 @@ import utils.GsonHolder;
 import utils.HttpFactories;
 
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,6 +43,10 @@ public final class OllamaCloudRates {
 
     private static final int FETCH_TIMEOUT_SECONDS = 30;
     private static final String OFF_PEAK_SUFFIX = "(off-peak)";
+    /** How the page states the hours {@link #offPeak} prices by, lower-cased with its spaces collapsed. */
+    static final String PEAK_HOURS = "outside 12:00 and 18:00 utc on weekdays and all day on weekends";
+    private static final String UNLISTED_SINCE = "unlistedSince";
+    private static final String UNLISTED_READS = "unlistedReads";
 
     /** Prices per million tokens; null where the page gives none. */
     public record Rates(@Nullable Double input, @Nullable Double cachedInput, @Nullable Double output) {}
@@ -48,7 +54,10 @@ public final class OllamaCloudRates {
     /** A model's prices, and its off-peak ones where the page lists them. */
     public record ModelRates(Rates peak, @Nullable Rates offPeak) {}
 
-    /** The stored table: each model's prices by its name on the page, and when the page was read. */
+    /** What one read of the page found: each model by its name on the page, in page order, and what looked wrong. */
+    public record Page(Map<String, ModelRates> models, List<String> warnings) {}
+
+    /** The stored table: each model's prices by its name on the page, and when the page was last read. */
     public record Table(Map<String, ModelRates> models, @Nullable Instant fetchedAt) {
 
         public Table {
@@ -56,32 +65,42 @@ public final class OllamaCloudRates {
         }
 
         /**
-         * The prices for {@code modelId}, matched without regard to case: its own row, else its base model's, the id
-         * before {@code :}, since Ollama serves a dated build such as {@code deepseek-v4.1-flash:1214} at the base
-         * model's price. The page names some models with a tag ({@code gpt-oss:120b}), so the whole id is tried first.
+         * The prices for {@code modelId}, matched without regard to case: its own row; else the longest name on the page
+         * it extends at a {@code :} or {@code -}, as a dated build such as {@code deepseek-v4.1-flash:1214} extends its
+         * base model; else the base model before {@code :}. The page names some models with a tag
+         * ({@code gpt-oss:120b}), so the whole id is tried first.
          */
         public @Nullable ModelRates lookup(String modelId) {
-            var own = find(modelId);
+            var id = modelId.trim().toLowerCase(Locale.ROOT);
+            var own = find(id);
             if (own != null) return own;
-            var colon = modelId.indexOf(':');
-            return colon > 0 ? find(modelId.substring(0, colon)) : null;
+            String extended = null;
+            for (var name : models.keySet()) {
+                var page = name.toLowerCase(Locale.ROOT);
+                if ((id.startsWith(page + ":") || id.startsWith(page + "-"))
+                        && (extended == null || page.length() > extended.length())) {
+                    extended = page;
+                }
+            }
+            if (extended != null) return find(extended);
+            var colon = id.indexOf(':');
+            return colon > 0 ? find(id.substring(0, colon)) : null;
         }
 
-        private @Nullable ModelRates find(String name) {
-            var wanted = name.trim().toLowerCase(Locale.ROOT);
+        private @Nullable ModelRates find(String lowerCaseName) {
             for (var e : models.entrySet()) {
-                if (e.getKey().toLowerCase(Locale.ROOT).equals(wanted)) return e.getValue();
+                if (e.getKey().toLowerCase(Locale.ROOT).equals(lowerCaseName)) return e.getValue();
             }
             return null;
         }
     }
 
-    /** What one refresh of the table did. */
+    /** What one refresh of the table did: how many models the read stored (0 when it stored none), and what it saw. */
     public record Refreshed(int models, List<String> warnings) {}
 
     /**
      * Whether a turn at {@code at} runs at off-peak prices: Ollama's peak is 12:00 to 18:00 UTC on weekdays, so the rest
-     * of a weekday and all of a weekend are off-peak.
+     * of a weekday and all of a weekend are off-peak. {@link #parse} warns when the page states other hours.
      */
     public static boolean offPeak(Instant at) {
         var utc = at.atZone(ZoneOffset.UTC);
@@ -92,13 +111,16 @@ public final class OllamaCloudRates {
     }
 
     /**
-     * Each model the page's price table lists, by name, in page order. Empty when the page has no table headed Model,
-     * Input, Cached input and Output, so a redesigned page reads as nothing rather than as wrong prices.
+     * Each model the page's price table lists. Its models are empty when the page has no table headed Model, Input,
+     * Cached input and Output, so a redesigned page reads as nothing rather than as wrong prices. Warns on an off-peak
+     * row with no peak row, and when the page lists off-peak prices but no longer states the hours {@link #offPeak} uses.
      */
-    public static Map<String, ModelRates> parse(String html) {
+    public static Page parse(String html) {
+        var document = Jsoup.parse(html);
         var peak = new LinkedHashMap<String, Rates>();
         var offPeak = new LinkedHashMap<String, Rates>();
-        for (var table : Jsoup.parse(html).select("table")) {
+        var offPeakNames = new LinkedHashMap<String, String>();
+        for (var table : document.select("table")) {
             if (!isPriceTable(table)) continue;
             for (var row : table.select("tbody tr")) {
                 var cells = row.select("td");
@@ -107,15 +129,25 @@ public final class OllamaCloudRates {
                 if (name.isEmpty()) continue;
                 var rates = new Rates(price(cells.get(1)), price(cells.get(2)), price(cells.get(3)));
                 if (name.toLowerCase(Locale.ROOT).endsWith(OFF_PEAK_SUFFIX)) {
-                    offPeak.put(name.substring(0, name.length() - OFF_PEAK_SUFFIX.length()).trim(), rates);
+                    var base = name.substring(0, name.length() - OFF_PEAK_SUFFIX.length()).trim();
+                    offPeak.put(base.toLowerCase(Locale.ROOT), rates);
+                    offPeakNames.put(base.toLowerCase(Locale.ROOT), base);
                 } else {
                     peak.put(name, rates);
                 }
             }
         }
-        var out = new LinkedHashMap<String, ModelRates>();
-        peak.forEach((name, rates) -> out.put(name, new ModelRates(rates, offPeak.get(name))));
-        return out;
+        var models = new LinkedHashMap<String, ModelRates>();
+        peak.forEach((name, rates) -> models.put(name, new ModelRates(rates, offPeak.remove(name.toLowerCase(Locale.ROOT)))));
+        var warnings = new ArrayList<String>();
+        offPeak.keySet().forEach(orphan -> warnings.add(("%s lists off-peak prices for %s but no other prices for it, so "
+                + "they were left out").formatted(URL, offPeakNames.get(orphan))));
+        var text = document.text().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        if (models.values().stream().anyMatch(m -> m.offPeak() != null) && !text.contains(PEAK_HOURS)) {
+            warnings.add(("%s no longer says off-peak prices apply %s, so turns may be priced at the wrong hours")
+                    .formatted(URL, "outside 12:00 and 18:00 UTC on weekdays and all day on weekends"));
+        }
+        return new Page(models, warnings);
     }
 
     private static boolean isPriceTable(Element table) {
@@ -138,10 +170,9 @@ public final class OllamaCloudRates {
 
     /** The stored table, or null when no refresh has stored one or the stored row does not parse. */
     public static @Nullable Table stored() {
-        var raw = ConfigService.get(CONFIG_KEY);
-        if (raw == null || raw.isBlank()) return null;
+        var root = storedJson();
+        if (root == null) return null;
         try {
-            var root = JsonParser.parseString(raw).getAsJsonObject();
             var models = new LinkedHashMap<String, ModelRates>();
             for (var e : root.getAsJsonObject("models").entrySet()) {
                 var model = e.getValue().getAsJsonObject();
@@ -150,6 +181,18 @@ public final class OllamaCloudRates {
                         offPeak != null && offPeak.isJsonObject() ? rates(offPeak.getAsJsonObject()) : null));
             }
             return new Table(models, instant(root.get("fetchedAt")));
+        } catch (RuntimeException _) {
+            return null;
+        }
+    }
+
+    private static @Nullable JsonObject storedJson() {
+        var raw = ConfigService.get(CONFIG_KEY);
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            var root = JsonParser.parseString(raw);
+            return root.isJsonObject() && root.getAsJsonObject().get("models") instanceof JsonObject
+                    ? root.getAsJsonObject() : null;
         } catch (RuntimeException _) {
             return null;
         }
@@ -182,41 +225,64 @@ public final class OllamaCloudRates {
     }
 
     /**
-     * Store the table {@code html} holds, {@code null} meaning the page could not be fetched. A page that lists no
-     * model, or fewer models than are stored, keeps the stored table: a redesign or a partial page would otherwise
-     * replace good prices with none, and every turn on a model it dropped would read as unpriced.
+     * Store the table {@code html} holds, {@code null} meaning the page could not be fetched. Every model the page lists
+     * gets its current prices; a stored model it leaves out keeps its prices until
+     * {@link PricingRefreshService#RETIRE_AFTER_READS} reads spanning {@link PricingRefreshService#RETIRE_AFTER} have
+     * missed it, the rule a provider's model list follows, and is then dropped. A page listing no model, or fewer than
+     * half the stored ones, is taken for a broken page and keeps the table, so a redesign never wipes good prices.
      */
     public static Refreshed refresh(@Nullable String html) {
         if (html == null) {
             return new Refreshed(0, List.of("Failed to fetch Ollama Cloud's prices from " + URL
                     + ", so the stored prices were kept"));
         }
-        var parsed = parse(html);
-        if (parsed.isEmpty()) {
+        var page = parse(html);
+        var listed = page.models();
+        var root = storedJson();
+        var stored = root != null ? root.getAsJsonObject("models") : new JsonObject();
+        if (listed.isEmpty()) {
             return new Refreshed(0, List.of(URL + " listed no model prices, so the stored prices were kept"));
         }
-        var current = stored();
-        var storedCount = current == null ? 0 : current.models().size();
-        if (parsed.size() < storedCount) {
-            return new Refreshed(0, List.of(("%s listed %d model prices, fewer than the %d stored, so the stored prices "
-                    + "were kept").formatted(URL, parsed.size(), storedCount)));
+        if (listed.size() * 2 < stored.size()) {
+            return new Refreshed(0, List.of(("%s listed %d model prices, fewer than half the %d stored, so the stored "
+                    + "prices were kept").formatted(URL, listed.size(), stored.size())));
         }
-        ConfigService.set(CONFIG_KEY, toJson(parsed, AppClock.now()));
-        return new Refreshed(parsed.size(), List.of());
+        var now = AppClock.now();
+        var warnings = new ArrayList<>(page.warnings());
+        var models = new JsonObject();
+        listed.forEach((name, rates) -> models.add(name, modelJson(rates)));
+        for (var e : stored.entrySet()) {
+            if (containsIgnoringCase(listed, e.getKey()) || !e.getValue().isJsonObject()) continue;
+            var model = e.getValue().getAsJsonObject().deepCopy();
+            var since = instant(model.get(UNLISTED_SINCE));
+            var missedSince = since != null ? since : now;
+            var reads = (model.get(UNLISTED_READS) instanceof JsonElement r && r.isJsonPrimitive() ? r.getAsInt() : 0) + 1;
+            if (reads >= PricingRefreshService.RETIRE_AFTER_READS
+                    && Duration.between(missedSince, now).compareTo(PricingRefreshService.RETIRE_AFTER) >= 0) {
+                warnings.add("%s is no longer on %s, so its prices were dropped".formatted(e.getKey(), URL));
+                continue;
+            }
+            model.addProperty(UNLISTED_SINCE, missedSince.toString());
+            model.addProperty(UNLISTED_READS, reads);
+            models.add(e.getKey(), model);
+        }
+        var out = new JsonObject();
+        out.addProperty("source", URL);
+        out.addProperty("fetchedAt", now.toString());
+        out.add("models", models);
+        ConfigService.set(CONFIG_KEY, GsonHolder.GSON.toJson(out));
+        return new Refreshed(listed.size(), warnings);
     }
 
-    private static String toJson(Map<String, ModelRates> models, Instant fetchedAt) {
-        var root = new JsonObject();
-        root.addProperty("source", URL);
-        root.addProperty("fetchedAt", fetchedAt.toString());
-        var byModel = new JsonObject();
-        models.forEach((name, rates) -> {
-            var model = ratesJson(rates.peak());
-            if (rates.offPeak() != null) model.add("offPeak", ratesJson(rates.offPeak()));
-            byModel.add(name, model);
-        });
-        root.add("models", byModel);
-        return GsonHolder.GSON.toJson(root);
+    private static boolean containsIgnoringCase(Map<String, ?> map, String key) {
+        return map.keySet().stream().anyMatch(k -> k.equalsIgnoreCase(key));
+    }
+
+    private static JsonObject modelJson(ModelRates rates) {
+        var model = ratesJson(rates.peak());
+        var offPeak = rates.offPeak();
+        if (offPeak != null) model.add("offPeak", ratesJson(offPeak));
+        return model;
     }
 
     private static JsonObject ratesJson(Rates rates) {

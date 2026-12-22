@@ -7,9 +7,13 @@ public final class OllamaPricingFixture {
 
     private OllamaPricingFixture() {}
 
+    /** The page's sentence stating the off-peak hours, as ollama.com/pricing writes it. */
+    public static final String PEAK_HOURS = "Off-peak pricing apply outside 12:00 and 18:00 UTC on weekdays and all day "
+            + "on weekends.";
+
     private static final String HEAD = """
             <html><body>
-            <p>Pay as you go with usage credits. Prices are per million tokens.</p>
+            <p>Pay as you go with usage credits. Prices are per million tokens. %s</p>
             <table class="w-full text-sm border-separate border-spacing-0">
               <thead>
                 <tr>
@@ -40,9 +44,14 @@ public final class OllamaPricingFixture {
                 """.formatted(model.replace(" (Off-Peak)", ""), model, input, cached, output);
     }
 
-    /** A page whose table holds {@code rows}. */
+    /** A page whose table holds {@code rows}, stating today's off-peak hours. */
     public static String page(String... rows) {
-        return HEAD + String.join("", rows) + TAIL;
+        return pageSaying(PEAK_HOURS, rows);
+    }
+
+    /** A page whose table holds {@code rows}, with {@code sentence} where it states its off-peak hours. */
+    public static String pageSaying(String sentence, String... rows) {
+        return HEAD.formatted(sentence) + String.join("", rows) + TAIL;
     }
 
     /** Five models: a partly priced one, two with off-peak rows, a tagged one and a plain one. */

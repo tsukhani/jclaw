@@ -39,9 +39,14 @@ export interface SubscriptionWindow {
   to: string
   /** Fractional days from `from` to `to`. */
   days: number
-  /** monthly × days ÷ 30: the fee the panel accrues for this window. */
+  /** monthly × days ÷ 30: the fee the panel accrues for this window; 0 when no monthly fee is set. */
   fee: number
-  startKind: 'window' | 'start-date' | 'first-turn' | 'reset' | 'none'
+  /**
+   * What decided `from`. 7d and 30d: their own length, the start date or the reset. All also: the provider's first turn
+   * with no start date set, or, with no turn of it either, the earliest recorded turn of any provider (`earliest-turn`).
+   */
+  startKind: 'window' | 'start-date' | 'first-turn' | 'earliest-turn' | 'reset' | 'none'
+  /** A failed-over turn counts once, under its first part's provider, so tokens and value can come with no turn. */
   turns: number
   /** Prompt and output tokens, fleet-wide. */
   tokens: number
@@ -81,11 +86,35 @@ export function hasPublishedRates(sub: SubscriptionValue | undefined): sub is Su
 
 export type VerdictKind = 'worth' | 'not-worth' | 'cant-tell'
 
-/** Priced value at or above the fee is worth it even with tokens unpriced, since those can only add to it. */
+/**
+ * Priced value at or above the fee is worth it even with tokens unpriced, since those can only add to it. Only for a fee
+ * above 0: with none set there is nothing to weigh, and the card shows no verdict (spec decision c).
+ */
 export function verdictKind(w: SubscriptionWindow): VerdictKind {
-  if (w.turns === 0) return 'not-worth'
   if ((w.value ?? 0) >= w.fee) return 'worth'
   return w.unpricedTokens > 0 ? 'cant-tell' : 'not-worth'
+}
+
+/**
+ * A window's name, saying where it starts when something cut it: "Last 30 days", "Last 30 days · since Dec 12",
+ * "All · since Mar 17", "All · since first turn".
+ */
+export function windowTitle(w: SubscriptionWindow, startedAt: string | null): string {
+  if (w.key !== 'all') {
+    return w.startKind === 'start-date' || w.startKind === 'reset'
+      ? `${WINDOW_LABEL[w.key]} · since ${formatDay(w.from, false)}`
+      : WINDOW_LABEL[w.key]
+  }
+  if (w.startKind === 'start-date' && startedAt) return `All · since ${formatDay(startedAt, false)}`
+  if (w.startKind === 'first-turn') return 'All · since first turn'
+  if (w.startKind === 'earliest-turn' || w.startKind === 'reset') return `All · since ${formatDay(w.from, false)}`
+  return WINDOW_LABEL.all
+}
+
+/** A window as a sentence names it: "the last 30 days", "the 10 days since Dec 12, 2026". */
+export function windowPeriod(w: SubscriptionWindow): string {
+  if (w.key !== 'all' && w.startKind === 'window') return WINDOW_LABEL[w.key].replace('Last', 'the last')
+  return `the ${formatDays(w.days)} days since ${formatDay(w.from)}`
 }
 
 /** "≥ " on every figure a window with unpriced tokens makes a floor of. */

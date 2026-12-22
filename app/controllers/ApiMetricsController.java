@@ -1,7 +1,6 @@
 package controllers;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -24,6 +23,7 @@ import services.LoadTestHarness;
 import services.LoadTestRunner;
 import services.SubscriptionValue;
 import services.Tx;
+import services.UsageTurns;
 import tools.LoadTestSleepTool;
 import utils.ApiResponses;
 import utils.AppClock;
@@ -706,9 +706,12 @@ public class ApiMetricsController extends Controller {
      *       common case.</li>
      * </ul>
      *
-     * <p>Response shape: {@code {"since": "ISO", "rows": [{"timestamp": "ISO",
-     * "agentId": N, "channelType": "...", "usageJson": "{...}",
-     * "modelProvider": "..."}, ...]}}.
+     * <p>Response shape: {@code {"since": "ISO", "resetAt": "ISO" or null, "rows": [{"timestamp": "ISO",
+     * "agentId": N, "channelType": "...", "usageJson": "{...}", "modelProvider": "..."}, ...],
+     * "subscriptions": [...]}}. {@code modelProvider} is the provider the record names, else its conversation's or
+     * agent's. {@code subscriptions} is {@link SubscriptionValue#forFleet}: each subscription's fee and value over 7 days,
+     * 30 days and all time, fleet-wide whatever {@code since} and the filters are (JF-1353); an agent other than main
+     * gets none.
      * {@code usageJson} is the original Message column verbatim so the
      * frontend's TS types ({@code MessageUsage}) deserialize without
      * conversion; carries every pricing/token field the cost helpers need.
@@ -722,8 +725,9 @@ public class ApiMetricsController extends Controller {
      * anyway.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = CostResponse.class)))
-    @Operation(summary = "List per-turn and /btw side-answer cost rows since a timestamp for client-side aggregation; "
-            + "an agent other than main reads only its own turns")
+    @Operation(summary = "List per-turn, /btw and task-run cost rows since a timestamp for client-side aggregation, "
+            + "with each subscription's fee and value at its provider's published prices over 7 days, 30 days and all "
+            + "time; an agent other than main reads only its own turns and no subscription value")
     @AgentAccess(OWN_ONLY)
     public static void cost() {
         var resetAt = costResetAt();
@@ -734,15 +738,9 @@ public class ApiMetricsController extends Controller {
         String channelType = (channelTypeParam != null && !channelTypeParam.isBlank())
                 ? channelTypeParam : null;
 
-        var timed = new ArrayList<TimedCostRow>();
-        if (!TASK_CHANNEL.equals(channelType)) {
-            timed.addAll(chatCostRows(since, agentId, channelType));
-            timed.addAll(sideAnswerCostRows(since, agentId, channelType));
-        }
-        if (channelType == null || TASK_CHANNEL.equals(channelType)) timed.addAll(taskCostRows(since, agentId));
-        // By instant, not by the ISO text: Instant.toString drops a zero fraction, so the text misorders one second.
-        timed.sort(Comparator.comparing(TimedCostRow::at));
-        var rows = timed.stream().map(TimedCostRow::row).toList();
+        var rows = UsageTurns.since(since, agentId, channelType).stream()
+                .map(r -> new CostRow(r.at().toString(), r.agentId(), r.channelType(), r.usageJson(), r.provider()))
+                .toList();
         var subscriptions = RequestPrincipal.isOperatorOrMainAgent()
                 ? SubscriptionValue.forFleet(resetAt, AppClock.now())
                 : List.<SubscriptionValue.ProviderValue>of();
@@ -775,110 +773,6 @@ public class ApiMetricsController extends Controller {
     }
 
     private static final String COST_RESET_KEY = "cost.metrics.resetAt";
-
-    /** JF-150: the {@code channelType} a scheduled task run's cost rows carry. */
-    private static final String TASK_CHANNEL = "task";
-
-    private record TimedCostRow(Instant at, CostRow row) {}
-
-    private static List<TimedCostRow> chatCostRows(Instant since, @Nullable Long agentId,
-                                                   @Nullable String channelType) {
-        // Build JPQL with positional params. Hibernate's optimizer collapses
-        // the JOIN to the existing idx_message_conversation index plus the
-        // conversation row lookup; for operator-scale traffic the planner is
-        // fast enough that an explicit Message.created_at index isn't needed.
-        //
-        // JCLAW-280: project the conversation's effective model provider via
-        // COALESCE(conversation.modelProviderOverride, agent.modelProvider).
-        // The cost dashboard partitions rows into per-token vs subscription
-        // subsections by reading each provider's modality from ProviderRegistry.
-        var jpql = new StringBuilder(
-                "SELECT m.createdAt, c.agent.id, c.channelType, m.usageJson, "
-                        + "COALESCE(c.modelProviderOverride, c.agent.modelProvider) "
-                        + "FROM Message m JOIN m.conversation c "
-                        + "WHERE m.createdAt >= ?1 "
-                        + "AND m.usageJson IS NOT NULL");
-        int paramIdx = 2;
-        Integer agentParamIdx = null;
-        Integer channelParamIdx = null;
-        if (agentId != null) {
-            jpql.append(" AND c.agent.id = ?").append(paramIdx);
-            agentParamIdx = paramIdx;
-            paramIdx++;
-        }
-        if (channelType != null) {
-            jpql.append(" AND c.channelType = ?").append(paramIdx);
-            channelParamIdx = paramIdx;
-            // paramIdx not incremented — no further branches consume it.
-        }
-
-        var query = JPA.em().createQuery(jpql.toString(), Object[].class);
-        query.setParameter(1, since);
-        if (agentParamIdx != null) query.setParameter(agentParamIdx, agentId);
-        if (channelParamIdx != null) query.setParameter(channelParamIdx, channelType);
-
-        var rows = new ArrayList<TimedCostRow>();
-        for (var r : query.getResultList()) {
-            var at = (Instant) r[0];
-            rows.add(new TimedCostRow(at, new CostRow(at.toString(), (Long) r[1], (String) r[2], (String) r[3],
-                    (String) r[4])));
-        }
-        return rows;
-    }
-
-    /**
-     * JF-150: a task run's replies, attributed to the task's agent. The provider is the one the record names,
-     * the model the fire really ran on, which a task's own model pin can make differ from the agent's.
-     */
-    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; since and agentId are bound
-    private static List<TimedCostRow> taskCostRows(Instant since, @Nullable Long agentId) {
-        var jpql = "SELECT m.createdAt, t.agent.id, m.usageJson, t.agent.modelProvider "
-                + "FROM TaskRunMessage m JOIN m.taskRun r JOIN r.task t "
-                + "WHERE m.createdAt >= ?1 AND m.usageJson IS NOT NULL"
-                + (agentId != null ? " AND t.agent.id = ?2" : "");
-        var query = JPA.em().createQuery(jpql, Object[].class);
-        query.setParameter(1, since);
-        if (agentId != null) query.setParameter(2, agentId);
-
-        var rows = new ArrayList<TimedCostRow>();
-        for (var r : query.getResultList()) {
-            var at = (Instant) r[0];
-            var usageJson = (String) r[2];
-            rows.add(new TimedCostRow(at, new CostRow(at.toString(), (Long) r[1], TASK_CHANNEL, usageJson,
-                    recordedProvider(usageJson, (String) r[3]))));
-        }
-        return rows;
-    }
-
-    /**
-     * JF-213: each {@code /btw} answer's usage, under its conversation's agent and channel. The provider is the one
-     * the record names, the model that answered, which a failover can make differ from the conversation's.
-     */
-    @SuppressWarnings("java:S2077") // the JPQL is constant fragments; every value is bound
-    private static List<TimedCostRow> sideAnswerCostRows(Instant since, @Nullable Long agentId,
-                                                         @Nullable String channelType) {
-        var query = JPA.em().createQuery("SELECT u.createdAt, c.agent.id, c.channelType, u.usageJson, "
-                        + "COALESCE(c.modelProviderOverride, c.agent.modelProvider) "
-                        + "FROM SideAnswerUsage u JOIN u.conversation c WHERE u.createdAt >= :since"
-                        + (agentId != null ? " AND c.agent.id = :agentId" : "")
-                        + (channelType != null ? " AND c.channelType = :channelType" : ""), Object[].class)
-                .setParameter("since", since);
-        if (agentId != null) query.setParameter("agentId", agentId);
-        if (channelType != null) query.setParameter("channelType", channelType);
-        var rows = new ArrayList<TimedCostRow>();
-        for (var r : query.getResultList()) {
-            var at = (Instant) r[0];
-            var usageJson = (String) r[3];
-            rows.add(new TimedCostRow(at, new CostRow(at.toString(), (Long) r[1], (String) r[2], usageJson,
-                    recordedProvider(usageJson, (String) r[4]))));
-        }
-        return rows;
-    }
-
-    private static String recordedProvider(String usageJson, String otherwise) {
-        var recorded = JsonParser.parseString(usageJson).getAsJsonObject().get("modelProvider");
-        return recorded != null && recorded.isJsonPrimitive() ? recorded.getAsString() : otherwise;
-    }
 
     /**
      * Parsed loadtest request — collapses the body-parsing branch tower into one record carrier. With

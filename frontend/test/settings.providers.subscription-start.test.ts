@@ -7,21 +7,26 @@ import Settings from '~/pages/settings.vue'
 
 /**
  * JF-1353: the day a subscription began, a row of its own on a SUBSCRIPTION provider's card after its monthly fee.
- * Chat Cost counts All time's fee from it; the server refuses a date after today, and the card shows why.
+ * Chat Cost counts every window's fee from it (or the reset, if later); the server refuses a date after today or before
+ * 2020, and the card shows why. Save never clears it: Remove does.
  */
 const KEY = 'provider.ollama-cloud.subscriptionStartedAt'
 const REFUSAL = `${KEY} cannot be a future date: 2027-01-25 is after today, 2026-12-22. Enter the day the subscription began.`
+const TOO_EARLY = `${KEY} must be 2020-01-01 or later: 2019-12-31 is before it. Enter the day the subscription began.`
+const UNFINISHED = 'Enter the whole date the subscription began, as YYYY-MM-DD. To clear the start date, use Remove.'
 
 const ENTRIES = [
   { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
   { key: 'provider.ollama-cloud.apiKey', value: 'fake****' },
   { key: KEY, value: '2026-03-17' },
+  { key: 'pricing.refresh.enabled', value: 'true' },
 ]
 
 let startedAt: string | null = '2026-03-17'
 let posted: { key: string, value: string }[] = []
+let deleted: string[] = []
 
-function endpoints(refuse: boolean) {
+function endpoints(refuse: boolean | string) {
   registerEndpoint('/api/agents', () => [])
   registerEndpoint('/api/channels', () => [])
   registerEndpoint('/api/ocr/status', () => ({ providers: [] }))
@@ -37,10 +42,18 @@ function endpoints(refuse: boolean) {
       posted.push(body)
       if (refuse) {
         setResponseStatus(event, 403)
-        return { type: 'error', code: 'forbidden', message: REFUSAL }
+        return { type: 'error', code: 'forbidden', message: typeof refuse === 'string' ? refuse : REFUSAL }
       }
       startedAt = body.value
       return { status: 'ok' }
+    },
+  })
+  registerEndpoint(`/api/config/${KEY}`, {
+    method: 'DELETE',
+    handler: () => {
+      deleted.push(KEY)
+      startedAt = null
+      return { status: 'deleted' }
     },
   })
   registerEndpoint('/api/router/usage/ollama-cloud', () => ({
@@ -64,6 +77,7 @@ describe('Settings — a subscription\'s start date (JF-1353)', () => {
     clearNuxtData()
     startedAt = '2026-03-17'
     posted = []
+    deleted = []
     vi.useFakeTimers({ now: new Date('2026-12-22T10:00:00'), toFake: ['Date'] })
   })
   afterEach(() => {
@@ -130,5 +144,88 @@ describe('Settings — a subscription\'s start date (JF-1353)', () => {
     await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Cancel"]').trigger('click')
     expect(component.find('[data-testid="subscription-started-at-value-ollama-cloud"]').text()).toBe('2026-03-17 · 280 days ago')
     expect(posted).toEqual([])
+  })
+  it('refuses to save a cleared or partly typed date, and keeps the stored one', async () => {
+    endpoints(false)
+    const component = await mountProviders()
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    await component.find('[data-testid="subscription-started-at-input-ollama-cloud"]').setValue('')
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Save"]').trigger('click')
+    await flushPromises()
+
+    expect(component.find('[data-testid="api-error"] p').text()).toBe(UNFINISHED)
+    expect(component.find('[data-testid="subscription-started-at-input-ollama-cloud"]').attributes('aria-invalid')).toBe('true')
+    expect(posted).toEqual([])
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Cancel"]').trigger('click')
+    expect(component.find('[data-testid="subscription-started-at-value-ollama-cloud"]').text()).toBe('2026-03-17 · 280 days ago')
+  })
+
+  it('removes the start date with its own action', async () => {
+    endpoints(false)
+    const component = await mountProviders()
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    await component.find('[data-testid="subscription-started-at-remove-ollama-cloud"]').trigger('click')
+    await vi.waitFor(() => expect(component.find('[data-testid="subscription-started-at-value-ollama-cloud"]').exists()).toBe(true))
+    await vi.waitFor(() => expect(component.find('[data-testid="subscription-started-at-value-ollama-cloud"]').text()).toBe('(not set)'))
+    expect(deleted).toEqual([KEY])
+    expect(posted).toEqual([])
+
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    expect(component.find('[data-testid="subscription-started-at-remove-ollama-cloud"]').exists()).toBe(false)
+  })
+
+  it('offers no day before 2020 and shows the server\'s refusal of one', async () => {
+    endpoints(TOO_EARLY)
+    const component = await mountProviders()
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    const input = component.find('[data-testid="subscription-started-at-input-ollama-cloud"]')
+    expect(input.attributes('min')).toBe('2020-01-01')
+    await input.setValue('2019-12-31')
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Save"]').trigger('click')
+    await vi.waitFor(() => expect(component.find('[data-testid="api-error"]').exists()).toBe(true))
+    expect(component.find('[data-testid="api-error"] p').text()).toBe(TOO_EARLY)
+  })
+
+  it('opens the editor again without the earlier refusal', async () => {
+    endpoints(true)
+    const component = await mountProviders()
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    await component.find('[data-testid="subscription-started-at-input-ollama-cloud"]').setValue('2027-01-25')
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Save"]').trigger('click')
+    await vi.waitFor(() => expect(component.find('[data-testid="api-error"]').exists()).toBe(true))
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Cancel"]').trigger('click')
+
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    expect(component.find('[data-testid="api-error"]').exists()).toBe(false)
+    const input = component.find('[data-testid="subscription-started-at-input-ollama-cloud"]')
+    expect(input.attributes('aria-invalid')).toBeUndefined()
+    expect((input.element as HTMLInputElement).value).toBe('2026-03-17')
+  })
+
+  it('takes today, the picker\'s last day and the days since the start, from when the editor opens', async () => {
+    endpoints(false)
+    const component = await mountProviders()
+    vi.setSystemTime(new Date('2026-12-24T10:00:00'))
+    await component.find('button[aria-label="Edit subscriptionStartedAt"]').trigger('click')
+    expect(component.find('[data-testid="subscription-started-at-input-ollama-cloud"]').attributes('max')).toBe('2026-12-24')
+    await component.find('[data-testid="subscription-started-at-ollama-cloud"] button[aria-label="Cancel"]').trigger('click')
+    expect(component.find('[data-testid="subscription-started-at-value-ollama-cloud"]').text()).toBe('2026-03-17 · 282 days ago')
+  })
+
+  it('reports Ollama Cloud\'s rates read and its warnings apart from the other providers\' after Refresh now', async () => {
+    endpoints(false)
+    registerEndpoint('/api/providers/refresh-prices', {
+      method: 'POST',
+      handler: () => ({
+        skipped: false, providersScanned: 1, modelsUpdated: 2, warnings: [], removed: [], ollamaModels: 27,
+        ollamaWarnings: ['https://ollama.com/pricing no longer states the off-peak hours'],
+      }),
+    })
+    const component = await mountProviders()
+    await component.findAll('button').find(b => b.text() === 'Refresh now')!.trigger('click')
+    await vi.waitFor(() => expect(component.find('[data-testid="price-refresh-status"]').text()).not.toBe('Refreshing…'))
+    expect(component.find('[data-testid="price-refresh-status"]').text()).toBe('Updated 2 model(s) across 1 provider(s). '
+      + 'Ollama Cloud: read the prices of 27 model(s). Ollama Cloud: 1 warning(s): '
+      + 'https://ollama.com/pricing no longer states the off-peak hours.')
   })
 })

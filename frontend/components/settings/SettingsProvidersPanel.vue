@@ -24,7 +24,7 @@ import OllamaCloudQuota from './OllamaCloudQuota.vue'
 import OllamaCloudUsage from './OllamaCloudUsage.vue'
 import SettingsConfigField from './SettingsConfigField.vue'
 
-const { configData, saving, refresh, getProviderModels, editingKey, editValue, editError, startEdit, updateEntry, providersData } = useSettingsConfig()
+const { configData, saving, refresh, getProviderModels, editingKey, editValue, editError, startEdit, updateEntry, providersData, refreshProviders } = useSettingsConfig()
 
 // JCLAW-113: agent routing counts come from the panel's own deduped /api/agents
 // fetch (Nuxt keys by URL, so this shares the page's request rather than doubling it).
@@ -51,7 +51,7 @@ function subscriptionMonthlyFor(name: string): number {
   return providerInfoMap.value.get(name)?.subscriptionMonthlyUsd ?? 0
 }
 
-// JF-1353: the day the subscription began, from which Chat Cost accrues All time's fee.
+// JF-1353: the day the subscription began, from which Chat Cost counts every window's fee (or from the reset, if later).
 function startedAtKey(name: string): string {
   return `provider.${name}.subscriptionStartedAt`
 }
@@ -61,11 +61,54 @@ function subscriptionStartedAtFor(name: string): string | null {
 function localIsoDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-const todayIso = computed(() => localIsoDate(new Date()))
+// The server refuses an earlier day, so the picker offers none.
+const START_DATE_FLOOR = '2020-01-01'
+// A ref read when the editor opens and when the providers load, since a page left open past midnight would otherwise
+// cap the picker at yesterday and count the days from it.
+const todayIso = ref(localIsoDate(new Date()))
+watch(providersData, () => {
+  todayIso.value = localIsoDate(new Date())
+})
 function daysAgo(iso: string): string {
   const days = Math.round((Date.parse(`${todayIso.value}T00:00:00`) - Date.parse(`${iso}T00:00:00`)) / 86_400_000)
   if (days === 0) return 'today'
   return days === 1 ? '1 day ago' : `${days.toLocaleString()} days ago`
+}
+function openStartedAtEditor(name: string) {
+  todayIso.value = localIsoDate(new Date())
+  editingKey.value = startedAtKey(name)
+  editValue.value = subscriptionStartedAtFor(name) ?? ''
+  editError.value = null
+}
+// A date input reads "" while its date is cleared or only partly typed, and saving that would erase the stored day, so
+// Save refuses it here and Remove is the one way to clear the setting.
+function saveStartedAt(name: string) {
+  const value = editValue.value.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+    editError.value = {
+      code: null,
+      message: 'Enter the whole date the subscription began, as YYYY-MM-DD. To clear the start date, use Remove.',
+      template: null,
+      status: null,
+    }
+    return
+  }
+  void updateEntry(startedAtKey(name))
+}
+const startedAtRemoval = useSaveAttempt()
+async function removeStartedAt(name: string) {
+  saving.value = true
+  const removed = await startedAtRemoval.attempt(() =>
+    $fetch(`/api/config/${encodeURIComponent(startedAtKey(name))}`, { method: 'DELETE' }))
+  if (removed) {
+    editingKey.value = null
+    void refresh()
+    void refreshProviders()
+  }
+  else {
+    editError.value = startedAtRemoval.saveError.value
+  }
+  saving.value = false
 }
 
 // JCLAW-28 follow-up: opt-in nightly pricing refresh. Off by default — flipping
@@ -108,6 +151,8 @@ async function manuallyRefreshPrices() {
     modelsUpdated: number
     warnings: string[]
     removed?: string[]
+    ollamaModels?: number
+    ollamaWarnings?: string[]
   }>('/api/providers/refresh-prices', { method: 'POST' })
   if (result === null) {
     priceRefreshStatus.value = `Refresh failed: ${priceRefreshError.value ?? 'unknown error'}`
@@ -118,9 +163,14 @@ async function manuallyRefreshPrices() {
   else {
     const removed = result.removed ?? []
     const removal = removed.length > 0 ? ` Removed ${removed.length} model(s) no longer listed: ${removed.join(', ')}.` : ''
-    priceRefreshStatus.value = result.warnings.length > 0
+    const ollamaWarnings = result.ollamaWarnings ?? []
+    const ollama = (result.ollamaModels ?? 0) > 0 ? ` Ollama Cloud: read the prices of ${result.ollamaModels} model(s).` : ''
+    const ollamaWarned = ollamaWarnings.length > 0
+      ? ` Ollama Cloud: ${ollamaWarnings.length} warning(s): ${ollamaWarnings.join('; ')}.`
+      : ''
+    priceRefreshStatus.value = (result.warnings.length > 0
       ? `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s) with ${result.warnings.length} warning(s): ${result.warnings.join('; ')}.${removal}`
-      : `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s).${removal}`
+      : `Updated ${result.modelsUpdated} model(s) across ${result.providersScanned} provider(s).${removal}`) + ollama + ollamaWarned
   }
   if (result !== null) refresh()
   saving.value = false
@@ -835,6 +885,7 @@ const groupedProviders = computed(() => {
           <span
             v-if="priceRefreshStatus"
             class="text-xs text-fg-muted"
+            data-testid="price-refresh-status"
           >{{ priceRefreshStatus }}</span>
         </div>
       </div>
@@ -1159,16 +1210,18 @@ const groupedProviders = computed(() => {
                 label="About subscriptionStartedAt"
                 content-class="w-64"
               >
-                The day your {{ providerLabel(name) }} subscription began. Chat Cost counts the All time window's fee from
-                it (<code class="font-mono">monthly × days since it / 30</code>), so its money's-worth verdict weighs what
-                you have paid. Left empty, All time counts from the first {{ providerLabel(name) }} turn. A date after today
-                is refused.
+                The day your {{ providerLabel(name) }} subscription began. Chat Cost counts every window's fee from it at
+                the earliest (or from the last Chat Cost reset, if later), so All time's fee is
+                <code class="font-mono">monthly × days since it / 30</code> and its money's-worth verdict weighs what you
+                have paid. Left empty, All time counts from the first {{ providerLabel(name) }} turn. A date after today or
+                before 2020 is refused.
               </InfoTip>
             </span>
             <template v-if="editingKey === startedAtKey(name)">
               <input
                 v-model="editValue"
                 type="date"
+                :min="START_DATE_FLOOR"
                 :max="todayIso"
                 :aria-label="`Edit subscription start date for ${name}`"
                 :aria-invalid="editError ? 'true' : undefined"
@@ -1181,7 +1234,7 @@ const groupedProviders = computed(() => {
                 class="p-1 text-fg-muted hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
                 title="Save"
                 aria-label="Save"
-                @click="updateEntry(startedAtKey(name))"
+                @click="saveStartedAt(name)"
               >
                 <CheckIcon
                   class="w-3.5 h-3.5"
@@ -1195,6 +1248,19 @@ const groupedProviders = computed(() => {
                 @click="editingKey = null"
               >
                 <XMarkIcon
+                  class="w-3.5 h-3.5"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                v-if="subscriptionStartedAtFor(name)"
+                class="p-1 text-fg-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                title="Remove the start date"
+                aria-label="Remove subscriptionStartedAt"
+                :data-testid="`subscription-started-at-remove-${name}`"
+                @click="removeStartedAt(name)"
+              >
+                <TrashIcon
                   class="w-3.5 h-3.5"
                   aria-hidden="true"
                 />
@@ -1214,7 +1280,7 @@ const groupedProviders = computed(() => {
                 class="p-1 text-fg-muted hover:text-fg-strong transition-colors"
                 title="Edit"
                 aria-label="Edit subscriptionStartedAt"
-                @click="editingKey = startedAtKey(name); editValue = subscriptionStartedAtFor(name) ?? ''"
+                @click="openStartedAtEditor(name)"
               >
                 <PencilIcon
                   class="w-3.5 h-3.5"

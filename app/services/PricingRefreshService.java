@@ -108,18 +108,29 @@ public final class PricingRefreshService {
      * @param removed          each model removed because its provider stopped
      *                         listing it, as "{@code <model> on <provider>}"
      *                         (JF-1268)
+     * @param ollamaModels     the model prices the read of ollama.com/pricing stored ({@link OllamaCloudRates}); 0 when
+     *                         Ollama Cloud is not configured or the read stored none (JF-1353)
+     * @param ollamaWarnings   what that read saw, apart from {@code warnings}, which are the model lists' and LiteLLM's
      */
     public record RefreshResult(
             boolean skipped,
             int providersScanned,
             int modelsUpdated,
             List<String> warnings,
-            List<String> removed
+            List<String> removed,
+            int ollamaModels,
+            List<String> ollamaWarnings
     ) {
 
         /** A run that removed no model. */
         public RefreshResult(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings) {
             this(skipped, providersScanned, modelsUpdated, warnings, List.of());
+        }
+
+        /** A run that did not read Ollama Cloud's prices. */
+        public RefreshResult(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings,
+                             List<String> removed) {
+            this(skipped, providersScanned, modelsUpdated, warnings, removed, 0, List.of());
         }
     }
 
@@ -137,10 +148,8 @@ public final class PricingRefreshService {
         }
         var result = refreshWith(fetchLiteLlmCatalog());
         var ollama = OllamaCloudRates.refreshIfConfigured();
-        if (ollama.warnings().isEmpty()) return result;
-        var warnings = new ArrayList<>(result.warnings());
-        warnings.addAll(ollama.warnings());
-        return new RefreshResult(false, result.providersScanned(), result.modelsUpdated(), warnings, result.removed());
+        return new RefreshResult(result.skipped(), result.providersScanned(), result.modelsUpdated(), result.warnings(),
+                result.removed(), ollama.models(), ollama.warnings());
     }
 
     /**

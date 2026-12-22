@@ -588,8 +588,9 @@ public class ConfigService {
         return null;
     }
 
-    // JF-1353: Chat Cost counts All time's fee from this day, and ProviderRegistry reads a value that is not a date as
-    // unset, so a typo would silently count from the first turn instead.
+    // JF-1353: Chat Cost counts every window's subscription fee from this day, and ProviderRegistry reads a value that is
+    // not a date as unset, so a typo would silently count from the first turn instead. A year such as 0226 parses, and
+    // would bill centuries.
     private static @Nullable String subscriptionStartRejection(String key, String value) {
         LocalDate day;
         try {
@@ -597,12 +598,18 @@ public class ConfigService {
         } catch (DateTimeParseException _) {
             return key + " must be a date written YYYY-MM-DD, such as 2026-03-17.";
         }
+        if (day.isBefore(EARLIEST_SUBSCRIPTION_START)) {
+            return key + " must be " + EARLIEST_SUBSCRIPTION_START + " or later: " + day
+                    + " is before it. Enter the day the subscription began.";
+        }
         var today = LocalDate.ofInstant(AppClock.now(), TimezoneResolver.appZone());
         return day.isAfter(today)
                 ? key + " cannot be a future date: " + day + " is after today, " + today
                         + ". Enter the day the subscription began."
                 : null;
     }
+
+    private static final LocalDate EARLIEST_SUBSCRIPTION_START = LocalDate.of(2020, 1, 1);
 
     private static @Nullable String reservedProviderRejection(String key) {
         // Every model picker lists the router under this name, so no real provider may take it.

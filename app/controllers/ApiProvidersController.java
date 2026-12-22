@@ -64,9 +64,13 @@ public class ApiProvidersController extends Controller {
 
     public record DiscoverModelsResponse(List<Map<String, Object>> models, int count) {}
 
-    /** {@code removed}: each model removed because its provider stopped listing it, as "{@code <model> on <provider>}". */
+    /**
+     * {@code removed}: each model removed because its provider stopped listing it, as "{@code <model> on <provider>}".
+     * {@code ollamaModels} and {@code ollamaWarnings}: the model prices the read of ollama.com/pricing stored, and what it
+     * saw (JF-1353).
+     */
     public record RefreshPricesResponse(boolean skipped, int providersScanned, int modelsUpdated, List<String> warnings,
-                                        List<String> removed) {}
+                                        List<String> removed, int ollamaModels, List<String> ollamaWarnings) {}
 
     /**
      * @param subscriptionStartedAt the day the subscription began, {@code YYYY-MM-DD}, or null when unset (JF-1353)
@@ -779,11 +783,12 @@ public class ApiProvidersController extends Controller {
      * silently appearing to do nothing.
      */
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = RefreshPricesResponse.class)))
-    @Operation(summary = "Refresh model prices now from each provider's model list and LiteLLM's (synchronous); a "
-            + "price the operator entered is kept, and a model its provider has not listed for three nights running is "
-            + "removed unless something still uses it")
+    @Operation(summary = "Refresh model prices now from each provider's model list and LiteLLM's, and Ollama Cloud's "
+            + "published prices from ollama.com/pricing (synchronous); a price the operator entered is kept, and a model "
+            + "its provider has not listed for three nights running is removed unless something still uses it")
     @AgentAccess(value = OPEN, reason = "the operator and main only (JF-292): reads each provider's model list with its "
-            + "key and the LiteLLM price table from a fixed URL, and rewrites every provider's model prices")
+            + "key, the LiteLLM price table and ollama.com/pricing from fixed URLs, and rewrites every provider's model "
+            + "prices and the stored Ollama Cloud prices")
     public static void refreshPrices() {
         RequestPrincipal.requireOperatorOrMain("refresh the model prices");
         var result = PricingRefreshService.refresh();
@@ -792,6 +797,8 @@ public class ApiProvidersController extends Controller {
                 result.providersScanned(),
                 result.modelsUpdated(),
                 result.warnings(),
-                result.removed())));
+                result.removed(),
+                result.ollamaModels(),
+                result.ollamaWarnings())));
     }
 }

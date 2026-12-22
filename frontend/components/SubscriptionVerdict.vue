@@ -4,7 +4,7 @@
 import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
 import TextTip from '~/components/TextTip.vue'
 import {
-  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, ratio, signedMoney, verdictKind, WINDOW_LABEL,
+  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, ratio, signedMoney, verdictKind, windowTitle,
   type SubscriptionWindow,
 } from '~/utils/subscription-value'
 import { formatDateTime } from '~/utils/schedule'
@@ -45,20 +45,17 @@ const net = computed(() => value.value - props.window.fee)
 const figures = computed(() =>
   `${bound(props.window)}${ratio(value.value, props.window.fee)} · ${bound(props.window)}${signedMoney(net.value)}`)
 
-const windowLabel = computed(() => {
-  const w = props.window
-  if (w.key !== 'all') return WINDOW_LABEL[w.key]
-  if (w.startKind === 'start-date' && props.startedAt) return `All · since ${formatDay(props.startedAt, false)}`
-  if (w.startKind === 'first-turn') return 'All · since first turn'
-  if (w.startKind === 'reset') return `All · since ${formatDay(w.from, false)}`
-  return WINDOW_LABEL.all
-})
+const windowLabel = computed(() => windowTitle(props.window, props.startedAt))
 
 const startLine = computed(() => {
   const w = props.window
   if (w.startKind === 'start-date' && props.startedAt) return `Since your subscription began, ${formatDay(props.startedAt)}.`
   if (w.startKind === 'first-turn') {
     return `Since the first ${props.displayName} turn, ${formatDay(w.from)}: set a subscription start date for an exact figure.`
+  }
+  if (w.startKind === 'earliest-turn') {
+    return `No ${props.displayName} turn yet, so since the first recorded turn of any provider, ${formatDay(w.from)}: `
+      + 'set a subscription start date for an exact figure.'
   }
   if (w.startKind === 'reset') return `Since Chat Cost was last reset, ${formatDateTime(w.from)}.`
   return null
@@ -104,7 +101,7 @@ const startLine = computed(() => {
         :data-testid="`verdict-tip-${window.key}`"
       >
         <p class="font-medium text-fg-strong">
-          {{ WINDOW_LABEL[window.key] }}: {{ look.label }}
+          {{ windowLabel }}: {{ look.label }}
         </p>
         <dl class="grid grid-cols-[auto_1fr] gap-x-3 font-mono">
           <dt class="font-sans">
@@ -133,7 +130,7 @@ const startLine = computed(() => {
             {{ startLine }}
           </template>
         </p>
-        <p v-if="window.turns === 0">
+        <p v-if="window.tokens === 0">
           No {{ displayName }} turns in these {{ formatDays(window.days) }} days, so nothing offsets the fee.
         </p>
         <p v-else-if="window.unpricedTokens > 0">

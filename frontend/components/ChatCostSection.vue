@@ -318,8 +318,9 @@ const RATE_PUBLISHERS: Record<string, string> = {
   'ollama-cloud': 'Ollama',
 }
 
-// The server accrues each subscription's fee from the later of its start date and the Chat Cost reset (JF-1353), and
-// sends it per window, so the fee shown here and the fee its verdicts weigh are one figure.
+// The server sends each subscription's fee per window (JF-1353): monthly × days ÷ 30, counted from the later of the
+// window's own start, the provider's start date and the Chat Cost reset (with no start date, All from its first turn),
+// so the fee shown here and the fee its verdicts weigh are one figure.
 const subscriptionValueByProvider = computed(() =>
   new Map((costData.value?.subscriptions ?? []).map(s => [s.provider, s])))
 
@@ -327,11 +328,11 @@ function serverFee(name: string): number | undefined {
   return subscriptionValueByProvider.value.get(name)?.windows.find(w => w.key === selectedWindow.value)?.fee
 }
 // JCLAW-280: per-provider subscription breakdown rows. Each row appears
-// in the Subscription tfoot just above the Total row, with the
-// pro-rated monthly fee in the Cost cell. The Total fee is the literal
-// sum of these rows, so the operator can see exactly which providers
-// are contributing how much. Computed lazily off windowDays so the
-// pro-rating updates when the operator switches the time window.
+// in the Subscription tfoot just above the Total row, with the window's
+// fee in the Cost cell: the server's (serverFee), or windowDays' pro-rating
+// for a provider the response does not carry yet. The Total fee is the
+// literal sum of these rows, so the operator can see exactly which
+// providers are contributing how much.
 const subscriptionProviderBreakdown = computed(() =>
   configuredSubscriptionProviders.value.map(p => ({
     name: p.name,
@@ -524,13 +525,9 @@ watchEffect(() => {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// Window length in days — used to pro-rate the subscription monthly fee.
-// For the "all time" window we fall back to the full row set's earliest
-// timestamp (not just subscription rows): the operator is asking "how
-// much did I spend over all my recorded activity?" and answering that
-// in terms of subscription-only data would understate the window when
-// the operator has months of per-token activity but only recently
-// started a subscription.
+// Window length in days, the fallback pro-rating for a configured subscription the cost response
+// carries no fee for (a provider added since the last fetch); the server's fee, counted from the
+// start date, replaces it otherwise. All falls back to the full row set's earliest timestamp.
 //
 // After a reset (JF-1204) the fee, like the usage, counts only from the reset point, so a window
 // reaching back past it is cut there and All starts there. costData is read here rather than
@@ -552,10 +549,10 @@ const windowDays = computed(() => {
   return Math.max(1, spanMs / DAY_MS)
 })
 
-// Pro-rated subscription accrual = sum of monthly fees across every
-// configured subscription provider × (window_days / 30). Independent of
-// in-window activity — the operator is paying the monthly fee whether
-// they used the provider this week or not. When a chip filter is
+// Subscription accrual = the sum of every configured subscription's
+// window fee (subscriptionProviderBreakdown), which counts from the start
+// date or the reset, not from the window's usage: the fee is paid whether
+// the provider was used this week or not. When a chip filter is
 // active, this narrows to the selected provider's bill only, so the
 // Subscription tfoot Total and the Combined Total flow naturally to
 // that provider's number (e.g., $100 for Ollama Cloud rather than

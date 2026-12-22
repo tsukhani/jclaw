@@ -696,6 +696,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.JclawEditApprovals",
                     Set.of("callWithWaitForTest", "callWithPlayModeForTest", "callWithApplicationFolderForTest")),
             Map.entry("services.EventLogger", Set.of("captureForTest", "captureMatchingForTest")),
+            Map.entry("services.SubscriptionValue", Set.of("forgetForTest")),
             Map.entry("services.ConversationQueue",
                     Set.of("callWithBeforeLockHookForTest", "callWithSweepHookForTest")),
             Map.entry("services.ConversationTurnStream",

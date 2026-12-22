@@ -8,8 +8,8 @@ import TextTip from '~/components/TextTip.vue'
 import SubscriptionVerdict from '~/components/SubscriptionVerdict.vue'
 import type { RouterStatus } from '~/types/api'
 import {
-  bound, FIGURE_TRIGGER, formatDay, formatDays, formatPublishedRate, formatRatePerMillion, formatSpan,
-  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, WINDOW_LABEL, WINDOW_ORDER,
+  bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
+  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, WINDOW_ORDER, windowPeriod, windowTitle,
   type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
@@ -30,8 +30,12 @@ const emit = defineEmits<{ toggle: [] }>()
 
 const TIP = 'w-80 max-w-[calc(100vw-16px)]'
 
-// Lazy and once: the status call reads ollama.com when its reading is stale, and the panel refreshes every 5 s.
-const { data: status } = useLazyFetch<RouterStatus>('/api/router/status')
+// Lazy, so the status call, which reads ollama.com when its reading is stale, never holds the panel; re-read with each
+// cost refresh (every 60 s on the Dashboard), which hands this card a new `sub`, so the credits stay as current as it.
+const { data: status, refresh: refreshStatus } = useLazyFetch<RouterStatus>('/api/router/status')
+watch(() => props.sub, () => {
+  void refreshStatus()
+})
 
 const reading = computed(() => {
   const entry = status.value?.providers?.find(p => p.provider === props.sub.provider)
@@ -60,25 +64,29 @@ const credits = computed(() => {
   }
 })
 
+// Spec decision (c): with no monthly fee there is nothing to weigh the value against.
+const hasFee = computed(() => props.sub.monthlyUsd > 0)
 const verdicts = computed(() =>
   WINDOW_ORDER.map(key => props.sub.windows.find(w => w.key === key)).filter(w => w !== undefined))
 const win = computed(() =>
   props.sub.windows.find(w => w.key === props.selectedWindow) ?? props.sub.windows[props.sub.windows.length - 1]!)
 const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ?? null)
 
-/** The window as a sentence names it: "the last 30 days", "the 280.4 days since Mar 17, 2026". */
-const period = computed(() => {
-  const w = win.value
-  if (w.key !== 'all') return WINDOW_LABEL[w.key].replace('Last', 'the last')
-  return `the ${formatDays(w.days)} days since ${formatDay(w.from)}`
-})
+const period = computed(() => windowPeriod(win.value))
+const heading = computed(() => windowTitle(win.value, props.sub.startedAt))
 
 const value = computed(() => win.value.value ?? 0)
 const effective = computed(() =>
-  win.value.tokens > 0 && win.value.fee > 0 ? win.value.fee / win.value.tokens * 1_000_000 : null)
+  hasFee.value && win.value.tokens > 0 && win.value.fee > 0 ? win.value.fee / win.value.tokens * 1_000_000 : null)
 const payg = computed(() => paygRatePerMillion(win.value))
 const paysOff = computed(() => paysForItselfAt(props.sub.monthlyUsd, payg.value))
 const monthlyPace = computed(() => (win.value.days > 0 ? win.value.tokens * 30 / win.value.days : null))
+// The rest of Ollama's count is use outside JClaw or unpriced turns only while JClaw's own value is below it.
+const creditsShortfall = computed(() => {
+  const c = credits.value
+  const jclaw = props.sub.creditPeriod
+  return c !== null && jclaw !== null && jclaw.value < c.used
+})
 
 const byModel = computed<SubscriptionModel[]>(() => [...win.value.models].sort((a, b) =>
   (b.value ?? -1) - (a.value ?? -1) || b.tokens - a.tokens || a.modelId.localeCompare(b.modelId)))
@@ -147,14 +155,27 @@ const filterNote = computed(() => {
           <span
             class="text-xs text-fg-muted"
             data-testid="subscription-plan"
-          >{{ planLabel }}{{ money(sub.monthlyUsd) }}/mo</span>
+          >{{ planLabel }}{{ hasFee ? `${money(sub.monthlyUsd)}/mo` : 'no monthly fee set' }}</span>
         </span>
       </div>
 
       <h4 class="mt-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
         Money's worth
       </h4>
+      <p
+        v-if="!hasFee"
+        class="mt-1.5 text-xs text-fg-primary"
+        data-testid="no-fee-note"
+      >
+        No monthly fee is set for {{ displayName }}, so there is nothing to weigh its value against.
+        <NuxtLink
+          to="/settings?section=providers"
+          class="underline underline-offset-2 hover:text-fg-strong"
+        >Set the monthly fee</NuxtLink>
+        to see whether it is worth it.
+      </p>
       <ul
+        v-else
         class="mt-1.5 grid grid-cols-1 sm:grid-cols-3 gap-2"
         aria-label="Money's worth by window"
       >
@@ -186,6 +207,10 @@ const filterNote = computed(() => {
         <template v-if="allWindow?.startKind === 'first-turn'">
           All time counts from the first {{ displayName }} turn, {{ formatDay(allWindow.from) }}.
         </template>
+        <template v-else-if="allWindow?.startKind === 'earliest-turn'">
+          No {{ displayName }} turn yet, so All time counts from the first recorded turn of any provider,
+          {{ formatDay(allWindow.from) }}.
+        </template>
         <template v-else>
           No subscription start date is set.
         </template>
@@ -210,15 +235,22 @@ const filterNote = computed(() => {
           {{ publisher }}'s published rates, per model.
         </template>
       </p>
+      <p
+        v-if="sub.ratesFetchedAt"
+        class="text-xs text-fg-muted"
+        data-testid="subscription-rates-read"
+      >
+        Rates read from {{ publisher }}'s pricing page {{ formatDay(sub.ratesFetchedAt) }}.
+      </p>
 
       <h4 class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide">
-        {{ WINDOW_LABEL[win.key] }}
+        {{ heading }}
       </h4>
       <dl
         class="mt-1.5 grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2"
         data-testid="subscription-window-figures"
       >
-        <div>
+        <div v-if="hasFee">
           <dt class="text-xs text-fg-muted">
             Fee
           </dt>
@@ -238,7 +270,7 @@ const filterNote = computed(() => {
             data-testid="subscription-value"
           >
             <TextTip
-              v-if="win.turns > 0"
+              v-if="win.tokens > 0"
               testid="subscription-value-trigger"
               align="start"
               :content-class="TIP"
@@ -358,10 +390,11 @@ const filterNote = computed(() => {
                 </template>
               </p>
               <template v-if="sub.creditPeriod">
-                <p v-if="sub.creditPeriod.turns > 0">
+                <p v-if="sub.creditPeriod.value > 0 || sub.creditPeriod.unpricedTokens > 0">
                   JClaw's turns since {{ formatDay(sub.creditPeriod.from) }} come to
-                  {{ bound(sub.creditPeriod) }}{{ money(sub.creditPeriod.value) }} at the same rates. The rest is use of
-                  the account outside JClaw, or turns JClaw could not price.
+                  {{ bound(sub.creditPeriod) }}{{ money(sub.creditPeriod.value) }} at the same rates.<template v-if="creditsShortfall">
+                    The rest is use of the account outside JClaw, or turns JClaw could not price.
+                  </template>
                 </p>
                 <p v-else>
                   JClaw ran no {{ displayName }} turns since {{ formatDay(sub.creditPeriod.from) }}, so all of it is use
@@ -441,6 +474,7 @@ const filterNote = computed(() => {
                 </span>
               </th>
               <th
+                v-if="hasFee"
                 scope="col"
                 class="text-right px-3 py-2 font-medium"
               >
@@ -601,7 +635,10 @@ const filterNote = computed(() => {
               <td class="px-3 py-1.5 text-right font-mono text-fg-muted">
                 {{ modelRate(m) === null ? '—' : formatRatePerMillion(modelRate(m)!) }}
               </td>
-              <td class="px-3 py-1.5 text-right font-mono text-fg-muted">
+              <td
+                v-if="hasFee"
+                class="px-3 py-1.5 text-right font-mono text-fg-muted"
+              >
                 {{ modelPaysOff(m) === null ? '—' : `${formatTokensCompact(modelPaysOff(m)!)}/mo` }}
               </td>
             </tr>
@@ -626,7 +663,10 @@ const filterNote = computed(() => {
               <td class="px-3 py-1.5 text-right font-mono text-fg-primary">
                 {{ payg === null ? '—' : formatRatePerMillion(payg) }}
               </td>
-              <td class="px-3 py-1.5 text-right font-mono text-fg-primary">
+              <td
+                v-if="hasFee"
+                class="px-3 py-1.5 text-right font-mono text-fg-primary"
+              >
                 {{ paysOff === null ? '—' : `${formatTokensCompact(paysOff)}/mo` }}
               </td>
             </tr>

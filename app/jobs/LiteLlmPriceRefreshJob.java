@@ -47,5 +47,12 @@ public class LiteLlmPriceRefreshJob extends PeriodicJob {
                 result.providersScanned() == 1 ? "" : "s",
                 result.modelsUpdated(),
                 result.modelsUpdated() == 1 ? "" : "s");
+        if (!result.ollamaWarnings().isEmpty()) {
+            Logger.warn("Ollama Cloud nightly price read: %s", String.join("; ", result.ollamaWarnings()));
+        }
+        if (result.ollamaModels() > 0) {
+            Logger.info("Ollama Cloud nightly price read: stored %d model price%s", result.ollamaModels(),
+                    result.ollamaModels() == 1 ? "" : "s");
+        }
     }
 }
