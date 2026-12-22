@@ -1,3 +1,4 @@
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,12 +20,14 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -726,17 +729,26 @@ class JclawEditSandboxTest extends UnitTest {
         var process = new ProcessBuilder(JAVA.toString(), "-Xmx64m", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC",
                 source.toString()).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         started.add(process);
-        for (int i = 0; i < 600 && process.isAlive(); i++) {
-            var ready = Files.readAllLines(log).stream().filter(l -> l.startsWith("ready ")).findFirst();
-            if (ready.isPresent()) {
-                var parts = ready.get().split(" ", 3);
-                var socket = Path.of(parts[2]).resolve(".java_pid" + parts[1]);
-                sockets.add(socket);
-                return new Jvm(Long.parseLong(parts[1]), socket);
-            }
-            Thread.sleep(50);
+        var ready = new AtomicReference<String>();
+        AwaitFixture.await()
+                .failFastWithReason(() -> "the throwaway JVM exited: " + readQuietly(log), () -> !process.isAlive())
+                .untilAsserted(() -> {
+                    ready.set(Files.readAllLines(log).stream().filter(l -> l.startsWith("ready ")).findFirst()
+                            .orElse(null));
+                    assertNotNull(ready.get(), () -> "the throwaway JVM did not start: " + readQuietly(log));
+                });
+        var parts = ready.get().split(" ", 3);
+        var socket = Path.of(parts[2]).resolve(".java_pid" + parts[1]);
+        sockets.add(socket);
+        return new Jvm(Long.parseLong(parts[1]), socket);
+    }
+
+    private static String readQuietly(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (IOException e) {
+            return "unreadable: " + e;
         }
-        throw new AssertionError("the throwaway JVM did not start: " + Files.readString(log));
     }
 
     private static String attachAndReport(long pid) {
@@ -934,24 +946,27 @@ class JclawEditSandboxTest extends UnitTest {
         var open = "/usr/bin/open -g -j -n '%s' 2>/dev/null; echo \"exit=$?\"".formatted(app);
         try {
             var control = run(checkout, argv -> argv, open);
-            assumeTrue(control.lines().equals(List.of("exit=0")) && appearsWithin(marker, 15_000),
+            assumeTrue(control.lines().equals(List.of("exit=0")) && appearsWithin(marker, Duration.ofSeconds(15)),
                     "LaunchServices starts no app for this process, so a refusal would prove nothing: " + control);
             Files.delete(marker);
 
             var confined = run(checkout, argv -> approved(checkout, argv, CLAUDE), open);
-            var ran = appearsWithin(marker, 3_000);
+            var window = Duration.ofSeconds(3);
+            AwaitFixture.await().pollInterval(Duration.ofMillis(100)).during(window).atMost(window.plusSeconds(5))
+                    .failFast("the app must not have run outside the sandbox", () -> Files.exists(marker))
+                    .until(() -> true);
             assertEquals(List.of("exit=1"), confined.lines(), confined.toString());
-            assertFalse(ran, "the app must not have run outside the sandbox");
         } finally {
             Files.deleteIfExists(marker);
         }
     }
 
-    private static boolean appearsWithin(Path file, long millis) throws InterruptedException {
-        for (long waited = 0; waited < millis; waited += 100) {
-            if (Files.exists(file)) return true;
-            Thread.sleep(100);
+    private static boolean appearsWithin(Path file, Duration limit) {
+        try {
+            AwaitFixture.await().atMost(limit).until(() -> Files.exists(file));
+            return true;
+        } catch (ConditionTimeoutException _) {
+            return false;
         }
-        return Files.exists(file);
     }
 }

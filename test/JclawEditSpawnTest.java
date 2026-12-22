@@ -64,6 +64,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -209,19 +210,17 @@ class JclawEditSpawnTest extends UnitTest {
         return AppClock.callWith(Clock.fixed(T1, ZoneOffset.UTC), () -> JclawEditApprovals.resolve(id, action));
     }
 
-    private static JclawEditApprovals.Request awaitRequest(long conversationId) throws InterruptedException {
+    private static JclawEditApprovals.Request awaitRequest(long conversationId) {
         return awaitRequests(conversationId, 1).getFirst();
     }
 
-    private static List<JclawEditApprovals.Request> awaitRequests(long conversationId, int count)
-            throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            var pending = JclawEditApprovals.pendingFor(conversationId);
-            if (pending.size() >= count) return pending;
-            Thread.sleep(10);
-        }
-        throw new AssertionError(count + " requests never waited in conversation " + conversationId);
+    private static List<JclawEditApprovals.Request> awaitRequests(long conversationId, int count) {
+        var pending = new AtomicReference<List<JclawEditApprovals.Request>>(List.of());
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            pending.set(JclawEditApprovals.pendingFor(conversationId));
+            assertEquals(count, pending.get().size(), "requests waiting in conversation " + conversationId);
+        });
+        return pending.get();
     }
 
     /** The records in {@code conversationId}'s transcript, oldest first, as the chat page reads them. */
@@ -695,9 +694,7 @@ class JclawEditSpawnTest extends UnitTest {
         var chat = chat("web");
         var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
         answer(awaitRequest(chat.conversationId()).id(), "approve");
-        var deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        while (!Files.exists(sentinel) && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(Files.exists(sentinel), "the harness started");
+        AwaitFixture.await().untilAsserted(() -> assertTrue(Files.exists(sentinel), "the harness started"));
 
         assertTrue(ConversationService.hasReadOutsideContent(chat.conversationId()), "marked before the harness ends");
         Files.createFile(release);
