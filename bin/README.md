@@ -27,6 +27,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `test-class-times.test.mjs` | Its tests, against a stub Jenkins: `node --test bin/test-class-times.test.mjs` |
 | `test-profile.mjs` | Where named or slow test classes spend their CPU, from async-profiler in one test JVM, for `/test-profile` — see below |
 | `test-profile.test.mjs` | Its tests, its refusals among them: `node --test bin/test-profile.test.mjs` |
+| `session-tokens.mjs` | Where a Claude Code session's tokens went, read from its transcript, for `/agent-setup-audit` and `/session-retro` — see below |
+| `session-tokens.test.mjs` | Its tests: `node --test bin/session-tokens.test.mjs` |
 | `jira-release.mjs` | Records a release in Jira for `/deploy`: the tickets it ships, the release as their Fix Version, Done; closes a ticket no commit names, and audits which are out of step — see below |
 | `jira-release.test.mjs` | Its tests: `node --test bin/jira-release.test.mjs` |
 | `playwright-chromium.mjs` | Whether the Chromium build the Java Playwright pins is installed, for `./jclaw.sh test`'s live-browser gate — see below |
@@ -385,6 +387,26 @@ Exit 0 means every class passed and was profiled. Exit 1 means a class failed or
 `run.log` in the output directory says why. Exit 2 means nothing was profiled: a malformed argument, an unknown class,
 no recorded times for `--top`, a missing profiler, another test run, a worktree or Gradle that could not start, or a
 run that wrote no recording.
+
+## session-tokens.mjs
+
+```bash
+node bin/session-tokens.mjs              # this checkout's three most recent sessions
+node bin/session-tokens.mjs --last 5
+node bin/session-tokens.mjs <transcript.jsonl> ...
+```
+
+It reads Claude Code's session transcripts, `~/.claude/projects/<the main checkout's path, each non-alphanumeric a
+dash>/*.jsonl`, and reports for each session: the API calls; the tokens read from and written to the prompt cache,
+the input and the output, from each reply's usage, counted once per message; the context re-read per call; and the
+records that grew that context: instruction files loaded on entering a folder (`nested_memory`), hook text by hook,
+the skill listings, tool-result sizes by tool, images in tool results, and repeated reads of a file and range
+already read. Record sizes are estimated at four characters a token. Deferred-tool records are listed apart, as
+the harness's bookkeeping, an upper bound rather than context. Nearly all of a long session's tokens are its
+context re-read on every call, so the records that stay in that context are what the report ranks (JF-1372).
+
+It prints counts and sizes only, never a transcript's text, a file it read or a hook's message. Exit codes: 0 with
+the report, 1 when no transcript folder exists, 2 on an option it does not know.
 
 ## jira-release.mjs
 
