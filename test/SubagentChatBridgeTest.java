@@ -23,6 +23,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -89,17 +90,13 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var relay = ToolContext.withScope(conversationId, null,
                 () -> SubagentSpawnTool.relayActivityForTest(List.of(runId), Duration.ofMillis(50)));
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (statuses.isEmpty() && System.nanoTime() < deadline) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
-            assertEquals("Subagent still working", statuses.isEmpty() ? null : statuses.getFirst());
+            SubagentRegistry.touch(runId);
+            AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertEquals(List.of("Subagent still working"), statuses));
 
-            Thread.sleep(200);
-            int whenIdle = statuses.size();
-            Thread.sleep(300);
-            assertEquals(whenIdle, statuses.size(), "a subagent that does nothing sends nothing");
+            AwaitFixture.await().during(QUIET).atMost(QUIET.plusSeconds(5))
+                    .failFast("a subagent that does nothing sends nothing", () -> statuses.size() > 1)
+                    .until(() -> statuses.size() == 1);
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(runId);
@@ -123,15 +120,12 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         try {
             SubagentRegistry.callAsRun(child, () -> {
                 try (var _ = SubagentRegistry.waitingOn(List.of(grandchild))) {
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                    while (statuses.isEmpty() && System.nanoTime() < deadline) {
-                        SubagentRegistry.touch(grandchild);
-                        Thread.sleep(10);
-                    }
+                    SubagentRegistry.touch(grandchild);
+                    AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertEquals(List.of("Subagent still working"), statuses));
                 }
                 return null;
             });
-            assertEquals("Subagent still working", statuses.isEmpty() ? null : statuses.getFirst());
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(child);
@@ -143,6 +137,8 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     // --- JF-202: a run's frames go to its turn on the conversation's stream, whatever queues behind it ---
 
     private static final String STILL_WORKING = status("Subagent still working");
+    /** Six of the relay's 50 ms ticks. */
+    private static final Duration QUIET = Duration.ofMillis(300);
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
 
     @Test
@@ -156,17 +152,12 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var relay = ToolContext.withScope(conversationId, null,
                 () -> SubagentSpawnTool.relayActivityForTest(List.of(runId), Duration.ofMillis(50)));
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (sink.raw().isEmpty() && System.nanoTime() < deadline) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
+            SubagentRegistry.touch(runId);
             assertEquals(List.of(STILL_WORKING), ConversationTurnStreamTest.data(sink.awaitData(STILL_WORKING)));
 
-            Thread.sleep(200);
-            int whenIdle = sink.raw().size();
-            Thread.sleep(300);
-            assertEquals(whenIdle, sink.raw().size(), "a subagent that does nothing sends nothing");
+            AwaitFixture.await().during(QUIET).atMost(QUIET.plusSeconds(5))
+                    .failFast("a subagent that does nothing sends nothing", () -> sink.raw().size() > 1)
+                    .until(() -> sink.raw().size() == 1);
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(runId);
@@ -190,15 +181,11 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         try {
             SubagentRegistry.callAsRun(child, () -> {
                 try (var _ = SubagentRegistry.waitingOn(List.of(grandchild))) {
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                    while (sink.raw().isEmpty() && System.nanoTime() < deadline) {
-                        SubagentRegistry.touch(grandchild);
-                        Thread.sleep(10);
-                    }
+                    SubagentRegistry.touch(grandchild);
                 }
                 return null;
             });
-            assertEquals(STILL_WORKING, ConversationTurnStreamTest.data(sink.awaitData(STILL_WORKING)).getFirst());
+            assertEquals(List.of(STILL_WORKING), ConversationTurnStreamTest.data(sink.awaitData(STILL_WORKING)));
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(child);
@@ -222,10 +209,8 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
             waiting.stop();
             unsubscribe = ConversationTurnStream.subscribe(conversationId, null, sink);
             var next = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
-            for (int i = 0; i < 30; i++) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
+            touchThroughout(runId, "the stopped turn's relay reached the next turn's watchers",
+                    () -> !sink.raw().isEmpty());
             next.end(MARK.getBytes(StandardCharsets.UTF_8));
 
             assertEquals(List.of(MARK), ConversationTurnStreamTest.data(sink.awaitData(MARK)));
@@ -251,11 +236,11 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var relay = ToolContext.withScope(conversationId, null,
                 () -> SubagentSpawnTool.relayActivityForTest(List.of(runId), Duration.ofMillis(50)));
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (tabStatuses.size() < 2 && System.nanoTime() < deadline) {
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> {
+                if (tabStatuses.size() >= 2) return true;
                 SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
+                return false;
+            });
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(runId);
@@ -291,11 +276,8 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var relay = ToolContext.withScope(conversationId, null,
                 () -> SubagentSpawnTool.relayActivityForTest(List.of(runId), Duration.ofMillis(50)));
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (sink.raw().isEmpty() && System.nanoTime() < deadline) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
+            SubagentRegistry.touch(runId);
+            sink.awaitCount(1);
         } finally {
             relay.cancel(false);
             SubagentRegistry.unregister(runId);
@@ -304,7 +286,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         turn.end(MARK.getBytes(StandardCharsets.UTF_8));
 
         var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
-        assertTrue(relayed >= 1, "the watchers heard the wait");
+        assertEquals(1, relayed, "the watchers heard the one touch once");
         assertEquals(java.util.Collections.nCopies(relayed, STILL_WORKING), heard.subList(0, relayed));
         assertEquals(List.of(MARK), heard.subList(relayed, heard.size()));
         unsubscribe.run();
@@ -463,23 +445,17 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         var nextStatuses = new CopyOnWriteArrayList<String>();
         AgentRunner.StreamingCallbacks nextTab = null;
         try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (waitingStatuses.isEmpty() && System.nanoTime() < deadline) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
-            assertEquals(List.of("Subagent still working"), waitingStatuses.stream().distinct().toList(),
-                    "test precondition: the relay reaches the waiting turn's tab");
+            SubagentRegistry.touch(runId);
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(
+                    List.of("Subagent still working"), waitingStatuses,
+                    "test precondition: the relay reaches the waiting turn's tab"));
             waiting.stop();
             SubagentSpawnTool.unregisterChatCallbacks(conversationId, waitingTab);
             var next = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
             nextTab = TurnBroadcast.alsoPublishing(conversationId, new AgentRunner.StreamingCallbacks(_ -> { },
                     _ -> { }, _ -> { }, nextStatuses::add, _ -> { }, _ -> { }, _ -> { }, () -> { }), null);
             SubagentSpawnTool.registerChatCallbacks(conversationId, nextTab);
-            for (int i = 0; i < 30; i++) {
-                SubagentRegistry.touch(runId);
-                Thread.sleep(10);
-            }
+            touchThroughout(runId, "the next turn's tab heard the stopped turn's wait", () -> !nextStatuses.isEmpty());
             next.end(MARK.getBytes(StandardCharsets.UTF_8));
 
             assertEquals(List.of(), nextStatuses, "the next turn's tab hears nothing of the stopped turn's wait");
@@ -597,6 +573,14 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
         assertFalse(thread.isAlive(), "the coding run must finish within 60 s");
         if (failure.get() != null) throw failure.get();
         return result.get();
+    }
+
+    /** Touches {@code runId} through {@link #QUIET}, as a working subagent does, failing once {@code heard}. */
+    private static void touchThroughout(Long runId, String reason, Callable<Boolean> heard) {
+        AwaitFixture.await().during(QUIET).atMost(QUIET.plusSeconds(5)).failFast(reason, heard).until(() -> {
+            SubagentRegistry.touch(runId);
+            return true;
+        });
     }
 
     @Test
