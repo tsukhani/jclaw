@@ -308,7 +308,15 @@ function unwrap(tokens, depth, sink, inputs) {
         if (w === "--") { shift(); break; }
         if (w === "-C" || w === "--chdir") { chdir = words[1] ?? ""; shift(2); }
         else if (w.startsWith("--chdir=") || /^-C./.test(w)) { chdir = w.slice(w.startsWith("-C") ? 2 : 8); shift(); }
-        else shift(w === "-u" || w === "-S" ? 2 : 1);
+        else if (w === "-S" || w === "--split-string" || w.startsWith("--split-string=") || /^-S./.test(w)) {
+          // -S splits its string into the command and its first arguments, as a shell's -c runs one.
+          const whole = w === "-S" || w === "--split-string";
+          const split = whole ? words[1] ?? "" : w.slice(w.startsWith("-S") ? 2 : 15);
+          shift(whole ? 2 : 1);
+          const into = chdir === null ? "" : `cd ${JSON.stringify(chdir)}; `;
+          return simpleCommands(`${into}${[split, ...raws].join(" ")}`, depth + 1, sink);
+        }
+        else shift(w === "-u" ? 2 : 1);
       }
       continue;
     }
@@ -342,6 +350,7 @@ function gitArgs(args) {
     const a = args[i];
     if (a === "-C") { dir = args[i + 1]; i += 2; }
     else if (a === "-c" || a === "--config-env") { config.push(args[i + 1] ?? ""); i += 2; }
+    else if (a.startsWith("--config-env=") || /^-c./.test(a)) { config.push(a.slice(a.startsWith("-c") ? 2 : 13)); i++; }
     else if (["--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"].includes(a)) i += 2;
     else i++;
   }
@@ -501,19 +510,24 @@ function inFork(path, ctx) {
 const FORK_GIT_READS = new Set(["blame", "cat-file", "cherry", "describe", "diff", "for-each-ref", "log", "ls-files",
   "ls-tree", "merge-base", "name-rev", "rev-list", "rev-parse", "shortlog", "show", "show-ref", "status"]);
 
-function gitReadsOnly(args) {
+// Environment that makes git's reads run a program or write a file: configuration, an external diff or pager, ssh, the
+// helper path, a trace file. Named anywhere in the line, an earlier export included.
+const GIT_ENV_RUNS = /\b(?:GIT_CONFIG\w*|GIT_EXTERNAL_DIFF|GIT_PAGER|PAGER|GIT_SSH\w*|GIT_EXEC_PATH|GIT_ASKPASS|SSH_ASKPASS|GIT_TRACE\w*)\b/;
+
+function gitReadsOnly(args, line) {
   const { config, sub, rest } = gitArgs(args);
   if (config.length || args.some((a) => a.startsWith("--exec-path")) || rest.some((a) => a.startsWith("--out"))) {
     return false;
   }
+  if (GIT_ENV_RUNS.test(line)) return false;
   return FORK_GIT_READS.has(sub) || (sub === "worktree" && rest[0] === "list");
 }
 
-function gitRule(cmd, ctx) {
+function gitRule(cmd, ctx, line) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
-  if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1))) return deny("fork");
+  if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1), line)) return deny("fork");
   if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
@@ -636,11 +650,11 @@ const FIND_WRITES = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-
 // unzip lists (-l, -v, -Z) or writes to standard output (-p); any other option, -d and -o among them, extracts.
 const UNZIP_READ = /^-(?:l|v|lv|p|q|qq|Z[1lv]*)$/;
 
-function readsOnly(cmd) {
+function readsOnly(cmd, line) {
   if (!cmd.words.length) return true;
   const [first, ...args] = cmd.words;
   const name = basename(first);
-  if (name === "git") return gitReadsOnly(args);
+  if (name === "git") return gitReadsOnly(args, line);
   if (FORK_READS.has(name)) return true;
   if (name === "find") return !args.some((a) => FIND_WRITES.has(a));
   if (name === "rg") return !args.some((a) => a.startsWith("--pre"));
@@ -670,6 +684,12 @@ function gitPaths(cmd) {
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// A shell or interpreter given no program as an argument reads one from its input, which the guard cannot see.
+const INTERPRETERS = new Set([...SHELLS, "python", "python3", "node", "perl", "ruby", "php", "deno", "bun", "lua",
+  "osascript", "jshell", "groovy"]);
+const readsProgramFromInput = (cmd) => INTERPRETERS.has(basename(cmd.words[0] ?? ""))
+  && cmd.words.slice(1).every((w) => w.startsWith("-"));
+
 /** What reaches the fork: its path written in a word, a path landing in it, or a parent or a glob that may reach it. */
 function forkProbe(ctx) {
   const roots = [...new Set([resolve(ctx.forkDir), landing(resolve(ctx.forkDir))])];
@@ -683,13 +703,15 @@ function forkProbe(ctx) {
     return memo.get(path);
   };
   const reaches = (part, dir, whole) => {
-    const glob = part.search(/[*?[]/);
+    // A brace expands as a glob does: /opt/play{1,} names the fork.
+    const glob = part.search(/[*?[{]/);
     const stem = glob < 0 ? part : part.slice(0, glob);
     const abs = resolve(dir, stem.replace(/^~(?=$|\/)/, homedir()));
     if (lands(abs)) return true;
-    // rm -rf /opt and rm /opt/pla* reach the fork too. The root is left out: / is a word in tr / _ and the like.
-    if (!whole || abs === sep) return false;
-    const open = glob >= 0 && stem !== "" && !stem.endsWith("/") ? abs : abs + sep;
+    // rm -rf /opt, rm /opt/pla* and rm -rf /* reach the fork too. A bare / is left out, as a word in tr / _ and the
+    // like.
+    if (!whole || (abs === sep && glob < 0)) return false;
+    const open = glob >= 0 && stem !== "" && !stem.endsWith("/") ? abs : (abs === sep ? "" : abs) + sep;
     return roots.some((r) => r.startsWith(open));
   };
   return {
@@ -724,9 +746,9 @@ function forkVerdict(line, steps, writes, dirs, ctx) {
   const known = steps.every((s) => s.dirKnown);
   if (writesInto || writes.some((w) => EXPANSION.test(w) || (!known && !isAbsolute(w)))) return deny("fork");
   for (const [k, { cmd, dirKnown }] of steps.entries()) {
-    const unknown = !dirKnown || cmd.viaXargs
+    const unknown = !dirKnown || cmd.viaXargs || readsProgramFromInput(cmd)
       || (isGit(cmd) ? gitPaths(cmd) : cmd.words.slice(1)).some((w) => EXPANSION.test(w));
-    if ((reaches[k] || unknown) && !readsOnly(cmd)) return deny("fork");
+    if ((reaches[k] || unknown) && !readsOnly(cmd, line)) return deny("fork");
   }
   return null;
 }
@@ -738,7 +760,7 @@ function commandRule(cmd, ctx, line) {
   }
   if ([...assigns.values()].some((v) => /core\.hookspath/i.test(v))) return deny("hooksPath");
   const name = basename(words[0] ?? "");
-  if (name === "git") return gitRule(cmd, ctx);
+  if (name === "git") return gitRule(cmd, ctx, line);
   const approved = assigns.get(APPROVAL) === "1";
   // The `jclaw` shim, and jclaw.cmd on Windows, run an install's jclaw.sh with the same arguments.
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
@@ -763,10 +785,20 @@ export function commandVerdict(line, ctx) {
   for (const cmd of simpleCommands(line, 0, sink)) {
     const name = cmd.words[0];
     if (name === "cd" || name === "pushd" || name === "popd") {
-      const target = name === "popd" ? "-" : cmd.words.slice(1).find((w) => !/^-[LPe@]+$/.test(w));
+      const args = cmd.words.slice(1);
+      let k = 0;
+      while (k < args.length && /^-[LPe@]+$/.test(args[k])) k++;
+      if (args[k] === "--") k++;
+      const target = name === "popd" ? "-" : args[k];
+      // CDPATH can send a bare name anywhere, and pushd +N or -N to a directory on its stack.
+      const searched = /^[^/.~]/.test(target ?? "") && (Boolean(ctx.cdpath) || /\bCDPATH\b/.test(line));
       if (target === undefined) dir = homedir();
-      else if (target === "-" || EXPANSION.test(target)) dirKnown = false;
-      else dir = resolve(dir, target.replace(/^~(?=$|\/)/, homedir()));
+      else {
+        // A target that names no directory still moves the rules below to a path that holds no repository, so a push
+        // after it fails closed; the fork's rule hears it is unknown.
+        if (target === "-" || /^[+-]\d+$/.test(target) || EXPANSION.test(target) || searched) dirKnown = false;
+        dir = resolve(dir, target.replace(/^~(?=$|\/)/, homedir()));
+      }
       dirs.push(dir);
       continue;
     }
@@ -899,6 +931,7 @@ function liveContext(cwd) {
   return {
     cwd,
     forkDir: "/opt/play1",
+    cdpath: process.env.CDPATH ?? "",
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
     serverArgv: () => {

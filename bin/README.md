@@ -493,7 +493,12 @@ The command layer refuses:
   (`/opt`) or a glob that may match it (`/opt/pla*`) reaches it too. In a line that reaches the fork, a command whose
   words are not known until it runs (an expansion, `xargs`' arguments, a `cd` it cannot resolve) is taken to reach it
   as well, and the fork's path written in a command's text or heredoc counts as naming it, except in git's messages;
-  so a JClaw file whose text names the fork is changed with the Edit tool.
+  so a JClaw file whose text names the fork is changed with the Edit tool. `env -S`'s string is read as the command
+  it runs; a brace counts as a glob, and `/*` reaches the fork; a shell or interpreter given no program as an
+  argument reads one from its input and counts as unknown; and `pushd +N` and a bare name a `CDPATH` resolves are
+  directories it cannot name. git in the fork also refuses an attached `-c`, `--config-env`, and environment that
+  makes a read run a program or write a file (`GIT_CONFIG_*`, `GIT_EXTERNAL_DIFF`, `GIT_PAGER`, `PAGER`,
+  `GIT_SSH*`, `GIT_EXEC_PATH`, `GIT_ASKPASS`, `GIT_TRACE*`) named anywhere in the line.
 
 Both layers pass only a commit on `main` whose subject is exactly `Release vX.Y.Z`, pushed from the main checkout on
 `main` to `origin` or `github` as `HEAD` or by its full SHA, that commit's own `vX.Y.Z` tag pushed alone (JF-503), the deletion of `renovate/*`
