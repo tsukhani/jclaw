@@ -228,13 +228,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         var outcome = runSyncLoop(provider, null, "web", history);
 
-        assertEquals("**What broke** — The request was longer than the context window of " + MODEL + " on "
-                + provider.config().name() + ": the server allows 10,240 tokens, less than the 100,000 set in "
-                + "Settings → Providers.\n\n"
-                + "**What to check** — Everything counts toward that limit, not just your last message: the system "
-                + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
-                + "**How to retry** — Lower the model's context window in Settings → Providers to 10,240 or less, or "
-                + "raise the server's context size.", outcome.content());
+        assertEquals(twoWindowMessage(provider.config().name(), "10,240"), outcome.content());
         assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry");
     }
 
@@ -654,6 +648,23 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFirstStreamedRoundLlamaCppRefusesTwiceShowsTheMessageNamingItsSlotBesideTheWindowInSettings()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var refused = llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, 2 * STREAMED_REPORTED_WINDOW);
+        var primary = serve("primary", calls, refused, refused, text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null), MIDDLE);
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.completed.get());
+        assertEquals(twoWindowMessage(name, "40,960"), TurnFrames.error(harness.error.get()).get("content"));
+        assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry");
+    }
+
+    @Test
     void aFirstStreamedRoundTriesTheAgentsFallbackBeforeTrimming() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text("never sent"));
@@ -894,6 +905,16 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
                 + "**How to retry** — Compact or start a fresh conversation, or switch to a model with a larger "
                 + "context window.";
+    }
+
+    /** The message for a refusal from a server whose window, {@code server} tokens, is below the catalog's. */
+    private static String twoWindowMessage(String provider, String server) {
+        return "**What broke** — The request was longer than the context window of " + MODEL + " on " + provider
+                + ": the server allows " + server + " tokens, less than the 100,000 set in Settings → Providers.\n\n"
+                + "**What to check** — Everything counts toward that limit, not just your last message: the system "
+                + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
+                + "**How to retry** — Lower the model's context window in Settings → Providers to " + server
+                + " or less, or raise the server's context size.";
     }
 
     private record Reply(int status, String body) {}
