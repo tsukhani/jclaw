@@ -33,6 +33,7 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.NotificationBus;
 import services.Tx;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
@@ -43,7 +44,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -57,7 +57,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -129,11 +128,10 @@ class ApiTurnStreamingTest extends FunctionalTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         agent = seedAgent(provider, provider);
         slug = "jclaw-test-" + provider;
         appDir = Play.getFile("public/apps").toPath().resolve(slug);
@@ -552,7 +550,7 @@ class ApiTurnStreamingTest extends FunctionalTest {
         return found.isEmpty() ? null : found.getFirst();
     }
 
-    private long awaitAppConversation() throws InterruptedException {
+    private long awaitAppConversation() {
         await(() -> appConversation() != null, "the invoke made its conversation");
         return Objects.requireNonNull(appConversation());
     }
@@ -574,10 +572,8 @@ class ApiTurnStreamingTest extends FunctionalTest {
         });
     }
 
-    private static void await(BooleanSupplier done, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(done.getAsBoolean(), "never " + what);
+    private static void await(BooleanSupplier done, String what) {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(done.getAsBoolean(), "never " + what));
     }
 
     private static List<String> frames(List<ConversationTurnStreamTest.Event> events) {
@@ -645,36 +641,27 @@ class ApiTurnStreamingTest extends FunctionalTest {
     }
 
     /**
-     * Watches {@code conversation}'s forms while a request runs, and cancels each at once, so a form put to the operator
-     * fails the test rather than holding the request for {@link McpElicitations#ANSWER_WAIT}.
+     * Watches {@code conversation}'s forms while a request runs, and cancels each as it is asked, so a form put to the
+     * operator fails the test rather than holding the request for {@link McpElicitations#ANSWER_WAIT}.
      */
     private static final class FormWatch {
         private final List<String> seen = new CopyOnWriteArrayList<>();
-        private final AtomicBoolean stopped = new AtomicBoolean();
-        private final Thread watcher;
+        private final Runnable unsubscribe;
 
         FormWatch(Supplier<@Nullable Long> conversation) {
-            watcher = Thread.ofVirtual().start(() -> {
-                while (!stopped.get()) {
-                    var id = conversation.get();
-                    if (id != null) {
-                        for (var form : McpElicitations.pendingFor(id)) {
-                            seen.add(form.message());
-                            McpElicitations.resolve(form.id(), "cancel", null);
-                        }
-                    }
-                    try {
-                        Thread.sleep(20);
-                    } catch (InterruptedException _) {
-                        return;
-                    }
+            // The asking thread tells listeners after it holds the form open and before it waits on the answer.
+            unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+                if (!McpElicitations.BUS_ASKED.equals(type)
+                        || !Objects.equals(data.get("conversationId"), conversation.get())) {
+                    return;
                 }
+                seen.add((String) data.get("message"));
+                McpElicitations.resolve((String) data.get("id"), "cancel", null);
             });
         }
 
-        void stop() throws InterruptedException {
-            stopped.set(true);
-            watcher.join(Duration.ofSeconds(10));
+        void stop() {
+            unsubscribe.run();
         }
 
         List<String> seen() {
