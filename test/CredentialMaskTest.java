@@ -149,16 +149,8 @@ class CredentialMaskTest extends UnitTest {
         var later = java.time.Clock.offset(utils.AppClock.clock(), java.time.Duration.ofSeconds(31));
         utils.AppClock.runWith(later, () -> {
             assertEquals(unannounced, CredentialMask.mask(unannounced), "the first result after 30 s does not wait");
-            var masked = unannounced;
-            for (int i = 0; i < 100 && masked.equals(unannounced); i++) {
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                }
-                masked = CredentialMask.mask(unannounced);
-            }
-            assertEquals("[masked: UNANNOUNCED_TOKEN]", masked, "the background read brought the new value");
+            AwaitFixture.await().untilAsserted(() -> assertEquals("[masked: UNANNOUNCED_TOKEN]",
+                    CredentialMask.mask(unannounced), "the background read brought the new value"));
         });
     }
 
