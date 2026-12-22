@@ -6,6 +6,7 @@ import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -702,15 +703,18 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             // The follow-up waits on a latch and sends the moment the stop has released the conversation.
             var go = new CountDownLatch(1);
             var followUp = new AtomicReference<Harness>();
+            var waitFailure = new AtomicReference<ConditionTimeoutException>();
             var sent = new CountDownLatch(1);
             Thread.ofVirtual().start(() -> {
                 try {
                     go.await(30, TimeUnit.SECONDS);
-                    while (services.ConversationQueue.isBusy(convo.id)) Thread.onSpinWait();
+                    AwaitFixture.awaitIdle(convo.id);
                     followUp.set(streamAndAwait(agent, convo.id, "web", convo.peerId, "follow-up",
                             new AtomicBoolean(false)));
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
+                } catch (ConditionTimeoutException e) {
+                    waitFailure.set(e);
                 } finally {
                     sent.countDown();
                 }
@@ -718,6 +722,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             go.countDown();
             assertTrue(stopLikeTheEndpoint(convo.id));
             assertTrue(sent.await(30, TimeUnit.SECONDS));
+            assertNull(waitFailure.get(), "the stop released the conversation");
             assertTrue(arrived[1].await(30, TimeUnit.SECONDS), "the follow-up acquired and reached the model");
 
             release[0].countDown();
@@ -848,15 +853,18 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
             // Hold the queue lock so the turn passes its last cancel check and parks on the reply's
             // commit; flip its flag only once it is parked there.
-            Thread.ofPlatform().start(() -> flipped.complete(
-                    services.ConversationQueue.commitIfOwner(convo.id, gen, null, () -> {
+            Thread.ofPlatform().start(() -> {
+                try {
+                    flipped.complete(services.ConversationQueue.commitIfOwner(convo.id, gen, null, () -> {
                         held.countDown();
-                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                        while (turnThread.get().getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-                            Thread.onSpinWait();
-                        }
-                        cancelled.set(turnThread.get().getState() == Thread.State.BLOCKED);
-                    })));
+                        AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.BLOCKED,
+                                turnThread.get().getState(), "the turn parked on the reply's commit"));
+                        cancelled.set(true);
+                    }));
+                } catch (RuntimeException e) {
+                    flipped.completeExceptionally(e);
+                }
+            });
             assertTrue(held.await(30, TimeUnit.SECONDS));
             release[0].countDown();
             assertTrue(flipped.get(30, TimeUnit.SECONDS));
