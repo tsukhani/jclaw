@@ -46,13 +46,10 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
     private int port;
 
     @BeforeEach
-    void setup() throws Exception {
+    void setup() {
         CompactionDefaults.reset();
         // No tools: each budget below is sized against the system prompt alone, so no tool's description moves it.
         ToolRegistryFixture.publishForTest(List.of());
-        // 200ms gap so a prior test's lingering virtual-thread writes settle before the wipe —
-        // same guard AgentRunnerCompactionTest uses.
-        Thread.sleep(200);
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
