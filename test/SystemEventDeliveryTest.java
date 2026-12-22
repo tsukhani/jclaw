@@ -323,11 +323,11 @@ class SystemEventDeliveryTest extends UnitTest {
                     seen -> {
                         deliverAt(BACK, restart, null, null);
                         // Each WhatsApp Web attempt waits for the session to log in again.
-                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                        while (seen.size() < 2 && System.nanoTime() < deadline) {
-                            WhatsAppCobaltRunner.sessionConnected(binding.id);
-                            sleep(5);
-                        }
+                        AwaitFixture.await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(5))
+                                .untilAsserted(() -> {
+                                    WhatsAppCobaltRunner.sessionConnected(binding.id);
+                                    assertTrue(seen.size() >= 2, "both owners given up, saw " + seen);
+                                });
                     });
             awaitDelivered(restart);
             sent = sentMessages(telegram);
@@ -451,12 +451,12 @@ class SystemEventDeliveryTest extends UnitTest {
             var firstHold = hold(web);
             first = Thread.ofVirtual().start(() -> deliverAt(BACK, firstBoot, firstHold, null));
             awaitLatch(firstSendReached);
-            awaitNotBusy(web);
+            AwaitFixture.awaitIdle(web.id);
             afterFirstBoot = SystemEvents.allForTest().getFirst();
 
             var secondBoot = SystemEvents.claim(later, 2L).getFirst();
             deliverAt(later, secondBoot, hold(web), null);
-            awaitNotBusy(web);
+            AwaitFixture.awaitIdle(web.id);
             sent = sentMessages(telegram);
         } finally {
             stuck.countDown();
@@ -495,7 +495,7 @@ class SystemEventDeliveryTest extends UnitTest {
         int heldAtDelivery = heldSends(binding.id);
         WhatsAppCobaltRunner.sessionConnected(binding.id);
         awaitSize(whatsAppSent, heldAtDelivery);
-        awaitNotBusy(asker);
+        AwaitFixture.awaitIdle(asker.id);
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
                 + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
@@ -802,7 +802,7 @@ class SystemEventDeliveryTest extends UnitTest {
         assertEquals(List.of("restart JClaw"), contents(web));
 
         writeRestartStatus(HANDED_OFF, "done", "");
-        awaitNotBusy(web);
+        AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). The restart succeeded."), contents(web));
@@ -822,7 +822,7 @@ class SystemEventDeliveryTest extends UnitTest {
 
         try {
             startDeliveryAt(BACK, restart, hold(web), null);
-            awaitNotBusy(web);
+            AwaitFixture.awaitIdle(web.id);
             awaitSize(published, 1);
         } finally {
             unsubscribe.run();
@@ -845,10 +845,10 @@ class SystemEventDeliveryTest extends UnitTest {
         var waiting = startDeliveryAt(BACK, restart, hold(web), null);
         assertNotNull(waiting);
         // Only while it sleeps between polls: the notice thread reads the database once the wait ends.
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (waiting.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < deadline) Thread.sleep(5);
+        AwaitFixture.await().atMost(Duration.ofSeconds(15)).pollInterval(Duration.ofMillis(5))
+                .untilAsserted(() -> assertEquals(Thread.State.TIMED_WAITING, waiting.getState()));
         waiting.interrupt();
-        awaitNotBusy(web);
+        AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). Its result was not recorded yet."),
@@ -1121,18 +1121,8 @@ class SystemEventDeliveryTest extends UnitTest {
 
     /** Until the event's delivery has ended: each destination told or given up. */
     private static void awaitDelivered(SystemEvent event) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (SystemEvents.pending(event.id()) != null && System.nanoTime() < deadline) sleep(10);
-        assertNull(SystemEvents.pending(event.id()), "the event's delivery ended");
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
+        AwaitFixture.await().atMost(Duration.ofSeconds(15))
+                .untilAsserted(() -> assertNull(SystemEvents.pending(event.id()), "the event's delivery ended"));
     }
 
     private static void awaitLatch(CountDownLatch latch) {
@@ -1145,13 +1135,8 @@ class SystemEventDeliveryTest extends UnitTest {
     }
 
     private static void awaitSize(List<?> list, int size) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        try {
-            while (list.size() < size && System.nanoTime() < deadline) Thread.sleep(20);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
+        AwaitFixture.await().atMost(Duration.ofSeconds(15))
+                .untilAsserted(() -> assertTrue(list.size() >= size, "wanted " + size + " sends, saw " + list));
     }
 
     /** The sends held for the binding's session to log in, each of which runs once when it does. */
@@ -1250,12 +1235,6 @@ class SystemEventDeliveryTest extends UnitTest {
                 .map(r -> JsonParser.parseString(r.body()).getAsJsonObject())
                 .map(json -> new Sent(json.get("chat_id").getAsString(), json.get("text").getAsString()))
                 .toList();
-    }
-
-    private static void awaitNotBusy(Conversation conversation) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (ConversationQueue.isBusy(conversation.id) && System.nanoTime() < deadline) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversation.id), "the hold ends once the notice is sent");
     }
 
     private static void writeRestartStatus(Instant startedAt, String state, String reason) throws IOException {
