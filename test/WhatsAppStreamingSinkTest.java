@@ -5,8 +5,11 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.LlmErrorTemplates;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Unit coverage for {@link WhatsAppStreamingSink} (JCLAW-446) — the buffer-and-
@@ -18,7 +21,9 @@ class WhatsAppStreamingSinkTest extends UnitTest {
 
     /** Records every text the sink hands to the channel. */
     private static final class RecordingChannel implements Channel {
-        final List<String> sent = new ArrayList<>();
+        final List<String> sent = new CopyOnWriteArrayList<>();
+        /** The typing cue records nothing until this opens. */
+        final CountDownLatch cueRelease = new CountDownLatch(1);
 
         @Override
         public String channelName() {
@@ -31,11 +36,10 @@ class WhatsAppStreamingSinkTest extends UnitTest {
             return SendResult.OK;
         }
 
-        /** Slower than a seal, so only a sink that waits for the cue records it first. */
         @Override
         public void startTyping(String peerId, String inboundMessageId) {
             try {
-                Thread.sleep(50);
+                cueRelease.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -55,13 +59,28 @@ class WhatsAppStreamingSinkTest extends UnitTest {
     }
 
     @Test
-    void theTypingCueNamesTheInboundMessageAndLandsBeforeTheReply() {
+    void theTypingCueNamesTheInboundMessageAndLandsBeforeTheReply() throws InterruptedException {
         var ch = new RecordingChannel();
         var sink = new WhatsAppStreamingSink(ch, "447911111111", null, "wamid.IN");
         sink.startTypingHeartbeat();
-        sink.seal("the reply");
+        var sealing = Thread.ofPlatform().start(() -> sink.seal("the reply"));
+        try {
+            // The cue is held, so a seal that does not wait for it sends the reply first and ends.
+            AwaitFixture.await()
+                    .failFast("the seal sent without waiting for the typing cue", () -> !sealing.isAlive())
+                    .untilAsserted(() -> assertTrue(waitingInsideTheSink(sealing),
+                            "the seal never waited for the typing cue"));
+        } finally {
+            ch.cueRelease.countDown();
+        }
+        sealing.join(30_000);
         assertEquals(List.of("[typing wamid.IN]", "the reply"), ch.sent,
                 "a cue that lands after the reply shows typing for its full 25 s");
+    }
+
+    private static boolean waitingInsideTheSink(Thread t) {
+        return t.getState() == Thread.State.WAITING && Arrays.stream(t.getStackTrace())
+                .anyMatch(f -> f.getClassName().equals(WhatsAppStreamingSink.class.getName()));
     }
 
     @Test
