@@ -60,7 +60,9 @@ function liveContextUsage(tokens: number, prior: MessageUsage | null): MessageUs
 /**
  * The window the context meter fills toward: the one Settings lists for the selected model, or the smaller one its
  * server reported, which the latest reply on that model ran on while Settings listed what it lists now (JF-1275). A
- * reply's window that Settings set, since changed there, is not read as reported.
+ * reply's window that Settings set, since changed there, is not read as reported. The server forgets a reported window
+ * at a restart or a save of the provider's base URL or models, and this reads the latest reply, so the meter keeps the
+ * reported window until the next reply records the one in force.
  */
 export function meterWindow(
   usage: MessageUsage | null,

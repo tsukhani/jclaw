@@ -353,6 +353,22 @@ describe('Settings page — entry inline edit (baseUrl / apiKey)', () => {
     expect(hit!.value).toBe('https://updated.example.com/v1')
   })
 
+  // The user guide's step for a llama.cpp server given a larger context: the save reaches the server, which then
+  // forgets the smaller window that server reported (JF-1275).
+  it('savingABaseUrlUnchangedStillPostsIt', async () => {
+    const captured: Array<{ key?: string, value?: string }> = []
+    setupDefaultApi({ capturePost: b => captured.push(b) })
+    const component = await mountSettingsSection('providers')
+
+    await component.find('[data-tour="llm-providers"]').findAll('button[title="Edit"]')[0]!.trigger('click')
+    await flushPromises()
+    const input = component.find<HTMLInputElement>('input[aria-label="Edit value for provider.ollama-cloud.baseUrl"]')
+    await input.element.parentElement!.querySelector<HTMLButtonElement>('button[title="Save"]')!.click()
+    await flushPromises()
+
+    expect(captured).toEqual([{ key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' }])
+  })
+
   it('cancels inline edit when the Cancel button is clicked, restoring the read-only view', async () => {
     setupDefaultApi()
     const component = await mountSettingsSection('providers')

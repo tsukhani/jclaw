@@ -270,6 +270,20 @@ class ModelRouterTest extends UnitTest {
     }
 
     @Test
+    void aCountKeptWithTheReportedWindowLeavesTheFitInTheProvidersOwnTokens() {
+        ReportedWindows.learn(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, sub, "light", null, 100_000, 4_000, null));
+        // The slot counted twice the estimate's tokens. The router's prompt size is the last reply's own count
+        // (TurnRouting.routeRequest), already in the provider's tokens, so the count converts nothing here.
+        ReportedWindows.counted(sub, "light", 1_000, 2_000, 1.0);
+        var p = policy(Map.of(TaskClass.CHAT, List.of(new Candidate(sub, "light"), new Candidate(sub2, "light"))));
+
+        assertEquals(new Target(sub, "light"),
+                route(new RouteRequest(CHAT, null, null, 0, 3_600, false, false, true), p).primary());
+        assertEquals(new Target(sub2, "light"),
+                route(new RouteRequest(CHAT, null, null, 0, 3_601, false, false, true), p).primary());
+    }
+
+    @Test
     void anImageTurnPrefersAModelThatSeesButFallsBackWhenNoneDoes() {
         var withEyes = policy(Map.of(TaskClass.CHAT, List.of(new Candidate(sub, "light"), new Candidate(sub, "eyes"))));
         var imageTurn = new RouteRequest(CHAT, null, null, 0, 0, true, false, true);

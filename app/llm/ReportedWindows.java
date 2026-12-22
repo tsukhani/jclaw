@@ -27,10 +27,11 @@ public final class ReportedWindows {
     private record Key(String provider, String model) {}
 
     /**
-     * A window in the provider's tokens, and the estimator's tokens per token the provider counted in the request it
-     * refused, {@link Double#NaN} until a caller that estimated that request says ({@link #counted}).
+     * A window in the provider's tokens; the estimator's tokens per token the provider counted in the request it
+     * refused, {@link Double#NaN} until a caller that estimated that request says ({@link #counted}); and the safety
+     * multiplier that estimate was scaled by.
      */
-    private record Report(int window, double estimatePerToken) {}
+    private record Report(int window, double estimatePerToken, double multiplier) {}
 
     private static final Map<Key, Report> WINDOWS = new ConcurrentHashMap<>();
 
@@ -47,8 +48,8 @@ public final class ReportedWindows {
         if (window == null || window <= 0 || model == null) return;
         var key = new Key(failure.provider(), model);
         var previous = WINDOWS.get(key);
-        WINDOWS.merge(key, new Report(window, Double.NaN),
-                (old, report) -> new Report(report.window(), old.estimatePerToken()));
+        WINDOWS.merge(key, new Report(window, Double.NaN, 1.0),
+                (old, report) -> new Report(report.window(), old.estimatePerToken(), old.multiplier()));
         if (previous != null && previous.window() == window) return;
         EventLogger.info("llm", String.format(Locale.ROOT, "%s / %s reported a context window of %,d tokens; until "
                 + "JClaw restarts or the provider's models or base URL are saved, requests built for it are fitted to "
@@ -57,13 +58,14 @@ public final class ReportedWindows {
 
     /**
      * Records that {@code provider} counted {@code counted} tokens in a request of {@code model}'s it refused, which the
-     * estimator puts at {@code estimate}, so a window learned for that model converts into the estimator's tokens
-     * ({@link #estimatePerToken}). Ignored when the model has reported no window, or either count is not positive.
+     * estimator puts at {@code estimate} once scaled by the safety {@code multiplier} (1 when its tokenizer is the
+     * model's), so a window learned for that model converts into the estimator's tokens ({@link #estimatePerToken}).
+     * Ignored when the model has reported no window, or either count or the multiplier is not positive.
      */
-    public static void counted(String provider, String model, int estimate, int counted) {
-        if (estimate <= 0 || counted <= 0) return;
+    public static void counted(String provider, String model, int estimate, int counted, double multiplier) {
+        if (estimate <= 0 || counted <= 0 || !(multiplier > 0)) return;
         WINDOWS.computeIfPresent(new Key(provider, model),
-                (_, report) -> new Report(report.window(), (double) estimate / counted));
+                (_, report) -> new Report(report.window(), (double) estimate / counted, multiplier));
     }
 
     /** The window {@code provider}'s {@code model} last reported, or null when it has reported none. */
@@ -73,12 +75,16 @@ public final class ReportedWindows {
     }
 
     /**
-     * The estimator's tokens per token {@code provider} counts for {@code model}, as the request it last refused
-     * measured them ({@link #counted}); 1 when none was measured, which leaves a window as it is.
+     * The estimator's tokens per token {@code provider} counts for {@code model}, in an estimate scaled by the safety
+     * {@code multiplier}, as the request it last refused measured them ({@link #counted}); 1 when none was measured,
+     * which leaves a window as it is. TokenizerCalibrationJob rewrites a model's multiplier while JClaw runs, so the
+     * measured ratio is scaled by the change: the request's images, which no multiplier scales, are scaled with the
+     * rest.
      */
-    public static double estimatePerToken(String provider, String model) {
+    public static double estimatePerToken(String provider, String model, double multiplier) {
         var report = WINDOWS.get(new Key(provider, model));
-        return report != null && !Double.isNaN(report.estimatePerToken()) ? report.estimatePerToken() : 1.0;
+        if (report == null || Double.isNaN(report.estimatePerToken())) return 1.0;
+        return report.estimatePerToken() * (multiplier / report.multiplier());
     }
 
     /**

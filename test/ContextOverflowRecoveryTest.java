@@ -126,6 +126,11 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     private static final int NARROW_SLOT = 20_480;
     /** About 3,500 tokens, one of the exchanges of a conversation a slot of {@link #STREAMED_REPORTED_WINDOW} cannot hold. */
     private static final String EXCHANGE_TEXT = "The ledger for the harbour survey shows the late payments. ".repeat(250);
+    /** A slot whose window is the summary's cap, as the default cap of 8,192 is a pool of 32,768's share among four. */
+    private static final int CAPPED_SLOT = 16_384;
+    /** About 900 tokens, one of the exchanges of a conversation {@link #CAPPED_SLOT} cannot hold. */
+    private static final String MEDIUM_EXCHANGE_TEXT = "The ledger for the harbour survey shows the late payments. "
+            .repeat(60);
     private static final String GENERIC_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     /** The current-time block a streamed turn sends after the question, whose text changes each minute. */
@@ -1431,6 +1436,53 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(3, storedSummaries(convo), "the oldest half of the history, then the rest within the window");
     }
 
+    @Test
+    void aSlotNoLargerThanTheSummarysCapStillGetsSummariesFittedToTheRoomItLeaves() throws Exception {
+        // As the default cap of 8,192 on a slot of 8,192, a pool of 32,768 shared by four, at a size that leaves a
+        // conversation room beside this agent's system prompt and tools.
+        ConfigService.set(SessionCompactor.MAX_TOKENS_KEY, String.valueOf(CAPPED_SLOT));
+        try {
+            var kinds = new CopyOnWriteArrayList<String>();
+            var slot = serveSizedSlot(kinds, CAPPED_SLOT, text("First answer."), text("Second answer."));
+            var name = register("primary", slot, LARGE_WINDOW);
+            var convo = seededExchanges(persistAgent(name, null), 8, MEDIUM_EXCHANGE_TEXT);
+
+            assertEquals("First answer.", streamedTurn(convo));
+            assertEquals("Second answer.", streamedTurn(convo));
+
+            assertEquals(List.of("refused", "turn", "summary", "turn"), kinds,
+                    "after the one refusal that taught the window, the summary call and the turn fit it");
+            assertEquals(1, storedSummaries(convo));
+            var summaryCaps = slot.bodies.stream().filter(b -> b.contains("being compacted"))
+                    .map(ContextOverflowRecoveryTest::maxTokens).toList();
+            assertEquals(1, summaryCaps.size());
+            assertTrue(summaryCaps.getFirst() < CAPPED_SLOT - 8_192,
+                    "the summary's cap is lowered to the room its prompt of over 8,192 leaves: " + summaryCaps);
+        } finally {
+            ConfigService.delete(SessionCompactor.MAX_TOKENS_KEY);
+        }
+    }
+
+    @Test
+    void aRefusedStreamedTurnThatEndsOnItsErrorReplyRecordsTheWindowTheSlotReportedInItsUsage() throws Exception {
+        withoutSummaries();
+        var calls = new CopyOnWriteArrayList<String>();
+        var refused = llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, SLOT_COUNT);
+        var slot = serve("primary", calls, toolCall("tc1"), refused, refused);
+        var name = register("primary", slot, LARGE_WINDOW);
+        var convo = seededConversation(persistAgent(name, null), SHORT_ANSWER);
+
+        var reply = unreadStreamedTurn(convo);
+
+        assertEquals(twoWindowMessage(name, "40,960", "1,000,000"), reply);
+        assertEquals(List.of("primary", "primary", "primary"), calls,
+                "the tool round, the round the slot refused, and its resend, refused too");
+        var usage = usageOfTheLatestReply(convo);
+        assertEquals(STREAMED_REPORTED_WINDOW, usage.get("contextWindow").getAsInt(),
+                "the error reply's usage, of the round before the refusal, reads the window the refusal reported");
+        assertEquals(LARGE_WINDOW, usage.get("listedWindow").getAsInt());
+    }
+
     // ─── the reply's room on a resend (JF-1275) ─────────────────────────────
 
     @Test
@@ -1592,6 +1644,20 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aRefusalByAnotherProviderKeepsNoCountForEither() throws Exception {
+        var refusedBy = offlineProviderThatReported(REPORTED_WINDOW);
+        var resentTo = offlineProviderThatReported(REPORTED_WINDOW);
+        var refusal = offlineRefusal(refusedBy.config().name(), REPORTED_WINDOW, 2 * estimate(history()));
+
+        trimForRetry(resentTo, history(), refusal);
+
+        assertEquals(1.0, estimatePerToken(refusedBy), "its count is of a request it was never sent");
+        assertEquals(1.0, estimatePerToken(resentTo), "its window was not the one the count was measured against");
+        trimForRetry(refusedBy, history(), refusal);
+        assertNotEquals(1.0, estimatePerToken(refusedBy), "the refusing provider's own resend keeps its count");
+    }
+
+    @Test
     void aConvertedWindowPastTheIntRangeLeavesTheBudgetAsWithNoRefusal() throws Exception {
         var messages = history();
 
@@ -1699,8 +1765,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** The message for a refusal from a server whose window, {@code server} tokens, is below the catalog's. */
     private static String twoWindowMessage(String provider, String server) {
+        return twoWindowMessage(provider, server, "100,000");
+    }
+
+    private static String twoWindowMessage(String provider, String server, String settings) {
         return "**What broke** — The request was longer than the context window of " + MODEL + " on " + provider
-                + ": the server allows " + server + " tokens, less than the 100,000 set in Settings → Providers.\n\n"
+                + ": the server allows " + server + " tokens, less than the " + settings
+                + " set in Settings → Providers.\n\n"
                 + "**What to check** — Everything counts toward that limit, not just your last message: the system "
                 + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
                 + "**How to retry** — Lower the model's context window in Settings → Providers to " + server
@@ -2008,6 +2079,11 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
      * second apart from an hour ago, so a summary's floor falls between two of them.
      */
     private static Conversation seededExchanges(Agent agent, int exchanges) {
+        return seededExchanges(agent, exchanges, EXCHANGE_TEXT);
+    }
+
+    /** {@link #seededExchanges(Agent, int)} with exchanges of {@code text}. */
+    private static Conversation seededExchanges(Agent agent, int exchanges, String text) {
         var convo = ConversationService.create(agent, "web", "jf127-peer-" + System.nanoTime());
         var tick = new AtomicLong(AppClock.now().minusSeconds(3_600).toEpochMilli());
         var ticking = new Clock() {
@@ -2016,9 +2092,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
             @Override public Instant instant() { return Instant.ofEpochMilli(tick.addAndGet(1_000)); }
         };
         AppClock.runWith(ticking, () -> IntStream.range(0, exchanges).forEach(i -> {
-            ConversationService.appendMessage(convo, MessageRole.USER, "Question " + i + ": " + EXCHANGE_TEXT, null,
+            ConversationService.appendMessage(convo, MessageRole.USER, "Question " + i + ": " + text, null,
                     null, null);
-            ConversationService.appendMessage(convo, MessageRole.ASSISTANT, "Answer " + i + ": " + EXCHANGE_TEXT,
+            ConversationService.appendMessage(convo, MessageRole.ASSISTANT, "Answer " + i + ": " + text,
                     null, null, null);
         }));
         JPA.em().getTransaction().commit();
@@ -2284,6 +2360,16 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         return reply;
     }
 
+    /**
+     * The reply of a streamed turn asking {@link #CURRENT} on {@code convo} with no reader attached, as {@code POST
+     * /api/chat/send} runs one: a failure ends it on the error reply the sync engine saves.
+     */
+    private static String unreadStreamedTurn(Conversation convo) throws Exception {
+        var reply = onVirtualThread(() -> AgentRunner.runForReply(convo.agent, convo, CURRENT, null).response());
+        AwaitFixture.awaitTurnEnded(convo.id);
+        return reply;
+    }
+
     /** The context window the usage of {@code convo}'s latest reply records. */
     private static int contextWindowOfTheLatestReply(Conversation convo) {
         return usageOfTheLatestReply(convo).get("contextWindow").getAsInt();
@@ -2300,6 +2386,21 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private static int overflowBudget(List<ChatMessage> messages, LlmProvider provider) throws Exception {
         return overflowBudget(messages, provider, null);
+    }
+
+    /** A turn's first resend of {@code refused}, which {@code refusal} sizes, made for {@code provider}. */
+    private static void trimForRetry(LlmProvider provider, List<ChatMessage> refused, Failure refusal)
+            throws Exception {
+        var m = ContextWindowManager.OverflowBudget.class.getDeclaredMethod("trimForRetry", List.class, Agent.class,
+                Conversation.class, LlmProvider.class, List.class, ContextWindowManager.Additions.class, Failure.class);
+        m.setAccessible(true);
+        m.invoke(new ContextWindowManager.OverflowBudget(), refused, offlineAgent(), new Conversation(), provider,
+                List.of(), ContextWindowManager.Additions.NONE, refusal);
+    }
+
+    /** The estimate's tokens per token {@code provider} counted for {@link #MODEL}, at a multiplier of 1. */
+    private static double estimatePerToken(LlmProvider provider) {
+        return ReportedWindows.estimatePerToken(provider.config().name(), MODEL, 1.0);
     }
 
     private static int overflowBudget(List<ChatMessage> messages, LlmProvider provider, Failure refusal)

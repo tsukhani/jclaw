@@ -1094,6 +1094,67 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(List.of(asSummary("SUMMARY 2"), asSummary("SUMMARY 3")), storedSummaries(conv.id));
     }
 
+    @Test
+    void aTurnShapedCallThatFailsBeforeATranscriptTheModelWouldRefuseFailsTheTryOnThatCall() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedExchanges(conv, 7);
+        commitAndReopen();
+        var requests = new ArrayList<List<ChatMessage>>();
+        var call = new SessionCompactor.ModelCall() {
+            @Override
+            public ChatResponse call(List<ChatMessage> messages, List<ToolDef> tools) {
+                requests.add(messages);
+                if (requests.size() == 1) throw new LlmProvider.LlmException.ServerError("HTTP 503 from p: overloaded");
+                return reply(asSummary("SUMMARY " + requests.size()));
+            }
+
+            @Override
+            public boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
+                return requests.size() == 1;
+            }
+        };
+        var result = new AtomicReference<SessionCompactor.CompactionResult>();
+
+        var events = EventLogger.captureForTest(() -> result.set(SessionCompactor.compact(conv.id,
+                "openrouter/test-model", new TurnRequest(turnMessages(conv.id), TOOLS), call)));
+
+        assertTrue(result.get().compacted(), "reason=" + result.get().skipReason());
+        assertEquals(2, result.get().calls(), "the turn's request that failed, then the transcript without tool output");
+        assertEquals(List.of(("Compaction for conversation %d summarized all 19 messages without tool output on try 2, "
+                + "after: all 19 messages (HTTP 503 from p: overloaded)").formatted(conv.id)), compactionLines(events),
+                "no retry on the transcript is logged, and the try failed on the call it made");
+    }
+
+    @Test
+    void aToolCallReplyBeforeATranscriptTheModelWouldRefuseCountsItsCallAndSaysSo() {
+        var conv = ConversationService.create(agent, "web", "user1");
+        seedExchanges(conv, 7);
+        commitAndReopen();
+        var requests = new ArrayList<List<ChatMessage>>();
+        var call = new SessionCompactor.ModelCall() {
+            @Override
+            public ChatResponse call(List<ChatMessage> messages, List<ToolDef> tools) {
+                requests.add(messages);
+                return requests.size() == 1 ? toolCallReply() : reply(asSummary("SUMMARY " + requests.size()));
+            }
+
+            @Override
+            public boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
+                return requests.size() == 1;
+            }
+        };
+        var result = new AtomicReference<SessionCompactor.CompactionResult>();
+
+        var events = EventLogger.captureForTest(() -> result.set(SessionCompactor.compact(conv.id,
+                "openrouter/test-model", new TurnRequest(turnMessages(conv.id), TOOLS), call)));
+
+        assertTrue(result.get().compacted(), "reason=" + result.get().skipReason());
+        assertEquals(2, result.get().calls(), "the turn's request answered with a tool call, then the transcript");
+        assertEquals(List.of(("Compaction for conversation %d summarized all 19 messages without tool output on try 2, "
+                + "after: all 19 messages (a reply that called a tool, and a transcript too large for the summary "
+                + "model's window, not sent)").formatted(conv.id)), compactionLines(events));
+    }
+
     /** A failure and how many tries it ends after, with the words the reason gives it. */
     private record FailureCase(Exception error, int tries, String brief) {}
 

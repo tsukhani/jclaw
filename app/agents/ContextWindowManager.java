@@ -266,8 +266,8 @@ public final class ContextWindowManager {
     }
 
     /**
-     * {@link #effectiveMaxTokens} within the window the catalog lists, not one the provider reported since: the
-     * {@code max_tokens} a call built before the provider refused it carried, which its fallback is sent in its place.
+     * {@link #effectiveMaxTokens} within the window the catalog lists, not one the provider reported since: the reply cap
+     * a fallback is sent when the provider's refusal may just have taught it a window the request is over.
      */
     static @Nullable Integer listedMaxTokens(Agent agent, Conversation conv, LlmProvider provider,
                                              List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
@@ -283,13 +283,10 @@ public final class ContextWindowManager {
         int configured = modelInfo.maxTokens();
         if (modelInfo.contextWindow() <= 0) return configured;
 
-        var providerName = providerNameFor(provider);
-        var modelId = modelIdFor(agent, conv, provider);
-        int estimate = adjustedPromptTokens(providerName, modelId,
-                estimateProviderPromptTokens(agent, conv, provider, messages, tools));
         // The window is in the provider's tokens, and a request sized from a refusal's count can hold more of the
         // estimate's than the window does (JF-1275), so that count converts the estimate into the provider's tokens.
-        int promptTokens = (int) Math.ceil(estimate / estimatePerToken(providerName, modelId));
+        int promptTokens = providerTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
+                estimateProviderPromptTokens(agent, conv, provider, messages, tools));
         int headroom = modelInfo.contextWindow() - promptTokens - OUTPUT_SAFETY_MARGIN_TOKENS;
         // NB: not Math.clamp — when configured < MIN_OUTPUT_TOKENS (small / mis-configured model) we still want MIN_OUTPUT_TOKENS, which clamp would reject as min>max.
         @SuppressWarnings("java:S6885")
@@ -368,8 +365,8 @@ public final class ContextWindowManager {
         // A provider that counted more tokens than the estimate in a request it refused holds fewer of the estimate's;
         // one that counted fewer is held to its window unconverted, as a catalog window is, which the safety
         // multiplier leaves room under (JF-1275).
-        int trimTarget = (int) ((contextWindow - reservation) * Math.min(1.0, estimatePerToken(providerName, modelId)))
-                - reservedTokens;
+        int trimTarget = (int) ((contextWindow - reservation)
+                * Math.min(1.0, estimatePerToken(providerName, modelId, rawEstimate))) - reservedTokens;
 
         if (estimatedTokens <= trimTarget) return new Trimmed(messages, 0);
 
@@ -502,9 +499,31 @@ public final class ContextWindowManager {
         return reported != null ? reported : 0;
     }
 
-    /** {@link ReportedWindows#estimatePerToken}: 1 when the provider or the model is unknown. */
-    private static double estimatePerToken(@Nullable String providerName, @Nullable String modelId) {
-        return providerName != null && modelId != null ? ReportedWindows.estimatePerToken(providerName, modelId) : 1.0;
+    /**
+     * {@code estimate}, as {@link #adjustedPromptTokens} scales it, in the tokens of the provider whose refusal counted a
+     * request ({@link ReportedWindows#counted}); the scaled estimate itself when none did.
+     */
+    static int providerTokens(@Nullable String providerName, @Nullable String modelId,
+                              TokenUsageEstimator.ChatRequestTokens estimate) {
+        return (int) Math.ceil(adjustedPromptTokens(providerName, modelId, estimate)
+                / estimatePerToken(providerName, modelId, estimate));
+    }
+
+    /**
+     * {@link ReportedWindows#estimatePerToken} for {@code estimate} as {@link #adjustedPromptTokens} scales it: 1 when the
+     * provider or the model is unknown.
+     */
+    private static double estimatePerToken(@Nullable String providerName, @Nullable String modelId,
+                                           TokenUsageEstimator.ChatRequestTokens estimate) {
+        return providerName != null && modelId != null
+                ? ReportedWindows.estimatePerToken(providerName, modelId, appliedMultiplier(providerName, modelId, estimate))
+                : 1.0;
+    }
+
+    /** The safety multiplier {@link #adjustedPromptTokens} scales {@code estimate}'s text by: 1 when its tokenizer matched. */
+    private static double appliedMultiplier(@Nullable String providerName, @Nullable String modelId,
+                                            TokenUsageEstimator.ChatRequestTokens estimate) {
+        return estimate.modelMatched() ? 1.0 : resolveSafetyMultiplier(providerName, modelId);
     }
 
     // ─── Recovery from a context-length refusal ─────────────────────────────
@@ -583,8 +602,11 @@ public final class ContextWindowManager {
                                                  LlmProvider provider, @Nullable List<ToolDef> tools,
                                                  Additions additions, LlmErrorTemplates.@Nullable Failure refusal) {
             if (tokens != null) return null;
-            int estimate = refusedEstimate(additions.to(refused), agent, conv, provider, tools);
-            noteCount(refusal, provider, estimate);
+            var raw = estimateProviderPromptTokens(agent, conv, provider, additions.to(refused), tools);
+            var providerName = providerNameFor(provider);
+            var modelId = modelIdFor(agent, conv, provider);
+            int estimate = adjustedPromptTokens(providerName, modelId, raw);
+            noteCount(refusal, provider, estimate, appliedMultiplier(providerName, modelId, raw));
             int budget = overflowBudget(estimate, agent, conv, provider, refusal);
             var fitted = fitToBudget(refused, agent, conv, provider, tools, budget, additions);
             if (fitted != null) tokens = budget;
@@ -674,26 +696,23 @@ public final class ContextWindowManager {
      */
     static int overflowBudget(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
                               @Nullable List<ToolDef> tools, LlmErrorTemplates.@Nullable Failure refusal) {
-        return overflowBudget(refusedEstimate(refused, agent, conv, provider, tools), agent, conv, provider, refusal);
-    }
-
-    private static int refusedEstimate(List<ChatMessage> refused, Agent agent, Conversation conv,
-                                       LlmProvider provider, @Nullable List<ToolDef> tools) {
-        return adjustedPromptTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
+        int estimate = adjustedPromptTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
                 estimateProviderPromptTokens(agent, conv, provider, refused, tools));
+        return overflowBudget(estimate, agent, conv, provider, refusal);
     }
 
     /**
-     * Keeps {@code refusal}'s count of a request the estimate puts at {@code estimate} beside the window it reported,
-     * so later turns convert that window as {@link #reportedCeiling} converts it here; nothing when {@code provider}
-     * did not refuse it or gave no count.
+     * Keeps {@code refusal}'s count of a request the estimate scaled by {@code multiplier} puts at {@code estimate}
+     * beside the window it reported, so later turns convert that window as {@link #reportedCeiling} converts it here;
+     * nothing when {@code provider} did not refuse it or gave no count.
      */
-    private static void noteCount(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider, int estimate) {
+    private static void noteCount(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider, int estimate,
+                                  double multiplier) {
         if (refusal == null || refusal.model() == null || refusal.promptTokens() == null
                 || !refusal.provider().equals(providerNameFor(provider))) {
             return;
         }
-        ReportedWindows.counted(refusal.provider(), refusal.model(), estimate, refusal.promptTokens());
+        ReportedWindows.counted(refusal.provider(), refusal.model(), estimate, refusal.promptTokens(), multiplier);
     }
 
     private static int overflowBudget(int estimate, Agent agent, Conversation conv, LlmProvider provider,

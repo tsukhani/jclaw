@@ -171,7 +171,10 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
         answered = primary;
         if (overridden) return callOverride(primary, messages, tools);
         // The caller's own model gets no fallback, and no router bench on its provider.
-        if (!routed) return primary.provider().chat(primary.modelId(), messages, tools, maxOutput, null, channel);
+        if (!routed) {
+            return primary.provider().chat(primary.modelId(), messages, tools, outputCap(messages, tools), null,
+                    channel);
+        }
         var next = choices.size() > 1 ? choices.get(1) : null;
         var fallback = next != null ? new LlmProvider.Fallback(next.provider(), next.modelId()) : null;
         return LlmProvider.chatWithFailover(primary.provider(), fallback, primary.modelId(), messages, tools,
@@ -203,18 +206,39 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
 
     /**
      * True when the caller's own model, the one choice, which no other model backs, has reported a window
-     * ({@link ReportedWindows}) that this request and the summary's output would pass in the provider's tokens: the
-     * provider would refuse it as it refused before (JF-1275).
+     * ({@link ReportedWindows}) that leaves this request, in the provider's tokens, less room than the smallest reply
+     * a turn is sent: the provider would refuse it, or cut the summary to nothing (JF-1275).
      */
     @Override
     public boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
-        if (routed || overridden || choices.isEmpty()) return false;
+        var room = ownRoom(messages, tools);
+        return room != null && room < Math.min(maxOutput, ContextWindowManager.MIN_OUTPUT_TOKENS);
+    }
+
+    /**
+     * The summary's {@code max_tokens}, lowered for the caller's own model to the room its reported window leaves
+     * beside the request, as {@link ContextWindowManager#effectiveMaxTokens} lowers a turn's: a slot of 8,192 tokens,
+     * a common share of a pool, would otherwise have no room for the prompt beside the default 8,192 of the summary.
+     */
+    private int outputCap(List<ChatMessage> messages, List<ToolDef> tools) {
+        var room = ownRoom(messages, tools);
+        if (room == null) return maxOutput;
+        return Math.min(maxOutput,
+                Math.max(ContextWindowManager.MIN_OUTPUT_TOKENS, room - ContextWindowManager.OUTPUT_SAFETY_MARGIN_TOKENS));
+    }
+
+    /**
+     * The window the caller's own model reported less this request in the provider's tokens; null when the summary
+     * is another model's, or the provider reported no window for it.
+     */
+    private @Nullable Integer ownRoom(List<ChatMessage> messages, List<ToolDef> tools) {
+        if (routed || overridden || choices.isEmpty()) return null;
         var own = first();
         var name = own.provider().config().name();
         var info = own.info();
-        if (info == null || ReportedWindows.of(name, own.modelId()) == null) return false;
-        double counted = Math.ceil(tokens(own, messages, tools) / ReportedWindows.estimatePerToken(name, own.modelId()));
-        return counted + maxOutput > info.contextWindow();
+        if (info == null || ReportedWindows.of(name, own.modelId()) == null) return null;
+        return info.contextWindow() - ContextWindowManager.providerTokens(name, own.modelId(),
+                TokenUsageEstimator.estimateChatRequest(own.modelId(), messages, tools));
     }
 
     private static int tokens(Choice choice, List<ChatMessage> messages, List<ToolDef> tools) {

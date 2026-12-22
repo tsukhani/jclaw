@@ -181,7 +181,8 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
      */
     private LlmProvider providerThatReported(int window, double estimatePerToken) {
         var provider = providerThatReported(window);
-        ReportedWindows.counted(provider.config().name(), "model-1", (int) (1000 * estimatePerToken), 1000);
+        ReportedWindows.counted(provider.config().name(), "model-1", (int) (1000 * estimatePerToken), 1000,
+                ContextWindowManager.resolveSafetyMultiplier(provider.config().name(), "model-1"));
         return provider;
     }
 
@@ -292,6 +293,29 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
                 "a provider counting one token for two of the estimate's leaves the reply the room it has");
         assertEquals(2000 - intConst("OUTPUT_SAFETY_MARGIN_TOKENS") - 2 * estimate, doubled,
                 "a provider counting two for one leaves it less");
+    }
+
+    @Test
+    void aSafetyMultiplierCalibratedAfterTheCountLeavesTheReplyCapAndTheTrimAsTheyWere() throws Exception {
+        var messages = longHistory();
+        var provider = providerThatReported(4000);
+        var multiplier = ContextWindowManager.SAFETY_MULTIPLIER_PREFIX + provider.config().name() + ".model-1";
+        try {
+            ConfigService.set(multiplier, "1.0");
+            ReportedWindows.counted(provider.config().name(), "model-1", 1000, 2000, 1.0);
+            int capBefore = effectiveMaxTokens(agentUsing("model-1"), provider, SMALL_PROMPT);
+            var trimmedBefore = trim(messages, agentUsing("model-1"), provider, List.of());
+            assertTrue(trimmedBefore.size() < messages.size(), "precondition: the trim cuts the history");
+
+            // As TokenizerCalibrationJob rewrites it: the same text is now estimated at twice the tokens.
+            ConfigService.set(multiplier, "2.0");
+
+            assertEquals(capBefore, effectiveMaxTokens(agentUsing("model-1"), provider, SMALL_PROMPT),
+                    "the prompt is the same number of the provider's tokens");
+            assertEquals(trimmedBefore, trim(messages, agentUsing("model-1"), provider, List.of()));
+        } finally {
+            ConfigService.delete(multiplier);
+        }
     }
 
     @Test

@@ -114,8 +114,9 @@ public final class SessionCompactor {
         }
 
         /**
-         * Whether the summary model is known to refuse this request as longer than its window, so that no try sends
-         * it, the first try's transcript included, which {@link #fits} alone does not hold back.
+         * Whether the summary model is known to refuse this request as longer than its window, or to leave the summary
+         * no room beside it, so that no try sends it, the first try's transcript included, which {@link #fits} alone
+         * does not hold back.
          */
         default boolean refuses(List<ChatMessage> messages, List<ToolDef> tools) {
             return false;
@@ -562,10 +563,22 @@ public final class SessionCompactor {
     /** One try at a summary: its rows, whether it is a retry, and how the log names it. */
     private record SummaryTry(CompactionPlan plan, boolean retry, String label) {}
 
-    /** A retry the summary model's window does not take ({@link ModelCall#fits}), so it is never sent. */
+    /**
+     * A request the summary model's window does not take ({@link ModelCall#fits}, {@link ModelCall#refuses}), so it is
+     * never sent: the {@code calls} the try made before it, and the try's failure.
+     */
     private static final class NotSent extends Exception {
+        private final int calls;
+        private final transient TryFailure failure;
+
         NotSent() {
+            this(0, NOT_SENT);
+        }
+
+        NotSent(int calls, TryFailure failure) {
             super(null, null, false, false);
+            this.calls = calls;
+            this.failure = failure;
         }
     }
 
@@ -601,6 +614,8 @@ public final class SessionCompactor {
             "a reply without any of the summary's section headings", true);
     private static final TryFailure NOT_SENT = new TryFailure(TOO_LARGE,
             "too large for the summary model's window, not sent", true);
+    private static final TryFailure CALLED_A_TOOL = new TryFailure("a reply that called a tool",
+            "a reply that called a tool, and a transcript too large for the summary model's window, not sent", true);
 
     /**
      * The tries at {@code plan}'s summary: the plan as {@code step} sends it, then its transcript with tool output left
@@ -650,8 +665,9 @@ public final class SessionCompactor {
             try {
                 summary = step.summarize(attempt.plan(), attempt.retry());
                 calls++;
-            } catch (NotSent _) {
-                failure = NOT_SENT;
+            } catch (NotSent unsent) {
+                calls += unsent.calls;
+                failure = unsent.failure;
             } catch (Exception e) {
                 calls++;
                 failure = TryFailure.of(e);
@@ -1926,15 +1942,20 @@ public final class SessionCompactor {
         try {
             reply = call.call(request, turn.tools());
         } catch (Exception e) {
+            var transcript = transcriptRequest(plan, additionalInstructions, false);
+            // The try fails on the call it made, not on the retry it holds back.
+            if (call.refuses(transcript, List.of())) throw e;
             EventLogger.warn("compaction", null, null, ("Compaction on the turn's request failed for conversation %d "
                     + "(%s); retrying on the transcript").formatted(conversationId, e.getMessage()));
-            return onTranscript(conversationId, plan, call, additionalInstructions, null);
+            return firstChoiceText(call.call(transcript, List.of()));
         }
         if (!callsATool(reply)) return firstChoiceText(reply);
+        // The transcript, not this history minus tools: tool-call blocks sent with no tool definitions risk a refusal.
+        var transcript = transcriptRequest(plan, additionalInstructions, false);
+        if (call.refuses(transcript, List.of())) throw new NotSent(1, CALLED_A_TOOL);
         EventLogger.info("compaction", null, null,
                 "Compaction reply for conversation %d called a tool; retrying without tools".formatted(conversationId));
-        // The transcript, not this history minus tools: tool-call blocks sent with no tool definitions risk a refusal.
-        return onTranscript(conversationId, plan, call, additionalInstructions, null);
+        return firstChoiceText(call.call(transcript, List.of()));
     }
 
     /**

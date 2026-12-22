@@ -1,10 +1,13 @@
+import agents.ContextWindowManager;
 import agents.ModelResolver;
 import agents.SummaryModels;
 import llm.LlmProvider;
+import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
 import llm.OpenAiProvider;
 import llm.ReportedWindows;
+import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
 import org.junit.jupiter.api.AfterEach;
@@ -140,9 +143,32 @@ class ReportedWindowsTest extends TransactionalUnitTest {
         var provider = provider();
         learn(provider, MODEL, REPORTED);
 
-        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, 1.4);
 
-        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL));
+        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
+    }
+
+    @Test
+    void aCountScalesWithTheSafetyMultiplierAnEstimateIsMadeWith() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, 2.0);
+
+        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL, 2.0), "the multiplier the count was made with");
+        assertEquals(0.75, ReportedWindows.estimatePerToken(provider, MODEL, 1.0),
+                "a multiplier calibrated down since: the same text is estimated at half the tokens");
+        assertEquals(1.875, ReportedWindows.estimatePerToken(provider, MODEL, 2.5), "and one calibrated up");
+    }
+
+    @Test
+    void aCountWithNoPositiveMultiplierIsIgnored() {
+        var provider = provider();
+        learn(provider, MODEL, REPORTED);
+
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, 0.0);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, Double.NaN);
+
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
     }
 
     @Test
@@ -150,43 +176,43 @@ class ReportedWindowsTest extends TransactionalUnitTest {
         var provider = provider();
         learn(provider, MODEL, REPORTED);
 
-        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL));
-        assertEquals(1.0, ReportedWindows.estimatePerToken(provider(), MODEL), "nor one that reported no window");
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider(), MODEL, 1.4), "nor one that reported no window");
     }
 
     @Test
     void aCountForAModelThatReportedNoWindowIsNotKept() {
         var provider = provider();
 
-        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, 1.4);
         learn(provider, MODEL, REPORTED);
 
-        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL));
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
     }
 
     @Test
     void aCountOfNoTokensOnEitherSideIsIgnored() {
         var provider = provider();
         learn(provider, MODEL, REPORTED);
-        ReportedWindows.counted(provider, MODEL, 1, 1);
+        ReportedWindows.counted(provider, MODEL, 1, 1, 1.4);
 
-        ReportedWindows.counted(provider, MODEL, 0, 2_000);
-        ReportedWindows.counted(provider, MODEL, 3_000, 0);
+        ReportedWindows.counted(provider, MODEL, 0, 2_000, 1.4);
+        ReportedWindows.counted(provider, MODEL, 3_000, 0, 1.4);
 
-        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL), "the count of one token each is kept");
+        assertEquals(1.0, ReportedWindows.estimatePerToken(provider, MODEL, 1.4), "the count of one token each is kept");
     }
 
     @Test
     void aLaterReportKeepsTheCountAndALaterCountReplacesIt() {
         var provider = provider();
         learn(provider, MODEL, REPORTED);
-        ReportedWindows.counted(provider, MODEL, 3_000, 2_000);
+        ReportedWindows.counted(provider, MODEL, 3_000, 2_000, 1.4);
 
         learn(provider, MODEL, 2 * REPORTED);
-        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL));
+        assertEquals(1.5, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
 
-        ReportedWindows.counted(provider, MODEL, 1_000, 2_000);
-        assertEquals(0.5, ReportedWindows.estimatePerToken(provider, MODEL));
+        ReportedWindows.counted(provider, MODEL, 1_000, 2_000, 1.4);
+        assertEquals(0.5, ReportedWindows.estimatePerToken(provider, MODEL, 1.4));
         assertEquals(2 * REPORTED, ReportedWindows.of(provider, MODEL));
     }
 
@@ -202,6 +228,21 @@ class ReportedWindowsTest extends TransactionalUnitTest {
 
             assertNull(ReportedWindows.of(provider, MODEL));
             assertEquals(REPORTED, ReportedWindows.of(other, MODEL));
+        } finally {
+            ConfigService.delete("provider." + provider + ".baseUrl");
+        }
+    }
+
+    @Test
+    void savingAProvidersBaseUrlUnchangedForgetsTheWindowsItReported() {
+        var provider = provider();
+        ConfigService.set("provider." + provider + ".baseUrl", "http://127.0.0.1:2/v1");
+        learn(provider, MODEL, REPORTED);
+
+        try {
+            assertNull(ConfigService.setWithSideEffects("provider." + provider + ".baseUrl", "http://127.0.0.1:2/v1"));
+
+            assertNull(ReportedWindows.of(provider, MODEL), "the user guide's step after raising the server's context");
         } finally {
             ConfigService.delete("provider." + provider + ".baseUrl");
         }
@@ -305,7 +346,60 @@ class ReportedWindowsTest extends TransactionalUnitTest {
         assertEquals(CATALOG, model.contextWindow());
     }
 
+    @Test
+    void theOwnModelTakesASummaryRequestThatLeavesTheSmallestReplyRoomInTheProvidersTokensAndNotOneTokenMore() {
+        var provider = provider();
+        var request = List.of(ChatMessage.system("Summarize the conversation."),
+                ChatMessage.user("The ledger for the harbour survey shows the late payments. ".repeat(20)));
+        var raw = TokenUsageEstimator.estimateChatRequest(MODEL, request, List.of());
+        int estimate = ContextWindowManager.adjustedPromptTokens(provider, MODEL, raw);
+        double multiplier = raw.modelMatched() ? 1.0 : ContextWindowManager.resolveSafetyMultiplier(provider, MODEL);
+        // The slot counted twice the estimate's tokens in the request it refused.
+        learn(provider, MODEL, CATALOG - 1);
+        ReportedWindows.counted(provider, MODEL, 1_000, 2_000, multiplier);
+        var own = ownSummaryModel(provider);
+
+        learn(provider, MODEL, 2 * estimate + 256);
+        assertFalse(own.refuses(request, List.of()), "the window leaves the reply its 256 tokens");
+        assertTrue(own.fits(request, List.of()));
+
+        learn(provider, MODEL, 2 * estimate + 255);
+        assertTrue(own.refuses(request, List.of()), "one token less, which the estimate unconverted would still take");
+        assertFalse(own.fits(request, List.of()));
+    }
+
+    @Test
+    void aSlotOfTheSummarysDefaultCapStillTakesASummaryOfHalfItsWindow() {
+        var provider = provider();
+        learn(provider, MODEL, 8_192);
+        var request = List.of(ChatMessage.system("Summarize the conversation."),
+                ChatMessage.user("The ledger for the harbour survey shows the late payments. ".repeat(300)));
+        int estimate = ContextWindowManager.adjustedPromptTokens(provider, MODEL,
+                TokenUsageEstimator.estimateChatRequest(MODEL, request, List.of()));
+        assertTrue(estimate > 2_000 && estimate < 8_192 - 2_000, "precondition: " + estimate);
+        assertEquals(8_192, SessionCompactor.summaryMaxTokens(), "precondition: the default cap");
+
+        var own = ownSummaryModel(provider);
+
+        assertFalse(own.refuses(request, List.of()), "a pool of 32,768 shared by four slots still gets its summaries");
+        assertTrue(own.fits(request, List.of()));
+    }
+
+    @Test
+    void theOwnModelIsHeldToNoReportedWindowItNeverReported() {
+        var request = List.of(ChatMessage.user("The ledger for the harbour survey. ".repeat(20_000)));
+        var own = ownSummaryModel(provider());
+
+        assertFalse(own.refuses(request, List.of()));
+        assertTrue(own.fits(request, List.of()), "a request over the catalog's window, as on a model with none reported");
+    }
+
     // ─── fixtures ────────────────────────────────────────────────────────────
+
+    /** The summary models of an agent with no compaction model, off the router: its own {@link #MODEL} alone. */
+    private static SummaryModels ownSummaryModel(String provider) {
+        return SummaryModels.resolve(agent(), null, () -> new SummaryModels.Choice(llm(provider), MODEL), null);
+    }
 
     private String provider() {
         var name = "jf1275-" + System.nanoTime();
