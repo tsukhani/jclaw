@@ -121,6 +121,12 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      */
     private static final int UNREADABLE_FRAME_EXCERPT_CHARS = 200;
 
+    /**
+     * How far past its cut a logged excerpt is masked: far enough that a credential straddling the cut is seen whole,
+     * and no further, since a frame can be megabytes (a base64 image, say) and is masked on the stream's thread.
+     */
+    private static final int MASKING_REACH_CHARS = 4_096;
+
     /** Whatever would break a log line: controls, tab included, and Unicode's line and paragraph separators. */
     private static final Pattern LINE_BREAKS = Pattern.compile("[" + Strings.LINE_BREAK_CHARS + "]+");
 
@@ -559,13 +565,19 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     /**
-     * {@code text} the provider sent, cut to {@code max} characters for a log line. Its credentials, this provider's
-     * key included, are masked before the cut, which could leave too little of one for the redactor to know it; its
-     * line breaks become spaces, so none of it starts a log line of its own.
+     * {@code text} the provider sent, cut to {@code max} characters for a log line. This provider's key is masked
+     * first: the redactor may know only its head by shape, and once it has masked that the rest no longer matches the
+     * key. The other credentials are masked before the cut, which could leave too little of one for the redactor to
+     * know it. Line breaks become spaces, so none of it starts a log line of its own.
      */
     private String loggable(String text, int max) {
-        var masked = Strings.redactAndTruncate(SecretRedactor.redact(text), config.apiKey());
-        return Strings.truncate(LINE_BREAKS.matcher(masked).replaceAll(" "), max);
+        var beyondReach = text.length() > max + MASKING_REACH_CHARS;
+        var head = beyondReach ? text.substring(0, max + MASKING_REACH_CHARS) : text;
+        var key = config.apiKey();
+        var masked = SecretRedactor.redact(key.isEmpty() ? head : head.replace(key, "<redacted>"));
+        var flat = LINE_BREAKS.matcher(masked).replaceAll(" ");
+        // Masking can shorten the head to fit, so the cut it took would otherwise go unmarked.
+        return beyondReach && flat.length() <= max ? flat + "…" : Strings.truncate(flat, max);
     }
 
     // ─── Synchronous chat ────────────────────────────────────────────────

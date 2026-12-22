@@ -133,6 +133,45 @@ class UnreadableStreamFrameTest extends UnitTest {
     }
 
     @Test
+    void aProviderKeyWhoseShapeTheRedactorKnowsOnlyInPartIsMaskedWhole() {
+        // The sk- shape stops at the '+', so masking shapes first would mask only the head and leave the key's tail.
+        var key = "sk-" + "a".repeat(24) + "+jf1273.tail";
+        var name = providerName();
+        var warnings = warningsFor(name, () -> streamed(name, key, "data: [\"" + key + "\"]\n\n" + DONE));
+
+        assertEquals(List.of(warning(name, "[\"<redacted>\"]",
+                "java.lang.IllegalStateException: Not a JSON Object: [\"<redacted>\"]")), warnings);
+    }
+
+    @Test
+    void theReasonOfAFrameThatIsJsonButNotAnObjectQuotesItMaskedAndCutToFiveHundredCharacters() {
+        // Gson's reason quotes the whole element, so the details carry the frame as the excerpt does.
+        var tail = "x".repeat(600);
+        var name = providerName();
+        var warnings = warningsFor(name,
+                () -> streamed(name, "data: [\"" + KEY + "\", \"" + tail + "\"]\n\n" + DONE));
+
+        assertEquals(List.of(warning(name, ("[\"<redacted>\", \"" + tail).substring(0, 200) + "…",
+                ("java.lang.IllegalStateException: Not a JSON Object: [\"<redacted>\",\"" + tail).substring(0, 500)
+                        + "…")), warnings);
+    }
+
+    @Test
+    void masksOnlyAsFarAsItsReachPastTheCutAndMarksAFrameCutThereEvenWhenMaskingShortensIt() {
+        // 4,296 characters: the 200 the warning quotes and the 4,096 past them that masking reads.
+        var reach = "not json sk-" + "a".repeat(4284);
+        assertEquals(4296, reach.length());
+
+        var withinName = providerName();
+        var within = warningsFor(withinName, () -> streamed(withinName, "data: " + reach + "\n\n" + DONE));
+        var pastName = providerName();
+        var past = warningsFor(pastName, () -> streamed(pastName, "data: " + reach + "a\n\n" + DONE));
+
+        assertEquals(List.of(WARNING.formatted(withinName, "not json [redacted]")), messages(within));
+        assertEquals(List.of(WARNING.formatted(pastName, "not json [redacted]…")), messages(past));
+    }
+
+    @Test
     void aFrameSpanningSeveralLinesIsQuotedOnOne() {
         var name = providerName();
         var warnings = warningsFor(name, () -> streamed(name, "data: not json\ndata: second line\n\n" + DONE));
@@ -192,9 +231,13 @@ class UnreadableStreamFrameTest extends UnitTest {
 
     /** One streamed call to a provider of its own, so no test shares a breaker with another. */
     private LlmProvider.StreamAccumulator streamed(String name, String sse) throws Exception {
+        return streamed(name, KEY, sse);
+    }
+
+    private LlmProvider.StreamAccumulator streamed(String name, String key, String sse) throws Exception {
         try (var server = sseServer(sse)) {
-            return awaited(provider(name, server).chatStreamAccumulate("m", List.of(ChatMessage.user("hi")), null,
-                    _ -> { }, _ -> { }, null, null, "web"));
+            return awaited(provider(name, key, server).chatStreamAccumulate("m", List.of(ChatMessage.user("hi")),
+                    null, _ -> { }, _ -> { }, null, null, "web"));
         }
     }
 
@@ -218,7 +261,11 @@ class UnreadableStreamFrameTest extends UnitTest {
     }
 
     private OpenAiProvider provider(String name, MockWebServer server) {
+        return provider(name, KEY, server);
+    }
+
+    private OpenAiProvider provider(String name, String key, MockWebServer server) {
         providerNames.add(name);
-        return new OpenAiProvider(new ProviderConfig(name, server.url("/v1").toString(), KEY, List.of()));
+        return new OpenAiProvider(new ProviderConfig(name, server.url("/v1").toString(), key, List.of()));
     }
 }

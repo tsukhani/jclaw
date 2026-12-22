@@ -38,8 +38,11 @@ public interface ChatWire {
 
     /**
      * One streaming attempt over {@code client}, complete or failed by the time it returns. Every
-     * event reaches {@code onChunk} as an OpenAI-shaped chunk; {@code publishCancel} receives the
-     * abort for the in-flight call as soon as there is one (JCLAW-1183).
+     * event reaches {@code onChunk} as an OpenAI-shaped chunk, except one the wire cannot read: that
+     * one is skipped, and the first such event of a stream goes to
+     * {@link LlmProvider#warnUnreadableFrame}, so a reply missing what it carried leaves a trace.
+     * {@code publishCancel} receives the abort for the in-flight call as soon as there is one
+     * (JCLAW-1183).
      */
     @SuppressWarnings("java:S107") // the client, the streaming callback surface, the cancel handle and the call's identity
     void stream(OkHttpClient client, String json, CallSite site,

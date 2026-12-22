@@ -401,6 +401,27 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
     }
 
     @Test
+    void eachStreamThroughOneWireWarnsOfItsOwnFirstUnreadableLine() {
+        // OllamaProvider keeps one native wire for its lifetime, so a latch on the wire would warn once, ever.
+        var provider = provider("http://127.0.0.1:1/v1", true);
+        var wire = new OllamaNativeWire(provider);
+        var done = """
+                {"model":"m","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}
+                """;
+        var outcomes = new ArrayList<StreamOutcome>();
+        var logged = EventLogger.captureForTest(() -> {
+            outcomes.add(streamOutcome(wire, provider, "first stream\n" + done));
+            outcomes.add(streamOutcome(wire, provider, "second stream\n" + done));
+        });
+
+        assertEquals(List.of(true, true), outcomes.stream().map(StreamOutcome::completed).toList());
+        var warning = "Skipped a frame of a stream from " + provider.config().name() + " that JClaw could not read, so "
+                + "the reply may be missing what it carried; later ones in this stream are skipped without a warning: ";
+        assertEquals(List.of(warning + "first stream", warning + "second stream"),
+                logged.stream().map(Captured::message).toList());
+    }
+
+    @Test
     void aCleanStreamFromTheDaemonLogsNothing() {
         var outcome = new StreamOutcome[1];
         var logged = EventLogger.captureForTest(() -> outcome[0] = streamOutcome(LOCAL_STREAM));
@@ -416,10 +437,14 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
     }
 
     private StreamOutcome streamOutcome(OllamaProvider provider, String ndjson) {
+        return streamOutcome(new OllamaNativeWire(provider), provider, ndjson);
+    }
+
+    private StreamOutcome streamOutcome(OllamaNativeWire wire, OllamaProvider provider, String ndjson) {
         var contents = new ArrayList<String>();
         var errors = new ArrayList<Throwable>();
         var completed = new boolean[1];
-        new OllamaNativeWire(provider).stream(canned(_ -> reply(200, ndjson)), "{}",
+        wire.stream(canned(_ -> reply(200, ndjson)), "{}",
                 new CallSite(provider.config().name(), "m", null),
                 chunk -> contents.add(chunk.choices().getFirst().delta().content()),
                 () -> completed[0] = true, errors::add, _ -> { }, null);
