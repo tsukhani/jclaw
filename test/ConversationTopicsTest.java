@@ -232,8 +232,9 @@ class ConversationTopicsTest extends UnitTest {
 
         // The queue going idle is the turn's end on the bus, which the listener answers.
         ConversationQueue.releaseOwnership(seeded.conversationId());
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (topics(seeded.conversationId()).isEmpty() && System.nanoTime() < deadline) sleep(20);
+        AwaitFixture.await().untilAsserted(() -> assertEquals(
+                List.of(topic("A topic", seeded.lastIdOf(5), stub.compaction)), topics(seeded.conversationId()),
+                "the turn's end on the bus summarized the part"));
         awaitSummary(seeded.conversationId());
 
         assertEquals(List.of(NO_LAST_TOPIC + exchanges(1, 5)), stub.contents(stub.compaction, 1));
@@ -788,7 +789,7 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
-    void aModelThatFailsLateWaitsFiveMinutesFromItsFailureNotFromItsStart() {
+    void aModelThatFailsLateWaitsFiveMinutesFromItsFailureNotFromItsStart() throws InterruptedException {
         var seeded = seed(withCompactionModel(), longAgo(), 5);
         stub.fail(stub.compaction, 400);
         stub.fail(stub.own, 400);
@@ -798,7 +799,8 @@ class ConversationTopicsTest extends UnitTest {
         try {
             assertTrue(AppClock.callWith(Clock.fixed(startedAt, ZoneOffset.UTC),
                     () -> ConversationTopics.nudge(seeded.conversationId(), true)));
-            sleep(1_500);
+            // Not a wait: the call must take 1.5 s, as its failure is stamped by System.nanoTime run on from its start.
+            Thread.sleep(1_500);
         } finally {
             stub.release();
         }
@@ -1509,15 +1511,6 @@ class ConversationTopicsTest extends UnitTest {
                 .map(e -> e.level() + " " + e.message().replaceAll("in \\d+ ms", "in N ms")).toList();
     }
 
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
-        }
-    }
-
     /** Deletes the conversation while its part's model call is held, then lets the call answer; what it logged. */
     private List<String> deletedMidCall(Seeded seeded) {
         stub.hold();
@@ -1525,9 +1518,8 @@ class ConversationTopicsTest extends UnitTest {
             return EventLogger.captureMatchingForTest(e -> "outline".equals(e.category())
                     && seeded.agentName().equals(e.agentId()), _ -> {
                 assertTrue(ConversationTopics.nudge(seeded.conversationId(), true));
-                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                while (stub.requests(stub.compaction).isEmpty() && System.nanoTime() < deadline) sleep(20);
-                assertEquals(1, stub.requests(stub.compaction).size(), "the part's call reached its model");
+                AwaitFixture.await().untilAsserted(() -> assertEquals(1, stub.requests(stub.compaction).size(),
+                        "the part's call reached its model"));
                 assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(seeded.conversationId()))));
                 stub.release();
                 awaitSummary(seeded.conversationId());
