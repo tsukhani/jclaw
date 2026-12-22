@@ -454,9 +454,11 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
             if (errorRef.get() != null) throw errorRef.get();
 
             assertEquals("Done after one round.", resultRef.get().response());
+            // The two statuses before tool_call are the call's start and end, which the turn reports as it runs.
             assertEquals(java.util.List.of("cue queue", "frame init", "frame token", "frame status", "frame status",
-                    "frame tool_call", "frame status", "frame token", "frame status", "frame status", "frame complete",
-                    "cue queue"), heard, "the round and the reply reach a view as the turn's frames, no rows cue among them");
+                    "frame status", "frame status", "frame tool_call", "frame status", "frame token", "frame status",
+                    "frame status", "frame complete", "cue queue"), heard,
+                    "the round and the reply reach a view as the turn's frames, no rows cue among them");
         } finally {
             ConfigService.delete("provider." + provider + ".baseUrl");
             ConfigService.delete("provider." + provider + ".apiKey");
