@@ -301,7 +301,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @Test
-    void streamedOutputOverTheCapKeepsTheTailFromACharacterBoundary() throws Exception {
+    void streamedOutputOverTheCapKeepsTheTailFromACharacterBoundary() {
         // 3-byte characters, then a 7-byte tail: the cap's cut lands inside a character.
         var written = ("€".repeat(200_000) + "THE-END").getBytes(StandardCharsets.UTF_8);
         FactoryProcess.setRunnerForTest(new FactoryProcess.Runner() {
