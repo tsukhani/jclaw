@@ -29,10 +29,12 @@ import utils.GsonHolder;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -93,11 +95,10 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -197,9 +198,13 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
             assertFalse(((SubagentRun) SubagentRun.findById(first)).yielded);
             assertFalse(((SubagentRun) SubagentRun.findById(second)).yielded);
             // Past the 1 s budget: a watchdog still armed would have failed the run's future by now.
-            Thread.sleep(1_500);
-            assertFalse(firstFuture.isDone(), "the first run's yield watchdog was disarmed");
-            assertFalse(secondFuture.isDone(), "the second run's yield watchdog was disarmed");
+            AwaitFixture.await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5))
+                    .failFast("a yield watchdog fired after the backstop undid its yield",
+                            () -> firstFuture.isDone() || secondFuture.isDone())
+                    .untilAsserted(() -> {
+                        assertFalse(firstFuture.isDone(), "the first run's yield watchdog was disarmed");
+                        assertFalse(secondFuture.isDone(), "the second run's yield watchdog was disarmed");
+                    });
         } finally {
             SubagentRegistry.unregister(first);
             SubagentRegistry.unregister(second);
@@ -401,16 +406,10 @@ class SubagentTurnYieldTest extends TransactionalUnitTest {
         }
     }
 
-    private Message awaitAnnounce(Long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
-            Message announce = SeparateTx.run(() -> Message.find("conversation.id = ?1 AND messageKind = ?2",
-                    conversationId, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).first());
-            if (announce != null) return announce;
-            Thread.sleep(50);
-        }
-        fail("no announce posted within 30s");
-        return null;
+    private Message awaitAnnounce(Long conversationId) {
+        return AwaitFixture.await().alias("the run's announce").until(() -> SeparateTx.run(() -> (Message)
+                Message.find("conversation.id = ?1 AND messageKind = ?2", conversationId,
+                        SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE).first()), Objects::nonNull);
     }
 
     private record Call(String id, String name, Map<String, Object> arguments) {}
