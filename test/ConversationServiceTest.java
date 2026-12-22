@@ -664,14 +664,12 @@ class ConversationServiceTest extends TransactionalUnitTest {
     // =====================
 
     @Test
-    void loadRecentMessagesReturnsAscendingOrder() throws Exception {
+    void loadRecentMessagesReturnsAscendingOrder() {
         var agent = newAgent("conv-load-asc");
         var conv = ConversationService.create(agent, "web", "u");
-        ConversationService.appendUserMessage(conv, "first");
-        Thread.sleep(2);
-        ConversationService.appendAssistantMessage(conv, "second", null);
-        Thread.sleep(2);
-        ConversationService.appendUserMessage(conv, "third");
+        AppClock.runWith(fixed(T0), () -> ConversationService.appendUserMessage(conv, "first"));
+        AppClock.runWith(fixed(T1), () -> ConversationService.appendAssistantMessage(conv, "second", null));
+        AppClock.runWith(fixed(T2), () -> ConversationService.appendUserMessage(conv, "third"));
 
         var loaded = ConversationService.loadRecentMessages(conv);
         assertEquals(3, loaded.size());
@@ -681,16 +679,13 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void loadRecentMessagesHonorsContextSinceWatermark() throws Exception {
+    void loadRecentMessagesHonorsContextSinceWatermark() {
         var agent = newAgent("conv-load-context-since");
         var conv = ConversationService.create(agent, "web", "u");
-        ConversationService.appendUserMessage(conv, "pre-reset");
-        Thread.sleep(5);
-        var watermark = Instant.now();
-        Thread.sleep(5);
-        ConversationService.appendUserMessage(conv, "post-reset");
+        AppClock.runWith(fixed(T0), () -> ConversationService.appendUserMessage(conv, "pre-reset"));
+        AppClock.runWith(fixed(T2), () -> ConversationService.appendUserMessage(conv, "post-reset"));
 
-        conv.contextSince = watermark;
+        conv.contextSince = T1;
         conv.save();
 
         var loaded = ConversationService.loadRecentMessages(conv);
@@ -700,23 +695,17 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void loadRecentMessagesUsesMaxOfContextSinceAndCompactionSince() throws Exception {
+    void loadRecentMessagesUsesMaxOfContextSinceAndCompactionSince() {
         // The tighter watermark wins: when compactionSince is later than
         // contextSince, only post-compaction messages are returned.
         var agent = newAgent("conv-load-max-watermark");
         var conv = ConversationService.create(agent, "web", "u");
-        ConversationService.appendUserMessage(conv, "ancient");
-        Thread.sleep(5);
-        var earlier = Instant.now();
-        Thread.sleep(5);
-        ConversationService.appendUserMessage(conv, "middle");
-        Thread.sleep(5);
-        var later = Instant.now();
-        Thread.sleep(5);
-        ConversationService.appendUserMessage(conv, "recent");
+        AppClock.runWith(fixed(T0), () -> ConversationService.appendUserMessage(conv, "ancient"));
+        AppClock.runWith(fixed(T1), () -> ConversationService.appendUserMessage(conv, "middle"));
+        AppClock.runWith(fixed(T2), () -> ConversationService.appendUserMessage(conv, "recent"));
 
-        conv.contextSince = earlier;
-        conv.compactionSince = later;
+        conv.contextSince = T0.plusSeconds(60);
+        conv.compactionSince = T1.plusSeconds(30);
         conv.save();
 
         var loaded = ConversationService.loadRecentMessages(conv);
@@ -974,18 +963,16 @@ class ConversationServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void loadRecentMessagesAppliesGroupHistoryLimit() throws Exception {
+    void loadRecentMessagesAppliesGroupHistoryLimit() {
         // End-to-end through loadRecentMessages: a tight group limit caps the
         // number of returned rows on a forum-topic conversation.
         var agent = newAgent("conv-load-group-cap");
         var conv = ConversationService.create(agent, "telegram", "-100:topic:9");
         ConfigService.set("chat.maxContextMessages", "50");
         ConfigService.set("groupChat.historyLimit", "2");
-        ConversationService.appendUserMessage(conv, "one");
-        Thread.sleep(2);
-        ConversationService.appendUserMessage(conv, "two");
-        Thread.sleep(2);
-        ConversationService.appendUserMessage(conv, "three");
+        AppClock.runWith(fixed(T0), () -> ConversationService.appendUserMessage(conv, "one"));
+        AppClock.runWith(fixed(T1), () -> ConversationService.appendUserMessage(conv, "two"));
+        AppClock.runWith(fixed(T2), () -> ConversationService.appendUserMessage(conv, "three"));
 
         var loaded = ConversationService.loadRecentMessages(conv);
         assertEquals(2, loaded.size(),
