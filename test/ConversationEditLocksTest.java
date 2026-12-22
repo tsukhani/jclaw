@@ -11,13 +11,16 @@ import services.ConversationService;
 import services.ConversationTags;
 import services.Tx;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 /**
@@ -26,9 +29,6 @@ import java.util.stream.IntStream;
  * wrote, so neither passes the tag cap the other filled nor stores a link the other is storing.
  */
 class ConversationEditLocksTest extends UnitTest {
-
-    /** Long enough that the second edit starts while the first still holds its transaction open. */
-    private static final long HOLD_MS = 300;
 
     private final ExecutorService pool = Executors.newFixedThreadPool(2);
 
@@ -53,15 +53,21 @@ class ConversationEditLocksTest extends UnitTest {
             return c.id;
         });
         var holding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var first = pool.submit(() -> Tx.run(() -> {
             var stored = ConversationTags.add(Conversation.findById(id), List.of("first"));
             holding.countDown();
-            hold();
+            hold(release);
             return stored.size();
         }));
         holding.await();
 
-        var second = pool.submit(() -> Tx.run(() -> ConversationTags.add(Conversation.findById(id), List.of("second"))));
+        var secondThread = new AtomicReference<Thread>();
+        var second = pool.submit(() -> {
+            secondThread.set(Thread.currentThread());
+            return Tx.run(() -> ConversationTags.add(Conversation.findById(id), List.of("second")));
+        });
+        releaseOnceWaiting(secondThread, second, release);
 
         assertEquals(20, first.get());
         var refused = assertThrows(ExecutionException.class, second::get);
@@ -76,15 +82,20 @@ class ConversationEditLocksTest extends UnitTest {
     void twoLinksOfOnePairInFlightStoreOneRow() throws Exception {
         long[] ids = Tx.run(() -> new long[]{conversation("locks-a").id, conversation("locks-b").id});
         var holding = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
         var first = pool.submit(() -> Tx.run(() -> {
             ConversationLinks.link(Conversation.findById(ids[0]), Conversation.findById(ids[1]));
             holding.countDown();
-            hold();
+            hold(release);
         }));
         holding.await();
 
-        var second = pool.submit(() -> Tx.run(() ->
-                ConversationLinks.link(Conversation.findById(ids[1]), Conversation.findById(ids[0]))));
+        var secondThread = new AtomicReference<Thread>();
+        var second = pool.submit(() -> {
+            secondThread.set(Thread.currentThread());
+            Tx.run(() -> ConversationLinks.link(Conversation.findById(ids[1]), Conversation.findById(ids[0])));
+        });
+        releaseOnceWaiting(secondThread, second, release);
 
         first.get();
         second.get();
@@ -101,12 +112,31 @@ class ConversationEditLocksTest extends UnitTest {
         return ConversationService.create(agent, "web", "peer-" + System.nanoTime());
     }
 
-    private static void hold() {
+    /** Keeps the first edit's transaction open until {@code release}. */
+    private static void hold(CountDownLatch release) {
         try {
-            Thread.sleep(HOLD_MS);
+            if (!release.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Lets the first edit commit once the second waits on its row lock inside H2, so the second reads what the first wrote. */
+    private static void releaseOnceWaiting(AtomicReference<Thread> second, Future<?> secondEdit, CountDownLatch release) {
+        try {
+            AwaitFixture.await()
+                    .failFast("the second edit finished without waiting on the first's lock", secondEdit::isDone)
+                    .untilAsserted(() -> assertTrue(second.get() != null && waitingInsideH2(second.get()),
+                            "the second edit never waited on the first's lock"));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static boolean waitingInsideH2(Thread t) {
+        var state = t.getState();
+        return (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING)
+                && Arrays.stream(t.getStackTrace()).anyMatch(f -> f.getClassName().startsWith("org.h2."));
     }
 }
