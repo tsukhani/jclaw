@@ -17,6 +17,7 @@ import tools.ShellExecTool;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -238,8 +239,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
             assertTrue(launcher.waitFor(30, TimeUnit.SECONDS), "the launcher ended");
             if (launcher.exitValue() != 0) {
                 // A signal that ended the launcher reached its sleep in the same call; the sleep is gone a moment later.
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (!sleepers("sleep 4804").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
+                AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilOrTimeout(() -> sleepers("sleep 4804").isEmpty());
             }
             int left = sleepers("sleep 4804").size();
             sleepers("sleep 4804").forEach(ProcessHandle::destroyForcibly);
@@ -303,20 +303,14 @@ class SandboxSignalTest extends TransactionalUnitTest {
         }
     }
 
-    private static ProcessHandle awaitSleeper(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var found = sleepers(command);
-            if (!found.isEmpty()) return found.getFirst();
-            Thread.sleep(50);
-        }
-        throw new AssertionError(command + " never started");
+    private static ProcessHandle awaitSleeper(String command) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10)).alias(command + " never started")
+                .until(() -> sleepers(command), found -> !found.isEmpty()).getFirst();
     }
 
-    private static void awaitGone(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!sleepers(command).isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertEquals(List.of(), sleepers(command), command + " was stopped");
+    private static void awaitGone(String command) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertEquals(List.of(), sleepers(command), command + " was stopped"));
     }
 
     private static List<ProcessHandle> sleepers(String... commands) {
