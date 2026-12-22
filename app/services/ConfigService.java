@@ -575,7 +575,7 @@ public class ConfigService {
         if (key.endsWith(ProviderRegistry.SUBSCRIPTION_STARTED_AT_SUFFIX) && value != null && !value.isBlank()) {
             return subscriptionStartRejection(key, value.trim());
         }
-        // JF-1375: Chat Cost reads a value it does not know as the last reset, so a typo such as "start" would leave the
+        // Chat Cost reads a value it does not know as the last reset, so a typo such as "start" would leave the
         // money's-worth verdicts where they were with no sign why.
         if (key.endsWith(ProviderRegistry.SUBSCRIPTION_MEASURE_FROM_SUFFIX)
                 && SubscriptionValue.MeasureFrom.parse(value) == null) {

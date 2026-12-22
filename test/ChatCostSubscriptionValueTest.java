@@ -492,6 +492,25 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     @Test
+    void theHeldAllTimeFiguresFromTheStartDateEqualAFullRebuildAfterNewTurns() {
+        var one = seedTurns();
+        ConfigService.set(MEASURE_FROM, "start-date");
+        var built = Instant.now();
+        forFleet(at(4), built);
+        reply(agentById(one), built.plusSeconds(30), "kimi-k3.1-pro", 500_000, 0, 50_000);
+        reply(agentById(one), built.plusSeconds(60), "minimax-m3.5", 1_000, 0, 0);
+        var later = built.plus(2, ChronoUnit.MINUTES);
+
+        var held = ollamaValue(forFleet(at(4), later)).verdictWindows().getLast();
+        SubscriptionValue.forgetForTest();
+        var full = ollamaValue(forFleet(at(4), later)).verdictWindows().getLast();
+
+        assertEquals("all", full.key());
+        assertEquals(6, full.turns(), "the four since the start date, the 03:00 one before the reset among them, and two new");
+        assertSameWindow(full, held);
+    }
+
+    @Test
     void aDeletedConversationLeavesAllTimeOnlyOnceTheHeldFiguresAreRebuilt() {
         ConfigService.delete("provider.ollama-cloud.subscriptionStartedAt");
         llm.ProviderRegistry.refresh();
@@ -601,27 +620,22 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     void measuredFromTheStartDateJClawsCreditEstimateCountsFromThePeriodStartPastTheReset() {
         seedTurns();
         ConfigService.set(RESET_KEY, at(4).toString());
-        var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS);
-        var periodUntil = periodFrom.plus(30, ChronoUnit.DAYS);
+        var periodFrom = Instant.now().minus(10, ChronoUnit.DAYS);
         SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
-                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodUntil, null), null, Instant.now()));
+                new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(30, ChronoUnit.DAYS), null), null,
+                Instant.now()));
         assertTrue(ollama(cost("")).get("verdictCreditPeriod").isJsonNull(), "under the last reset");
 
         choose("start-date");
         var ollama = ollama(cost(""));
 
-        var reading = ollama.getAsJsonObject("credit");
-        assertEquals(300d, reading.get("allowanceUsd").getAsDouble(), CENT);
-        assertEquals(270d, reading.get("includedUsd").getAsDouble(), CENT);
-        assertEquals(periodFrom.toString(), reading.get("periodFrom").getAsString());
-        assertEquals(periodUntil.toString(), reading.get("periodUntil").getAsString());
         var cut = ollama.getAsJsonObject("creditPeriod");
         assertEquals(at(4).toString(), cut.get("from").getAsString(), "creditPeriod keeps its meaning");
         assertEquals(3, cut.get("turns").getAsInt());
         var estimate = ollama.getAsJsonObject("verdictCreditPeriod");
         assertEquals(periodFrom.toString(), estimate.get("from").getAsString());
-        assertEquals(5, estimate.get("turns").getAsInt());
-        assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, estimate.get("value").getAsDouble(), CENT);
+        assertEquals(4, estimate.get("turns").getAsInt(), "the 03:00 turn before the reset counts");
+        assertEquals(0.1848 + 0.0924 + 0.03, estimate.get("value").getAsDouble(), CENT);
         assertEquals(310_000, estimate.get("unpricedTokens").getAsLong());
     }
 

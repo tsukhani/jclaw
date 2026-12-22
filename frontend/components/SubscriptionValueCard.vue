@@ -10,8 +10,8 @@ import SubscriptionVerdict from '~/components/SubscriptionVerdict.vue'
 import type { RouterStatus } from '~/types/api'
 import {
   billingPeriod, bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
-  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, verdictWindows, WINDOW_ORDER, windowPeriod,
-  windowTitle, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
+  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, periodEstimate, verdictWindows, WINDOW_ORDER,
+  windowPeriod, windowTitle, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
 const props = defineProps<{
@@ -75,8 +75,16 @@ const verdicts = computed(() => {
 const win = computed(() =>
   props.sub.windows.find(w => w.key === props.selectedWindow) ?? props.sub.windows[props.sub.windows.length - 1]!)
 const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ?? null)
-// As of the server's now: the credit reading in the same response is as of then.
-const billing = computed(() => billingPeriod(props.sub, allWindow.value?.to ?? new Date().toISOString()))
+// The reading Credits used shows, so the two never disagree.
+const billing = computed(() => billingPeriod(props.sub, reading.value))
+// Credits used and the billing-period row weigh one estimate of JClaw's own turns, measured as the verdicts are.
+const estimate = computed(() => periodEstimate(props.sub))
+// Measured from the start date, the figures and tables below still bill the windows the reset cuts.
+function tablesFrom(key: SubscriptionWindowKey): string | null {
+  if (props.sub.measureFrom !== 'start-date' || !props.sub.verdictWindows) return null
+  const cut = props.sub.windows.find(w => w.key === key)
+  return cut?.startKind === 'reset' ? cut.from : null
+}
 
 const MEASURE_FROM_CHOICES: { value: MeasureFrom, label: string }[] = [
   { value: 'start-date', label: 'Your start date' },
@@ -84,11 +92,14 @@ const MEASURE_FROM_CHOICES: { value: MeasureFrom, label: string }[] = [
 ]
 // With no start date, the server measures from the reset whatever the choice, so there is nothing to choose.
 const canChooseMeasureFrom = computed(() => hasFee.value && !!props.sub.startedAt)
-// The choice just made, shown until the refreshed figures carry it.
+// The choice just made, shown until the first figures read after it is saved, which then say what is in force.
 const choosing = ref<MeasureFrom | null>(null)
 const measureFrom = computed<MeasureFrom>(() => choosing.value ?? props.sub.measureFrom)
-watch(() => props.sub, (sub) => {
-  if (sub.measureFrom === choosing.value) choosing.value = null
+let clearOnNextSub = false
+watch(() => props.sub, () => {
+  if (!clearOnNextSub) return
+  clearOnNextSub = false
+  choosing.value = null
 })
 const { mutate, loading: measureSaving, error: measureError } = useApiMutation()
 
@@ -103,6 +114,7 @@ async function chooseMeasureFrom(choice: MeasureFrom) {
     choosing.value = null
     return
   }
+  clearOnNextSub = true
   emit('measureFromSaved')
 }
 
@@ -118,7 +130,7 @@ const monthlyPace = computed(() => (win.value.days > 0 ? win.value.tokens * 30 /
 // The rest of Ollama's count is use outside JClaw or unpriced turns only while JClaw's own value is below it.
 const creditsShortfall = computed(() => {
   const c = credits.value
-  const jclaw = props.sub.creditPeriod
+  const jclaw = estimate.value
   return c !== null && jclaw !== null && jclaw.value < c.used
 })
 
@@ -259,6 +271,7 @@ const filterNote = computed(() => {
             :started-at="sub.startedAt"
             :display-name="displayName"
             :publisher="publisher"
+            :tables-from="tablesFrom(w.key)"
           />
         </li>
       </ul>
@@ -473,15 +486,15 @@ const filterNote = computed(() => {
                   It renews {{ formatDay(credits.until) }}.
                 </template>
               </p>
-              <template v-if="sub.creditPeriod">
-                <p v-if="sub.creditPeriod.value > 0 || sub.creditPeriod.unpricedTokens > 0">
-                  JClaw's turns since {{ formatDay(sub.creditPeriod.from) }} come to
-                  {{ bound(sub.creditPeriod) }}{{ money(sub.creditPeriod.value) }} at the same rates.<template v-if="creditsShortfall">
+              <template v-if="estimate">
+                <p v-if="estimate.value > 0 || estimate.unpricedTokens > 0">
+                  JClaw's turns since {{ formatDay(estimate.from) }} come to
+                  {{ bound(estimate) }}{{ money(estimate.value) }} at the same rates.<template v-if="creditsShortfall">
                     The rest is use of the account outside JClaw, or turns JClaw could not price.
                   </template>
                 </p>
                 <p v-else>
-                  JClaw ran no {{ displayName }} turns since {{ formatDay(sub.creditPeriod.from) }}, so all of it is use
+                  JClaw ran no {{ displayName }} turns since {{ formatDay(estimate.from) }}, so all of it is use
                   of the account outside JClaw.
                 </p>
               </template>

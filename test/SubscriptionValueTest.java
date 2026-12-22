@@ -5,7 +5,6 @@ import services.OllamaCloudRates;
 import services.OllamaCloudRates.ModelRates;
 import services.OllamaCloudRates.Rates;
 import services.SubscriptionValue;
-import services.SubscriptionValue.CreditReading;
 import services.SubscriptionValue.MeasureFrom;
 import services.SubscriptionValue.Plan;
 import services.SubscriptionValue.ProviderValue;
@@ -472,17 +471,13 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     @Test
-    void theProvidersCreditReadingComesWithItsFigures() {
-        var from = Instant.parse("2026-12-17T12:00:00Z");
-        var until = Instant.parse("2027-01-17T12:00:00Z");
-        var creditPlan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
-                new SubscriptionUsage.Credit(268.2, 300d, from, until, 5d), MeasureFrom.RESET);
-        var sessionPlan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
-                new SubscriptionUsage.Credit(null, null, null, null, 5d), MeasureFrom.RESET);
+    void measuredFromAStartDateAfterThePeriodStartJClawsEstimateCountsFromTheStartDate() {
+        var value = compute(plan("2026-12-20", MeasureFrom.START_DATE), TURNS, null, NOW);
 
-        assertEquals(new CreditReading(300d, 268.2, "2026-12-17T12:00:00Z", "2027-01-17T12:00:00Z"),
-                compute(creditPlan, TURNS, null, NOW).credit());
-        assertEquals(new CreditReading(null, null, null, null), compute(sessionPlan, TURNS, null, NOW).credit());
-        assertNull(compute(new Plan(OLLAMA, 100, null, null, MeasureFrom.RESET), TURNS, null, NOW).credit());
+        var estimate = value.verdictCreditPeriod();
+        assertEquals("2026-12-20T00:00:00Z", estimate.from());
+        assertEquals(4, estimate.turns(), "the off-peak turn of Dec 19 ran before the subscription began");
+        assertEquals(0.1848 + 0.24 + CLEF_INPUT, estimate.value(), CENT);
+        assertEquals("2026-12-17T00:00:00Z", value.creditPeriod().from(), "creditPeriod keeps its meaning");
     }
 }

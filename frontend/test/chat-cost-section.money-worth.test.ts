@@ -5,9 +5,8 @@ import { readBody, setResponseStatus, type H3Event } from 'h3'
 import { clearNuxtData } from '#app'
 import ChatCostSection from '~/components/ChatCostSection.vue'
 import type { Agent } from '~/types/api'
-import type {
-  MeasureFrom, SubscriptionCreditReading, SubscriptionModel, SubscriptionValue, SubscriptionWindow,
-} from '~/utils/subscription-value'
+import { formatDateTime } from '~/utils/schedule'
+import type { MeasureFrom, SubscriptionModel, SubscriptionValue, SubscriptionWindow } from '~/utils/subscription-value'
 import { until } from './until'
 
 /**
@@ -80,7 +79,6 @@ function worthIt(): SubscriptionValue {
     measureFrom: 'reset',
     verdictWindows: null,
     verdictCreditPeriod: null,
-    credit: null,
   }
 }
 
@@ -415,7 +413,6 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       measureFrom: 'reset',
       verdictWindows: null,
       verdictCreditPeriod: null,
-      credit: null,
     }
     stub({
       subscriptions: [worthIt(), custom],
@@ -441,7 +438,6 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       measureFrom: 'reset',
       verdictWindows: null,
       verdictCreditPeriod: null,
-      credit: null,
     }
     stub({
       subscriptions: [worthIt(), custom],
@@ -750,6 +746,8 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       expect(group.findAll('button').map(b => b.text())).toEqual(['Your start date', 'The last reset'])
       expect(pressed(wrapper)).toEqual({ 'start-date': 'false', 'reset': 'true' })
       expect(verdict(wrapper, 'all')).toEqual({ label: 'All · since Dec 16', state: 'Not worth it', figures: '0.60× · −$8.00', amounts: '$12.00 vs $20.00' })
+      expect(await tipOf(wrapper.find('[data-testid="verdict-30d"]').element as HTMLElement, 'verdict-tip-30d'))
+        .not.toContain('still count from the last reset')
       const tableTotal = wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()
       const combined = wrapper.find('[data-testid="combined-total"]').findAll('td').at(-1)!.text()
       const reads = costReads
@@ -762,6 +760,8 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       expect(pressed(wrapper)).toEqual({ 'start-date': 'true', 'reset': 'false' })
       expect(verdict(wrapper, '30d')).toEqual({ label: 'Last 30 days', state: 'Worth it', figures: '1.40× · +$39.73', amounts: '$139.73 vs $100.00' })
       expect(verdict(wrapper, 'all')).toEqual({ label: 'All · since Mar 17', state: 'Worth it', figures: '1.30× · +$279.07', amounts: '$1,212.40 vs $933.33' })
+      expect(await tipOf(wrapper.find('[data-testid="verdict-30d"]').element as HTMLElement, 'verdict-tip-30d'))
+        .toContain(`The figures and tables below still count from the last reset, ${formatDateTime(RESET_AT)}.`)
       expect(wrapper.find('[data-testid="subscription-fee"]').text()).toBe('$20.00')
       expect(wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()).toBe(tableTotal)
       expect(wrapper.find('[data-testid="combined-total"]').findAll('td').at(-1)!.text()).toBe(combined)
@@ -826,18 +826,45 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
   })
 
-  const CREDIT_READING: SubscriptionCreditReading = {
-    allowanceUsd: 300, includedUsd: 268.20, periodFrom: '2026-12-17T12:00:00Z', periodUntil: '2027-01-17T12:00:00Z',
+  it('shows what the server measures from once its figures arrive after a save, even when they disagree', async () => {
+    let costReads = 0
+    stub({
+      subscriptions: () => {
+        costReads++
+        return [worthIt()]
+      },
+      config: () => null,
+    })
+    const wrapper = await mountPanel()
+    try {
+      const reads = costReads
+      await wrapper.find('[data-testid="measure-from-start-date"]').trigger('click')
+      await until(() => costReads === reads + 1)
+      await flushPromises()
+
+      expect(pressed(wrapper)).toEqual({ 'start-date': 'false', 'reset': 'true' })
+      expect(verdict(wrapper, 'all').label).toBe('All · since Mar 17')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  /** Ollama's credit-plan reading, taken five days into the period that began Dec 17. */
+  const READ_FIVE_DAYS_IN = { ...CREDIT_PLAN, fetchedAt: '2026-12-22T12:00:00Z' }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  async function billingRow(wrapper: any) {
+    await until(() => wrapper.find('[data-testid="verdict-period"]').exists())
+    const row = verdict(wrapper, 'period')
+    return { ...row, amounts: squash(row.amounts) }
   }
 
   it('weighs the credit Ollama counts as spent this period against the fee so far, with JClaw\'s estimate beside it', async () => {
-    const sub = worthIt()
-    sub.credit = CREDIT_READING
-    stub({ subscriptions: [sub] })
+    stub({ subscriptions: [worthIt()], plan: READ_FIVE_DAYS_IN })
     const wrapper = await mountPanel()
     try {
-      const row = verdict(wrapper, 'period')
-      expect({ ...row, amounts: squash(row.amounts) }).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Worth it',
+      expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Worth it',
         figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far · JClaw\'s estimate $25.30' })
       expect(wrapper.find('[data-testid="verdict-account-note"]').text())
         .toBe('Ollama\'s count for the whole account: every key and device, use outside JClaw included.')
@@ -846,7 +873,8 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
         + 'JClaw\'s estimate $25.30 '
         + 'Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30. '
         + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $31.80 of $300.00, for the '
-        + 'whole account: every key and device, use outside JClaw included. It is exact, so this verdict is never Can\'t tell. '
+        + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
+        + 'this verdict is never Can\'t tell. '
         + 'JClaw\'s estimate is what its own Ollama Cloud turns since Dec 17, 2026 would cost at Ollama\'s published rates.')
     }
     finally {
@@ -854,41 +882,90 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
   })
 
-  it('takes JClaw\'s estimate from the period start, past the reset, once measured from the start date', async () => {
+  it('takes JClaw\'s estimate from the period start, past the reset, once measured from the start date, in Credits used too', async () => {
     const sub = worthIt()
-    sub.credit = { ...CREDIT_READING, includedUsd: 290 }
     sub.creditPeriod = { from: RESET_AT, value: 4.10, unpricedTokens: 0, turns: 20 }
     sub.measureFrom = 'start-date'
     sub.verdictWindows = worthIt().windows
     sub.verdictCreditPeriod = { from: '2026-12-17T12:00:00Z', value: 7.25, unpricedTokens: 0, turns: 35 }
-    stub({ subscriptions: [sub], resetAt: RESET_AT })
+    stub({ subscriptions: [sub], resetAt: RESET_AT,
+      plan: { ...READ_FIVE_DAYS_IN, credit: { ...CREDIT_PLAN.credit, includedUsd: 290 } } })
     const wrapper = await mountPanel()
     try {
-      const row = verdict(wrapper, 'period')
-      expect({ ...row, amounts: squash(row.amounts) }).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Not worth it',
+      expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Not worth it',
         figures: '0.60× · −$6.67', amounts: '$10.00 spent vs $16.67 fee so far · JClaw\'s estimate $7.25' })
+      const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
+      expect(await tipOf(card.find('[data-testid="subscription-credits-trigger"]').element as HTMLElement, 'subscription-credits-tip'))
+        .toBe('Ollama\'s own count of the plan\'s included credit used since Dec 17, 2026, for the whole account. '
+          + 'It renews Jan 17, 2027. JClaw\'s turns since Dec 17, 2026 come to $7.25 at the same rates. '
+          + 'The rest is use of the account outside JClaw, or turns JClaw could not price.')
     }
     finally {
       wrapper.unmount()
     }
   })
 
-  it('shows no billing-period row on a session and weekly plan, without a reading, or without a fee', async () => {
-    const cases: { sub: SubscriptionValue, monthly: number, plan: object | null }[] = []
-    const session = worthIt()
-    session.credit = { allowanceUsd: null, includedUsd: null, periodFrom: null, periodUntil: null }
-    cases.push({ sub: session, monthly: 100, plan: SESSION_PLAN })
-    cases.push({ sub: worthIt(), monthly: 100, plan: null })
+  it('counts the billing period\'s days with no end when the reading gives none', async () => {
+    stub({ subscriptions: [worthIt()],
+      plan: { ...READ_FIVE_DAYS_IN, credit: { ...CREDIT_PLAN.credit, periodUntil: null } } })
+    const wrapper = await mountPanel()
+    try {
+      expect((await billingRow(wrapper)).label).toBe('Billing period · 5 days')
+      expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
+        .toContain('Since Dec 17, 2026, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30.')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows the billing period with no estimate without published rates, and a floor when turns had no price', async () => {
+    const unrated = worthIt()
+    unrated.creditPeriod = null
+    stub({ subscriptions: [unrated], plan: READ_FIVE_DAYS_IN })
+    const none = await mountPanel()
+    try {
+      expect((await billingRow(none)).amounts).toBe('$31.80 spent vs $16.67 fee so far')
+      expect(await tipOf(none.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
+        .not.toContain('JClaw\'s estimate')
+    }
+    finally {
+      none.unmount()
+    }
+
+    clearNuxtData()
+    const partly = worthIt()
+    partly.creditPeriod = { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 5_000_000, turns: 120 }
+    stub({ subscriptions: [partly], plan: READ_FIVE_DAYS_IN })
+    const floor = await mountPanel()
+    try {
+      expect((await billingRow(floor)).amounts).toBe('$31.80 spent vs $16.67 fee so far · JClaw\'s estimate ≥ $25.30')
+      expect(await tipOf(floor.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
+        .toContain('JClaw\'s estimate ≥ $25.30')
+    }
+    finally {
+      floor.unmount()
+    }
+  })
+
+  it('shows no billing-period row on a session and weekly plan, without a reading, without a fee or with no allowance', async () => {
     const unpaid = worthIt()
     unpaid.monthlyUsd = 0
     unpaid.windows = unpaid.windows.map(w => ({ ...w, fee: 0 }))
-    unpaid.credit = CREDIT_READING
-    cases.push({ sub: unpaid, monthly: 0, plan: CREDIT_PLAN })
+    const cases: { sub: SubscriptionValue, monthly: number, plan: object | null, label: string }[] = [
+      { sub: worthIt(), monthly: 100, plan: SESSION_PLAN, label: 'Session and weekly plan · $100.00/mo' },
+      { sub: worthIt(), monthly: 100, plan: null, label: '$100.00/mo' },
+      { sub: unpaid, monthly: 0, plan: READ_FIVE_DAYS_IN, label: 'Credit plan · no monthly fee set' },
+      { sub: worthIt(), monthly: 100, label: 'Credit plan · $100.00/mo',
+        plan: { ...READ_FIVE_DAYS_IN, credit: { ...CREDIT_PLAN.credit, allowanceUsd: 0, includedUsd: 0 } } },
+    ]
     for (const c of cases) {
       clearNuxtData()
       stub({ subscriptions: [c.sub], providers: [{ name: 'ollama-cloud', monthly: c.monthly }], plan: c.plan })
       const wrapper = await mountPanel()
       try {
+        await until(() => wrapper.find('[data-testid="subscription-plan"]').text() === c.label)
+        await flushPromises()
         expect(wrapper.find('[data-testid="verdict-period"]').exists()).toBe(false)
       }
       finally {

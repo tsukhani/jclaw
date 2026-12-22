@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// A credit plan's billing-period verdict (JF-1375): the provider's own count of the credit spent against the fee so far.
-// The count is exact, so it is never Can't tell; it is account-wide, so JClaw's estimate of its own turns shows beside it.
+// A credit plan's billing-period verdict: the provider's own count of the credit spent against the fee so far. The count
+// is the provider's, not an estimate, so it is never Can't tell; it is account-wide, so JClaw's estimate of its own turns
+// shows beside it.
 import TextTip from '~/components/TextTip.vue'
 import {
   bound, formatDay, formatDays, formatSpan, money, ratio, signedMoney, VERDICT_LOOK, type BillingPeriod,
@@ -110,7 +111,7 @@ const span = computed(() => {
         <p>
           Credit spent is {{ publisher }}'s own count of the plan's included credit used this period,
           {{ money(period.spent) }} of {{ money(period.allowance) }}, for the whole account: every key and device, use
-          outside JClaw included. It is exact, so this verdict is never Can't tell.
+          outside JClaw included. It is {{ publisher }}'s own count, not an estimate, so this verdict is never Can't tell.
         </p>
         <p v-if="period.estimate">
           JClaw's estimate is what its own {{ displayName }} turns since {{ formatDay(period.estimate.from) }} would cost

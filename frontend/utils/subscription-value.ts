@@ -4,6 +4,7 @@
  * turn at the rate for when it ran and accrues each window's fee, so the panel only formats and compares.
  */
 import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
+import type { RouterProviderUsage } from '~/types/api'
 
 export type SubscriptionWindowKey = '7d' | '30d' | 'all'
 
@@ -66,16 +67,7 @@ export interface SubscriptionCreditPeriod {
   turns: number
 }
 
-/** The provider's own credit figures, as its last reading gave them; each null when the plan does not report it. */
-export interface SubscriptionCreditReading {
-  allowanceUsd: number | null
-  /** Included credit left this period. */
-  includedUsd: number | null
-  periodFrom: string | null
-  periodUntil: string | null
-}
-
-/** `provider.<name>.subscriptionMeasureFrom` (JF-1375): where the verdicts start. */
+/** `provider.<name>.subscriptionMeasureFrom`: where the verdicts start. */
 export type MeasureFrom = 'reset' | 'start-date'
 
 export interface SubscriptionValue {
@@ -93,10 +85,8 @@ export interface SubscriptionValue {
   measureFrom: MeasureFrom
   /** 7d, 30d and all measured from the start date, ignoring the reset; null unless measured from a start date that is set. */
   verdictWindows: SubscriptionWindow[] | null
-  /** As `creditPeriod`, but not cut at the reset; null where `verdictWindows` is. */
+  /** As `creditPeriod`, but cut at the start date instead of the reset; null where `verdictWindows` is. */
   verdictCreditPeriod: SubscriptionCreditPeriod | null
-  /** The provider's last credit reading; null without one. */
-  credit: SubscriptionCreditReading | null
 }
 
 export const WINDOW_ORDER: SubscriptionWindowKey[] = ['7d', '30d', 'all']
@@ -169,16 +159,19 @@ export interface BillingPeriod {
 }
 
 /**
- * A credit plan's billing period so far: the provider's count of the credit spent against the fee for the days elapsed,
- * as of `now`. The count is exact and account-wide, so there is no Can't tell. Null unless the reading is a credit plan
- * with an allowance, what is left of it and a period start, and a fee is set.
+ * A credit plan's billing period up to the provider's reading: its own count of the credit spent against the fee for the
+ * days elapsed by then. The count is the provider's, not an estimate, and account-wide, so there is no Can't tell. Null
+ * unless the reading is a credit plan with an allowance above 0, what is left of it and a period start, and a fee is set.
  */
-export function billingPeriod(sub: SubscriptionValue, now: string): BillingPeriod | null {
-  const c = sub.credit
-  if (!c || c.allowanceUsd === null || c.includedUsd === null || !c.periodFrom || sub.monthlyUsd <= 0) return null
+export function billingPeriod(sub: SubscriptionValue,
+  reading: Pick<RouterProviderUsage, 'credit' | 'fetchedAt'> | null): BillingPeriod | null {
+  const c = reading?.credit
+  const asOf = reading?.fetchedAt
+  if (!c || !asOf || c.allowanceUsd === null || c.allowanceUsd <= 0 || c.includedUsd === null || !c.periodFrom
+    || sub.monthlyUsd <= 0) return null
   const from = Date.parse(c.periodFrom)
   const periodDays = c.periodUntil ? (Date.parse(c.periodUntil) - from) / DAY_MS : null
-  const elapsed = Math.max(0, (Date.parse(now) - from) / DAY_MS)
+  const elapsed = Math.max(0, (Date.parse(asOf) - from) / DAY_MS)
   const elapsedDays = periodDays === null ? elapsed : Math.min(elapsed, periodDays)
   const spent = Math.max(0, c.allowanceUsd - c.includedUsd)
   const feeSoFar = sub.monthlyUsd * elapsedDays / 30

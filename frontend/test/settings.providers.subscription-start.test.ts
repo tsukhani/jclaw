@@ -19,6 +19,7 @@ const ENTRIES = [
   { key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' },
   { key: 'provider.ollama-cloud.apiKey', value: 'fake****' },
   { key: KEY, value: '2026-03-17' },
+  { key: 'provider.ollama-cloud.subscriptionMeasureFrom', value: 'start-date' },
   { key: 'pricing.refresh.enabled', value: 'true' },
 ]
 
@@ -92,6 +93,14 @@ describe('Settings — a subscription\'s start date (JF-1353)', () => {
     const keyLabels = component.findAll('span.w-48').filter(s => s.text().startsWith('subscriptionStartedAt'))
     expect(keyLabels).toHaveLength(1)
     expect(row.find('span.w-48').element).toBe(keyLabels[0]!.element)
+  })
+
+  it('keeps where the verdicts are measured from, chosen on Chat Cost\'s card, out of the plain rows', async () => {
+    endpoints(false)
+    const component = await mountProviders()
+    const keyLabels = component.findAll('span.w-48').map(s => s.text())
+    expect(keyLabels).toContain('baseUrl')
+    expect(keyLabels.filter(l => l.startsWith('subscriptionMeasureFrom'))).toEqual([])
   })
 
   it('shows "(not set)" when no start date is stored', async () => {

@@ -993,7 +993,7 @@ const groupedProviders = computed(() => {
                  (JCLAW-280) so the operator gets the right input affordance: dropdown
                  constrained to supportedModalities, and a $/mo numeric only when the
                  selected modality is SUBSCRIPTION. subscriptionMeasureFrom is chosen on
-                 Chat Cost's money's-worth card (JF-1375). -->
+                 Chat Cost's money's-worth card. -->
           <div
             v-for="entry in entries.filter((e: any) => !e.key.endsWith('.models') && !e.key.endsWith('.paymentModality') && !e.key.endsWith('.subscriptionMonthlyUsd') && !e.key.endsWith('.subscriptionStartedAt') && !e.key.endsWith('.subscriptionMeasureFrom') && !e.key.endsWith('.keepAlive') && !e.key.endsWith('.useNativeApi'))"
             :key="entry.key"

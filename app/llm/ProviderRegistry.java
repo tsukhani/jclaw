@@ -51,7 +51,7 @@ public final class ProviderRegistry {
 
     /**
      * {@code provider.<name>.subscriptionMeasureFrom}: where Chat Cost's money's-worth verdicts start, {@code reset} or
-     * {@code start-date} (JF-1375). Chat Cost reads it; the registry does not.
+     * {@code start-date}. Chat Cost reads it; the registry does not.
      */
     public static final String SUBSCRIPTION_MEASURE_FROM_SUFFIX = ".subscriptionMeasureFrom";
 

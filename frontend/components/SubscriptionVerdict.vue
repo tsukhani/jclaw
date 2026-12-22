@@ -14,6 +14,8 @@ const props = defineProps<{
   displayName: string
   /** Who publishes the rates, "Ollama" for Ollama Cloud. */
   publisher: string
+  /** When this verdict is measured from the start date, the reset the figures and tables below still count from. */
+  tablesFrom?: string | null
 }>()
 
 const look = computed(() => VERDICT_LOOK[verdictKind(props.window)])
@@ -122,6 +124,9 @@ const startLine = computed(() => {
         </p>
         <p v-else>
           Every token is priced: {{ window.turns.toLocaleString('en-US') }} turns, {{ formatTokensCompact(window.tokens) }} tokens.
+        </p>
+        <p v-if="tablesFrom">
+          The figures and tables below still count from the last reset, {{ formatDateTime(tablesFrom) }}.
         </p>
         <p class="text-fg-muted">
           JClaw's turns only: use of the same {{ displayName }} account outside JClaw is not in the value. Fleet-wide:
