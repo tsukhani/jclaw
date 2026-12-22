@@ -141,7 +141,6 @@ Process **BACKEND** branches first, then **FRONTEND**, then **FACTORY** — back
 - Never `--no-verify`, `--force`, `JCLAW_SKIP_TESTS=1`, or any other hook/signing bypass.
 - The frontend **lockfile regen is mandatory** after the merge cascade — a plain `pnpm install` is not sufficient and gives false greens.
 - Validate by ecosystem: backend → rewrite `gradle.lockfile`, then `./gradlew test --rerun`; frontend → `pnpm test` + `lint` + `typecheck` + `stylelint` (+ `pnpm install --frozen-lockfile`); factory → `pnpm install --frozen-lockfile` + `pnpm run check`, plus `sandbox-check.ts` diffed against the current version for a Sandcastle bump, in a scratch export **before** the merge, never in the live `.sandcastle/`. A BOTH branch runs both.
-- Confirm before stopping jclaw for the backend suite; restart it afterward only if it was running.
 - A failing backend bump is undone (`reset --keep HEAD~1`) and skipped, not forced through; a failing frontend batch is reported for the user to triage; a factory bump that fails its scratch checks is never merged.
 - **Never lift a version cap without the user choosing it.** Report the verdict and the cost; the decision is theirs. A lift and the upgrade behind it land in one commit, never separately.
 - Never apply vendored-spec drift unasked: a renamed wire key breaks whatever keys on the old one. Report it (0g) and let the user choose.

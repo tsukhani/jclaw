@@ -1,0 +1,4 @@
+[workflow]
+persistent_facts = [
+  "In this repository (JClaw), never git push and never open a pull request: /deploy is the only push. A ticket's work lands by rebasing its worktree branch onto main and running git merge --ff-only <branch> from the main checkout, then git worktree remove and git branch -d; the JF ticket then moves to Review. Offer that landing as the next step instead of a pull request.",
+]

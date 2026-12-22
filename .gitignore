@@ -237,6 +237,7 @@ _bmad/*
 !_bmad/custom/
 _bmad/custom/*
 !_bmad/custom/config.toml
+!_bmad/custom/bmad-build.toml
 _bmad-output/
 
 # Global skills (track all skills in the registry)

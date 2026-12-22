@@ -95,7 +95,7 @@ AI agent platform on a Play 1.x fork (Java 25, virtual threads) with a Nuxt 4 SP
 
 - After every fresh clone, re-clones included, run `./jclaw.sh setup`: it wires `.githooks/`, installs the frontend dependencies the pre-commit hook's `lint-staged` needs, and checks the `origin` (Bitbucket) remote and adds `github` if missing. No clone carries `core.hooksPath` (it lives in `.git/config`) or `frontend/node_modules/`, so without it the hooks silently don't fire and `/deploy` fails on the github push.
 - `./jclaw.sh e2e` runs the Playwright suite against whichever mode is listening, with `JCLAW_ADMIN_PASSWORD` from `certs/.env`. It is local UAT, not a gate, and needs a live server, so `./jclaw.sh test` leaves it out.
-- While an instance runs from the main checkout (`./jclaw.sh status`), run backend tests in a worktree, a temporary detached one for work with no ticket ([worktrees](docs/agents/worktrees.md)): Gradle's test task leaves `logs/system.out` alone, but its JVMs share the checkout's files with the live one.
+- While an instance runs from the main checkout (`./jclaw.sh status`), run backend tests in a worktree, a temporary detached one for work with no ticket ([worktrees](docs/agents/worktrees.md)): Gradle's test task leaves `logs/system.out` alone, but its JVMs share the checkout's files with the live one. `/renovate` is the exception: it validates bumps it has just merged onto `main` there, and beside a production-mode instance its test JVMs share no file with it (an in-memory database, a port the system picks, per-JVM `tmp/test-*`, `workspace-test/` and Lucene folders, `logs/application-test-<n>.log`, compile output only in `build/classes`), only CPU and memory (read from the config and the fork's `PlayTestSession`, 2026-12-22).
 
 ## Topic guides
 
@@ -200,3 +200,13 @@ for (var p : printers) { ... }
 ### 5. Commit Messages Are Public
 
 `/deploy` pushes to both remotes, and the GitHub mirror (`github.com/tsukhani/jclaw`) is public, so commit bodies, tags and release notes are published. Write them factually (what changed, why, what was verified), which is also what makes them useful internally, and keep credentials, customer specifics and unreleased commercial plans out entirely.
+
+### 6. Task Intent and Completion Evidence
+
+Work that arrives without a Jira ticket, a story or an approved plan has no acceptance criteria to check against, and work with no stated finish line gets declared done on whatever happened to pass. A ticket's *Done when* and a story's acceptance criteria already serve; for anything else, state before the first edit:
+
+- **The outcome and its purpose:** what someone will observe once it is done (a response, a rendered page, a log line, a refused call), and what they need it for.
+- **Constraints and exclusions:** what must not change, what is out of scope, and the rules in this file the work touches.
+- **The evidence:** for each acceptance condition, the check that will prove it, chosen before implementing: a test seen failing first, a command and the output it must print, or an observation of the live system. Report against those checks, as §2 describes.
+
+Take each item from the request, the code or the operator's answer. Where they are silent, ask, or state the assumption you made; never invent a requirement to fill the list. A one-line ask needs a one-line statement, not three headings.

@@ -1,6 +1,8 @@
 {
   "enabledPlugins": {
-    "huggingface-skills@claude-plugins-official": false
+    "huggingface-skills@claude-plugins-official": false,
+    "code-review@claude-plugins-official": false,
+    "feature-dev@claude-plugins-official": false
   },
   "hooks": {
     "PreToolUse": [
