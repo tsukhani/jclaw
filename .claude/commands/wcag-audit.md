@@ -29,7 +29,7 @@ Audit the JClaw Nuxt frontend (`frontend/`) for **WCAG 2.2 AA**, with particular
 
 2. **Install the frontend in the worktree.** `node_modules/` and `.nuxt/` are gitignored, so a fresh worktree has neither, and `pnpm test` / `pnpm typecheck` will **false-RED** on a missing `.nuxt/tsconfig.json` rather than on any real defect. `pnpm install` regenerates `.nuxt/` through the `postinstall` script (`nuxt prepare`):
    ```bash
-   cd ../jclaw-wcag/frontend && pnpm install
+   cd ../jclaw-wcag/frontend && pnpm install --frozen-lockfile   # docs/agents/worktrees.md says why
    ```
    Expect this to take a few minutes on first run. If you skip it, every gate in Phase 4 lies. An explicit `pnpm exec nuxi prepare` is needed only if `.nuxt/` is deleted after the install.
 

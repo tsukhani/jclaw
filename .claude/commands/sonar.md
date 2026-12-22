@@ -77,9 +77,9 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
 
 **Phase 4 — Validate in the worktree**
 
-10. From the worktree, after the pre-run checks in AGENTS.md, run the suite:
+10. From the worktree, after the pre-run checks in AGENTS.md, install the frontend (a fresh worktree has no `node_modules` or `.nuxt`, so every vitest file would fail at transform; the command is the one `docs/agents/worktrees.md` gives), then run the suite:
    ```bash
-   cd ../jclaw-sonar && ./jclaw.sh test
+   cd ../jclaw-sonar/frontend && pnpm install --frozen-lockfile && cd .. && ./jclaw.sh test
    ```
    (Or `./gradlew test --rerun` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
    - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), blame the known load interference of another suite running beside it only once you have shown one did (the pre-run checks in AGENTS.md, run now), and re-run after it ends. If none ran, the failure is real: a flake is a defect until proven environmental (AGENTS.md).
