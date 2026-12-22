@@ -303,12 +303,6 @@ sonar {
         // can't be satisfied without abandoning the framework's idiom; ignore
         // everywhere it could fire (app/ and test/ both invoke model statics).
         //
-        // S2925 (Thread.sleep in tests): off only until JF-1300 replaces the
-        // suite's sleeps. A test waits with Awaitility or a latch, never a
-        // sleep (AGENTS.md, Writing tests); lifting the rule first would open
-        // hundreds of issues, and a release candidate needs 0. Test-tree
-        // scope only.
-        //
         // S3457 (\n vs %n): JClaw's String.format calls produce text bound
         // for LLM context windows, HTTP response bodies, and tool output —
         // never OS-native text files. On macOS/Linux %n == \n, but on
@@ -334,13 +328,11 @@ sonar {
         // deletes, stream closes, parse-error fallbacks). Sonar's rule
         // pre-dates the `_` syntax convention; the unnamed variable IS the
         // intent documentation. Suppressed project-wide.
-        property("sonar.issue.ignore.multicriteria", "e1,e2,e3,e4,e5,e6")
+        property("sonar.issue.ignore.multicriteria", "e1,e2,e4,e5,e6")
         property("sonar.issue.ignore.multicriteria.e1.ruleKey", "java:S1220")
         property("sonar.issue.ignore.multicriteria.e1.resourceKey", "test/*.java")
         property("sonar.issue.ignore.multicriteria.e2.ruleKey", "java:S3252")
         property("sonar.issue.ignore.multicriteria.e2.resourceKey", "**/*.java")
-        property("sonar.issue.ignore.multicriteria.e3.ruleKey", "java:S2925")
-        property("sonar.issue.ignore.multicriteria.e3.resourceKey", "test/*.java")
         property("sonar.issue.ignore.multicriteria.e4.ruleKey", "java:S3457")
         property("sonar.issue.ignore.multicriteria.e4.resourceKey", "app/**/*.java")
         property("sonar.issue.ignore.multicriteria.e5.ruleKey", "java:S125")
