@@ -202,15 +202,53 @@ class ScannerTest extends UnitTest {
     }
 
     @Test
-    void virusTotal_failsOpenOnTimeout() {
+    void virusTotal_failsOpenOnTimeoutWithoutInterruptingTheCaller() {
         wireVirusTotal();
         ConfigService.set("scanner.virustotal.timeoutMs", "100");
         ConfigService.clearCache();
         var lookupReturned = new CountDownLatch(1);
+        handlerRef.set(holdUntil(lookupReturned));
+        try {
+            var verdict = new VirusTotalScanner().lookup(SHA);
+            // Read and cleared at once, so a red run leaves no interrupted thread for the class's database cleanup.
+            boolean leftInterrupted = Thread.interrupted();
+            assertFalse(verdict.malicious(), "connect/read timeout must fail-open to clean");
+            assertFalse(leftInterrupted, "a timeout is no interrupt: the caller's thread goes on to use H2");
+        } finally {
+            lookupReturned.countDown();
+        }
+    }
+
+    @Test
+    void virusTotal_interruptDuringTheLookupStaysSetForTheCaller() {
+        wireVirusTotal();
+        ConfigService.set("scanner.virustotal.timeoutMs", "1000");
+        ConfigService.clearCache();
+        var caller = Thread.currentThread();
+        var lookupReturned = new CountDownLatch(1);
+        var hold = holdUntil(lookupReturned);
         handlerRef.set(exchange -> {
+            caller.interrupt();
+            hold.handle(exchange);
+        });
+        try {
+            var verdict = new VirusTotalScanner().lookup(SHA);
+            boolean leftInterrupted = Thread.interrupted();
+            assertFalse(verdict.malicious(), "an interrupted lookup must fail-open to clean");
+            assertTrue(leftInterrupted, "an interrupt that reached the lookup stays set for the caller to see");
+        } finally {
+            lookupReturned.countDown();
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * Answers nothing until the lookup returns, so only its timeout or an interrupt ends it. One still waiting after
+     * 10 s, inside the client's own 30 s read timeout, reads a malicious verdict and fails the test.
+     */
+    private Handler holdUntil(CountDownLatch lookupReturned) {
+        return exchange -> {
             try {
-                // Answers nothing until the lookup returns, so only its timeout ends it. One still waiting after 10 s,
-                // inside the client's own 30 s read timeout, reads a malicious verdict and fails the test.
                 if (lookupReturned.await(10, TimeUnit.SECONDS)) {
                     exchange.close();
                     return;
@@ -219,13 +257,7 @@ class ScannerTest extends UnitTest {
                 Thread.currentThread().interrupt();
             }
             writeJson(exchange, 200, MALICIOUS);
-        });
-        try {
-            assertFalse(new VirusTotalScanner().lookup(SHA).malicious(),
-                    "connect/read timeout must fail-open to clean");
-        } finally {
-            lookupReturned.countDown();
-        }
+        };
     }
 
     /**

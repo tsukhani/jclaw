@@ -16,6 +16,7 @@ import services.scanners.VirusTotalScanner;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -241,30 +242,45 @@ class ScannerDependencyInjectionTest extends UnitTest {
     }
 
     // =====================================================================
-    // Exception classification — InterruptedIOException distinct from generic IOException
+    // Exception classification — a timeout is no interrupt
     // =====================================================================
 
     @Test
-    void interruptedIoExceptionRestoresThreadInterruptStatus() {
-        // ConfiguredHashScanner.sendJsonLookup catches InterruptedIOException
-        // separately from generic IOException because Java requires the catch
-        // to re-set Thread.currentThread().interrupt(). OkHttp throws
-        // InterruptedIOException when its Call.timeout fires or the call's
-        // thread is interrupted mid-read; the DI lets us deterministically
-        // inject that exception without genuinely interrupting a thread.
+    void aLookupThatTimesOutLeavesTheThreadUninterruptedAndSaysItTimedOut() {
+        // OkHttp reports a read timeout as SocketTimeoutException, an InterruptedIOException with no interrupt behind
+        // it, and the caller's thread goes on to use H2, which an interrupt would break.
         var deps = configuredVtDeps();
-        deps.responder = (req, timeoutMs) -> { throw new InterruptedIOException("simulated"); };
-        // Clear any pre-existing interrupt state from previous tests.
+        deps.responder = (req, timeoutMs) -> { throw new SocketTimeoutException("timeout"); };
         Thread.interrupted();
 
         var verdict = new VirusTotalScanner(deps.build()).lookup(SHA);
 
-        assertFalse(verdict.malicious(), "interrupted lookup must fail open");
-        assertTrue(Thread.interrupted(),
-                "InterruptedIOException catch must re-set the thread's interrupt flag");
-        assertFalse(deps.warnings.isEmpty(), "interrupted must log a warning");
-        assertTrue(deps.warnings.get(0).contains("interrupted"),
-                "warning must distinguish interrupted from generic IO: " + deps.warnings.get(0));
+        assertFalse(verdict.malicious(), "a timed-out lookup must fail open");
+        assertFalse(Thread.interrupted(), "a timeout must not interrupt the caller's thread");
+        assertEquals(List.of("VirusTotal lookup timed out for hash " + SHA.substring(0, 12) + " — failing open"),
+                deps.warnings);
+    }
+
+    @Test
+    void anInterruptedLookupKeepsTheThreadsFlagAndSaysItWasInterrupted() {
+        // Okio checks the flag without clearing it before it throws InterruptedIOException("interrupted").
+        var deps = configuredVtDeps();
+        deps.responder = (req, timeoutMs) -> {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted");
+        };
+        Thread.interrupted();
+        try {
+            var verdict = new VirusTotalScanner(deps.build()).lookup(SHA);
+            boolean stillInterrupted = Thread.interrupted();
+
+            assertFalse(verdict.malicious(), "an interrupted lookup must fail open");
+            assertTrue(stillInterrupted, "the interrupt must stay set for the caller to see");
+            assertEquals(List.of("VirusTotal lookup interrupted for hash " + SHA.substring(0, 12) + " — failing open"),
+                    deps.warnings);
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     // =====================================================================

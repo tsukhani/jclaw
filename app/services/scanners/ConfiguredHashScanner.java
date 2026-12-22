@@ -81,12 +81,10 @@ abstract class ConfiguredHashScanner implements Scanner {
             var body = response.body().string();
             return parser.parse(JsonParser.parseString(body).getAsJsonObject());
         } catch (InterruptedIOException _) {
-            // OkHttp throws InterruptedIOException when a Call is interrupted
-            // (Call.timeout firing, Thread.interrupt mid-call, etc.). Re-set
-            // the interrupt flag so callers up the stack can observe it.
-            Thread.currentThread().interrupt();
-            warn("%s lookup interrupted for hash %s — failing open"
-                    .formatted(scannerName, hashPrefix(sha256)));
+            // OkHttp throws this for a call or read timeout as well as for an interrupt, and Okio leaves a real
+            // interrupt's flag set. Setting it here would interrupt a timed-out caller, whose thread goes on to use H2.
+            var cause = Thread.currentThread().isInterrupted() ? "interrupted" : "timed out";
+            warn("%s lookup %s for hash %s — failing open".formatted(scannerName, cause, hashPrefix(sha256)));
             return Verdict.clean();
         } catch (Exception e) {
             warn("%s lookup failed for hash %s: %s — failing open"
