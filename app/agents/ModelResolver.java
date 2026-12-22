@@ -33,8 +33,9 @@ import java.util.Optional;
  *   <li>{@link #resolveModelInfo} layers on top: it composes
  *   {@code effectiveModelId} with the provider's configured model list
  *   to return the full {@link ModelInfo} record (context window,
- *   pricing, capabilities), or {@link Optional#empty()} when the
- *   resolved id isn't on the provider.</li>
+ *   pricing, capabilities), with the smaller window the provider
+ *   reported in place of the listed one ({@link ReportedWindows}), or
+ *   {@link Optional#empty()} when the resolved id isn't on the provider.</li>
  *   <li>{@link #resolveThinkingMode} composes again: agent's persisted
  *   {@code thinkingMode} ∩ resolved model's advertised levels. Returns
  *   {@code null} when reasoning should be disabled — either because
@@ -99,7 +100,8 @@ public final class ModelResolver {
 
     /**
      * Resolve the model's {@link ModelInfo} from the provider's
-     * configured model list. Honors the conversation-scoped override
+     * configured model list, with the smaller window the provider
+     * reported in its place ({@link ReportedWindows}). Honors the conversation-scoped override
      * (JCLAW-108): when {@code conv.modelIdOverride} is set, looks up
      * that id instead of the agent's default.
      */

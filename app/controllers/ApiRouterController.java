@@ -49,7 +49,7 @@ public class ApiRouterController extends Controller {
      * @param creditChargedFrom when ollama.com began charging the account in dollars within {@code credit}'s period,
      *                          later than its start; null when the plan was charged from the start or it is not known
      * @param creditUsed        used share of the included credit, in [0, 1], which the budget guard reads beside the
-     *                          windows; null when the plan reports no included credit left, or an allowance missing or 0
+     *                          windows; null without an included-credit figure, or with an allowance missing or 0
      */
     public record ProviderUsage(String provider, boolean prepaid, boolean usageSource, boolean listed,
                                 Map<String, Double> windows, Map<String, Instant> resetsAt,

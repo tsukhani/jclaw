@@ -18,7 +18,8 @@ import java.time.Instant;
  *
  * <ul>
  *   <li>Transient failures (per
- *   {@link TransientErrorClassifier}) reschedule on the
+ *   {@link TransientErrorClassifier}), other than a {@link NotRetried},
+ *   reschedule on the
  *   {@link #BACKOFF_SECONDS backoff schedule} provided
  *   {@code retryCount &lt; min(maxRetries, backoff schedule length)}.</li>
  *   <li>Permanent failures, or transients with retries exhausted,

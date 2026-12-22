@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A subscription with published per-model rates, on Chat Cost (M6-01, JF-1353): whether its fee is worth it in each
-// window, and what each model's turns would have cost pay-as-you-go. A group, not a button as the plain subscription
-// chip is, since its figures are tip triggers and a button cannot hold another (M6 D2). Fleet-wide: the agent and
+// window, and what each model's turns would have cost pay-as-you-go. A group, not a button, since
+// its figures are tip triggers and a button cannot hold another (M6 D2). Fleet-wide: the agent and
 // channel filters narrow the tables below it, never these figures (D9).
 import { InformationCircleIcon } from '@heroicons/vue/16/solid'
 import TextTip from '~/components/TextTip.vue'
@@ -67,7 +67,8 @@ const credits = computed(() => {
 
 // Spec decision (c): with no monthly fee there is nothing to weigh the value against.
 const hasFee = computed(() => props.sub.monthlyUsd > 0)
-// The choice moves only the verdicts: the figures below and Chat Cost's tables keep the windows cut at the reset.
+// The choice moves the verdicts and JClaw's estimate: the window figures below and Chat Cost's tables keep the windows
+// cut at the reset.
 const verdicts = computed(() => {
   const windows = verdictWindows(props.sub)
   return WINDOW_ORDER.map(key => windows.find(w => w.key === key)).filter(w => w !== undefined)

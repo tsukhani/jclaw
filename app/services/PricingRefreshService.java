@@ -85,6 +85,8 @@ public final class PricingRefreshService {
     /**
      * Provider names this service does NOT consult LiteLLM for. Free-tier
      * and local providers don't have pricing the operator could refresh.
+     * Ollama Cloud, which LiteLLM lists at $0, is priced by
+     * {@link OllamaCloudRates} instead.
      * Enumerated rather than pattern-matched so adding a new provider is
      * an explicit decision.
      */

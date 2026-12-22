@@ -38,14 +38,15 @@ import java.util.stream.Collectors;
  *
  * <p>The operator can measure the verdicts from the start date instead ({@link MeasureFrom}): a subscription
  * measured so, with a start date, also gets verdict windows that ignore the reset, 7 and 30 days starting at the later of
- * their own start and the start date and All at the start date, and its credit period counted from the later of the period's start and the start date.
+ * their own start and the start date and All at the start date, and its credit period counted from the latest of the period's
+ * start, when its provider began charging in dollars and the start date.
  * The windows above and their fees stay cut at the reset, since Chat Cost's tables bill them.
  *
  * <p>A request reads the last 30 days of usage, or back to the start of a credit period of up to 31 days, once: All's
  * figures before then are held per provider. The request that finds them missing, stale or built for other prices, start
- * date, fee, reset or choice of where to measure from rebuilds them, one rebuild at a time, reading back to the start
- * date or the reset, or to the first turn of any provider when a subscription has no start date; it does so at most
- * every {@link #REBUILD_EVERY} otherwise, so a deleted conversation leaves the figure by then.
+ * date, fee, reset, choice of where to measure from or credit period's start rebuilds them, one rebuild at a time,
+ * reading back to the start date or the reset, or to the first turn of any provider when a subscription has no start
+ * date; it does so at most every {@link #REBUILD_EVERY} otherwise, so a deleted conversation leaves the figure by then.
  */
 public final class SubscriptionValue {
 
@@ -238,8 +239,8 @@ public final class SubscriptionValue {
 
     /**
      * Each plan's held All figures, rebuilding those missing or stale. One rebuild runs at a time: a request that finds
-     * one running uses the figures already held when they were built for its prices, start date, fee, reset and
-     * whether it is measured from its start date, and waits for the rebuild otherwise. A rebuilt figure is held only while no newer one is, so a request that read the
+     * one running uses the figures already held when they were built for its prices, start date, fee, reset,
+     * whether it is measured from its start date and its credit period's start, and waits for the rebuild otherwise. A rebuilt figure is held only while no newer one is, so a request that read the
      * settings before a change never replaces the figure built after it; each request uses the figures it built.
      */
     private static Map<String, Held> held(List<Plan> plans,

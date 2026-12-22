@@ -192,7 +192,8 @@ public interface AgentExecutionSink {
      * the model sees the refusal as its result. The eval capture overrides it,
      * because "the agent called three tools" and "the agent invented three names and
      * executed nothing" are different measurements and the text alone separates them
-     * only by matching on the word "Error".
+     * only by matching on the word "Error". {@link TaskRunSink} overrides it too:
+     * once a tool has run, a failed task fire is not retried.
      *
      * @param toolCallId id correlating with the {@code tool_calls} entry
      * @param outcome    whether a tool ran, and if not, why not

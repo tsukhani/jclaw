@@ -1,7 +1,8 @@
 /**
  * A subscription's money's worth (JF-1353): what its turns would cost at the provider's published per-model rates,
  * against the fee each window accrues, as `GET /api/metrics/cost` sends it in `subscriptions`. The server prices each
- * turn at the rate for when it ran and accrues each window's fee, so the panel only formats and compares.
+ * turn at the rate for when it ran and accrues each window's fee; the panel formats and compares them, and works
+ * out only the billing period's fee so far itself ({@link billingPeriod}).
  */
 import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
 import type { RouterProviderUsage } from '~/types/api'
@@ -79,7 +80,10 @@ export interface SubscriptionValue {
   ratesFetchedAt: string | null
   /** 7d, 30d and all, in that order, cut at the reset: the fees Chat Cost's tables bill. */
   windows: SubscriptionWindow[]
-  /** JClaw's own value since the plan's credit period began, or since the reset when that is later. */
+  /**
+   * JClaw's own value since the latest of the credit period's start, when its provider began charging in dollars, and
+   * the reset.
+   */
   creditPeriod: SubscriptionCreditPeriod | null
   /** The operator's choice, as stored. */
   measureFrom: MeasureFrom

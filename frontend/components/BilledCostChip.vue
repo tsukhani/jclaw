@@ -6,7 +6,7 @@ import { billedDiff, billedDiffChip, billedDiffTip, type BilledSplit } from '~/u
 
 const props = defineProps<{
   split: BilledSplit
-  /** A total over many turns, whose tip leads with the billed and estimated split. */
+  /** A total over many turns, whose label and tip weigh the bills against the turns' estimate, not list price. */
   aggregate?: boolean
 }>()
 const emit = defineEmits<{ 'tip-open': [open: boolean] }>()

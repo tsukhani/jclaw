@@ -652,7 +652,7 @@ function metricLeaf(key: string): string {
  *
  * When the leaf is ambiguous the parent's first segment is prepended —
  * `prompt_tokens_details.audio_tokens` → `Prompt audio tokens` — which is enough to
- * tell the pair apart without the full dotted path. The row's title attribute carries
+ * tell the pair apart without the full dotted path. The row label's tip carries
  * that path verbatim for anyone who needs it.
  */
 function providerMetricLabel(key: string, qualify: boolean): string {

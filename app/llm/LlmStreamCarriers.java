@@ -346,11 +346,11 @@ interface LlmStreamCarriers {
      * <p>See JCLAW-76 for the accounting defect this class fixes.
      */
     // Cumulative-usage value carrier (JCLAW-725). Every counter is
-    // package-private: addRound (this class) writes them, and both
+    // package-private: addRound (this class) writes them through Sums.add, and both
     // app/agents/UsageMetricsBuilder and the default-package AgentRunnerUsageTest
     // read through the record-style accessors below — no field is publicly
-    // mutable. The two turn-local nanos have no cross-boundary reader and stay
-    // private.
+    // mutable. The two turn-local nanos and the per-model parts (own, failover and
+    // the recorded model) have no cross-boundary reader and stay private.
     class TurnUsage {
         /**
          * What one model's calls in a turn add up to, priced at that model's rates: the recorded model's, or the

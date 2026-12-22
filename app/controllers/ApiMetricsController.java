@@ -109,7 +109,8 @@ public class ApiMetricsController extends Controller {
     /**
      * {@code resetAt} is the Chat Cost reset point, absent until the first reset; {@code since} never precedes it.
      * {@code subscriptions} holds each subscription's fee and value over 7 days, 30 days and all time, fleet-wide
-     * whatever {@code since} and the filters are (JF-1353); empty for an agent other than main. Each also carries
+     * whatever {@code since} and the filters are (JF-1353); empty unless the request sets {@code subscriptions=true},
+     * and for an agent other than main. Each also carries
      * {@code measureFrom}, the operator's choice of where its verdicts start, and, measured from a start date that is
      * set, {@code verdictWindows} and {@code verdictCreditPeriod}, which ignore the reset; the windows and
      * {@code creditPeriod} stay cut at the reset either way.

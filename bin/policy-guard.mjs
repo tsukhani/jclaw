@@ -506,7 +506,8 @@ function inFork(path, ctx) {
 
 // In the fork, git runs only the subcommands that read. Telling a read from a write inside tag, stash or clean meant
 // copying git's option parsing, and four copies leaked a write (JF-1358), so the fork fails closed: a subcommand this
-// list does not name is refused, as is any -c, an --exec-path, or an --output that writes a diff to a file.
+// list does not name is refused, bar `worktree list`, as is any -c, an --exec-path, or an --output that writes a
+// diff to a file.
 const FORK_GIT_READS = new Set(["blame", "cat-file", "cherry", "describe", "diff", "for-each-ref", "log", "ls-files",
   "ls-tree", "merge-base", "name-rev", "rev-list", "rev-parse", "shortlog", "show", "show-ref", "status"]);
 
@@ -639,10 +640,11 @@ function pkillsServer(cmd, ctx, line) {
   return argv !== "" && hits(argv) !== inverse ? "stopMatch" : null;
 }
 
-// ─── The fork, from the shell (JF-1358) ───
+// ─── The fork, from the shell (JF-1382) ───
 
-// Shell commands that only read. One that reaches the fork passes only when it is one of these: the operator chose to
-// fail closed, as the git verbs do, since a list of writing commands misses whatever it does not name.
+// Shell commands that only read. One that reaches the fork passes only when it is one of these, or find, rg, unzip,
+// jar or git in a reading form: the operator chose to fail closed, as the git verbs do, since a list of writing
+// commands misses whatever it does not name.
 const FORK_READS = new Set(["[", "basename", "cat", "cmp", "diff", "dirname", "du", "echo", "egrep", "false", "fgrep",
   "grep", "head", "javap", "ls", "md5", "md5sum", "printf", "pwd", "readlink", "realpath", "sha1sum", "sha256sum",
   "shasum", "stat", "strings", "tail", "test", "true", "wc"]);
@@ -777,7 +779,10 @@ function commandRule(cmd, ctx, line) {
   return null;
 }
 
-/** The refusal for a Bash command line, or null. `ctx`: {cwd, state(dir, rev), serverPid(), serverArgv()}. */
+/**
+ * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, state(dir, rev), serverPid(),
+ * serverArgv()}.
+ */
 export function commandVerdict(line, ctx) {
   const sink = { writes: [] };
   const steps = [];
@@ -949,9 +954,9 @@ function liveContext(cwd) {
   };
 }
 
-/** The refusal for a PreToolUse event, or null. */
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
+/** The refusal for a PreToolUse event, or null. */
 export function hookVerdict(event, ctx = liveContext(event.cwd ?? process.cwd())) {
   const input = event.tool_input ?? {};
   if (event.tool_name === "Bash") return commandVerdict(input.command ?? "", ctx);

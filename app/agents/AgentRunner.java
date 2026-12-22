@@ -715,7 +715,9 @@ public class AgentRunner {
      *                   {@link TaskRunSink} for production task fires
      * @return outcome carrying the final assistant content and the
      * truncated flag (true when the model hit
-     * {@code finish_reason=length} on the final turn)
+     * {@code finish_reason=length} on the final turn), and the failed
+     * call's exception when that content is the provider-error reply,
+     * which {@code TaskExecutor} throws so the run fails
      */
     public static ToolCallLoopRunner.LoopOutcome runForTask(Agent agent, String userPrompt,
                                                             AgentExecutionSink sink) {

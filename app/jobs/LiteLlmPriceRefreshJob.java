@@ -6,7 +6,9 @@ import services.PricingRefreshService;
 
 /**
  * Nightly refresh of model pricing data from each provider's own model list
- * and LiteLLM's community manifest (JCLAW-28 follow-up, JF-1267). Fires at
+ * and LiteLLM's community manifest (JCLAW-28 follow-up, JF-1267), and of
+ * Ollama Cloud's published prices from ollama.com/pricing when it is
+ * configured. Fires at
  * 03:00 server time; the off-peak window keeps the fetches out of
  * operator-active hours and avoids any possible thundering-herd effect on
  * the LiteLLM repo.

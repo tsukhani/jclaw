@@ -325,8 +325,8 @@ public final class ContextWindowManager {
      * meaningful continuation; once any are dropped, the system message ends
      * on {@link #trimNotice} and a bound {@link CompactionProgress#SINK} gets
      * the count. Returns the input list unchanged when the
-     * model has no configured context window, or when the prompt already
-     * fits.
+     * model has no context window, neither listed nor reported
+     * ({@link ReportedWindows}), or when the prompt already fits.
      */
     static List<ChatMessage> trimToContextWindow(List<ChatMessage> messages, Agent agent, Conversation conv, LlmProvider provider) {
         return trimToContextWindow(messages, agent, conv, provider, null);

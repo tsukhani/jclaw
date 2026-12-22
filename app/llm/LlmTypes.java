@@ -219,7 +219,7 @@ public final class LlmTypes {
      * Numeric telemetry a provider reports that the OpenAI usage schema has no slot for
      * (JCLAW-1147). Keys are the provider's own dotted JSON path — {@code
      * cost_details.upstream_inference_cost} — so two providers naming different things
-     * the same never collide on one turn, since a turn only ever talks to one provider.
+     * the same never collide in one sum, since a turn sums each model's calls apart.
      *
      * <p>Values are {@code double} because the fields span both fractional costs and
      * integer counts/durations; every one observed so far is additive per round, which

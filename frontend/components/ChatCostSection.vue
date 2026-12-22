@@ -510,8 +510,8 @@ const subscriptionBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(filteredSubscriptionRows.value, filter.value),
 )
 // Unfiltered subscription breakdown — drives the chip-disabled state.
-// A chip is clickable only if its provider had at least one turn in the
-// window under the active agent/channel filters; the chip's "has usage"
+// A chip is clickable only if its provider had at least one row (a turn, or a
+// fallback's part of one) in the window under the active agent/channel filters; the chip's "has usage"
 // check has to consult this, not the chip-filtered version above.
 const unfilteredSubscriptionBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(subscriptionRows.value, filter.value),
