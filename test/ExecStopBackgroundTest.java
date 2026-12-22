@@ -15,13 +15,13 @@ import tools.ShellExecTool;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -90,7 +90,7 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     }
 
     @Test
-    void stopEndsTheAgentsOwnBackgroundProcessWithEveryProcessItStarted() throws Exception {
+    void stopEndsTheAgentsOwnBackgroundProcessWithEveryProcessItStarted() {
         startInBackground(agent, "sh -c 'sleep 4806; echo done'");
         awaitSleeper("sleep 4806");
         long shell = BackgroundProcesses.list(List.of(agent)).stream()
@@ -106,7 +106,7 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anAgentCannotStopAnotherAgentsBackgroundProcess() throws Exception {
+    void anAgentCannotStopAnotherAgentsBackgroundProcess() {
         startInBackground(other, "sleep 4807");
         long pid = awaitSleeper("sleep 4807").pid();
 
@@ -151,7 +151,7 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
     }
 
     @Test
-    void stopTakesAWholeNumberAndNoCommand() throws Exception {
+    void stopTakesAWholeNumberAndNoCommand() {
         startInBackground(agent, "sleep 4809");
         long pid = awaitSleeper("sleep 4809").pid();
         var notANumber = "Error: 'stop' must be the pid of a background process, as a whole number.\n\n"
@@ -233,20 +233,14 @@ class ExecStopBackgroundTest extends TransactionalUnitTest {
         assertEquals(forCustom, tool.description(child));
     }
 
-    private static ProcessHandle awaitSleeper(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var found = sleepers(command);
-            if (!found.isEmpty()) return found.getFirst();
-            Thread.sleep(50);
-        }
-        throw new AssertionError(command + " never started");
+    private static ProcessHandle awaitSleeper(String command) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10)).alias(command + " never started")
+                .until(() -> sleepers(command), found -> !found.isEmpty()).getFirst();
     }
 
-    private static void awaitGone(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!sleepers(command).isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertEquals(List.of(), sleepers(command), command + " was stopped");
+    private static void awaitGone(String command) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertEquals(List.of(), sleepers(command), command + " was stopped"));
     }
 
     private static List<ProcessHandle> sleepers(String... commands) {
