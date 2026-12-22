@@ -161,7 +161,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         ConversationQueue.forgetForTest(convo.id);
         backdate(convo);
         var first = TelegramStreamingRecoveryJob.sweep(cutoff());
-        awaitIdle(convo);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of(new UserRow("are you still there?", List.of(photo.attachmentId()))), userRows(convo));
         assertEquals(List.of("noted"), assistantTexts(convo));
@@ -170,7 +170,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertEquals(List.of(), pendingTexts(convo), "the drain consumed the stored message with its USER row");
 
         var second = TelegramStreamingRecoveryJob.sweep(cutoff());
-        awaitIdle(convo);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(0, second.requeued());
         assertEquals(1, llmCalls.get(), "the second sweep ran no turn");
@@ -360,7 +360,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
         // As the boot job does, outside the class's transaction: the resumed turns write the notice's conversation.
         awaitNotice(SeparateTx.run(() -> sweepAfter(restart)));
-        awaitIdle(web);
+        AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
                 new Row("user", "first"), new Row("assistant", "noted"),
@@ -392,7 +392,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         assertEquals(List.of(new Row("user", "restart JClaw")), rows(web));
 
         restartFinished();
-        awaitIdle(web);
+        AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of(new Row("user", "restart JClaw"), new Row("assistant", notice(SUCCEEDED)),
                 new Row("user", "are you back?"), new Row("assistant", "noted")), rows(web));
@@ -521,7 +521,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                         sweepAfter(restart);
                         awaitLogged(seen, givenUp);
                     });
-            awaitIdle(convo);
+            AwaitFixture.awaitIdle(convo.id);
         } finally {
             TelegramChannel.clearForTest(token);
         }
@@ -815,7 +815,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         backdate(web);
 
         assertEquals(3, TelegramStreamingRecoveryJob.sweep(cutoff()).requeued());
-        awaitIdle(web);
+        AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of(new UserRow("third", List.of()), new UserRow("second", List.of())), userRows(web),
                 "the operator's order ran (JF-228 D5)");
@@ -971,7 +971,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         ConversationQueue.forgetForTest(convo.id);
         backdate(convo);
         var sweep = TelegramStreamingRecoveryJob.sweep(cutoff());
-        awaitIdle(convo);
+        AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(0, sweep.requeued());
         assertEquals(List.of(), rows(convo), "neither dropped message ran");
@@ -1004,7 +1004,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             awaitLogged(seen, STREAM_CANCELED);
         });
 
-        awaitIdle(convo);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of(new Row("user", "kept across the restart"),
                 new Row("assistant", ConversationService.STOP_MARKER_CONTENT), new Row("user", "also kept"),
                 new Row("assistant", "noted")), rows(convo), "the restored message behind it runs next");
@@ -1036,7 +1036,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
             } finally {
                 modelHeld.countDown();
             }
-            awaitIdle(convo);
+            AwaitFixture.awaitIdle(convo.id);
             sent = awaitSent(telegram, 2);
         } finally {
             TelegramChannel.clearForTest(token);
@@ -1075,7 +1075,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                 // The stop lands before the handed message's run reads its flag.
                 assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromChat(convo));
                 QueueDrainOrchestrator.runOwned(convo.id, generation, handed);
-                awaitIdle(convo);
+                AwaitFixture.awaitIdle(convo.id);
                 sent = awaitSent(telegram, 2);
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -1114,7 +1114,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
 
                 assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromChat(convo));
                 QueueDrainOrchestrator.runOwned(convo.id, generation, handed);
-                awaitIdle(convo);
+                AwaitFixture.awaitIdle(convo.id);
                 sent = awaitSent(telegram, 1);
             } finally {
                 TelegramChannel.clearForTest(token);
@@ -1138,9 +1138,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     /** The drain threads send after they free the conversation: waits, up to 10 s, for {@code count} sends. */
-    private static List<Sent> awaitSent(MockTelegramServer telegram, int count) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (sentMessages(telegram).size() < count && System.nanoTime() < deadline) Thread.sleep(20);
+    private static List<Sent> awaitSent(MockTelegramServer telegram, int count) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals(count, sentMessages(telegram).size(), "the drained turns' sends"));
         return sentMessages(telegram);
     }
 
@@ -1300,7 +1300,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     private static void finishHeldTurn(Conversation convo) throws InterruptedException {
         long generation = ConversationQueue.currentGeneration(convo.id);
         QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
-        awaitIdle(convo);
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     private static List<String> drainedTexts(Conversation convo) {
@@ -1325,25 +1325,9 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         return completed.get();
     }
 
-    private static void awaitIdle(Conversation convo) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(ConversationQueue.isBusy(convo.id), "the re-queued turn finished and released the conversation");
-    }
-
     private static void awaitLogged(List<EventLogger.Captured> seen, String prefix) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (seen.stream().noneMatch(e -> e.message().startsWith(prefix)) && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-        assertTrue(seen.stream().anyMatch(e -> e.message().startsWith(prefix)), "never logged: " + prefix);
+        AwaitFixture.await().untilAsserted(() ->
+                assertTrue(seen.stream().anyMatch(e -> e.message().startsWith(prefix)), "never logged: " + prefix));
     }
 
     private static List<String> pendingTexts(Conversation convo) {
