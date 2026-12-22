@@ -22,12 +22,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.jar.JarOutputStream;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -257,8 +257,9 @@ class RestartProgressScriptTest extends UnitTest {
         Files.createDirectories(home.resolve("app"));
         Files.createDirectories(home.resolve("frontend"));
         Files.createDirectories(home.resolve("public"));
-        Thread.sleep(1100);
-        Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n");
+        var compiled = Files.getLastModifiedTime(home.resolve("precompiled/java")).toMillis();
+        var changed = Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n");
+        Files.setLastModifiedTime(changed, FileTime.fromMillis(compiled + 2_000));
 
         var run = restart(Map.of("JCLAW_AOT", "off", "STUB_AWAIT_NARRATOR", "1"), false);
         assertEquals(0, run.exit(), run.out());
@@ -435,13 +436,16 @@ class RestartProgressScriptTest extends UnitTest {
 
         // The trap starts a narrator once the JVM that failed has gone; it outlives the shell that started it.
         var pidFile = home.resolve("logs/restart-narrator.pid");
-        waitFor(() -> lines(pidFile).contains("bound"));
+        awaitBound(pidFile);
         var answer = get(RestartNarrator.PROGRESS_PATH);
         assertEquals("failed", answer.get("state").getAsString());
         assertEquals("JClaw did not start", answer.get("failure").getAsString());
         assertEquals(List.of("done:Stopping JClaw", "failed:Starting JClaw (connecting channels)"), steps(answer));
-        Thread.sleep(1500);
-        assertTrue(ProcessHandle.of(Long.parseLong(lines(pidFile).getFirst())).map(ProcessHandle::isAlive).orElse(false));
+        var narrator = ProcessHandle.of(Long.parseLong(lines(pidFile).getFirst())).orElseThrow();
+        // The narrator looks for its jclaw.sh every 500 ms, so it finds it gone several times inside the window.
+        AwaitFixture.await().during(Duration.ofMillis(1500))
+                .failFast("the narrator stopped once jclaw.sh had exited", () -> !narrator.isAlive())
+                .untilAsserted(() -> assertTrue(narrator.isAlive(), "the narrator outlives the jclaw.sh that started it"));
     }
 
     @Test
@@ -450,7 +454,7 @@ class RestartProgressScriptTest extends UnitTest {
         var run = restart(Map.of("JCLAW_AOT", "off"), true);
         assertNotEquals(0, run.exit(), run.out());
         assertEquals("JClaw exited while it was starting", status().get("reason").getAsString());
-        waitFor(() -> lines(home.resolve("logs/restart-narrator.pid")).contains("bound"));
+        awaitBound(home.resolve("logs/restart-narrator.pid"));
         assertEquals("JClaw exited while it was starting", get(RestartNarrator.PROGRESS_PATH).get("failure").getAsString());
     }
 
@@ -504,7 +508,7 @@ class RestartProgressScriptTest extends UnitTest {
         distInstall();
         assertNotEquals(0, restart(Map.of("JCLAW_AOT", "off", "STUB_START_FAIL", "1"), true).exit());
         var pidFile = home.resolve("logs/restart-narrator.pid");
-        waitFor(() -> lines(pidFile).contains("bound"));
+        awaitBound(pidFile);
         long lingering = Long.parseLong(lines(pidFile).getFirst());
 
         Files.deleteIfExists(home.resolve("server.pid"));
@@ -531,7 +535,7 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals("stop", stop.get("id").getAsString());
         assertTrue(stop.get("end").getAsLong() >= stop.get("start").getAsLong() && stop.get("end").getAsLong() > 0, stop.toString());
 
-        waitFor(() -> lines(home.resolve("logs/restart-narrator.pid")).contains("bound"));
+        awaitBound(home.resolve("logs/restart-narrator.pid"));
         var answer = get(RestartNarrator.PROGRESS_PATH);
         assertEquals("JClaw did not start", answer.get("failure").getAsString());
         assertEquals(List.of("done:Stopping JClaw"), steps(answer));
@@ -542,7 +546,7 @@ class RestartProgressScriptTest extends UnitTest {
         distInstall();
         assertNotEquals(0, restart(Map.of("JCLAW_AOT", "off", "STUB_START_FAIL", "1"), false).exit());
         var pidFile = home.resolve("logs/restart-narrator.pid");
-        waitFor(() -> lines(pidFile).contains("bound"));
+        awaitBound(pidFile);
         long lingering = Long.parseLong(lines(pidFile).getFirst());
 
         var run = harness(Map.of(), false, "do_stop_prod");
@@ -591,7 +595,7 @@ class RestartProgressScriptTest extends UnitTest {
     void onWindowsAJavaThatIsNoNarratorKillsNothing() throws Exception {
         distInstall();
         var source = Files.writeString(tmp.resolve("Wait.java"),
-                "class Wait { public static void main(String[] a) throws Exception { Thread.sleep(60_000); } }\n");
+                "class Wait { public static void main(String[] a) throws Exception { System.in.read(); } }\n");
         var otherJava = spare(new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), source.toString()));
         Files.writeString(home.resolve("logs/restart-narrator.pid"), otherJava.pid() + "\nbound\n");
         Files.delete(home.resolve("server.pid"));
@@ -810,12 +814,10 @@ class RestartProgressScriptTest extends UnitTest {
         }
     }
 
-    private static void waitFor(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out");
-            Thread.sleep(50);
-        }
+    /** Waits until the narrator's pid file, its pid and then {@code bound}, says it holds the port. */
+    private static void awaitBound(Path pidFile) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("bound"), lines(pidFile).stream().skip(1).toList(),
+                "the narrator never bound"));
     }
 
     private static Path which(String tool) {

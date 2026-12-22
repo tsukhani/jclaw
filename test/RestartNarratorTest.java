@@ -31,6 +31,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.CertificateFactory;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -39,7 +40,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
@@ -351,7 +351,8 @@ class RestartNarratorTest extends UnitTest {
             }
         });
         try {
-            waitFor(() -> lines(pidFile).equals(List.of(Long.toString(ProcessHandle.current().pid()), "bound")), "bound while the key still loads");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(Long.toString(ProcessHandle.current().pid()), "bound"),
+                    lines(pidFile), "bound while the key still loads"));
             assertFalse(narrator.isDone(), "the key read was meant to be holding start() open");
         } finally {
             Files.writeString(key, Files.readString(pem[1]));
@@ -405,11 +406,14 @@ class RestartNarratorTest extends UnitTest {
         try (var oldJvm = TestPorts.bindNonEphemeral()) {
             port = oldJvm.getLocalPort();
             narrator = launch(status, pidFile, port, ProcessHandle.current().pid());
-            waitFor(() -> Files.exists(pidFile), "the pid file");
-            Thread.sleep(1500);
-            assertEquals(List.of(Long.toString(narrator.pid())), Files.readAllLines(pidFile), "it does not claim the port the old JVM holds");
+            var unbound = List.of(Long.toString(narrator.pid()));
+            AwaitFixture.await().untilAsserted(() -> assertTrue(Files.exists(pidFile), "the pid file"));
+            // The narrator tries the port every 200 ms, so several tries fall inside the window.
+            AwaitFixture.await().during(Duration.ofMillis(1500))
+                    .failFast("it claimed the port the old JVM holds", () -> !lines(pidFile).equals(unbound))
+                    .untilAsserted(() -> assertEquals(unbound, lines(pidFile), "it does not claim the port the old JVM holds"));
         }
-        waitFor(() -> lines(pidFile).equals(List.of(Long.toString(narrator.pid()), "bound")), "the narrator to bind");
+        awaitBound(narrator, pidFile);
         assertEquals(503, get("http://127.0.0.1:" + port + "/api/status", null).status());
 
         narrator.destroy();
@@ -424,22 +428,19 @@ class RestartNarratorTest extends UnitTest {
         var oldJvm = TestPorts.bindNonEphemeral();
         int https = oldJvm.getLocalPort();
         try {
-            launch(writeStatus("{\"state\":\"running\",\"phases\":[]}"), pidFile, TestPorts.freeNonEphemeral(), ProcessHandle.current().pid(),
-                    "--https", Integer.toString(https), "--cert", pem[0].toString(), "--key", pem[1].toString());
-            waitFor(() -> lines(pidFile).contains("bound"), "the narrator to bind HTTP");
-            Thread.sleep(1500);
-            // The old JVM's listener takes the connection and never answers the handshake.
-            assertThrows(IOException.class, () -> httpsProgress(https, pem[0]));
+            var narrator = launch(writeStatus("{\"state\":\"running\",\"phases\":[]}"), pidFile, TestPorts.freeNonEphemeral(),
+                    ProcessHandle.current().pid(), "--https", Integer.toString(https), "--cert", pem[0].toString(), "--key", pem[1].toString());
+            awaitBound(narrator, pidFile);
+            // The narrator tries the HTTPS port every 500 ms, and each probe here waits out its 1 s read timeout: the
+            // window's probes, back to back, span about four tries.
+            AwaitFixture.await().during(Duration.ofSeconds(1)).untilAsserted(() -> assertThrows(IOException.class,
+                    () -> httpsProgress(https, pem[0]),
+                    "the old JVM's listener takes the connection and never answers the handshake"));
         } finally {
             oldJvm.close();
         }
-        waitFor(() -> {
-            try {
-                return httpsProgress(https, pem[0]) == 200;
-            } catch (IOException _) {
-                return false;
-            }
-        }, "HTTPS once the old JVM let go");
+        AwaitFixture.await().ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> assertEquals(200,
+                httpsProgress(https, pem[0]), "HTTPS once the old JVM let go"));
     }
 
     private static int httpsProgress(int port, Path cert) throws IOException {
@@ -466,7 +467,7 @@ class RestartNarratorTest extends UnitTest {
         var shell = new ProcessBuilder("sleep", "60").start();
         processes.add(shell);
         var narrator = launch(running, pidFile, TestPorts.freeNonEphemeral(), shell.pid());
-        waitFor(() -> lines(pidFile).contains("bound"), "the narrator to bind");
+        awaitBound(narrator, pidFile);
         shell.destroy();
         assertTrue(narrator.waitFor(10, TimeUnit.SECONDS), "it outlived the jclaw.sh it narrates for");
         assertEquals(0, narrator.exitValue());
@@ -475,9 +476,11 @@ class RestartNarratorTest extends UnitTest {
         var exited = new ProcessBuilder("true").start();
         assertTrue(exited.waitFor(10, TimeUnit.SECONDS));
         var lingering = launch(failed, tmp.resolve("lingering.pid"), TestPorts.freeNonEphemeral(), exited.pid());
-        waitFor(() -> lines(tmp.resolve("lingering.pid")).contains("bound"), "the narrator to bind");
-        Thread.sleep(2000);
-        assertTrue(lingering.isAlive(), "a failure is served after jclaw.sh has exited");
+        awaitBound(lingering, tmp.resolve("lingering.pid"));
+        // The narrator looks for its jclaw.sh every 500 ms, so it finds it gone several times inside the window.
+        AwaitFixture.await().during(Duration.ofSeconds(2))
+                .failFast("the narrator stopped once its jclaw.sh had gone", () -> !lingering.isAlive())
+                .untilAsserted(() -> assertTrue(lingering.isAlive(), "a failure is served after jclaw.sh has exited"));
     }
 
     @Test
@@ -573,12 +576,10 @@ class RestartNarratorTest extends UnitTest {
         }
     }
 
-    private static void waitFor(BooleanSupplier condition, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out waiting for " + what);
-            Thread.sleep(50);
-        }
+    /** Waits until {@code narrator}'s pid file says it holds its port. */
+    private static void awaitBound(Process narrator, Path pidFile) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(Long.toString(narrator.pid()), "bound"),
+                lines(pidFile), "the narrator never bound"));
     }
 
     /** A certificate for localhost and its unencrypted PKCS#8 key, as mkcert writes them, made with the JDK's keytool. */
