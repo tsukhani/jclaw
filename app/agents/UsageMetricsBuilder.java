@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
+import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
@@ -141,6 +142,7 @@ public final class UsageMetricsBuilder {
         addResolvedModelIdentity(usageMap, agent, conversation);
         addServingHost(usageMap, turnUsage);
         addDiscardedCall(usageMap, turnUsage.discarded());
+        addFailover(usageMap, turnUsage.failover(), agent);
         return gson.toJson(usageMap);
     }
 
@@ -163,13 +165,17 @@ public final class UsageMetricsBuilder {
 
     private static JsonObject tokenUsage(LlmProvider.TurnUsage turnUsage, @Nullable ModelInfo modelInfo,
                                          long durationMs, long reasoningMs, long streamBodyMs) {
+        // A fallback's rounds are not in the sums (JF-1251), so only the recorded provider's rounds say where the sums
+        // came from; the final and first calls are the context the turn ran on, whoever answered them.
+        var sumsFromProvider = turnUsage.sumsFromProvider();
         var providerUsage = turnUsage.hasProviderUsage();
         var usageMap = new JsonObject();
-        usageMap.addProperty("prompt", providerUsage ? turnUsage.promptTokens() : turnUsage.jtokkitPromptTokens());
-        usageMap.addProperty("completion", providerUsage ? turnUsage.completionTokens() : turnUsage.jtokkitCompletionTokens());
-        usageMap.addProperty("total", providerUsage ? turnUsage.totalTokens() : turnUsage.jtokkitTotalTokens());
+        usageMap.addProperty("prompt", sumsFromProvider ? turnUsage.promptTokens() : turnUsage.jtokkitPromptTokens());
+        usageMap.addProperty("completion",
+                sumsFromProvider ? turnUsage.completionTokens() : turnUsage.jtokkitCompletionTokens());
+        usageMap.addProperty("total", sumsFromProvider ? turnUsage.totalTokens() : turnUsage.jtokkitTotalTokens());
         usageMap.addProperty("reasoning", effectiveReasoningTokens(turnUsage));
-        usageMap.addProperty("cached", providerUsage ? turnUsage.cachedTokens() : 0);
+        usageMap.addProperty("cached", sumsFromProvider ? turnUsage.cachedTokens() : 0);
         // JCLAW-1201: the context meter reads the final call, not the per-round sums above.
         usageMap.addProperty("lastPrompt", providerUsage ? turnUsage.lastPromptTokens() : turnUsage.lastJtokkitPromptTokens());
         usageMap.addProperty("lastCompletion", providerUsage ? turnUsage.lastCompletionTokens() : turnUsage.lastJtokkitCompletionTokens());
@@ -181,20 +187,20 @@ public final class UsageMetricsBuilder {
         usageMap.addProperty("firstCached", providerUsage ? turnUsage.firstCachedTokens() : 0);
         usageMap.addProperty("calls", turnUsage.calls());
         if (turnUsage.lastWriteMs() > 0L) usageMap.addProperty("lastWriteMs", turnUsage.lastWriteMs());
-        usageMap.addProperty("cacheCreation", providerUsage ? turnUsage.cacheCreationTokens() : 0);
+        usageMap.addProperty("cacheCreation", sumsFromProvider ? turnUsage.cacheCreationTokens() : 0);
         // JCLAW-901: only emitted when the provider actually reported a cost. Absent
         // rather than 0 on purpose — a hard 0 cannot be told apart from "this call was
         // free", and that ambiguity is exactly what made cacheCreation misread as a
         // provider gap when it was really a key-name mismatch.
-        if (providerUsage && turnUsage.costUsd() > 0d) {
+        if (sumsFromProvider && turnUsage.costUsd() > 0d) {
             usageMap.addProperty("costUsd", turnUsage.costUsd());
         }
-        usageMap.addProperty("usageSource", providerUsage ? "provider" : "jtokkit");
-        if (!providerUsage) usageMap.addProperty("estimated", true);
+        usageMap.addProperty("usageSource", sumsFromProvider ? "provider" : "jtokkit");
+        if (!sumsFromProvider) usageMap.addProperty("estimated", true);
         usageMap.addProperty("durationMs", durationMs);
         if (reasoningMs > 0L) usageMap.addProperty("reasoningDurationMs", reasoningMs);
         if (streamBodyMs > 0L) usageMap.addProperty("streamBodyMs", streamBodyMs);
-        addJtokkitFields(usageMap, turnUsage, providerUsage);
+        addJtokkitFields(usageMap, turnUsage, sumsFromProvider);
         addProviderMetrics(usageMap, turnUsage);
 
         addModelInfoFields(usageMap, modelInfo);
@@ -217,6 +223,28 @@ public final class UsageMetricsBuilder {
         if (call.promptPrice() >= 0) json.addProperty("promptPrice", call.promptPrice());
         if (call.completionPrice() >= 0) json.addProperty("completionPrice", call.completionPrice());
         usageMap.add("discarded", json);
+    }
+
+    /**
+     * JF-1251: the rounds a fallback answered, beside the reply's own counts rather than in them, with what the
+     * fallback's provider billed and its model's list prices, so that bill is counted under the provider that sent it.
+     */
+    private static void addFailover(JsonObject usageMap, LlmProvider.TurnUsage.@Nullable FailoverPart part,
+                                    @Nullable Agent agent) {
+        if (part == null) return;
+        var json = new JsonObject();
+        json.addProperty("provider", part.provider());
+        json.addProperty("model", part.modelId());
+        json.addProperty("calls", part.calls());
+        json.addProperty("prompt", part.promptTokens());
+        json.addProperty("cached", part.cachedTokens());
+        json.addProperty("cacheCreation", part.cacheCreationTokens());
+        json.addProperty("completion", part.completionTokens());
+        json.addProperty("usageSource", part.providerUsage() ? "provider" : "jtokkit");
+        if (part.costUsd() > 0d) json.addProperty("costUsd", part.costUsd());
+        var provider = ProviderRegistry.get(part.provider());
+        addPriceFields(json, provider == null ? null : ModelResolver.modelInfo(agent, provider, part.modelId()));
+        usageMap.add("failover", json);
     }
 
     /**
@@ -279,11 +307,17 @@ public final class UsageMetricsBuilder {
     /** Append non-negative pricing fields and the context window when {@code modelInfo} is present. */
     private static void addModelInfoFields(JsonObject usageMap, @Nullable ModelInfo modelInfo) {
         if (modelInfo == null) return;
-        if (modelInfo.promptPrice() >= 0) usageMap.addProperty("promptPrice", modelInfo.promptPrice());
-        if (modelInfo.completionPrice() >= 0) usageMap.addProperty("completionPrice", modelInfo.completionPrice());
-        if (modelInfo.cachedReadPrice() >= 0) usageMap.addProperty("cachedReadPrice", modelInfo.cachedReadPrice());
-        if (modelInfo.cacheWritePrice() >= 0) usageMap.addProperty("cacheWritePrice", modelInfo.cacheWritePrice());
+        addPriceFields(usageMap, modelInfo);
         if (modelInfo.contextWindow() > 0) usageMap.addProperty("contextWindow", modelInfo.contextWindow());
+    }
+
+    /** The model's non-negative list prices; a negative one is unknown. */
+    private static void addPriceFields(JsonObject json, @Nullable ModelInfo modelInfo) {
+        if (modelInfo == null) return;
+        if (modelInfo.promptPrice() >= 0) json.addProperty("promptPrice", modelInfo.promptPrice());
+        if (modelInfo.completionPrice() >= 0) json.addProperty("completionPrice", modelInfo.completionPrice());
+        if (modelInfo.cachedReadPrice() >= 0) json.addProperty("cachedReadPrice", modelInfo.cachedReadPrice());
+        if (modelInfo.cacheWritePrice() >= 0) json.addProperty("cacheWritePrice", modelInfo.cacheWritePrice());
     }
 
     /**

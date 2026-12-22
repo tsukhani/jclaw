@@ -922,6 +922,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                             Consumer<String> onToken, Consumer<String> onReasoning,
                             @Nullable Integer maxTokens, @Nullable String thinkingMode, @Nullable String channel,
                             Consumer<Exception> onError) {
+        accumulator.servedProvider = config.name();
+        accumulator.servedModel = model;
         accumulator.promptTokenEstimate = TokenUsageEstimator.estimateChatRequest(model, messages, tools);
         var contentBuilder = new StringBuilder();
         var toolCallAccumulator = new HashMap<Integer, ToolCallBuilder>();

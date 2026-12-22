@@ -756,7 +756,131 @@ class AgentRunnerUsageTest extends UnitTest {
         assertEquals(1_500, usage.get("lastPrompt").getAsInt());
     }
 
+    // --- JF-1251: rounds a fallback answered ---
+
+    @Test
+    void aRoundAnotherProviderAnsweredIsKeptOutOfTheRecordedModelsSums() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
+        turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 3, 50, 4, 0.0123,
+                new ProviderMetrics(Map.of("cost_details.upstream_inference_cost", 0.0123)))));
+
+        assertEquals(1, turn.calls());
+        assertEquals(100, turn.promptTokens());
+        assertEquals(5, turn.completionTokens());
+        assertEquals(105, turn.totalTokens());
+        assertEquals(0, turn.reasoningTokens());
+        assertEquals(0, turn.cachedTokens());
+        assertEquals(0d, turn.costUsd(), 0d);
+        assertTrue(turn.providerMetrics().isEmpty());
+        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 1, 200, 50, 4, 9, true, 0.0123),
+                turn.failover());
+        assertEquals(200, turn.lastPromptTokens(), "the final call is the context the turn ends on, whoever answered");
+        assertEquals(100, turn.firstPromptTokens());
+    }
+
+    @Test
+    void everyRoundTheFallbackAnsweredAddsUpInOnePart() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 50, 0, 0.01, ProviderMetrics.EMPTY)));
+        turn.addRound(servedRound("paid", "big", new Usage(300, 11, 311, 0, 0, 0, 0.02, ProviderMetrics.EMPTY)));
+
+        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 2, 500, 50, 0, 20, true, 0.03),
+                turn.failover());
+        assertEquals(0, turn.calls());
+    }
+
+    @Test
+    void withNoRecordedProviderEveryRoundCountsInTheSums() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
+        turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 0, 0, 0.0123, ProviderMetrics.EMPTY)));
+
+        assertEquals(2, turn.calls());
+        assertEquals(300, turn.promptTokens());
+        assertEquals(0.0123, turn.costUsd(), 0d);
+        assertNull(turn.failover());
+    }
+
+    @Test
+    void aRoundOfTheRecordedProviderOnAnotherModelStaysInTheSums() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("local", "other", new Usage(100, 5, 105, 0, 0, 0)));
+
+        assertEquals(1, turn.calls());
+        assertNull(turn.failover());
+    }
+
+    @Test
+    void aFallbackRoundThatReportedNoUsageCountsAsTheTokenizerMeasuredIt() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(LlmProvider.StreamAccumulator.builder().servedBy("paid", "big")
+                .promptTokenEstimate(new TokenUsageEstimator.ChatRequestTokens(40, 5, 45, "cl100k_base", false))
+                .completionTokenEstimate(new TokenUsageEstimator.TokenCount(12, "cl100k_base", false))
+                .build());
+
+        assertEquals(new LlmProvider.TurnUsage.FailoverPart("paid", "big", 1, 45, 0, 0, 12, false, 0d),
+                turn.failover());
+        assertEquals(0, turn.jtokkitPromptTokens(), "the sums' measurement leaves the fallback's call out too");
+        assertEquals(45, turn.lastJtokkitPromptTokens());
+    }
+
+    @Test
+    void theUsageRecordWritesTheFailoverPartBesideTheRepliesOwnCounts() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
+        turn.addRound(servedRound("unregistered-paid", "big",
+                new Usage(200, 9, 209, 0, 50, 0, 0.0123, ProviderMetrics.EMPTY)));
+
+        var usage = usageOf(turn);
+
+        assertEquals(100, usage.get("prompt").getAsInt(), usage::toString);
+        assertEquals(1, usage.get("calls").getAsInt(), usage::toString);
+        assertFalse(usage.has("costUsd"), usage::toString);
+        assertEquals("provider", usage.get("usageSource").getAsString());
+        assertEquals(JsonParser.parseString("""
+                {"provider":"unregistered-paid","model":"big","calls":1,"prompt":200,"cached":50,"cacheCreation":0,
+                 "completion":9,"usageSource":"provider","costUsd":0.0123}"""), usage.get("failover"),
+                "a provider no longer configured has no prices to record");
+    }
+
+    @Test
+    void aTurnTheFallbackAnsweredWholeRecordsZeroCountsOfItsOwnAsTheProvidersNotAsAnEstimate() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("paid", "big", new Usage(200, 9, 209, 0, 0, 0, 0.0123, ProviderMetrics.EMPTY)));
+
+        var usage = usageOf(turn);
+
+        assertEquals(0, usage.get("prompt").getAsInt(), usage::toString);
+        assertEquals(0, usage.get("calls").getAsInt(), usage::toString);
+        assertEquals("provider", usage.get("usageSource").getAsString(), usage::toString);
+        assertFalse(usage.has("estimated"), usage::toString);
+        assertEquals(0.0123, usage.getAsJsonObject("failover").get("costUsd").getAsDouble(), 0d);
+    }
+
+    @Test
+    void aTurnThatDidNotFailOverWritesNoFailoverPart() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("local");
+        turn.addRound(servedRound("local", "small", new Usage(100, 5, 105, 0, 0, 0)));
+
+        var usage = usageOf(turn);
+
+        assertFalse(usage.has("failover"), usage::toString);
+        assertFalse(usage.has("costUsd"), usage::toString);
+    }
+
     // --- Helpers ---
+
+    private static LlmProvider.StreamAccumulator servedRound(String provider, String model, Usage u) {
+        return LlmProvider.StreamAccumulator.builder().servedBy(provider, model).usage(u).build();
+    }
 
     /** Waits until {@link System#nanoTime}, which the accumulator stamps with, has moved past {@code nanos}. */
     private static void awaitClockPast(long nanos) {

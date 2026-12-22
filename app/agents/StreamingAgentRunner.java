@@ -1097,6 +1097,7 @@ final class StreamingAgentRunner {
         // reads from this cumulative so stats pills reflect the whole turn,
         // not just round 1 (JCLAW-76).
         var turnUsage = new LlmProvider.TurnUsage();
+        turnUsage.recordedOn(primary.config().name());
         var discarded = speculation != null ? speculation.discarded() : null;
         if (discarded != null) turnUsage.discarded(discarded);
         // JCLAW-108: route the actual LLM call through the effective modelId,
@@ -1130,6 +1131,7 @@ final class StreamingAgentRunner {
         var promoted = routed != null ? promoteRoutedFailover(routed, accumulator, agent, conversation, channelType, cb) : null;
         if (promoted != null) {
             primary = promoted;
+            turnUsage.recordedOn(primary.config().name());
             effectiveModelIdForCall = Objects.requireNonNull(
                     ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured");
             thinkingMode = ModelResolver.resolveThinkingMode(agent, conversation, primary);

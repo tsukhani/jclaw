@@ -1071,6 +1071,10 @@ public final class LoadTestRunner {
             // JCLAW-901 writes costUsd only when the provider reported one, so its absence
             // means "not billed / not reported", never "free".
             double costUsd = obj.has("costUsd") ? obj.get("costUsd").getAsDouble() : 0d;
+            // A fallback's bill sits beside the reply's own (JF-1251), and the run paid it too.
+            if (obj.get("failover") instanceof JsonObject failover && failover.has("costUsd")) {
+                costUsd += failover.get("costUsd").getAsDouble();
+            }
             long promptTokens = obj.has("prompt") ? obj.get("prompt").getAsLong() : 0L;
             return new RowTokenStats(visible, internal, rate, promptTokens, completion, costUsd);
         } catch (Exception _) {

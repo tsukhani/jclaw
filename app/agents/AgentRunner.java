@@ -903,6 +903,7 @@ public class AgentRunner {
 
         long loopStartNs = System.nanoTime();
         var turnUsage = new LlmProvider.TurnUsage();
+        turnUsage.recordedOn(primary.config().name());
         var loopMessages = messages;
         var outcome = LlmProvider.callCountingRounds(turnUsage, () -> ToolCallLoopRunner.callWithToolLoop(
                 agent, stubConv, null, loopMessages, tools, primary, fallback,
@@ -1119,6 +1120,7 @@ public class AgentRunner {
         trace.mark(LatencyTrace.PROLOGUE_DONE);
         long loopStartNs = System.nanoTime();
         var turnUsage = new LlmProvider.TurnUsage();
+        turnUsage.recordedOn(prepared.primary().config().name());
         var loopInput = prepared;
         var frames = new ToolCallLoopRunner.RoundFrames(broadcast::status, broadcast::toolCall);
         // LLM call loop — no transaction open, JDBC connection back in pool
