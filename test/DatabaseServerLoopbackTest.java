@@ -25,7 +25,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -159,7 +158,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         assertEquals(0, run.exit(), run.out());
         devJvms.add(Long.parseLong(Files.readString(home.resolve("server.pid")).strip()));
         var recorded = args().resolve("play");
-        waitFor(() -> Files.exists(recorded));
+        AwaitFixture.await().untilAsserted(() -> assertTrue(Files.exists(recorded), "the start never ran play"));
         return Files.readAllLines(recorded);
     }
 
@@ -180,7 +179,8 @@ class DatabaseServerLoopbackTest extends UnitTest {
         var holder = pb.start();
         holders.add(holder);
         var lock = db.resolveSibling(db.getFileName() + ".lock.db");
-        waitFor(() -> serverPort(lock) > 0);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(serverPort(lock) > 0,
+                "the holder's H2 server never wrote its port to " + lock));
         return holder;
     }
 
@@ -277,14 +277,6 @@ class DatabaseServerLoopbackTest extends UnitTest {
     /** The H2 jar the application runs on. */
     private static String h2Jar() throws Exception {
         return Path.of(Shell.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-    }
-
-    private static void waitFor(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out");
-            Thread.sleep(50);
-        }
     }
 
     private static void executable(Path file, String body) throws IOException {
