@@ -462,11 +462,23 @@ function inFork(path, ctx) {
 const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
   "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
 
+// worktree, stash, tag and clean also list or preview, and reading the fork stays allowed.
+const TAG_READS = /^(?:-l|--list|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged|-n\d*)(?:=|$)/;
+
+function writesInFork(sub, rest) {
+  if (!FORK_GIT_WRITES.has(sub)) return false;
+  if (sub === "worktree") return rest[0] !== "list";
+  if (sub === "stash") return rest[0] !== "list" && rest[0] !== "show";
+  if (sub === "tag") return rest.length > 0 && !rest.some((a) => TAG_READS.test(a));
+  if (sub === "clean") return !rest.some((a) => a === "--dry-run" || /^-[A-Za-z]*n/.test(a));
+  return true;
+}
+
 function gitRule(cmd, ctx) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
-  if (FORK_GIT_WRITES.has(sub) && inFork(where, ctx)) return deny("fork");
+  if (writesInFork(sub, rest) && inFork(where, ctx)) return deny("fork");
   if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
