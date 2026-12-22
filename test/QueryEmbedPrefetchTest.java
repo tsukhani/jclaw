@@ -10,7 +10,9 @@ import utils.LatencyTrace;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -21,31 +23,49 @@ import java.util.function.Function;
 class QueryEmbedPrefetchTest extends UnitTest {
 
     private static final float[] VECTOR = {1f, 0f, 0f, 0f};
-    private static final long HOLD_MS = 400;
 
     private final List<String> embedded = Collections.synchronizedList(new ArrayList<>());
 
     private Function<String, float[]> embedderHolding(long holdMs) {
         return text -> {
             embedded.add(text);
-            sleep(holdMs);
+            try {
+                // The trace times the embedding on System.nanoTime, so the hold it must show has to be real.
+                if (holdMs > 0) SimulatedDelay.of(holdMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
             return VECTOR;
         };
     }
 
     @Test
     void theEmbeddingRunsBesideTheClassifierAndIsNotRequestedAgain() throws Exception {
-        long startNs = System.nanoTime();
-        var prefetch = QueryEmbedPrefetch.start("what changed today", null, embedderHolding(HOLD_MS));
-        sleep(HOLD_MS); // the classifier's wait on the turn thread
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var embeddedOn = new AtomicReference<Thread>();
+        var prefetch = QueryEmbedPrefetch.start("what changed today", null, text -> {
+            embedded.add(text);
+            embeddedOn.set(Thread.currentThread());
+            started.countDown();
+            try {
+                if (!release.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("never released");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            return VECTOR;
+        });
+        // Stands in for the classifier's wait on the turn thread: the embedding runs during it.
+        assertTrue(started.await(30, TimeUnit.SECONDS), "the embedding started while the turn thread waited");
+        release.countDown();
         var embedding = QueryEmbedPrefetch.callWith(prefetch,
-                () -> QueryEmbedPrefetch.embed("what changed today", embedderHolding(HOLD_MS)));
-        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+                () -> QueryEmbedPrefetch.embed("what changed today", embedderHolding(0)));
 
         assertArrayEquals(VECTOR, embedding);
         assertEquals(List.of("what changed today"), embedded, "the prompt build must take the started embedding");
-        assertTrue(elapsedMs < 2 * HOLD_MS - 100,
-                "the two waits overlap: %d ms, where one after the other takes %d".formatted(elapsedMs, 2 * HOLD_MS));
+        assertNotSame(Thread.currentThread(), embeddedOn.get(), "the embedding ran beside the turn thread");
     }
 
     @Test
@@ -53,7 +73,7 @@ class QueryEmbedPrefetchTest extends UnitTest {
         var channel = "qep-trace-" + System.nanoTime();
         var trace = LatencyTrace.forTurn(channel, null);
         var prefetch = QueryEmbedPrefetch.start("note it", trace, embedderHolding(50));
-        QueryEmbedPrefetch.callWith(prefetch, () -> QueryEmbedPrefetch.embed("note it", embedderHolding(50)));
+        QueryEmbedPrefetch.callWith(prefetch, () -> QueryEmbedPrefetch.embed("note it", embedderHolding(0)));
         trace.mark(LatencyTrace.PROLOGUE_DONE);
         trace.end();
 
@@ -138,14 +158,5 @@ class QueryEmbedPrefetchTest extends UnitTest {
 
         assertEquals(1L, LatencyStats.snapshot().getAsJsonObject(channel)
                 .getAsJsonObject("prologue_route").get("count").getAsLong());
-    }
-
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
     }
 }
