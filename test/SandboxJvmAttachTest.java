@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -159,17 +160,26 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                 "-Xmx64m", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", source.toString())
                 .directory(scratch.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         started.add(process);
-        for (int i = 0; i < 600 && process.isAlive(); i++) {
-            var ready = Files.readAllLines(log).stream().filter(l -> l.startsWith("ready ")).findFirst();
-            if (ready.isPresent()) {
-                var parts = ready.get().split(" ", 3);
-                var socket = Path.of(parts[2]).resolve(".java_pid" + parts[1]);
-                sockets.add(socket);
-                return new Jvm(Long.parseLong(parts[1]), socket);
-            }
-            Thread.sleep(50);
+        var ready = new AtomicReference<String>();
+        AwaitFixture.await()
+                .failFastWithReason(() -> "the throwaway JVM exited: " + readQuietly(log), () -> !process.isAlive())
+                .untilAsserted(() -> {
+                    ready.set(Files.readAllLines(log).stream().filter(l -> l.startsWith("ready ")).findFirst()
+                            .orElse(null));
+                    assertNotNull(ready.get(), () -> "the throwaway JVM did not start: " + readQuietly(log));
+                });
+        var parts = ready.get().split(" ", 3);
+        var socket = Path.of(parts[2]).resolve(".java_pid" + parts[1]);
+        sockets.add(socket);
+        return new Jvm(Long.parseLong(parts[1]), socket);
+    }
+
+    private static String readQuietly(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (IOException e) {
+            return "unreadable: " + e;
         }
-        throw new AssertionError("the throwaway JVM did not start: " + Files.readString(log));
     }
 
     private Process startSleep() throws IOException {
@@ -458,7 +468,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var claimed = new AtomicBoolean();
         var remover = Thread.ofPlatform().start(() -> {
             try {
-                for (int i = 0; i < 400 && !claimed.get() && !Files.exists(ready); i++) Thread.sleep(50);
+                AwaitFixture.await().atMost(Duration.ofSeconds(20)).until(() -> claimed.get() || Files.exists(ready));
                 if (Files.exists(ready) && claimed.compareAndSet(false, true)) Files.delete(socket);
             } catch (Exception e) {
                 failure.set(e);
@@ -913,7 +923,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                 .directory(runFolder.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         started.add(first);
         var ready = runFolder.resolve("first.ready");
-        for (int i = 0; i < 900 && !Files.exists(ready) && first.isAlive(); i++) Thread.sleep(100);
+        AwaitFixture.await().atMost(Duration.ofSeconds(90)).until(() -> Files.exists(ready) || !first.isAlive());
         assertTrue(Files.exists(ready), "the first run did not start its JVM: " + Files.readString(output));
         var parts = Files.readString(ready).strip().split(" ");
         var jvm = new Jvm(Long.parseLong(parts[0]),
