@@ -100,11 +100,6 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
      * event with the given {@code type} fires (or {@code timeout} elapses).
      * Returns the SSE payload of the first matching event, or {@code null} on
      * timeout — caller assertions decide whether absence is acceptable.
-     *
-     * <p>Uses a {@link CountDownLatch} instead of a Thread.sleep polling loop:
-     * the latch is released by the bus's dispatch thread the instant the
-     * matching event arrives, so the helper wakes immediately rather than at
-     * the next poll tick.
      */
     private String waitForEvent(String type, Runnable trigger, Duration timeout) throws InterruptedException {
         var latch = new CountDownLatch(1);

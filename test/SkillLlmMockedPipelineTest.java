@@ -116,12 +116,11 @@ class SkillLlmMockedPipelineTest extends TransactionalUnitTest {
         ConfigService.set("skillsPromotion.model", "mock-model");
         // refresh() is CAS-guarded and silently skips when another thread is
         // mid-refresh — retry until the mock provider is actually visible.
-        for (int i = 0; i < 20 && llm.ProviderRegistry.get(PROVIDER_NAME) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             llm.ProviderRegistry.refresh();
-            Thread.sleep(50);
-        }
-        assertNotNull(llm.ProviderRegistry.get(PROVIDER_NAME),
-                "mock LLM provider must be registered before the pipeline tests run");
+            assertNotNull(llm.ProviderRegistry.get(PROVIDER_NAME),
+                    "mock LLM provider must be registered before the pipeline tests run");
+        });
         stagedDir = Files.createTempDirectory("skill-llm-mock-");
     }
 
