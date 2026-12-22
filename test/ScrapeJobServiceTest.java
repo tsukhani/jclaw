@@ -14,6 +14,7 @@ import models.MessageRole;
 import models.ScrapeJob;
 import models.ScrapeJobPage;
 import models.TelegramBinding;
+import org.awaitility.core.ThrowingRunnable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -269,8 +270,8 @@ class ScrapeJobServiceTest extends UnitTest {
                 "a paused job's pages so far are combined too");
         assertNotNull(Tx.run(() -> ((ScrapeJobPage) ScrapeJobPage.find("job.id = ?1", id).first()).harvest),
                 "what a resume replays is kept while the job can resume");
-        Thread.sleep(200);
-        assertFalse(turned.get(), "a pause is not an ending: nothing is posted");
+        holdsFor(Duration.ofMillis(200),
+                () -> assertFalse(turned.get(), "a pause is not an ending: nothing is posted"));
 
         assertEquals(ScrapeJobService.ResumeResult.RESUMED, Tx.run(() -> ScrapeJobService.resume(id)));
         var end = awaitEnd(id);
@@ -389,8 +390,7 @@ class ScrapeJobServiceTest extends UnitTest {
         assertEquals(ScrapeJob.State.INTERRUPTED, interrupted.state());
         assertTrue(interrupted.stopReason().startsWith("interrupted 3 times"), interrupted.stopReason());
         assertTrue(read(agent, "scrapes/%d/combined.md".formatted(id)).contains("# One"));
-        Thread.sleep(200);
-        assertEquals(1, runs.size(), "it is not started on its own");
+        holdsFor(Duration.ofMillis(200), () -> assertEquals(1, runs.size(), "it is not started on its own"));
 
         assertEquals(ScrapeJobService.ResumeResult.RESUMED, Tx.run(() -> ScrapeJobService.resume(id)));
         var end = awaitEnd(id);
@@ -501,8 +501,7 @@ class ScrapeJobServiceTest extends UnitTest {
                 (a, c, notice, owner) -> turned.set(true));
 
         awaitEnd(id);
-        Thread.sleep(300);
-        assertFalse(turned.get());
+        holdsFor(Duration.ofMillis(300), () -> assertFalse(turned.get(), "a job with no conversation posts nothing"));
     }
 
     @Test
@@ -627,16 +626,8 @@ class ScrapeJobServiceTest extends UnitTest {
             listener.discovered(2);
             if (!resume.recorded().containsKey("https://jobs.test/one")) {
                 listener.page(fetched("https://jobs.test/one", "# One"));
-                long deadline = System.nanoTime() + WAIT.toNanos();
-                while (!listener.stopRequested() && System.nanoTime() < deadline) {
-                    try {
-                        Thread.sleep(20);
-                    } catch (InterruptedException _) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
-                if (listener.stopRequested()) return new WebScrapeTool.JobCrawl("Scraped 1 page\n", "stopped on request", null);
+                AwaitFixture.await().atMost(WAIT).until(listener::stopRequested);
+                return new WebScrapeTool.JobCrawl("Scraped 1 page\n", "stopped on request", null);
             }
             listener.page(fetched("https://jobs.test/two", "# Two"));
             return new WebScrapeTool.JobCrawl("Scraped 2 pages\n", null, null);
@@ -702,7 +693,7 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     /** A stub provider answering at {@code baseUrl}, registered before this returns. */
-    private static void registerModel(String provider, String baseUrl) throws InterruptedException {
+    private static void registerModel(String provider, String baseUrl) {
         Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
@@ -711,11 +702,10 @@ class ScrapeJobServiceTest extends UnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     /** A scrape job's completion notice, posted as {@link ScrapeJobService} posts one, and its conversation. */
@@ -822,16 +812,14 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     private static void await(BooleanSupplier condition, String what) {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out waiting until " + what);
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
-        }
+        AwaitFixture.await().atMost(WAIT).untilAsserted(() -> assertTrue(condition.getAsBoolean(), what));
+    }
+
+    /** Fails as soon as {@code check} does within {@code window}: what must not happen in it never does. */
+    private static void holdsFor(Duration window, ThrowingRunnable check) {
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFast("broken within " + window.toMillis() + " ms", check)
+                .untilAsserted(check);
     }
 
     private static String read(Agent agent, String path) throws IOException {
