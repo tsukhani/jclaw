@@ -18,6 +18,7 @@ import services.ConfigService;
 import services.Tx;
 import utils.CircuitBreakers;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -300,7 +301,7 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
         return save(name, McpServer.Transport.STDIO, cfg.toString(), false);
     }
 
-    private static long connectedHttpServer(String name, String url) throws InterruptedException {
+    private static long connectedHttpServer(String name, String url) {
         var id = httpServer(name, url, "{}");
         Tx.run(() -> {
             McpServer row = McpServer.findById(id);
@@ -309,12 +310,11 @@ class ApiMcpServersTestCandidateTest extends FunctionalTest {
             return null;
         });
         McpConnectionManager.connect(Tx.run(() -> McpServer.<McpServer>findById(id)));
-        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-        while (!(McpConnectionManager.status(name) == McpServer.Status.CONNECTED
-                && stored(id).status() == McpServer.Status.CONNECTED)) {
-            if (System.nanoTime() > deadline) fail("never connected: " + McpConnectionManager.lastError(name));
-            Thread.sleep(20);
-        }
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(name),
+                    () -> "never connected: " + McpConnectionManager.lastError(name));
+            assertEquals(McpServer.Status.CONNECTED, stored(id).status(), "the CONNECTED status was never stored");
+        });
         return id;
     }
 

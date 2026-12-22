@@ -126,11 +126,9 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         login();
         withViewServer(server -> {
             // The connect writes its status in the background; read once it has, so both reads see one row.
-            var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-            while (Tx.run(() -> McpServer.findByName(server).status) != McpServer.Status.CONNECTED) {
-                if (System.nanoTime() > deadline) fail("the CONNECTED status was never stored");
-                Thread.sleep(20);
-            }
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                    McpServer.Status.CONNECTED, Tx.run(() -> McpServer.findByName(server).status),
+                    "the CONNECTED status was never stored"));
             JsonObject row = null;
             for (var e : JsonParser.parseString(getContent(GET("/api/mcp-servers"))).getAsJsonArray()) {
                 if (e.getAsJsonObject().get("name").getAsString().equals(server)) row = e.getAsJsonObject();
@@ -994,12 +992,10 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         }
     }
 
-    private static void awaitConnected(String name) throws InterruptedException {
-        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-        while (McpConnectionManager.status(name) != McpServer.Status.CONNECTED) {
-            if (System.nanoTime() > deadline) fail("never connected: " + McpConnectionManager.lastError(name));
-            Thread.sleep(20);
-        }
+    private static void awaitConnected(String name) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                McpServer.Status.CONNECTED, McpConnectionManager.status(name),
+                () -> "never connected: " + McpConnectionManager.lastError(name)));
     }
 
     /**
@@ -1534,14 +1530,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         return GET("/api/mcp-servers/elicitations?conversationId=" + conversationId);
     }
 
-    private JsonArray awaitPending(long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            var pending = JsonParser.parseString(getContent(pendingIn(conversationId))).getAsJsonArray();
-            if (!pending.isEmpty()) return pending;
-            Thread.sleep(20);
-        }
-        throw new AssertionError("no form ever waited in conversation " + conversationId);
+    private JsonArray awaitPending(long conversationId) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .alias("a form waiting in conversation " + conversationId)
+                .until(() -> JsonParser.parseString(getContent(pendingIn(conversationId))).getAsJsonArray(),
+                        pending -> !pending.isEmpty());
     }
 
     private Http.Response answer(String id, String body) {
@@ -2551,10 +2544,10 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    /** Spin until {@code cond}, evaluated in a fresh committed Tx, holds — up to
-     *  10s — then return; fail with {@code msg} if it never does. Defends against
+    /** Waits until {@code cond}, evaluated in a fresh committed Tx, holds — up to
+     *  10s — then returns; fails with {@code msg} if it never does. Defends against
      *  the rare cross-connection commit-visibility lag (a commit not yet visible
-     *  to another connection). Normally returns on the first read with no sleep. */
+     *  to another connection). Normally returns on the first read with no pause. */
     private static void awaitCommitted(java.util.concurrent.Callable<Boolean> cond, String msg) {
         awaitCommitted(cond, () -> msg);
     }
@@ -2564,12 +2557,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         // 10s, not 2s (JCLAW-615 follow-up): the barrier polls every 10ms and
         // returns on the first success, so a generous deadline costs nothing
         // when timing is healthy — but 2s expired on a heavily loaded box.
-        var deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (Boolean.TRUE.equals(Tx.run(cond::call))) return;
-            try { Thread.sleep(10); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
-        }
-        org.junit.jupiter.api.Assertions.fail(msg.get());
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertTrue(Boolean.TRUE.equals(Tx.run(cond::call)), msg));
     }
 
     /** What stop()'s cleanup left behind. It logs and swallows a failed delete, and skips the sweep while
