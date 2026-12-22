@@ -641,7 +641,7 @@ class DeliveryDispatcherTest extends UnitTest {
         var agent = createAgent("ds-tg-file");
         AgentService.writeWorkspaceFile(agent.name, "report.pdf", "%PDF");
         var token = telegramToken();
-        long bindingId = enableTelegram(agent, token);
+        enableTelegram(agent, token);
         onTelegram(token, mock -> {
             mock.enqueueResponse("sendDocument", 200, sentMessage(401));
             mock.enqueueResponse("sendMessage", 200, sentMessage(402));

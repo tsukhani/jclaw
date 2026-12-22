@@ -85,7 +85,7 @@ class ApiScrapeJobsControllerTest extends FunctionalTest {
     // --- the operator's form ----------------------------------------------------------------
 
     @Test
-    void theOperatorStartsAJobPastTheAgentCeilingsWithoutChangingSettings() throws Exception {
+    void theOperatorStartsAJobPastTheAgentCeilingsWithoutChangingSettings() {
         login();
         var before = webScrapeSettings();
         int pages = Tx.run(WebScrapeSettings::jobMaxPages) + 50;

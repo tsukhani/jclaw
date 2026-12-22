@@ -1782,7 +1782,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aPhotosDocumentCopyStillUploadingWhenTheWaitEndsIsLeftToLandAfterTheTurnsSendReturns() throws Exception {
+    void aPhotosDocumentCopyStillUploadingWhenTheWaitEndsIsLeftToLandAfterTheTurnsSendReturns() {
         String token = "copy-late-" + System.nanoTime();
         var agent = services.AgentService.create("copy-late-agent", "openrouter", "gpt-4.1");
         services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");

@@ -366,7 +366,7 @@ class McpConnectStopTest extends UnitTest {
         });
 
         var attempt = "MCP server '" + server.name + "' connect attempt %d failed: " + LOGGED_ERROR;
-        assertEquals(Stream.concat(IntStream.rangeClosed(1, 20).mapToObj(i -> attempt.formatted(i)),
+        assertEquals(Stream.concat(IntStream.rangeClosed(1, 20).mapToObj(attempt::formatted),
                         Stream.of("MCP server '" + server.name + "' failed 20 connects in a row, so JClaw turned it off"))
                 .toList(), lines);
         var row = reload(server);

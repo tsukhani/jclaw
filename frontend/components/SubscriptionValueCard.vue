@@ -120,10 +120,9 @@ const filterNote = computed(() => {
 </script>
 
 <template>
-  <div
-    role="group"
+  <fieldset
     :aria-labelledby="`subscription-card-${sub.provider}-name`"
-    class="w-full border border-border bg-muted/20 flex items-stretch"
+    class="w-full min-w-0 border border-border bg-muted/20 flex items-stretch"
     :data-testid="`subscription-card-${sub.provider}`"
   >
     <div
@@ -674,5 +673,5 @@ const filterNote = computed(() => {
         </table>
       </div>
     </div>
-  </div>
+  </fieldset>
 </template>

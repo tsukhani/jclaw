@@ -38,7 +38,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
     private long alienPid;
 
     @BeforeEach
-    void seed() throws Exception {
+    void seed() {
         // shell.sandbox and the allowlist are process-global and read on every exec.
         ShellSandboxDefaults.resetUnconfined();
         AuthFixture.seedAdminPassword("changeme");
@@ -73,7 +73,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
     }
 
     @Test
-    void theOperatorListsAndStopsAnyAgentsProcess() throws Exception {
+    void theOperatorListsAndStopsAnyAgentsProcess() {
         login();
         var listed = pids(GET("/api/processes"));
         assertTrue(listed.contains(callerPid) && listed.contains(alienPid), "both agents' processes: " + listed);
@@ -97,7 +97,7 @@ class ApiProcessesControllerTest extends FunctionalTest {
     }
 
     @Test
-    void deletingAConversationStopsWhatItsCommandsLeftRunning() throws Exception {
+    void deletingAConversationStopsWhatItsCommandsLeftRunning() {
         var callerName = agentNames.getFirst();
         Long conversationId = Tx.run(() -> ConversationService.create(Agent.findByName(callerName), "web", "procapi").id);
         startInBackground(callerName, "sleep 4773", conversationId);

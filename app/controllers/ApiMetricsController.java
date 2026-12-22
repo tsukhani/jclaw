@@ -745,10 +745,12 @@ public class ApiMetricsController extends Controller {
                 .map(r -> new CostRow(r.at().toString(), r.agentId(), r.channelType(), r.usageJson(), r.provider()))
                 .toList();
         var fleetWide = agentId == null && channelType == null;
-        var subscriptions = "true".equals(params.get("subscriptions")) && RequestPrincipal.isOperatorOrMainAgent()
-                ? SubscriptionValue.forFleet(resetAt, AppClock.now(), fleetWide ? since : null,
-                        fleetWide ? read : List.of())
-                : List.<SubscriptionValue.ProviderValue>of();
+        var subscriptions = List.<SubscriptionValue.ProviderValue>of();
+        if ("true".equals(params.get("subscriptions")) && RequestPrincipal.isOperatorOrMainAgent()) {
+            subscriptions = fleetWide
+                    ? SubscriptionValue.forFleet(resetAt, AppClock.now(), since, read)
+                    : SubscriptionValue.forFleet(resetAt, AppClock.now(), null, List.of());
+        }
 
         renderJSON(GSON.toJson(new CostResponse(since.toString(), resetAt != null ? resetAt.toString() : null, rows,
                 subscriptions)));

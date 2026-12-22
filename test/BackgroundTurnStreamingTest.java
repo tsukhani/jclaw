@@ -600,7 +600,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
     // --- the notice the turn reads ---
 
     @Test
-    void aWakeOnABusyConversationQueuesWithItsNoticeAndTheDrainedTurnReadsIt() throws Exception {
+    void aWakeOnABusyConversationQueuesWithItsNoticeAndTheDrainedTurnReadsIt() {
         script.add(json(reply("Read it.")));
         var convo = seedConversation("web");
         long held = ConversationQueue.tryAcquireOwnership(convo.id,

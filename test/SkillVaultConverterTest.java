@@ -1332,7 +1332,7 @@ class SkillVaultConverterTest extends UnitTest {
      * gave the same fallback name and the conversion never returned.
      */
     @Test
-    void aNameWithNoRoomForItsNumberIsCutSoEachValueGetsItsOwnName() throws Exception {
+    void aNameWithNoRoomForItsNumberIsCutSoEachValueGetsItsOwnName() {
         var full = "A".repeat(55) + "_PASSWORD";
         var roomFor9 = "B".repeat(53) + "_PASSWORD";
 

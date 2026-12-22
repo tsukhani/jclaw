@@ -277,8 +277,12 @@ public final class ParallelToolExecutor {
         var committed = commitToolResults(toolCalls, results, currentMessages, onToolCall, imageCollector, sink,
                 roundText(currentMessages, toolCalls));
         if (committed && toolImages != null) toolImages.addRound(toolCalls, results);
+        return yieldedRunIds(toolCalls, results);
+    }
+
+    private static List<Long> yieldedRunIds(List<ToolCall> toolCalls, ToolRegistry.ToolResult[] results) {
         var yieldedOn = new ArrayList<Long>();
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < results.length; i++) {
             var result = results[i];
             var runId = result == null ? null
                     : ToolCallLoopRunner.yieldedRunId(toolCalls.get(i).function().name(), result.text());

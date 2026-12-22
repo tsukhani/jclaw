@@ -1067,9 +1067,12 @@ describe('ChatMessage usage card', () => {
 
       tab(amount()!)
       await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+      expect(tipTexts()).toEqual([CHIP_TIP])
 
       tab(chip()!)
       await until(() => document.activeElement === pillEl && usageCard() === null)
+      expect(document.activeElement).toBe(pillEl)
+      expect(usageCard()).toBeNull()
     }
     finally {
       c.unmount()
@@ -1088,8 +1091,11 @@ describe('ChatMessage usage card', () => {
       await until(() => document.activeElement === chip())
       tab(chip()!)
       await until(() => document.activeElement === metric() && onlyTip('total_duration'))
+      expect(tipTexts()).toEqual(['total_duration'])
       tab(metric()!)
       await until(() => document.activeElement === pillEl && usageCard() === null)
+      expect(document.activeElement).toBe(pillEl)
+      expect(usageCard()).toBeNull()
     }
     finally {
       c.unmount()
@@ -1106,9 +1112,12 @@ describe('ChatMessage usage card', () => {
 
       tab(chip()!, true)
       await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
+      expect(tipTexts()).toEqual([LISTED_BREAKDOWN])
 
       tab(amount()!, true)
       await until(() => document.activeElement === pillEl && usageCard() === null)
+      expect(document.activeElement).toBe(pillEl)
+      expect(usageCard()).toBeNull()
     }
     finally {
       c.unmount()

@@ -2558,7 +2558,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         // returns on the first success, so a generous deadline costs nothing
         // when timing is healthy — but 2s expired on a heavily loaded box.
         AwaitFixture.await().atMost(Duration.ofSeconds(10))
-                .untilAsserted(() -> assertTrue(Boolean.TRUE.equals(Tx.run(cond::call)), msg));
+                .untilAsserted(() -> assertEquals(Boolean.TRUE, Tx.run(cond::call), msg));
     }
 
     /** What stop()'s cleanup left behind. It logs and swallows a failed delete, and skips the sweep while

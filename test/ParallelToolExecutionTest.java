@@ -1624,7 +1624,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallThatEndsWhileAnotherRunsSaysSoAtOnceAndTheRoundStillCommitsInDeclaredOrder() throws Exception {
+    void aCallThatEndsWhileAnotherRunsSaysSoAtOnceAndTheRoundStillCommitsInDeclaredOrder() {
         var firstStarted = new CountDownLatch(1);
         var secondEnded = new CountDownLatch(1);
         ToolRegistry.publish(List.of(
@@ -1680,7 +1680,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallsEndCarriesItsResultTextAndItsStructuredPayload() throws Exception {
+    void aCallsEndCarriesItsResultTextAndItsStructuredPayload() {
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             @Override public String name() { return "rich_x"; }
             @Override public String description() { return "Returns a structured result for the test."; }
@@ -1710,7 +1710,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallThatThrowsSaysItEndedWithTheErrorResultItsRoundSaves() throws Exception {
+    void aCallThatThrowsSaysItEndedWithTheErrorResultItsRoundSaves() {
         ToolRegistry.publish(List.of(outsideCheckThrows("check_throws", false)));
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
@@ -1729,7 +1729,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aCallWithNoIdOnlySaysWhichToolItUses() throws Exception {
+    void aCallWithNoIdOnlySaysWhichToolItUses() {
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
         var conversation = (Conversation) ConversationService.findById(ids[1]);
@@ -1744,7 +1744,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void callsWithABlankIdOnlySayWhichToolsTheyUse() throws Exception {
+    void callsWithABlankIdOnlySayWhichToolsTheyUse() {
         long[] ids = seedAgentAndConversation();
         var agent = (Agent) Agent.findById(ids[0]);
         var conversation = (Conversation) ConversationService.findById(ids[1]);
@@ -1763,7 +1763,7 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anEndWhoseStructuredResultIsNotJsonIsLoggedAndTheRoundStillSavesTheResult() throws Exception {
+    void anEndWhoseStructuredResultIsNotJsonIsLoggedAndTheRoundStillSavesTheResult() {
         var notJson = "{\"results\":";
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
             @Override public String name() { return "broken_rich"; }

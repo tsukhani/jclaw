@@ -177,7 +177,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const wrapper = await mountPanel()
     try {
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
-      expect(card.attributes('role')).toBe('group')
+      expect(card.element.tagName).toBe('FIELDSET')
       expect(card.find('h3').text()).toBe('Ollama Cloud')
       expect(wrapper.find('[data-testid="subscription-provider-ollama-cloud"]').exists()).toBe(false)
 
@@ -455,7 +455,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const wrapper = await mountPanel()
     try {
       const box = wrapper.find('[data-testid="combined-total"]')
-      expect([box.attributes('tabindex'), box.attributes('role'), box.attributes('aria-label')]).toEqual(['0', 'region', 'Combined total'])
+      expect([box.element.tagName, box.attributes('tabindex'), box.attributes('aria-label')]).toEqual(['SECTION', '0', 'Combined total'])
     }
     finally {
       wrapper.unmount()

@@ -41,7 +41,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
     private static final String SLACK_BOT = "B0889";
 
     @Test
-    void aSlackMessageThatWaitsKeepsItsSendersDisplayNameElseRealNameElseNone() throws Exception {
+    void aSlackMessageThatWaitsKeepsItsSendersDisplayNameElseRealNameElseNone() {
         var agent = agent("jf889-slack-");
         var channelId = "C0889" + System.nanoTime();
         var binding = slackBinding(agent);
@@ -63,8 +63,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     @Test
-    void aSlackMembersFirstWaitingMessageIsUnnamedAndTheirNextCarriesTheNameUsersInfoGaveThroughARestart()
-            throws Exception {
+    void aSlackMembersFirstWaitingMessageIsUnnamedAndTheirNextCarriesTheNameUsersInfoGaveThroughARestart() {
         var agent = agent("jf1246-named-");
         var channelId = "C1246" + System.nanoTime();
         var binding = slackBinding(agent, botToken());
@@ -83,7 +82,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     @Test
-    void aSlackMembersMessageSentWhileTheirNameIsLookedUpStartsNoSecondLookup() throws Exception {
+    void aSlackMembersMessageSentWhileTheirNameIsLookedUpStartsNoSecondLookup() {
         var agent = agent("jf1246-inflight-");
         var channelId = "C1246" + System.nanoTime();
         var binding = slackBinding(agent, botToken());
@@ -111,7 +110,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     @Test
-    void aSlackEventThatCarriesAUserProfileIsNamedFromItAndLooksNothingUp() throws Exception {
+    void aSlackEventThatCarriesAUserProfileIsNamedFromItAndLooksNothingUp() {
         var agent = agent("jf1246-profile-");
         var channelId = "C1246" + System.nanoTime();
         var binding = slackBinding(agent, botToken());

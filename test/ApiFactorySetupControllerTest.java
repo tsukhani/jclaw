@@ -74,7 +74,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void clearSeams() throws Exception {
+    void clearSeams() {
         for (var id : started) awaitFinished(id);
         FactoryHome.setHomeForTest(null);
         FactoryProcess.setRunnerForTest(null);
@@ -131,7 +131,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
         });
     }
 
-    private JsonObject awaitDone(String id) throws Exception {
+    private JsonObject awaitDone(String id) {
         awaitFinished(id);
         return json(GET("/api/factory/setup/install/" + id));
     }
@@ -219,7 +219,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     // --- install ---
 
     @Test
-    void installReturns202AtOnceAndThePollShowsTheOutcome() throws Exception {
+    void installReturns202AtOnceAndThePollShowsTheOutcome() {
         var release = new CountDownLatch(1);
         installer = (c, d, t) -> {
             await(release);
@@ -245,7 +245,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aNonZeroExitOrAThrowingRunnerIsFailed() throws Exception {
+    void aNonZeroExitOrAThrowingRunnerIsFailed() {
         login();
         installer = (c, d, t) -> new FactoryProcess.ExecResult(2, "boom\n", false);
         var failed = awaitDone(startInstall().get("id").getAsString());
@@ -261,7 +261,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aTimedOutOrUnstartableInstallIsFailedWithItsReason() throws Exception {
+    void aTimedOutOrUnstartableInstallIsFailedWithItsReason() {
         login();
         installer = (c, d, t) -> new FactoryProcess.ExecResult(-1, "", true);
         var timedOut = awaitDone(startInstall().get("id").getAsString());
@@ -288,7 +288,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @Test
-    void outputOverTheCapKeepsTheTailAndIsTruncated() throws Exception {
+    void outputOverTheCapKeepsTheTailAndIsTruncated() {
         var big = "x".repeat(600 * 1024) + "THE-END\n";
         FactoryProcess.setRunnerForTest((c, d, t) -> new FactoryProcess.ExecResult(0, big, false));
         login();
@@ -345,7 +345,7 @@ class ApiFactorySetupControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aFinishedInstallDropsTheCachedProbes() throws Exception {
+    void aFinishedInstallDropsTheCachedProbes() {
         login();
         FactoryStatus.current("Mac OS X");
         awaitDone(startInstall().get("id").getAsString());

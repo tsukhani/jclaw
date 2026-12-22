@@ -67,7 +67,7 @@ class WhatsAppHeldSendTest extends UnitTest {
     }
 
     @Test
-    void aLoginForAnotherBindingSendsNothing() throws Exception {
+    void aLoginForAnotherBindingSendsNothing() {
         long id = unusedBindingId();
         var sent = new AtomicInteger();
 

@@ -59,7 +59,7 @@ class TaskFireSubagentsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void cancellingATaskRunKillsTheSubagentsItStarted() throws Exception {
+    void cancellingATaskRunKillsTheSubagentsItStarted() {
         var childFuture = new CompletableFuture<AgentRunner.RunResult>();
         TaskRunRegistry.register(taskRunId);
         SubagentRegistry.register(childRunId, childFuture);

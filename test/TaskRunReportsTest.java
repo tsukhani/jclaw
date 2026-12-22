@@ -396,7 +396,7 @@ class TaskRunReportsTest extends UnitTest {
     // ==================== the bus ====================
 
     @Test
-    void theListenerReportsASettledFailedOrCancelledRunOnAThreadThatInheritsNoTrust() throws Exception {
+    void theListenerReportsASettledFailedOrCancelledRunOnAThreadThatInheritsNoTrust() {
         var agent = agent("bus");
         var chat = webChat(agent);
         var task = task(agent, "bus-task", null);

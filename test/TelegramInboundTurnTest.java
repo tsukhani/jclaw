@@ -82,7 +82,7 @@ class TelegramInboundTurnTest extends UnitTest {
     }
 
     @Test
-    void aFailedPollingTurnTellsTheSenderAndNamesTheBinding() throws Exception {
+    void aFailedPollingTurnTellsTheSenderAndNamesTheBinding() {
         // A null agent throws inside prepareInboundAttachments, which reads the agent name
         // to stage the download: a deterministic in-turn failure with no network and no run.
         var message = new InboundMessage("chat-1", "private", "hi", "42", "ada", "Ada", false,

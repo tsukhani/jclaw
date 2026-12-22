@@ -230,7 +230,7 @@ class SubagentRegistryStateTest extends UnitTest {
     }
 
     @Test
-    void unregisterDisarmsAPendingYieldTimeout() throws Exception {
+    void unregisterDisarmsAPendingYieldTimeout() {
         var cf = new CompletableFuture<>();
         var id = reg(707_1013L, cf);
         assertTrue(SubagentRegistry.scheduleYieldTimeout(id, 1));

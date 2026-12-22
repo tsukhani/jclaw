@@ -481,7 +481,7 @@ class ApprovalPromptTest extends UnitTest {
     }
 
     @Test
-    void aPartOfExactlyItsChannelsLimitIsSent() throws Exception {
+    void aPartOfExactlyItsChannelsLimitIsSent() {
         var posts = new CopyOnWriteArrayList<List<LayoutBlock>>();
         var token = slackToken(posts, _ -> true);
 

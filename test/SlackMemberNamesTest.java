@@ -55,7 +55,7 @@ class SlackMemberNamesTest extends UnitTest {
     }
 
     @Test
-    void aNameIsServedUntilFifteenMinutesAfterItWasAskedForThenAskedForAgain() throws Exception {
+    void aNameIsServedUntilFifteenMinutesAfterItWasAskedForThenAskedForAgain() {
         var binding = BINDINGS.decrementAndGet();
         try (var slack = SlackUserInfoFixture.answering((_, _) -> SlackUserInfoFixture.named("Mei Lin"))) {
             assertEquals("Mei Lin", at(ASKED, () -> SlackMemberNames.lookUp(binding, TEAM, TOKEN, "U711")));

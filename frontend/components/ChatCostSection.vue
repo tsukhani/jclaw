@@ -1926,13 +1926,13 @@ defineExpose({ refresh })
               </div>
             </div>
           </div>
-          <div
+          <section
             v-if="view === 'table'"
             data-testid="free-table"
             tabindex="0"
-            role="region"
             aria-label="Free models"
-            class="overflow-x-auto border-t border-border focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+            class="overflow-x-auto border-t border-border focus-visible:outline-2 focus-visible:-outline-offset-2
+                   focus-visible:outline-ring"
           >
             <table class="w-full min-w-[42rem] text-xs table-fixed">
               <thead class="text-fg-muted bg-muted/20">
@@ -2011,7 +2011,7 @@ defineExpose({ refresh })
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </section>
           <div
             v-else
             class="px-4 py-3 border-t border-border grid items-center gap-x-3 gap-y-1.5 text-xs grid-cols-[minmax(0,1fr)_minmax(0,3fr)_auto]"
@@ -2055,13 +2055,13 @@ defineExpose({ refresh })
              Shown whenever a section has a row to total,
              so a window with no usage still totals what is paid. -->
         <!-- Focusable so a keyboard can scroll it sideways below 42rem, where it holds nothing else to focus (WCAG 2.1.1). -->
-        <div
+        <section
           v-if="hasCombinedTotal"
           data-testid="combined-total"
           tabindex="0"
-          role="region"
           aria-label="Combined total"
-          class="overflow-x-auto pt-6 bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          class="overflow-x-auto pt-6 bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2
+                 focus-visible:outline-ring"
         >
           <table class="w-full min-w-[42rem] text-xs table-fixed">
             <!-- Explicit colgroup so table-fixed has a column-width source
@@ -2148,7 +2148,7 @@ defineExpose({ refresh })
               </tr>
             </tbody>
           </table>
-        </div>
+        </section>
       </template>
     </div>
 

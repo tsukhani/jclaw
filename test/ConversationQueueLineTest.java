@@ -166,7 +166,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
-    void aRequestResumedWhileNothingRunsStartsAtOnce() throws InterruptedException {
+    void aRequestResumedWhileNothingRunsStartsAtOnce() {
         long convId = conversation(22802L);
         busyWith(convId, "A", "B", "C");
         long gen = ConversationQueue.currentGeneration(convId);
@@ -357,7 +357,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
-    void runNowWhileNothingRunsStartsTheRequestAtOnce() throws InterruptedException {
+    void runNowWhileNothingRunsStartsTheRequestAtOnce() {
         long convId = conversation(22815L);
         busyWith(convId, "A", "B", "C");
         long gen = ConversationQueue.currentGeneration(convId);
@@ -425,7 +425,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
-    void aPauseWhileNothingRunsSaysIdleAndAResumeThatStartsTheRequestSaysBusyFirst() throws InterruptedException {
+    void aPauseWhileNothingRunsSaysIdleAndAResumeThatStartsTheRequestSaysBusyFirst() {
         long convId = conversation(22831L);
         idleWithPaused(convId, "A", "B");
         long b = id(convId, "B");
@@ -473,7 +473,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
-    void runNowTellsEveryTabTheConversationIsBusyInEachOutcome() throws InterruptedException {
+    void runNowTellsEveryTabTheConversationIsBusyInEachOutcome() {
         long promoted = conversation(22836L);
         busyWith(promoted, "A", "B", "C");
         long c = id(promoted, "C");
@@ -496,7 +496,7 @@ class ConversationQueueLineTest extends UnitTest {
     }
 
     @Test
-    void runNowThatStopsATurnSaysBusyBeforeTheRequestItHandsOnCanSayIdle() throws InterruptedException {
+    void runNowThatStopsATurnSaysBusyBeforeTheRequestItHandsOnCanSayIdle() {
         long convId = conversation(22850L);
         var flag = busyWith(convId, "A", "B", "C");
         var turn = ConversationQueue.ownerTurnOf(convId, flag);

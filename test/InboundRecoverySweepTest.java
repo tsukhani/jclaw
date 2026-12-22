@@ -801,7 +801,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aWebLineRunsAfterARestartInTheOrderTheOperatorLeftItAndAPausedRequestStaysPaused() throws Exception {
+    void aWebLineRunsAfterARestartInTheOrderTheOperatorLeftItAndAPausedRequestStaysPaused() {
         var agent = persistAgent();
         var web = persistConversation(agent, "web", "admin");
         commit();
@@ -851,7 +851,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRestoredMessageNeitherCancelsALiveTurnNorDropsAMessageSentSinceTheRestart() throws Exception {
+    void aRestoredMessageNeitherCancelsALiveTurnNorDropsAMessageSentSinceTheRestart() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         commit();
@@ -871,7 +871,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void restoredMessagesKeepTheirOrderAheadOfAFreshOneIn() throws Exception {
+    void restoredMessagesKeepTheirOrderAheadOfAFreshOneIn() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         commit();
@@ -888,7 +888,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void restoredMessagesRunBeforeOnesThatArrivedSinceTheRestart() throws Exception {
+    void restoredMessagesRunBeforeOnesThatArrivedSinceTheRestart() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         commit();
@@ -953,7 +953,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void noMessageAQueueClearDroppedRunsAfterARestart() throws Exception {
+    void noMessageAQueueClearDroppedRunsAfterARestart() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         commit();
@@ -979,7 +979,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopEndsARestoredMessagesTurnAsItEndsADrainedOne() throws Exception {
+    void aStopEndsARestoredMessagesTurnAsItEndsADrainedOne() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
         commit();
@@ -1297,7 +1297,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     /** Stands in for the held turn ending: its drain runs what queued behind it. */
-    private static void finishHeldTurn(Conversation convo) throws InterruptedException {
+    private static void finishHeldTurn(Conversation convo) {
         long generation = ConversationQueue.currentGeneration(convo.id);
         QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
         AwaitFixture.awaitIdle(convo.id);

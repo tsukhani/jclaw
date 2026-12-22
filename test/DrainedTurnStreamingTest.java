@@ -139,7 +139,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     // --- the watchers get each token as the model sends it ---
 
     @Test
-    void aDrainedMessagesTokensReachTheConversationsWatchersWhileTheModelIsStillSendingItsReply() throws Exception {
+    void aDrainedMessagesTokensReachTheConversationsWatchersWhileTheModelIsStillSendingItsReply() {
         var convo = seedConversation("web");
         var heard = new CountDownLatch(1);
         script.add(streamedInTwo("Hel", "lo.", heard));
@@ -172,7 +172,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aMessageTheBootSweepRestoresStreamsItsTokensToTheConversationsWatchers() throws Exception {
+    void aMessageTheBootSweepRestoresStreamsItsTokensToTheConversationsWatchers() {
         var convo = seedConversation("web");
         storeBeforeTheRestart(convo, ASK);
         var heard = new CountDownLatch(1);
@@ -204,7 +204,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     // --- what the turn saves, times and logs ---
 
     @Test
-    void aDrainedTurnSavesTheRowsAndUsageASyncTurnSavesAndKeepsItsReasoning() throws Exception {
+    void aDrainedTurnSavesTheRowsAndUsageASyncTurnSavesAndKeepsItsReasoning() {
         script.addAll(List.of(json(toolCall()), json(thoughtReply("Done.", THOUGHT)), json(toolCall()),
                 json(thoughtReply("Done.", THOUGHT))));
         var drained = seedConversation("web");
@@ -234,7 +234,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aDrainedTurnsTraceTimesWhatASyncTurnTimedPlusItsFirstTokenAndToolRound() throws Exception {
+    void aDrainedTurnsTraceTimesWhatASyncTurnTimedPlusItsFirstTokenAndToolRound() {
         script.addAll(List.of(json(toolCall()), json(reply("Done.")), json(toolCall()), json(reply("Done."))));
         var suffix = Long.toString(System.nanoTime() % 10_000_000_000L);
         var syncChannel = "jf679-sync-" + suffix;
@@ -282,7 +282,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     // --- the queue ---
 
     @Test
-    void messagesQueuedBehindATurnRunInTheOrderTheyWereSentEachStreamingToTheWatchers() throws Exception {
+    void messagesQueuedBehindATurnRunInTheOrderTheyWereSentEachStreamingToTheWatchers() {
         script.addAll(List.of(json(reply("One.")), json(reply("Two."))));
         var convo = seedConversation("web");
         var sink = new ConversationTurnStreamTest.RecordingSink();
@@ -310,7 +310,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void aDrainedWakeWhoseNoticeWasWithdrawnAfterTheHandOverRunsNothingAndHandsTheConversationOn() throws Exception {
+    void aDrainedWakeWhoseNoticeWasWithdrawnAfterTheHandOverRunsNothingAndHandsTheConversationOn() {
         script.add(json(reply("Next answered.")));
         var convo = seedConversation("web");
         long held = hold(convo);
@@ -398,8 +398,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     // --- the operator's Stop ---
 
     @Test
-    void anOperatorStopOfADrainedTurnBeforeItsFirstTokenEndsItUnderTheStopMarkerAndRunsTheNextMessage()
-            throws Exception {
+    void anOperatorStopOfADrainedTurnBeforeItsFirstTokenEndsItUnderTheStopMarkerAndRunsTheNextMessage() {
         var release = new CountDownLatch(1);
         var reached = new CountDownLatch(1);
         // A tool call, so a stopped turn that went on would ask the model for another round.
@@ -437,7 +436,7 @@ class DrainedTurnStreamingTest extends UnitTest {
     }
 
     @Test
-    void anOperatorStopOfADrainedTurnMidStreamKeepsWhatItsWatchersSawUnderTheStopNote() throws Exception {
+    void anOperatorStopOfADrainedTurnMidStreamKeepsWhatItsWatchersSawUnderTheStopNote() {
         var heard = new CountDownLatch(1);
         script.addAll(List.of(streamedInTwo("Hel", "lo.", heard), json(reply("Next answered."))));
         var convo = seedConversation("web");

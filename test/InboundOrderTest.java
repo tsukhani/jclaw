@@ -26,7 +26,7 @@ class InboundOrderTest extends UnitTest {
     private final List<String> entered = new CopyOnWriteArrayList<>();
 
     @Test
-    void aChatsMessagesReachTheirConversationInTheOrderTheyArrived() throws Exception {
+    void aChatsMessagesReachTheirConversationInTheOrderTheyArrived() {
         var first = new CompletableFuture<Void>();
         var second = new CompletableFuture<Void>();
         lane.submit("telegram", "chat", "test-inbound", handOff("first", first));
@@ -43,7 +43,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageWaitsWhileTheOneBeforeItIsStillBeingPrepared() throws Exception {
+    void aMessageWaitsWhileTheOneBeforeItIsStillBeingPrepared() {
         var downloaded = new CountDownLatch(1);
         lane.submit("telegram", "chat", "test-inbound", () -> {
             entered.add("photo");
@@ -59,7 +59,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void anotherChatsMessageDoesNotWait() throws Exception {
+    void anotherChatsMessageDoesNotWait() {
         var first = new CompletableFuture<Void>();
         try {
             lane.submit("telegram", "chat-a", "test-inbound", handOff("telegram a", first));
@@ -73,7 +73,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageWhoseHandOffThrowsLetsTheNextOneIn() throws Exception {
+    void aMessageWhoseHandOffThrowsLetsTheNextOneIn() {
         lane.submit("telegram", "chat", "test-inbound", () -> {
             entered.add("first");
             throw new IllegalStateException("the binding's lookup failed");
@@ -84,7 +84,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageWhoseTurnFailsToStartLetsTheNextOneIn() throws Exception {
+    void aMessageWhoseTurnFailsToStartLetsTheNextOneIn() {
         var first = new CompletableFuture<Void>();
         lane.submit("telegram", "chat", "test-inbound", handOff("first", first));
         lane.submit("telegram", "chat", "test-inbound", handOff("second", taken()));
@@ -95,7 +95,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageHeldBeforeItIsHandedOnKeepsThePlaceItTookOnArrival() throws Exception {
+    void aMessageHeldBeforeItIsHandedOnKeepsThePlaceItTookOnArrival() {
         var forward = lane.reserve("telegram", "chat");
         lane.submit("telegram", "chat", "test-inbound", handOff("question", taken()));
 
@@ -105,7 +105,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageMergedIntoAnEarlierOneIsTakenInWithIt() throws Exception {
+    void aMessageMergedIntoAnEarlierOneIsTakenInWithIt() {
         var album = new CompletableFuture<Void>();
         var firstPhoto = lane.reserve("telegram", "chat");
         lane.reserve("telegram", "chat").merged();
@@ -120,7 +120,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageMergedWithNothingAheadOfItHoldsNoOneUp() throws Exception {
+    void aMessageMergedWithNothingAheadOfItHoldsNoOneUp() {
         lane.reserve("telegram", "chat").merged();
         var next = EventLogger.captureForTest(
                 () -> lane.submit("telegram", "chat", "test-inbound", handOff("next", taken())));
@@ -130,7 +130,7 @@ class InboundOrderTest extends UnitTest {
     }
 
     @Test
-    void aMessageArrivingBehindOneNotYetTakenInSaysItWaits() throws Exception {
+    void aMessageArrivingBehindOneNotYetTakenInSaysItWaits() {
         var first = new CompletableFuture<Void>();
         var alone = EventLogger.captureForTest(
                 () -> lane.submit("telegram", "chat", "test-inbound", handOff("first", first)));

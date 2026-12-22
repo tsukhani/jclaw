@@ -68,7 +68,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void whatACommandLeftRunningIsListedWithTheConversationThatStartedIt() throws Exception {
+    void whatACommandLeftRunningIsListedWithTheConversationThatStartedIt() {
         execIn(4242L, "sleep 4751 & echo started");
         var entry = awaitListed("sleep 4751");
         assertEquals(4242L, entry.conversationId());
@@ -78,14 +78,14 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aProcessThatRedirectsItsOwnOutputIsStillFound() throws Exception {
+    void aProcessThatRedirectsItsOwnOutputIsStillFound() {
         execIn(null, "sleep 4752 > /dev/null 2>&1 & echo started");
         var entry = awaitListed("sleep 4752");
         assertNull(entry.conversationId());
     }
 
     @Test
-    void stopEndsTheProcessWithItsDescendantsAndNothingElse() throws Exception {
+    void stopEndsTheProcessWithItsDescendantsAndNothingElse() {
         execIn(1L, "sh -c 'sleep 4753; echo done' & echo started");
         awaitListed("sleep 4753");
         var shell = BackgroundProcesses.list(List.of(agent)).stream()
@@ -98,7 +98,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theSweepStopsAProcessOnlyOnceItsLifetimeHasPassed() throws Exception {
+    void theSweepStopsAProcessOnlyOnceItsLifetimeHasPassed() {
         execIn(1L, "sleep 4754 & echo started");
         var started = awaitListed("sleep 4754").started();
         AppClock.runWith(Clock.fixed(started.plus(Duration.ofHours(23)), ZoneOffset.UTC),
@@ -117,7 +117,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void deletingAConversationStopsOnlyWhatItLeftRunning() throws Exception {
+    void deletingAConversationStopsOnlyWhatItLeftRunning() {
         execIn(5001L, "sleep 4755 & echo started");
         execIn(5002L, "sleep 4756 & echo started");
         awaitListed("sleep 4755");
@@ -268,7 +268,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void deletingTheAgentStopsWhatItsCommandsLeftRunning() throws Exception {
+    void deletingTheAgentStopsWhatItsCommandsLeftRunning() {
         execIn(1L, "sleep 4758 & echo started");
         awaitListed("sleep 4758");
         AgentService.delete(agent);
@@ -276,7 +276,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void deletingTheAgentStopsWhatItsConversationsHandOffChildLeftRunningInTheCalleesWorkspace() throws Exception {
+    void deletingTheAgentStopsWhatItsConversationsHandOffChildLeftRunningInTheCalleesWorkspace() {
         var callee = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
         var handOff = conversation(callee, conversation(agent, null));
         var calleesOwn = conversation(callee, null);
@@ -294,7 +294,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     }
 
     @Test
-    void anAgentDeleteThatRollsBackLeavesItsHandOffChildsProcessRunning() throws Exception {
+    void anAgentDeleteThatRollsBackLeavesItsHandOffChildsProcessRunning() {
         var callee = AgentService.create(CALLEE, "openrouter", "gpt-4.1");
         var handOff = conversation(callee, conversation(agent, null));
         execIn(callee, handOff.id, "sleep 4766 & echo started");

@@ -214,7 +214,7 @@ class MemoryCaptureSourceTest extends UnitTest {
     }
 
     @Test
-    void aWakeDrainedFromBehindABusyTurnStoresCitingTheAnnounceThoughAnInlineChildSavedARowSince() throws Exception {
+    void aWakeDrainedFromBehindABusyTurnStoresCitingTheAnnounceThoughAnInlineChildSavedARowSince() {
         var parent = agent(null);
         var child = agent(parent);
         ToolRegistryFixture.publishForTest(List.of(inlineChild(child), new MemoryTool()));

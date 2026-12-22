@@ -494,7 +494,7 @@ class ScrapeJobServiceTest extends UnitTest {
     }
 
     @Test
-    void aJobWithNoConversationPostsNothing() throws Exception {
+    void aJobWithNoConversationPostsNothing() {
         var agent = agent("sj-silent");
         var turned = new AtomicBoolean();
         var id = submit(agent, null, crawler(null, fetched("https://jobs.test/a", "# Alpha")),

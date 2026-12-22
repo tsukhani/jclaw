@@ -1172,10 +1172,13 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
     private static void awaitAWriteBlockedOnTheRunRow() {
         AwaitFixture.await().atMost(Duration.ofSeconds(15))
                 .alias("an update of the run's row waiting on the kill's open transaction")
-                .until(() -> SeparateTx.run(() -> ((Number) JPA.em().createNativeQuery(
-                        "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
-                                + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
-                        .getSingleResult()).longValue()), blocked -> blocked > 0);
+                .until(() -> SeparateTx.run(() -> {
+                    var blockers = (Number) JPA.em().createNativeQuery(
+                            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
+                                    + " AND LOWER(EXECUTING_STATEMENT) LIKE 'update subagent_run %'")
+                            .getSingleResult();
+                    return blockers.longValue();
+                }), blocked -> blocked > 0);
     }
 
     private static SubagentRun.Status statusOf(Long runId) {

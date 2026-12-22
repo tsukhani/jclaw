@@ -367,7 +367,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
     }
 
     @Test
-    void aStopWhileTheSyncProloguesTransactionHoldsTheUnsavedMessageStillSendsTheNoticeOnce() throws Exception {
+    void aStopWhileTheSyncProloguesTransactionHoldsTheUnsavedMessageStillSendsTheNoticeOnce() {
         var conversationId = conversation("telegram", PEER);
         var agent = agent();
         var sent = new CopyOnWriteArrayList<String>();

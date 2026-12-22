@@ -18,7 +18,8 @@ const time = computed(() => timeOfDay(props.until))
 // The dock shows the oldest question first, and `until` is the soonest deadline, which may be another one's.
 const title = computed(() => {
   if (props.count === 1) {
-    return `A question waits for your answer. Open the conversation to answer it${time.value ? ` by ${time.value}` : ''}.`
+    const by = time.value ? ` by ${time.value}` : ''
+    return `A question waits for your answer. Open the conversation to answer it${by}.`
   }
   const lapses = time.value ? ` One lapses at ${time.value}.` : ''
   return `${props.count} questions wait for your answer. Open the conversation to answer them.${lapses}`

@@ -704,6 +704,47 @@ async function commitRename(convo: Conversation, value: string) {
   await reload({ moved: convo.id })
 }
 
+/**
+ * Renaming swaps the whole Name cell for this input. The draft is never bound back into a ref: reading it off the event
+ * at commit time keeps the cell from re-rendering on every keystroke, which would drop the caret.
+ */
+function renameInput(convo: Conversation, v: string | null) {
+  return h('input', {
+    'type': 'text',
+    'value': v ?? '',
+    'maxlength': 100,
+    'aria-label': 'Conversation name',
+    'data-testid': 'rename-input',
+    'class': 'w-full max-w-56 bg-surface-elevated border border-ring px-1.5 py-0.5 text-sm text-fg-strong focus:outline-hidden',
+    'onVnodeMounted': ({ el }) => {
+      const input = el as HTMLInputElement
+      input.focus()
+      input.select()
+    },
+    'onClick': (e: Event) => e.stopPropagation(),
+    'onKeydown': (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        commitRename(convo, (e.target as HTMLInputElement).value)
+      }
+      else if (e.key === 'Escape') {
+        e.preventDefault()
+        cancelRename()
+      }
+    },
+    'onBlur': (e: FocusEvent) => commitRename(convo, (e.target as HTMLInputElement).value),
+  })
+}
+
+/** Waiting leads: the one badge that asks the operator for something. */
+function rowBadges(convo: Conversation) {
+  return [
+    ...(isWaiting(convo) ? [h(ConversationWaitingBadge, { count: convo.questionsWaiting ?? 0, until: convo.waitingUntil })] : []),
+    ...(convo.running ? [h(ConversationRunningBadge, { since: convo.runningSince })] : []),
+    ...(convo.backgroundGoing ? [h(ConversationBackgroundBadge, { count: convo.backgroundGoing })] : []),
+  ]
+}
+
 function toggleTagging(convo: Conversation) {
   actionNotice.value = null
   taggingId.value = taggingId.value === convo.id ? null : convo.id
@@ -792,36 +833,7 @@ const columns: DataTableColumn<Conversation>[] = [
     cell: ({ row, getValue }) => {
       const v = getValue() as string | null
       const convo = row.original
-      // Renaming swaps the whole cell for an input. The draft is never bound
-      // back into a ref: reading it off the event at commit time keeps the cell
-      // from re-rendering on every keystroke, which would drop the caret.
-      if (renamingId.value === convo.id) {
-        return h('input', {
-          'type': 'text',
-          'value': v ?? '',
-          'maxlength': 100,
-          'aria-label': 'Conversation name',
-          'data-testid': 'rename-input',
-          'class': 'w-full max-w-56 bg-surface-elevated border border-ring px-1.5 py-0.5 text-sm text-fg-strong focus:outline-hidden',
-          'onVnodeMounted': ({ el }) => {
-            const input = el as HTMLInputElement
-            input.focus()
-            input.select()
-          },
-          'onClick': (e: Event) => e.stopPropagation(),
-          'onKeydown': (e: KeyboardEvent) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              commitRename(convo, (e.target as HTMLInputElement).value)
-            }
-            else if (e.key === 'Escape') {
-              e.preventDefault()
-              cancelRename()
-            }
-          },
-          'onBlur': (e: FocusEvent) => commitRename(convo, (e.target as HTMLInputElement).value),
-        })
-      }
+      if (renamingId.value === convo.id) return renameInput(convo, v)
       const starred = convo.starred === true
       // JCLAW-267: session-mode subagent conversations carry a
       // parentConversationId — render an inline "subagent" pill alongside
@@ -864,12 +876,7 @@ const columns: DataTableColumn<Conversation>[] = [
           }, 'subagent'),
         )
       }
-      // Waiting leads: the one badge that asks the operator for something.
-      const badges = [
-        ...(isWaiting(convo) ? [h(ConversationWaitingBadge, { count: convo.questionsWaiting ?? 0, until: convo.waitingUntil })] : []),
-        ...(convo.running ? [h(ConversationRunningBadge, { since: convo.runningSince })] : []),
-        ...(convo.backgroundGoing ? [h(ConversationBackgroundBadge, { count: convo.backgroundGoing })] : []),
-      ]
+      const badges = rowBadges(convo)
       // As in the Agent cell, grid-cols-1 lets the title shrink below its max-w-56: at 1280, with a select column and a
       // WhatsApp row's channel and peer, the other columns leave it about 210 px, and a side conversation's line shares it.
       // Only the title line: a badge cannot shrink, so the badges must still set the column's minimum or they spill
@@ -1119,7 +1126,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
       </div>
     </div>
 
-    <!-- Outside every v-if, so the region is in the page before its first message. -->
+    <!-- Outside every v-if, so the region is in the page before its first message. A status region, not <output>, which is form-associated (as NotificationBar.vue's toasts). -->
     <p
       class="sr-only"
       role="status"

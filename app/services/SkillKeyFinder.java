@@ -96,6 +96,12 @@ final class SkillKeyFinder {
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_]*+(?:\\.[A-Za-z_]++)*+");
     /** What may follow a value at the end of its line: closing quotes and brackets, and a sentence's stop. */
     private static final Pattern LINE_END = Pattern.compile("[\\s\"'`)}\\],;.]*+");
+    private static final String TAG_NAME = "((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))";
+    private static final String TAG_ESCAPED_DOUBLE = "\\\\\"(?:[^\"\\\\<]|\\\\[^\"<])*+\\\\\"";
+    private static final String TAG_ESCAPED_SINGLE = "\\\\'(?:[^'\\\\<]|\\\\[^'<])*+\\\\'";
+    private static final String TAG_BACKTICK_QUOTED = "`\"(?:[^\"`<]|`[^\"<])*+`\"";
+    private static final String TAG_VALUE = "\"[^\"<]*+\"|'[^'<]*+'|" + TAG_ESCAPED_DOUBLE + "|" + TAG_ESCAPED_SINGLE
+            + "|" + TAG_BACKTICK_QUOTED;
     /**
      * An XML element's start tag, as Maven's {@code <password>} is: the redactor masks a value only after a name and a
      * colon or an equals sign, so it masks no element's text. A namespace's prefix is not the name. XML allows a
@@ -103,18 +109,20 @@ final class SkillKeyFinder {
      * escaped quotes {@link #ATTRIBUTE} reads too; a quote no {@code =} opens, as an unquoted {@code realm=Bob's} has,
      * is a character of the tag.
      */
-    private static final Pattern START_TAG = Pattern.compile("<((?:[A-Za-z_][\\w.-]{0,63}+:)?+([A-Za-z_][\\w.-]{0,127}+))"
-            + "(\\s(?:[^<>\"'=]++|=\\s*+(?:\"[^\"<]*+\"|'[^'<]*+'|\\\\\"(?:[^\"\\\\<]|\\\\[^\"<])*+\\\\\""
-            + "|\\\\'(?:[^'\\\\<]|\\\\[^'<])*+\\\\'|`\"(?:[^\"`<]|`[^\"<])*+`\")|[=\"'])*+)?+>");
+    private static final Pattern START_TAG = Pattern.compile(
+            "<" + TAG_NAME + "(\\s(?:[^<>\"'=]++|=\\s*+(?:" + TAG_VALUE + ")|[=\"'])*+)?+>");
+    private static final String ESCAPED_DOUBLE_TEXT = "(?:[^\"\\\\]|\\\\[^\"])*+";
+    private static final String ESCAPED_SINGLE_TEXT = "(?:[^'\\\\]|\\\\[^'])*+";
+    private static final String BACKTICK_QUOTED_TEXT = "(?:[^\"`]|`[^\"])*+";
     /**
      * An attribute, its value in quotes or in the escaped quotes of a script's string, as Java's {@code \"} and
      * PowerShell's {@code `"} are; there any other escape, as a backslash's {@code \\}, is part of the value. A quote
      * written twice, as a C# verbatim string escapes one, is not read (JF-1334): XML's {@code key=""} is an empty
      * value.
      */
-    private static final Pattern ATTRIBUTE = Pattern.compile("([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+"
-            + "(?:\"([^\"]*+)\"|'([^']*+)'|\\\\\"((?:[^\"\\\\]|\\\\[^\"])*+)\\\\\""
-            + "|\\\\'((?:[^'\\\\]|\\\\[^'])*+)\\\\'|`\"((?:[^\"`]|`[^\"])*+)`\")");
+    private static final Pattern ATTRIBUTE = Pattern.compile("([A-Za-z_][\\w.:-]{0,127}+)\\s*+=\\s*+(?:\"([^\"]*+)\""
+            + "|'([^']*+)'|\\\\\"(" + ESCAPED_DOUBLE_TEXT + ")\\\\\"|\\\\'(" + ESCAPED_SINGLE_TEXT + ")\\\\'|`\"("
+            + BACKTICK_QUOTED_TEXT + ")`\")");
     private static final String KEY = "key";
     private static final String NAME = "name";
     private static final String VALUE = "value";
@@ -133,13 +141,15 @@ final class SkillKeyFinder {
      * {@code Enter your password}, so the value after any other key is a label.
      */
     private static final Pattern PLIST_KEY_NAME = Pattern.compile("[A-Za-z_][\\w.:-]{0,127}+");
+    private static final String RESOURCE_TYPES_A_TO_I = "anim|animator|array|attr|bool|color|dimen|drawable|font|fraction"
+            + "|id|integer";
+    private static final String RESOURCE_TYPES_L_TO_X = "layout|menu|mipmap|plurals|raw|string|style|xml";
     /**
      * An Android resource reference, as a manifest's {@code @string/google_maps_key} or
      * {@code @android:string/untitled} gives one: it names where a value is.
      */
-    private static final Pattern RESOURCE_REFERENCE = Pattern.compile("@(?:[A-Za-z_][\\w.]*+:)?+"
-            + "(?:anim|animator|array|attr|bool|color|dimen|drawable|font|fraction|id|integer|layout|menu|mipmap"
-            + "|plurals|raw|string|style|xml)/[A-Za-z_][\\w.]*+");
+    private static final Pattern RESOURCE_REFERENCE = Pattern.compile("@(?:[A-Za-z_][\\w.]*+:)?+(?:"
+            + RESOURCE_TYPES_A_TO_I + "|" + RESOURCE_TYPES_L_TO_X + ")/[A-Za-z_][\\w.]*+");
     private static final String QUOTES = "\"'`";
     /** A script's code between the literals holding its tags, as {@code '+token+'} and PHP's {@code ".$pass."} are. */
     private static final Pattern CONCATENATION = Pattern.compile("(?s)[\"'`]\\s*+[+.&].*[+.&]\\s*+[\"'`]");
@@ -179,16 +189,20 @@ final class SkillKeyFinder {
     private static final Set<String> NO_NAME = Set.of("AUTHORIZATION", "COOKIE", "BEARER", "BASIC", "U", "USER", "P");
     private static final int MIN_TOKEN_RUN = 8;
     private static final String PGP_PRIVATE_KEY_BEGIN = "-----BEGIN PGP PRIVATE KEY BLOCK-----";
+    /** The end of an armor line the body must still follow, so never the end of the input. */
+    private static final String ARMOR_LINE_BREAK = "[ \\t]*+\\r?\\n";
     private static final String ARMOR_LINE_END = "[ \\t]*+(?:\\r?\\n|\\z)";
+    private static final String ARMOR_HEADER = "[ \\t]*+[A-Za-z][A-Za-z0-9-]*+:[^\\r\\n]*+" + ARMOR_LINE_BREAK;
+    private static final String ARMOR_BODY_LINE = "[ \\t]*+[A-Za-z0-9+/]++={0,2}+" + ARMOR_LINE_END;
+    private static final String ARMOR_CHECKSUM = "[ \\t]*+=[A-Za-z0-9+/]{4}" + ARMOR_LINE_END;
     /**
      * GnuPG's armored private key (RFC 4880 6.2), which the redactor's private-key shape misses, as it needs
      * {@code PRIVATE KEY-----}: armor headers, a blank line, radix-64 lines and a checksum, each line maybe indented, as
      * in a YAML block. The END line is optional, as the redactor's is for a PEM key, so a block cut short still counts.
      */
-    private static final Pattern PGP_PRIVATE_KEY = Pattern.compile(PGP_PRIVATE_KEY_BEGIN + ARMOR_LINE_END
-            + "(?:[ \\t]*+[A-Za-z][A-Za-z0-9-]*+:[^\\r\\n]*+" + ARMOR_LINE_END + ")*+(?:[ \\t]*+\\r?\\n)?+"
-            + "(?<body>(?:[ \\t]*+[A-Za-z0-9+/]++={0,2}+" + ARMOR_LINE_END + ")++)"
-            + "(?:[ \\t]*+=[A-Za-z0-9+/]{4}" + ARMOR_LINE_END + ")?+(?:[ \\t]*+-----END PGP PRIVATE KEY BLOCK-----)?+");
+    private static final Pattern PGP_PRIVATE_KEY = Pattern.compile(PGP_PRIVATE_KEY_BEGIN + ARMOR_LINE_BREAK + "(?:"
+            + ARMOR_HEADER + ")*+(?:" + ARMOR_LINE_BREAK + ")?+(?<body>(?:" + ARMOR_BODY_LINE + ")++)(?:" + ARMOR_CHECKSUM
+            + ")?+(?:[ \\t]*+-----END PGP PRIVATE KEY BLOCK-----)?+");
     /**
      * One of GnuPG's armor lines: a body shorter, as {@code xxxx} is, is a placeholder, as is one or two characters
      * repeated.

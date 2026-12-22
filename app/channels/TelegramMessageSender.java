@@ -139,7 +139,9 @@ final class TelegramMessageSender {
         // A forum topic's conversation key carries its thread id, which Telegram takes as its own field (JCLAW-1605).
         var to = TelegramMessageAddressing.chatAddress(peerId);
         var sent = new TelegramSentIds();
-        if (!sent.call(() -> sendTurn(to.chatId(), text, agent, null, to.threadId()))) return SendResult.FAILED;
+        if (!Boolean.TRUE.equals(sent.call(() -> sendTurn(to.chatId(), text, agent, null, to.threadId())))) {
+            return SendResult.FAILED;
+        }
         return SendResult.sent(sent.ids().stream().map(String::valueOf).toList());
     }
 

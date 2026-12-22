@@ -553,9 +553,12 @@ describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF
 
       tab(amount()!)
       await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
+      expect(tips()).toEqual([CHIP_TIP])
 
       tab(chip()!)
       await until(() => document.activeElement === triggerEl && text('context-summary') === undefined)
+      expect(document.activeElement).toBe(triggerEl)
+      expect(text('context-summary')).toBeUndefined()
     }
     finally {
       component.unmount()
@@ -572,9 +575,12 @@ describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF
 
       tab(chip()!, true)
       await until(() => document.activeElement === amount() && onlyTip(BREAKDOWN))
+      expect(tips()).toEqual([BREAKDOWN])
 
       tab(amount()!, true)
       await until(() => document.activeElement === triggerEl && text('context-summary') === undefined)
+      expect(document.activeElement).toBe(triggerEl)
+      expect(text('context-summary')).toBeUndefined()
     }
     finally {
       component.unmount()

@@ -240,7 +240,7 @@ class ApiTurnStreamingTest extends FunctionalTest {
     }
 
     @Test
-    void anInvokedTurnCutOffAtItsOutputLimitAnswersTheTextItGotAndSavesItMarkedCutOff() throws Exception {
+    void anInvokedTurnCutOffAtItsOutputLimitAnswersTheTextItGotAndSavesItMarkedCutOff() {
         script.add(json(cutOff("Cut sh")));
 
         var response = invoke(ASK);
@@ -410,7 +410,7 @@ class ApiTurnStreamingTest extends FunctionalTest {
     }
 
     @Test
-    void anInvokedTurnWhoseProviderRefusesAnswersTheErrorReplyItSaves() throws Exception {
+    void anInvokedTurnWhoseProviderRefusesAnswersTheErrorReplyItSaves() {
         script.add(status(400, "refused"));
 
         var response = invoke(ASK);

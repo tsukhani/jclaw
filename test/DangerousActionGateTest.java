@@ -928,7 +928,7 @@ class DangerousActionGateTest extends UnitTest {
     }
 
     @Test
-    void unboundMeansNotTheOwner() throws Exception {
+    void unboundMeansNotTheOwner() {
         // Fail-closed polarity: a channel that cannot identify its sender binds nothing, so it
         // keeps prompting.
         var agent = boundAgent("gate-owner-unbound");

@@ -814,7 +814,7 @@ class McpConnectionManagerTest extends UnitTest {
         });
     }
 
-    private static void awaitStarted(HeldServer held, int processes) throws InterruptedException {
+    private static void awaitStarted(HeldServer held, int processes) {
         awaitTrue(processes + " process(es) to start", 10_000, () -> {
             try {
                 return held.started().size() >= processes;

@@ -386,7 +386,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aTimeoutKillsTheForkedDescendantsToo() throws Exception {
+    void aTimeoutKillsTheForkedDescendantsToo() {
         var result = tool.execute("""
                 {"command": "sleep 4713 & sleep 4714; wait", "timeout": 1}
                 """, agent);

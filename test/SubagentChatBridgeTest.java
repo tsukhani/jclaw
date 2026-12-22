@@ -79,7 +79,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
 
     // The chat stream is closed after 12 minutes without a frame, and a turn waiting on a subagent sends none.
     @Test
-    void aWaitingTurnHearsFromItsSubagentOnlyWhileTheSubagentWorks() throws Exception {
+    void aWaitingTurnHearsFromItsSubagentOnlyWhileTheSubagentWorks() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var statuses = new CopyOnWriteArrayList<String>();
@@ -142,7 +142,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     private static final String MARK = "{\"type\":\"status\",\"content\":\"marker turn\"}";
 
     @Test
-    void aWaitingTurnsWatchersHearItsSubagentStillWorkingOnlyWhileTheSubagentWorks() throws Exception {
+    void aWaitingTurnsWatchersHearItsSubagentStillWorkingOnlyWhileTheSubagentWorks() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var sink = new ConversationTurnStreamTest.RecordingSink();
@@ -196,7 +196,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRelayStaysWithTheTurnThatWaitedAndSendsTheNextTurnNothing() throws Exception {
+    void aRelayStaysWithTheTurnThatWaitedAndSendsTheNextTurnNothing() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var waiting = ConversationTurnStream.begin(conversationId, ConversationTurnStreamTest.generation());
@@ -222,7 +222,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRelayInAChatStreamTurnReachesItsTabAndTheConversationStreamOnceEach() throws Exception {
+    void aRelayInAChatStreamTurnReachesItsTabAndTheConversationStreamOnceEach() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var sink = new ConversationTurnStreamTest.RecordingSink();
@@ -258,8 +258,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRelayStillReachesTheConversationStreamOnceAfterAQueuedTabDroppedTheRunningTabsRegistration()
-            throws Exception {
+    void aRelayStillReachesTheConversationStreamOnceAfterAQueuedTabDroppedTheRunningTabsRegistration() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var sink = new ConversationTurnStreamTest.RecordingSink();
@@ -429,7 +428,7 @@ class SubagentChatBridgeTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRelayOutlivingItsStoppedTurnSendsTheNextTurnsTabNothing() throws Exception {
+    void aRelayOutlivingItsStoppedTurnSendsTheNextTurnsTabNothing() {
         long conversationId = freshConversationId();
         long runId = freshConversationId();
         var sink = new ConversationTurnStreamTest.RecordingSink();

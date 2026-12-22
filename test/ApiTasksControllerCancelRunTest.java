@@ -100,7 +100,7 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
     }
 
     @Test
-    void cancellingARunAnnouncesItOnceTheCancelHasCommitted() throws Exception {
+    void cancellingARunAnnouncesItOnceTheCancelHasCommitted() {
         var agent = seedAgent();
         var taskId = seedTask(agent, "announced-cancel-task");
         var runId = seedRun(taskId, TaskRun.Status.RUNNING);

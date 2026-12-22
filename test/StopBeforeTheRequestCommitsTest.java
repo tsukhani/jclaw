@@ -138,7 +138,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     @Test
-    void aStopWhileTheSyncProloguesRequestIsUncommittedLeavesTheMarkerUnderIt() throws Exception {
+    void aStopWhileTheSyncProloguesRequestIsUncommittedLeavesTheMarkerUnderIt() {
         var convo = seedConversation("web", "web-" + UUID.randomUUID());
         var stop = new AtomicReference<OperatorStop>();
 
@@ -300,8 +300,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     @Test
-    void aVoiceStopWhileTheRequestIsUncommittedDropsTheQueuedUtteranceAndLeavesTheMarkerUnderTheRequest()
-            throws Exception {
+    void aVoiceStopWhileTheRequestIsUncommittedDropsTheQueuedUtteranceAndLeavesTheMarkerUnderTheRequest() {
         var convo = seedConversation("voice", "voice-" + UUID.randomUUID());
 
         whileTheSyncPrologueHoldsItsRequest(convo, ASK, () -> {

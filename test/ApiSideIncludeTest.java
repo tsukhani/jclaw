@@ -1544,8 +1544,7 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
-    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideIncludedAndTheRowKeepsItsLabel()
-            throws Exception {
+    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideIncludedAndTheRowKeepsItsLabel() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         var writing = stoppedWhileItsRowIsWritten(parent, side);
@@ -1565,7 +1564,7 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     @Test
-    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideAnsweredOnceThatRowRollsBack() throws Exception {
+    void dismissingAnIncludeStoppedWhileItsRowIsWrittenLeavesItsSideAnsweredOnceThatRowRollsBack() {
         var parent = seedParent("no-such-provider");
         var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
         var writing = stoppedWhileItsRowIsWritten(parent, side);

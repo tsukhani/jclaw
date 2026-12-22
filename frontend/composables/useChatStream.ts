@@ -313,6 +313,46 @@ function handleStreamErrorEvent(m: StreamingMessage, event: { content?: unknown 
   m._local = true
 }
 
+/**
+ * Whether `r` is a saved row of `bubble`'s turn. A call's id is the provider's, which nothing keeps unique across
+ * turns, so a call is matched only on the rows saved after its turn's own message; a bubble whose init named no
+ * message matches on every saved row.
+ */
+function savedRowOfTurn(bubble: Message, r: Message): boolean {
+  if (typeof r.id !== 'number') return false
+  return typeof bubble._answers !== 'number' || r.id > bubble._answers
+}
+
+/**
+ * A call no start listed is appended open, its result in view, and the earlier calls close. The block starts open, so
+ * activity shows as the first call ends; the reader can close it, and a reload shows it closed.
+ */
+function appendUnlistedCall(m: StreamingMessage, event: ToolCallEvent) {
+  if (!m.toolCalls) {
+    m.toolCalls = []
+    m.toolCallsCollapsed = false
+  }
+  for (const prev of m.toolCalls) prev._expanded = false
+  m.toolCalls.push({
+    id: event.id,
+    name: event.name,
+    icon: event.icon || 'wrench',
+    arguments: event.arguments ?? '',
+    resultText: event.resultText ?? null,
+    resultStructured: event.resultStructured ?? null,
+    _expanded: true,
+  })
+}
+
+function addGeneratedAttachments(m: StreamingMessage, attachments: MessageAttachment[]) {
+  m.attachments ??= []
+  for (const att of attachments) {
+    if (!m.attachments.some(a => a.uuid === att.uuid)) {
+      m.attachments.push(att)
+    }
+  }
+}
+
 export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
   const {
     messages, selectedConvoId, subagentTranscript, selectedAgentId,
@@ -803,16 +843,6 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     followToBottom()
   }
 
-  /**
-   * Whether `r` is a saved row of `bubble`'s turn. A call's id is the provider's, which nothing keeps unique across
-   * turns, so a call is matched only on the rows saved after its turn's own message; a bubble whose init named no
-   * message matches on every saved row.
-   */
-  function savedRowOfTurn(bubble: Message, r: Message): boolean {
-    if (typeof r.id !== 'number') return false
-    return typeof bubble._answers !== 'number' || r.id > bubble._answers
-  }
-
   /** A turn joined late, or replayed after a resync, already shows its committed rounds' calls on their saved rows. */
   function shownOnSavedRow(bubble: Message, callId: string): boolean {
     return messages.value.some(r => savedRowOfTurn(bubble, r) && r.toolCalls?.some(tc => tc.id === callId))
@@ -924,22 +954,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       started.resultStructured = event.resultStructured ?? null
     }
     else {
-      // A call no start listed is appended open, its result in view, and the earlier calls close. The block starts
-      // open, so activity shows as the first call ends; the reader can close it, and a reload shows it closed.
-      if (!m.toolCalls) {
-        m.toolCalls = []
-        m.toolCallsCollapsed = false
-      }
-      for (const prev of m.toolCalls) prev._expanded = false
-      m.toolCalls.push({
-        id: event.id,
-        name: event.name,
-        icon: event.icon || 'wrench',
-        arguments: event.arguments ?? '',
-        resultText: event.resultText ?? null,
-        resultStructured: event.resultStructured ?? null,
-        _expanded: true,
-      })
+      appendUnlistedCall(m, event)
     }
     // JCLAW-683: scope the local image-gen progress bar to THIS turn. A
     // generate_image call is the only thing that runs the local sidecar's
@@ -956,12 +971,7 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
     // streaming bubble so they render immediately (the server already persisted them on the
     // assistant turn).
     if (event.generatedAttachments?.length) {
-      m.attachments ??= []
-      for (const att of event.generatedAttachments) {
-        if (!m.attachments.some(a => a.uuid === att.uuid)) {
-          m.attachments.push(att)
-        }
-      }
+      addGeneratedAttachments(m, event.generatedAttachments)
       startVideoPolling() // a generate_video placeholder (JCLAW-234) needs the progress poll to begin
     }
     triggerRef(messages)

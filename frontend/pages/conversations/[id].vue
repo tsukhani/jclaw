@@ -70,22 +70,12 @@ onMounted(() => {
   })
 })
 
-const conversationStats = computed(() => {
+function tokenTotals(usages: MessageUsage[]) {
   let inputTokens = 0
   let outputTokens = 0
   let cachedTokens = 0
-  let totalCost = 0
-  let listCost = 0
-  let hypotheticalCost = 0
   let totalDurationMs = 0
   let totalOutputTokens = 0
-  let hasCost = false
-  let hasListCost = false
-  const costSplit = emptyBilledSplit()
-
-  // The side answers' calls are billed as the replies' are, each on the prices of the model that answered, and a
-  // fallback's calls on its own model's (JF-1251).
-  const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
   for (const turn of usages) {
     const tokens = turnTokens(turn)
     inputTokens += tokens.prompt
@@ -96,6 +86,16 @@ const conversationStats = computed(() => {
       totalOutputTokens += tokens.completion
     }
   }
+  return { inputTokens, outputTokens, cachedTokens, totalDurationMs, totalOutputTokens }
+}
+
+function costTotals(usages: MessageUsage[]) {
+  let totalCost = 0
+  let listCost = 0
+  let hypotheticalCost = 0
+  let hasCost = false
+  let hasListCost = false
+  const costSplit = emptyBilledSplit()
   for (const usage of usages.flatMap(usageParts)) {
     const cost = turnCost(usage)
     addToBilledSplit(costSplit, usage, cost)
@@ -114,6 +114,15 @@ const conversationStats = computed(() => {
       hasListCost = true
     }
   }
+  return { totalCost, listCost, hypotheticalCost, hasCost, hasListCost, costSplit }
+}
+
+const conversationStats = computed(() => {
+  // The side answers' calls are billed as the replies' are, each on the prices of the model that answered, and a
+  // fallback's calls on its own model's (JF-1251).
+  const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
+  const { inputTokens, outputTokens, cachedTokens, totalDurationMs, totalOutputTokens } = tokenTotals(usages)
+  const { totalCost, listCost, hypotheticalCost, hasCost, hasListCost, costSplit } = costTotals(usages)
 
   const avgTokPerSec = totalDurationMs > 0
     ? (totalOutputTokens / totalDurationMs) * 1000

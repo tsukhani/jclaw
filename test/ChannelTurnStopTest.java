@@ -2305,7 +2305,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterASyncYieldRoundsResultsAreInStillKillsTheRunItWaitsOn() throws Exception {
+    void aStopAfterASyncYieldRoundsResultsAreInStillKillsTheRunItWaitsOn() {
         var convo = seedConversation("web");
         var runId = seedRunningRun(convo);
         ToolRegistry.publish(List.of(new SubagentYieldTool()));
@@ -2317,7 +2317,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterAStreamedYieldRoundsResultsAreInStillKillsTheRunItWaitsOn() throws Exception {
+    void aStopAfterAStreamedYieldRoundsResultsAreInStillKillsTheRunItWaitsOn() {
         var convo = seedConversation("web");
         var runId = seedRunningRun(convo);
         ToolRegistry.publish(List.of(new SubagentYieldTool()));
@@ -2335,7 +2335,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterASyncYieldRoundReturnedBeforeTheReleaseStillKillsTheRunItWaitsOn() throws Exception {
+    void aStopAfterASyncYieldRoundReturnedBeforeTheReleaseStillKillsTheRunItWaitsOn() {
         var convo = seedConversation("web");
         var runId = seedRunningRun(convo);
         ToolRegistry.publish(List.of(new SubagentYieldTool()));
@@ -2349,7 +2349,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aStopAfterAStreamedYieldRoundReturnedBeforeTheReleaseStillKillsTheRunItWaitsOn() throws Exception {
+    void aStopAfterAStreamedYieldRoundReturnedBeforeTheReleaseStillKillsTheRunItWaitsOn() {
         var convo = seedConversation("web");
         var runId = seedRunningRun(convo);
         ToolRegistry.publish(List.of(new SubagentYieldTool()));
