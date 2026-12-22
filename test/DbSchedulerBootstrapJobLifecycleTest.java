@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.sql.Connection;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -100,10 +101,9 @@ class DbSchedulerBootstrapJobLifecycleTest extends UnitTest {
         lifecycle.stop(() -> {
             gate.set(Thread.ofPlatform().start(() -> started.set(lifecycle.startIfCurrent(scheduler))));
             // Hold the stop until the gate is either waiting on it or has already been and gone.
-            while (gate.get().getState() != Thread.State.BLOCKED
-                    && gate.get().getState() != Thread.State.TERMINATED) {
-                Thread.onSpinWait();
-            }
+            AwaitFixture.await().untilAsserted(() -> assertTrue(
+                    EnumSet.of(Thread.State.BLOCKED, Thread.State.TERMINATED).contains(gate.get().getState()),
+                    () -> "the gate neither waited on the stop nor finished: " + gate.get().getState()));
         });
 
         assertTrue(gate.get().join(Duration.ofSeconds(10)), "the gate finished");
