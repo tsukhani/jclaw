@@ -9,34 +9,39 @@ import java.util.concurrent.atomic.AtomicInteger;
 class InactivityTimerTest extends UnitTest {
 
     @Test
-    void touchesInsideTheBudgetKeepItAliveAndSilenceFiresItOnce() throws Exception {
+    void touchesInsideTheBudgetKeepItAliveAndSilenceFiresItOnce() {
         var fired = new AtomicInteger();
         var timer = InactivityTimer.start(Duration.ofMillis(400), Duration.ofMillis(10), fired::incrementAndGet);
-        // 1.2 s of activity, four times the budget: never fires.
-        for (int i = 0; i < 24; i++) {
-            Thread.sleep(50);
-            timer.touch();
-        }
-        assertEquals(0, fired.get(), "activity inside the budget must not expire the timer");
+        // 1.2 s of activity, three times the budget, a touch at each 50 ms poll: never fires.
+        AwaitFixture.await().pollInterval(Duration.ofMillis(50)).during(Duration.ofMillis(1200))
+                .atMost(Duration.ofSeconds(5))
+                .failFast("activity inside the budget expired the timer", () -> fired.get() > 0)
+                .untilAsserted(() -> {
+                    timer.touch();
+                    assertEquals(0, fired.get(), "activity inside the budget must not expire the timer");
+                });
         assertFalse(timer.fired());
         // Then silence.
-        Thread.sleep(900);
-        assertEquals(1, fired.get(), "silence past the budget fires exactly once");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1, fired.get(), "silence past the budget fires it"));
         assertTrue(timer.fired());
         timer.touch();
-        Thread.sleep(600);
-        assertEquals(1, fired.get(), "a fired timer stays fired");
+        // Past the 400 ms a re-armed timer would take to fire again.
+        AwaitFixture.await().during(Duration.ofMillis(600)).atMost(Duration.ofSeconds(5))
+                .failFast("a fired timer fired again", () -> fired.get() > 1)
+                .untilAsserted(() -> assertEquals(1, fired.get(), "a fired timer stays fired"));
     }
 
     @Test
-    void cancelStopsItForGood() throws Exception {
+    void cancelStopsItForGood() {
         var fired = new AtomicInteger();
         var timer = InactivityTimer.start(Duration.ofMillis(200), Duration.ofMillis(10), fired::incrementAndGet);
         timer.cancel();
-        Thread.sleep(500);
-        assertEquals(0, fired.get());
+        AwaitFixture.await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+                .failFast("a canceled timer fired", () -> fired.get() > 0)
+                .untilAsserted(() -> assertEquals(0, fired.get(), "a canceled timer never fires"));
         timer.touch();
-        Thread.sleep(500);
-        assertEquals(0, fired.get(), "a canceled timer cannot be re-armed");
+        AwaitFixture.await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+                .failFast("a touch re-armed a canceled timer", () -> fired.get() > 0)
+                .untilAsserted(() -> assertEquals(0, fired.get(), "a canceled timer cannot be re-armed"));
     }
 }
