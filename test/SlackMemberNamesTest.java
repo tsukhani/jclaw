@@ -16,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -71,9 +70,11 @@ class SlackMemberNamesTest extends UnitTest {
             assertNull(at(expiry, () -> SlackMemberNames.held(binding, TEAM, "U711")));
             assertNull(at(expiry, () -> SlackMemberNames.nameOrFill(binding, TEAM, TOKEN, "U711")),
                     "the message that finds the name expired waits unnamed while it is asked for again");
-            assertTrue(await(() -> slack.calls() == 2 && heldAt(expiry, binding, "U711") != null));
-            assertEquals(new SlackMemberNames.Held("Mei Lin", expiry.plus(Duration.ofMinutes(15))),
-                    heldAt(expiry, binding, "U711"));
+            AwaitFixture.await().untilAsserted(() -> {
+                assertEquals(2, slack.calls(), "the expired name is asked for again");
+                assertEquals(new SlackMemberNames.Held("Mei Lin", expiry.plus(Duration.ofMinutes(15))),
+                        heldAt(expiry, binding, "U711"));
+            });
         }
     }
 
@@ -197,14 +198,5 @@ class SlackMemberNamesTest extends UnitTest {
 
     private static <T> T at(Instant now, Supplier<T> body) {
         return AppClock.callWith(Clock.fixed(now, ZoneOffset.UTC), body::get);
-    }
-
-    private static boolean await(BooleanSupplier condition) throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (condition.getAsBoolean()) return true;
-            Thread.sleep(20);
-        }
-        return false;
     }
 }

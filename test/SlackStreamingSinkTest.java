@@ -9,6 +9,7 @@ import services.Tx;
 import utils.LlmErrorTemplates;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -442,11 +443,10 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         var reader = Thread.ofPlatform().start(() -> sink.update("Hel"));
         assertTrue(f.startEntered.await(10, TimeUnit.SECONDS), "test precondition: the stream is starting");
         var stopper = Thread.ofPlatform().start(() -> sink.stop(NOTICE));
-        for (int i = 0; i < 200 && stopper.isAlive() && stopper.getState() != Thread.State.WAITING; i++) {
-            Thread.sleep(5);
-        }
-        assertEquals(Thread.State.WAITING, stopper.getState(),
-                "test precondition: the stop waits on the stream that is starting");
+        AwaitFixture.await().pollInterval(Duration.ofMillis(5))
+                .failFast("test precondition: the stop returned while the stream was starting", () -> !stopper.isAlive())
+                .untilAsserted(() -> assertEquals(Thread.State.WAITING, stopper.getState(),
+                        "test precondition: the stop waits on the stream that is starting"));
         f.startRelease.countDown();
         reader.join(10_000);
         stopper.join(10_000);
