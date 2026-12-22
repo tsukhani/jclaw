@@ -1,3 +1,4 @@
+import channels.SlackStreamingSink;
 import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
@@ -113,6 +114,41 @@ class StreamCallbackIsolationTest extends UnitTest {
         assertEquals(List.of("A reader of a stream from " + name + " failed, so what it shows may be incomplete; the "
                 + "reply is kept whole: java.lang.IllegalStateException: the channel could not send"),
                 captured.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    /**
+     * JF-1272: the reader a turn hands the stream also publishes each token to the turn's watchers, so a stream that
+     * stopped calling it after one failure would silence an open chat tab, and a native Slack stream would close
+     * without the rest of the reply.
+     */
+    @Test
+    void aReaderThatFailsOnceIsStillHandedEveryLaterToken() throws Exception {
+        var seen = new CopyOnWriteArrayList<String>();
+        var failed = new AtomicBoolean();
+        Consumer<String> recovers = token -> {
+            if (failed.compareAndSet(false, true)) throw new IllegalStateException("the channel could not send");
+            seen.add(token);
+        };
+
+        var acc = streamed(frame(contentChunk("One")) + frame(contentChunk(" two")) + frame(contentChunk(" three"))
+                + "data: [DONE]\n\n", recovers, IGNORES);
+
+        assertEquals("One two three", acc.content());
+        assertEquals(List.of(" two", " three"), seen);
+    }
+
+    /** JF-1272: a Slack draft whose post throws costs the model stream's thread one call, not one per token. */
+    @Test
+    void aSlackDraftWhosePostThrowsIsPostedOnceForTheWholeStream() throws Exception {
+        var slack = new SlackStreamingSinkTest.FakeSlacker();
+        slack.postFailure = new IllegalStateException("unreadable response");
+        var sink = new SlackStreamingSink("C1", null, "U1", slack, 0L);
+
+        var acc = streamed(frame(contentChunk("One")) + frame(contentChunk(" two")) + frame(contentChunk(" three"))
+                + "data: [DONE]\n\n", sink::update, IGNORES);
+
+        assertEquals("One two three", acc.content());
+        assertEquals(List.of("postMessage One"), slack.calls);
     }
 
     @Test

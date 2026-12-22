@@ -44,7 +44,7 @@ class WallClockDisciplineTest extends UnitTest {
     private static final JavaClasses APP_CLASSES = importAppClasses();
 
     /** Source files holding a frozen {@code System.currentTimeMillis()} interval baseline (JCLAW-1150). */
-    private static final int FROZEN_INTERVAL_FILES = 18;
+    private static final int FROZEN_INTERVAL_FILES = 17;
 
     private static JavaClasses importAppClasses() {
         Path mainClasses = Paths.get("build/classes/java/main");

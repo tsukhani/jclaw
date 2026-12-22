@@ -36,8 +36,8 @@ crosses a sender boundary needs the same flag.
 `Year` and `YearMonth.now()`, `new Date()`, `Calendar.getInstance()` and the `Clock.system*`
 factories. It matches accesses rather than calls, so a method reference such as `Instant::now`
 fails it too. It is a `FreezingArchRule`, because the `System.currentTimeMillis()` sites are not
-all wall-clock reads: 42 of them are interval baselines for a throttle, a rate-limit window or a
-duration, where rewriting them would change throttle behaviour for no gain. Those 42 are recorded
+all wall-clock reads: 38 of them are interval baselines for a throttle, a rate-limit window or a
+duration, where rewriting them would change throttle behaviour for no gain. Those 38 are recorded
 in the committed `archunit_store/wall-clock-interval-baselines`, so the exception list is explicit
 and shrinkable while a *new* read of either kind still fails the build. `System.nanoTime()` is not
 matched at all — it has no relation to wall-clock time and is the correct primitive for the

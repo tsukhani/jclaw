@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
 import services.EventLogger;
 import services.Tx;
+import utils.AppClock;
 import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
 
@@ -170,7 +171,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 statusSet = true;
                 canStream = recipientUserId != null && !recipientUserId.isBlank();
             }
-            lastFlushMs = System.currentTimeMillis();
+            lastFlushMs = AppClock.now().toEpochMilli();
         } finally {
             lock.unlock();
         }
@@ -247,13 +248,14 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             streamTs = slacker.startStream(channelId, threadTs, recipientUserId, pending.toString());
             nativeMode = streamTs != null;
             if (nativeMode) pending.setLength(0);
-            lastFlushMs = System.currentTimeMillis();
+            lastFlushMs = AppClock.now().toEpochMilli();
             return;
         }
-        long now = System.currentTimeMillis();
+        long now = AppClock.now().toEpochMilli();
         if (now - lastFlushMs >= throttleMs) {
-            flush();
+            // Before the append, so one that throws waits out the throttle as a failed one does, not retried per token.
             lastFlushMs = now;
+            flush();
         }
     }
 
@@ -262,7 +264,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      *  formatted text lands on {@link #seal}. */
     private void updateDraft() {
         if (draftStopped) return;
-        long now = System.currentTimeMillis();
+        long now = AppClock.now().toEpochMilli();
         if (draftTs == null || now - lastFlushMs >= draftThrottleMs()) {
             sendOrEditDraft(pending.toString());
             lastFlushMs = now;
@@ -277,14 +279,24 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     }
 
     /** Post the draft placeholder (first call) or edit it (subsequent), with dedup
-     *  + a length cap. Sets {@link #draftStopped} on overflow / post-or-edit failure
-     *  so {@link #seal} does the final edit or falls back. */
+     *  + a length cap. Sets {@link #draftStopped} on overflow, or on a post or edit
+     *  that fails or throws, so {@link #seal} does the final edit or falls back. */
     private void sendOrEditDraft(String text) {
         if (text == null || text.isBlank()) return;
         if (text.length() > DRAFT_PREVIEW_MAX) {
             draftStopped = true;
             return;
         }
+        try {
+            postOrEditDraft(text);
+        } catch (RuntimeException e) {
+            // As for a call that fails: else every later token makes it again, on the model stream's reader thread.
+            draftStopped = true;
+            throw e;
+        }
+    }
+
+    private void postOrEditDraft(String text) {
         if (draftTs == null) {
             draftTs = slacker.postMessage(channelId, text, threadTs);
             lastDraftText = text;

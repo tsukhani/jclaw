@@ -6,10 +6,14 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
 import services.Tx;
+import utils.AppClock;
 import utils.LlmErrorTemplates;
 
 import java.io.File;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -47,12 +51,18 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         String startedThread;
         String startedUser;
         String startedInitial;
+        /** While one is set, its call records itself and then throws it, as an SDK error the live client does not catch. */
+        volatile RuntimeException startFailure;
+        volatile RuntimeException appendFailure;
+        volatile RuntimeException postFailure;
+        volatile RuntimeException editFailure;
 
         @Override public String startStream(String channelId, String threadTs, String recipientUserId, String initialMarkdown) {
             startedThread = threadTs;
             startedUser = recipientUserId;
             startedInitial = initialMarkdown;
             calls.add("startStream " + initialMarkdown);
+            if (startFailure != null) throw startFailure;
             var release = startRelease;
             if (release != null) {
                 startEntered.countDown();
@@ -68,6 +78,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
             appended.add(markdownDelta);
             calls.add("appendStream " + markdownDelta);
+            if (appendFailure != null) throw appendFailure;
             return true;
         }
 
@@ -91,12 +102,14 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         @Override public String postMessage(String channelId, String text, String threadTs) {
             posted.add(text);
             calls.add("postMessage " + text);
+            if (postFailure != null) throw postFailure;
             return postResult;
         }
 
         @Override public boolean editMessage(String channelId, String ts, String text) {
             edited.add(text);
             calls.add("editMessage " + text);
+            if (editFailure != null) throw editFailure;
             return editResult;
         }
 
@@ -526,5 +539,91 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         assertEquals(List.of("postMessage Working…\n• web_search", "editMessage Working…\n• web_search\n• read_file",
                 "editMessage " + NOTICE), f.calls);
+    }
+
+    // --- JF-1272: a Slack call that throws is handled as one that failed, never made again by every later token ---
+
+    private static final IllegalStateException UNREADABLE = new IllegalStateException("unreadable response");
+
+    /** Hands {@code token} to the sink as {@code LlmProvider.deliver} does, which logs a throw and goes on; true if it threw. */
+    private static boolean deliver(SlackStreamingSink sink, String token) {
+        try {
+            sink.update(token);
+            return false;
+        } catch (IllegalStateException e) {
+            assertSame(UNREADABLE, e);
+            return true;
+        }
+    }
+
+    /** Runs {@code body} with the wall clock at {@code millis} past an arbitrary epoch, so a throttle is crossed exactly. */
+    private static void at(long millis, Runnable body) {
+        AppClock.runWith(Clock.fixed(Instant.ofEpochMilli(1_700_000_000_000L + millis), ZoneOffset.UTC), body);
+    }
+
+    @Test
+    void aDraftPostThatThrowsIsNotMadeAgainByLaterTokensAndTheSealPostsTheReplyOnce() {
+        var f = new FakeSlacker();
+        f.postFailure = UNREADABLE;
+        var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
+        sink.begin();
+
+        var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"), deliver(sink, " world"));
+        sink.seal("Hello world");
+
+        assertEquals(List.of(true, false, false), threw);
+        assertEquals(List.of("postMessage Hel", "postFallback Hello world in null"), f.calls);
+    }
+
+    @Test
+    void aDraftEditThatThrowsEndsTheLiveEditsAndTheSealStillMakesTheFinalEdit() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
+        sink.begin();
+
+        var threw = new ArrayList<Boolean>();
+        threw.add(deliver(sink, "Hel"));
+        f.editFailure = UNREADABLE;
+        threw.add(deliver(sink, "lo"));
+        threw.add(deliver(sink, " world"));
+        f.editFailure = null;
+        sink.seal("Hello world");
+
+        assertEquals(List.of(false, true, false), threw);
+        assertEquals(List.of("postMessage Hel", "editMessage Hello", "editMessage Hello world"), f.calls);
+    }
+
+    @Test
+    void aStreamStartThatThrowsIsNotMadeAgainAndTheSealPostsTheReplyOnce() {
+        var f = new FakeSlacker();
+        f.startFailure = UNREADABLE;
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
+        sink.begin();
+
+        var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"));
+        sink.seal("Hello");
+
+        assertEquals(List.of(true, false), threw);
+        assertEquals(List.of("startStream Hel", "postFallback Hello in 1700.0"), f.calls);
+    }
+
+    @Test
+    void aStreamAppendThatThrowsWaitsOutTheThrottleAndTheStreamGoesOnOnceSlackAnswers() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 500L);
+        var threw = new ArrayList<Boolean>();
+        at(0, sink::begin);
+        at(0, () -> threw.add(deliver(sink, "Hel")));
+        f.appendFailure = UNREADABLE;
+        at(500, () -> threw.add(deliver(sink, "lo")));
+        at(600, () -> threw.add(deliver(sink, " wor")));
+        at(999, () -> threw.add(deliver(sink, "ld")));
+        f.appendFailure = null;
+        at(1000, () -> threw.add(deliver(sink, "!")));
+        at(1000, () -> sink.seal("Hello world!"));
+
+        assertEquals(List.of(false, true, false, false, false), threw);
+        assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream lo world!",
+                "stopStream 1700000000.0001"), f.calls);
     }
 }
