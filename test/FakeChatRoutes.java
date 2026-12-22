@@ -120,6 +120,8 @@ final class FakeChatRoutes implements Interceptor {
     private final Set<Long> busy = ConcurrentHashMap.newKeySet();
     /** The conversations {@link #hold} holds, apart from {@link #busy}, which a turn's end clears. */
     private final Set<Long> heldOutside = ConcurrentHashMap.newKeySet();
+    /** Notified, under its lock, whenever a conversation leaves {@link #busy} or {@link #heldOutside}. */
+    private final Object freed = new Object();
     private final AtomicLong ids = new AtomicLong();
     /** Queue polls answered busy, and starts answered queued because a turn held the conversation. */
     final AtomicInteger busyAnswers = new AtomicInteger();
@@ -161,7 +163,17 @@ final class FakeChatRoutes implements Interceptor {
     }
 
     void release(long conversation) {
-        heldOutside.remove(conversation);
+        synchronized (freed) {
+            heldOutside.remove(conversation);
+            freed.notifyAll();
+        }
+    }
+
+    private void free(long conversation) {
+        synchronized (freed) {
+            busy.remove(conversation);
+            freed.notifyAll();
+        }
     }
 
     /** Answer {@code GET /api/conversations/{id}/queue} with {@code code} and {@code body}, or as the server does for 0. */
@@ -239,7 +251,8 @@ final class FakeChatRoutes implements Interceptor {
                 try (var sink = Okio.buffer(body.sink())) {
                     sink.writeUtf8(sse.toString());
                     sink.flush();
-                    Thread.sleep(turn.heldAfterEndMs());
+                    // Real time: a client that timed the turn to this close, not to its complete frame, would count it.
+                    SimulatedDelay.of(turn.heldAfterEndMs());
                 } catch (IOException | InterruptedException _) {
                     // The client stopped reading first.
                 }
@@ -263,22 +276,26 @@ final class FakeChatRoutes implements Interceptor {
     private void publish(Pipe pipe, long conversation, Turn turn, boolean waits) {
         try {
             if (waits) {
-                while (heldOutside.contains(conversation) || !busy.add(conversation)) Thread.sleep(1);
+                synchronized (freed) {
+                    while (heldOutside.contains(conversation) || !busy.add(conversation)) freed.wait();
+                }
             }
             BufferedSink sink = Okio.buffer(pipe.sink());
             for (var frame : turn.ahead()) send(sink, frame);
-            if (turn.framesAfterMs() > 0) Thread.sleep(turn.framesAfterMs());
+            // Real time, as a model takes it: the client under test times its first token and its turn on the wall clock.
+            if (turn.framesAfterMs() > 0) SimulatedDelay.of(turn.framesAfterMs());
             var frames = turn.frames();
             for (int i = 0; i < frames.size(); i++) {
-                if (i == frames.size() - 1 && turn.heldAfterEndMs() == 0) busy.remove(conversation);
+                if (i == frames.size() - 1 && turn.heldAfterEndMs() == 0) free(conversation);
                 send(sink, frames.get(i));
             }
-            if (turn.heldAfterEndMs() > 0) Thread.sleep(turn.heldAfterEndMs());
+            // Real time: a client that counted its wait for the conversation into its next turn would show it there.
+            if (turn.heldAfterEndMs() > 0) SimulatedDelay.of(turn.heldAfterEndMs());
             if (turn.closeStream()) sink.close();
         } catch (IOException | InterruptedException _) {
             // The client closed the stream first.
         } finally {
-            busy.remove(conversation);
+            free(conversation);
         }
     }
 
