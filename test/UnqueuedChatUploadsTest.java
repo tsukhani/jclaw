@@ -263,7 +263,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
                 answer(response, JsonParser.parseString(getContent(response))));
         assertEquals(busy.leaves(), staged(agent));
         assertEquals(List.of(), files(AgentService.acquireWorkspacePath(agent.name, "attachments/" + doomed)));
-        awaitIdle(doomed);
+        AwaitFixture.awaitIdle(doomed);
     }
 
     @Test
@@ -1305,20 +1305,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     /** Until the turn on {@code convo} has released it, so its thread writes nothing once the test has ended. */
     private static void awaitIdle(Conversation convo) {
-        awaitIdle(convo.id);
-    }
-
-    private static void awaitIdle(Long conversationId) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     private static void assertBody(JsonObject expected, Http.Response response) {
