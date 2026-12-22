@@ -58,11 +58,12 @@ class CircuitBreakerTest extends UnitTest {
     }
 
     @Test
-    void halfOpenProbeSuccessCloses() throws InterruptedException {
-        var cb = new CircuitBreaker(2, 0.5, 1, 1);  // 1ms cooldown
+    void halfOpenProbeSuccessCloses() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(2, 0.5, 1, 1), nanos);  // 1ms cooldown
         cb.recordFailure();   // 1/1 = 1.0 >= 0.5, minVolume 1 → OPEN
         assertEquals(CircuitBreaker.State.OPEN, cb.state());
-        Thread.sleep(5);      // let the cooldown elapse
+        nanos.advanceMillis(1);
         assertTrue(cb.allowRequest());  // → HALF_OPEN, admits one probe
         assertEquals(CircuitBreaker.State.HALF_OPEN, cb.state());
         cb.recordSuccess();   // probe ok → CLOSED, history cleared
@@ -71,10 +72,11 @@ class CircuitBreakerTest extends UnitTest {
     }
 
     @Test
-    void halfOpenProbeFailureReopens() throws InterruptedException {
-        var cb = new CircuitBreaker(2, 0.5, 1, 1);
+    void halfOpenProbeFailureReopens() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(2, 0.5, 1, 1), nanos);
         cb.recordFailure();
-        Thread.sleep(5);
+        nanos.advanceMillis(1);
         assertTrue(cb.allowRequest());  // HALF_OPEN
         cb.recordFailure();             // probe failed → OPEN again
         assertEquals(CircuitBreaker.State.OPEN, cb.state());
