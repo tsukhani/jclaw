@@ -1,5 +1,6 @@
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import java.awt.Color;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 
@@ -369,9 +371,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
                         {"command": "sleep 4711 & sleep 4712; wait", "timeout": 120}
                         """, agent))));
 
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (sleepers("sleep 4711", "sleep 4712").size() < 2 && System.nanoTime() < deadline) Thread.sleep(50);
-        assertEquals(2, sleepers("sleep 4711", "sleep 4712").size(), "both forked sleeps started");
+        overProcesses(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertEquals(2, sleepers("sleep 4711", "sleep 4712").size(), "both forked sleeps started"));
 
         agents.TurnCancellation.cancel(turn);
         var text = result.get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -380,9 +381,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
         assertTrue(text.contains("[Process killed: turn stopped]"), text);
         assertTrue(text.contains("was stopped because its turn was stopped"), text);
 
-        deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
-        while (!sleepers("sleep 4711", "sleep 4712").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertTrue(sleepers("sleep 4711", "sleep 4712").isEmpty(), "no process of the stopped command survives");
+        overProcesses(Duration.ofSeconds(2)).untilAsserted(() -> assertEquals(List.of(),
+                sleepers("sleep 4711", "sleep 4712"), "no process of the stopped command survives"));
     }
 
     @Test
@@ -392,9 +392,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 """, agent);
         assertTrue(result.contains("\"timedOut\":true"), result);
 
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2);
-        while (!sleepers("sleep 4713", "sleep 4714").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertTrue(sleepers("sleep 4713", "sleep 4714").isEmpty(), "no process of the timed-out command survives");
+        overProcesses(Duration.ofSeconds(2)).untilAsserted(() -> assertEquals(List.of(),
+                sleepers("sleep 4713", "sleep 4714"), "no process of the timed-out command survives"));
     }
 
     @Test
@@ -427,9 +426,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 """, agent);
         try {
             assertTrue(text.contains("started"), text);
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-            while (sleepers("sleep 4718").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-            assertEquals(1, sleepers("sleep 4718").size(), "the background job wrote 20,000 lines and carried on");
+            overProcesses(Duration.ofSeconds(20)).untilAsserted(() -> assertEquals(1, sleepers("sleep 4718").size(),
+                    "the background job wrote 20,000 lines and carried on"));
             var output = backgroundOutput(text);
             assertTrue(Files.readString(output).contains("line 20000"), "its output is in " + output);
         } finally {
@@ -449,9 +447,8 @@ class ShellExecToolTest extends TransactionalUnitTest {
         try {
             assertTrue(text.contains("launched"), text);
             var output = backgroundOutput(text);
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (sleepers("sleep 4723").isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-            assertEquals(1, sleepers("sleep 4723").size(), "the job is still running");
+            overProcesses(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals(1, sleepers("sleep 4723").size(), "the job is still running"));
             assertTrue(Files.readString(output).contains("server-log-line"), "its output is in " + output);
         } finally {
             sleepers("sleep 4723").forEach(ProcessHandle::destroy);
@@ -589,6 +586,11 @@ class ShellExecToolTest extends TransactionalUnitTest {
         var m = java.util.regex.Pattern.compile("keeps writing its output to (\\S+?\\.log)").matcher(result);
         assertTrue(m.find(), "the result names where background output goes: " + result);
         return Path.of(m.group(1));
+    }
+
+    /** A wait that polls every 50 ms: each poll walks every process on the host, about 45 ms for 900 on a Mac. */
+    private static ConditionFactory overProcesses(Duration atMost) {
+        return AwaitFixture.await().atMost(atMost).pollInterval(Duration.ofMillis(50));
     }
 
     private static java.util.List<ProcessHandle> sleepers(String... commands) {
