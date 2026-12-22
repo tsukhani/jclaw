@@ -216,8 +216,8 @@ class ApiChatControllerTest extends FunctionalTest {
             try {
                 landed = sendTo(handOff.callee(), "What time is it?");
             } finally {
-                awaitIdle(handOff.ownChat());
-                awaitIdle(handOff.calleeChat());
+                AwaitFixture.awaitTurnEnded(handOff.ownChat());
+                AwaitFixture.awaitTurnEnded(handOff.calleeChat());
             }
 
             assertEquals(List.of(handOff.ownChat(), List.of("user What time is it?", "assistant " + TURN_REPLY), List.of()),
@@ -1100,7 +1100,7 @@ class ApiChatControllerTest extends FunctionalTest {
                                 .formatted(owner.conversationId(), other.agentId())),
                         json(response));
             } finally {
-                awaitIdle(owner.conversationId());
+                AwaitFixture.awaitTurnEnded(owner.conversationId());
             }
             assertEquals(List.of(), transcript(owner.conversationId()), "no row is written in the named conversation");
             assertEquals(List.of(0, false), conversationState(owner.conversationId()),
@@ -1120,7 +1120,7 @@ class ApiChatControllerTest extends FunctionalTest {
             try {
                 assertIsOk(POST(endpoint, "application/json", turnBody(chat, "What time is it?")));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
             assertEquals(List.of("user What time is it?", "assistant " + TURN_REPLY), transcript(chat.conversationId()));
         }
@@ -1153,7 +1153,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertIsOk(POST(endpoint, "application/json",
                         quotingBody(chat, "ok", kind, Long.toString(chat.conversationId()))));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
@@ -1183,7 +1183,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertIsOk(POST(endpoint, "application/json",
                         quotingBody(chat, "ok", kind, Long.toString(chat.conversationId()))));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
@@ -1216,7 +1216,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertIsOk(POST(endpoint, "application/json",
                         quotingBody(chat, "ok", kind, Long.toString(source.conversationId()))));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
@@ -1246,7 +1246,7 @@ class ApiChatControllerTest extends FunctionalTest {
             try {
                 assertIsOk(POST("/api/chat/turn", "application/json", body));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
             assertEquals(List.of("user " + QuotedReply.webBlock(kind, INJECTED) + "\n\nok", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
@@ -1275,7 +1275,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var conversations = conversationsOf(source.agentId());
             assertEquals(2, conversations.size(), "a send with no conversation starts a new one: " + conversations);
             long created = conversations.getLast();
-            awaitIdle(created);
+            AwaitFixture.awaitTurnEnded(created);
             assertEquals(List.of("user " + QuotedReply.webBlock("assistant", INJECTED) + "\n\nok",
                     "assistant " + TURN_REPLY), transcript(created));
             assertEquals(Boolean.TRUE, markWhenCalled.of(created), "marked before its first turn reached the model");
@@ -1300,7 +1300,7 @@ class ApiChatControllerTest extends FunctionalTest {
             var conversations = conversationsOf(chat.agentId());
             assertEquals(2, conversations.size(), "a send with no conversation starts a new one: " + conversations);
             long created = conversations.getLast();
-            awaitIdle(created);
+            AwaitFixture.awaitTurnEnded(created);
             assertEquals(List.of("user " + QuotedReply.webBlock("reminder", INJECTED) + "\n\nok",
                     "assistant " + TURN_REPLY), transcript(created));
             assertEquals(Boolean.TRUE, markWhenCalled.of(created), "marked before its first turn reached the model");
@@ -1389,7 +1389,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertEquals(1, heard.stream().filter(ApiChatControllerTest::isTerminal).count(), "one terminal: " + heard);
             } finally {
                 model.release();
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 unsubscribe.run();
             }
         }
@@ -1413,8 +1413,8 @@ class ApiChatControllerTest extends FunctionalTest {
                 var fromStream = ConversationTurnStreamTest.data(streamedSink.awaitData(COMPLETE_REPLY));
                 assertEquals(normalized(fromStream), normalized(fromStart));
             } finally {
-                awaitIdle(started.conversationId());
-                awaitIdle(streamed.conversationId());
+                AwaitFixture.awaitTurnEnded(started.conversationId());
+                AwaitFixture.awaitTurnEnded(streamed.conversationId());
                 unsubscribeStarted.run();
                 unsubscribeStreamed.run();
             }
@@ -1436,7 +1436,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertIsOk(response);
                 assertEquals(List.of("It ", "is ", "now."), tokenFrames(response));
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 Tx.run(() -> {
                     ConfigService.delete("chat.stream.token_coalesce_chars");
                     return null;
@@ -1457,7 +1457,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertEquals(List.of("Partial", "Partial"), tokenFrames(response),
                         "the round's token and its resend's, and none for the empty token the cut-off reply closes with");
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
             }
         }
     }
@@ -1476,7 +1476,7 @@ class ApiChatControllerTest extends FunctionalTest {
             long created = answer.get("conversationId").getAsLong();
             assertEquals(Map.of("status", "started", "conversationId", created), flat(answer));
             assertNotEquals(chat.conversationId(), created, "a send with no conversation starts a new one");
-            awaitIdle(created);
+            AwaitFixture.awaitTurnEnded(created);
             var row = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
                 return java.util.List.of(c.agent.id, c.channelType, c.peerId);
@@ -1498,7 +1498,7 @@ class ApiChatControllerTest extends FunctionalTest {
 
             long created = answer.get("conversationId").getAsLong();
             assertEquals(Map.of("status", "started", "conversationId", created), flat(answer));
-            awaitIdle(created);
+            AwaitFixture.awaitTurnEnded(created);
             var picks = Tx.run(() -> {
                 models.Conversation c = models.Conversation.findById(created);
                 return java.util.Arrays.asList(c.modelProviderOverride, c.modelIdOverride, c.thinkingModeOverride);
@@ -1533,7 +1533,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 assertEquals(TURN_REPLY, JsonParser.parseString(heard.get(1)).getAsJsonObject().get("content")
                         .getAsString());
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 unsubscribe.run();
             }
         }
@@ -1588,7 +1588,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 expected.put("message", "The turn could not start.");
                 expected.put("template", parts);
                 assertEquals(JsonParser.parseString(utils.GsonHolder.GSON.toJson(expected)), json(response));
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 assertFalse(ConversationQueue.isBusy(chat.conversationId()), "the failed turn released its conversation");
                 marker(chat.conversationId());
                 var heard = ConversationTurnStreamTest.data(sink.awaitData(MARK));
@@ -1723,7 +1723,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 model.release();
                 unsubscribe.run();
             }
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitTurnEnded(chat.conversationId());
             assertEquals(List.of("user What time is it?", "assistant " + ConversationService.STOP_MARKER_CONTENT,
                             "user And now?", "assistant " + TURN_REPLY, "user And later?", "assistant " + TURN_REPLY),
                     transcript(chat.conversationId()));
@@ -1827,7 +1827,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 sink.awaitData(STOPPED);
             } finally {
                 model.release();
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 unsubscribe.run();
             }
         }
@@ -1850,8 +1850,9 @@ class ApiChatControllerTest extends FunctionalTest {
             assertFalse(ConversationQueue.tryAcquire(chat.conversationId(), running(chat.agentId(), "web")));
             QueueDrainOrchestrator.runOwned(chat.conversationId(), held,
                     ConversationQueue.drain(chat.conversationId(), held));
-            for (int i = 0; i < 300 && offered.size() < 2; i++) Thread.sleep(50);
-            awaitIdle(chat.conversationId());
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(false, true), offered,
+                    "the API send's tool, then the drained turn's"));
+            AwaitFixture.awaitTurnEnded(chat.conversationId());
 
             assertEquals(List.of(false, true), offered, "the API send's tool, then the drained turn's");
         } finally {
@@ -1913,7 +1914,7 @@ class ApiChatControllerTest extends FunctionalTest {
                                 chat.conversationId()).fetch();
                         return rows.stream().map(m -> m.role + " " + m.content).toList();
                     }));
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitTurnEnded(chat.conversationId());
         }
     }
 
@@ -2549,7 +2550,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 var heard = ConversationTurnStreamTest.data(sink.awaitData(STOPPED));
                 assertEquals("init", types(heard).getFirst());
                 model.release();
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 marker(chat.conversationId());
                 var after = ConversationTurnStreamTest.data(sink.awaitData(MARK));
                 assertEquals(List.of(STOPPED, MARK), after.subList(after.size() - 2, after.size()),
@@ -2578,7 +2579,7 @@ class ApiChatControllerTest extends FunctionalTest {
             closeTab.run();
             model.release();
 
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitTurnEnded(chat.conversationId());
             assertEquals(TURN_REPLY, assistantReply(chat.conversationId()), "nothing read the turn, and it still replied");
         }
     }
@@ -2634,7 +2635,7 @@ class ApiChatControllerTest extends FunctionalTest {
                 var watched = ConversationTurnStreamTest.data(sink.awaitData(COMPLETE_REPLY));
                 return new SpawningTurn(nonce, tab, watched);
             } finally {
-                awaitIdle(chat.conversationId());
+                AwaitFixture.awaitTurnEnded(chat.conversationId());
                 unsubscribe.run();
             }
         } finally {
@@ -2870,14 +2871,5 @@ class ApiChatControllerTest extends FunctionalTest {
                     conversationId, "user").fetch();
             return rows.stream().map(m -> m.content).toList();
         });
-    }
-
-    /** A started turn's answer comes before it ends; its thread may still be running, or in its finally. */
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 300 && (ConversationQueue.isBusy(conversationId)
-                || ConversationTurnStream.current(conversationId) != null); i++) {
-            Thread.sleep(50);
-        }
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn released its conversation");
     }
 }
