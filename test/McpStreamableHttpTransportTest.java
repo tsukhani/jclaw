@@ -259,12 +259,9 @@ class McpStreamableHttpTransportTest extends UnitTest {
             transport.start(received::add, error::set);
             transport.send(new JsonRpc.Notification("notifications/initialized", null));
 
-            // Wait long enough for the VT to have completed the POST.
-            var deadline = System.currentTimeMillis() + 1500;
-            while (server.getRequestCount() == 0 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
-            Thread.sleep(100);  // settle: ensure no late onMessage delivery
+            // A call leaves the in-flight set only once its answer has been handled, onMessage included.
+            AwaitFixture.await().untilAsserted(() -> assertEquals(0, transport.inFlightCalls(),
+                    "the POST's answer was never handled"));
             assertEquals(1, server.getRequestCount(), "POST must have happened");
             assertEquals(0, received.size(), "202 must NOT trigger onMessage");
             assertNull(error.get());
@@ -538,9 +535,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             var ex = assertThrows(McpException.class, () -> client.callTool("hang", new JsonObject()));
             assertTrue(ex.getMessage().contains("timed out"), ex.getMessage());
             // The server is still holding the request, so only the cancel can have ended the call.
-            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (transport.inFlightCalls() > 0 && System.nanoTime() < deadline) Thread.sleep(20);
-            assertEquals(0, transport.inFlightCalls());
+            AwaitFixture.await().untilAsserted(() -> assertEquals(0, transport.inFlightCalls()));
             assertEquals(McpClient.State.READY, client.state(), "a canceled call is not a lost connection");
             assertNull(client.lastError());
             assertFalse(client.callTool("fast", new JsonObject()).isError());
@@ -594,11 +589,7 @@ class McpStreamableHttpTransportTest extends UnitTest {
             client.connect();
             assertThrows(Exception.class, () -> client.callTool("t", new JsonObject()));
             // onTransportError fails the pending future before it flips the state.
-            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (client.state() != McpClient.State.DISCONNECTED && System.nanoTime() < deadline) {
-                Thread.sleep(10);
-            }
-            assertEquals(McpClient.State.DISCONNECTED, client.state());
+            AwaitFixture.await().untilAsserted(() -> assertEquals(McpClient.State.DISCONNECTED, client.state()));
             assertEquals("MCP HTTP " + status, client.lastError());
         }
     }
