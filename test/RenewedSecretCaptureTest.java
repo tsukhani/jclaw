@@ -710,18 +710,14 @@ class RenewedSecretCaptureTest extends FunctionalTest {
     }
 
     /**
-     * Wait until every one of {@code threads} has stayed parked, on a lock or for a connection, for a quarter second,
-     * or five seconds have passed: the saves have committed, or are waiting for a connection, behind the lock holder.
+     * Wait until every one of {@code threads} has stayed parked, on a lock or for a connection, for a quarter second:
+     * the saves have committed, or are waiting for a connection, behind the lock holder.
      */
-    private static void awaitParked(List<Thread> threads) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        int quiet = 0;
-        while (quiet < 5 && System.nanoTime() < deadline) {
-            boolean parked = threads.stream().allMatch(t -> t.getState() == Thread.State.WAITING
-                    || t.getState() == Thread.State.TIMED_WAITING);
-            quiet = parked ? quiet + 1 : 0;
-            Thread.sleep(50);
-        }
+    private static void awaitParked(List<Thread> threads) {
+        AwaitFixture.await().during(Duration.ofMillis(250)).untilAsserted(() -> assertEquals(List.of(),
+                threads.stream().filter(t -> t.getState() != Thread.State.WAITING
+                        && t.getState() != Thread.State.TIMED_WAITING).map(Thread::getName).toList(),
+                "saves not parked behind the lock holder"));
     }
 
     /**
