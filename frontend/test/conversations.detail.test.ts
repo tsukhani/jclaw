@@ -297,15 +297,18 @@ describe('Conversation detail page', () => {
         usage: {
           prompt: 500, completion: 100, cached: 0, cacheCreation: 0, durationMs: 1_000, calls: 1,
           promptPrice: 0, completionPrice: 0, modelProvider: 'llama-cpp', modelId: 'qwen4-35b-a3b',
-          failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
-            cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 0.0123, promptPrice: 0.0123,
+          failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 300,
+            cacheCreation: 0, completion: 50, usageSource: 'provider', costUsd: 0.0123, promptPrice: 0.0123,
             completionPrice: 0 },
         },
       })],
     })
     const c = await mountPage()
 
-    expect(stats(c)).toMatchObject({ 'Input tokens': '1,000,500', 'Output tokens': '100', 'Cost': '$0.0123' })
+    // The speed is both parts' 150 output tokens over the reply's whole second.
+    expect(stats(c)).toMatchObject({
+      'Input tokens': '1,000,500', 'Cached': '300', 'Output tokens': '150', 'Avg speed': '150.0 tok/s', 'Cost': '$0.0123',
+    })
     const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Cost')!
     expect(cell.attributes('title')).toBe('$0.0123 billed')
   })

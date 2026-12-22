@@ -407,10 +407,13 @@ describe('ChatMessage usage card', () => {
   async function openCard(id: number, usage: MessageUsage) {
     const c = await mountSuspended(ChatMessage, { props: props(msg({ id, usage }), { tokStatsHoverKey: id }) })
     const card = document.body.querySelector('[data-testid="usage-card"]') as HTMLElement
-    const rows = Object.fromEntries([...card.querySelectorAll('dl > div')]
+    const rowsOf = (rows: Element[]) => Object.fromEntries(rows
       .map(row => [row.querySelector('dt')?.textContent?.trim(), row.querySelector('dd')?.textContent?.trim()]))
+    const fallbackPart = card.querySelector('[data-testid="failover-part"]')
+    const rows = rowsOf([...card.querySelectorAll('dl > div')].filter(row => !fallbackPart?.contains(row)))
+    const fallbackRows = rowsOf([...(fallbackPart?.querySelectorAll('dl > div') ?? [])])
     const lines = [...card.querySelectorAll('p')].map(p => p.textContent?.trim())
-    return { c, rows, lines }
+    return { c, rows, fallbackRows, lines }
   }
 
   it('heads each group, puts its help under its rows, and names a unit once', async () => {
@@ -466,38 +469,66 @@ describe('ChatMessage usage card', () => {
     c.unmount()
   })
 
-  it('heads a free model\'s reply with its cost when a fallback billed some of its calls, under the fallback\'s name (JF-1251)', async () => {
-    const { c, rows, lines } = await openCard(34, {
-      prompt: 900, completion: 300, total: 1_200, reasoning: 0, cached: 0, lastPrompt: 900, lastCompletion: 300,
-      calls: 1, lastWriteMs: 1_000, durationMs: 1_200, promptPrice: 0, completionPrice: 0,
-      modelProvider: 'llama-cpp', modelId: 'qwen4-35b-a3b',
-      failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
-        cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 0.0123, promptPrice: 0.0123,
-        completionPrice: 0 },
-    })
+  // The fallback read 1M tokens at $0.0123/M, so its bill matches its list price and no chip shows.
+  const kimi = { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
+    cacheCreation: 0, completion: 40, usageSource: 'provider' as const, costUsd: 0.0123, promptPrice: 0.0123,
+    completionPrice: 0 }
+  const freeReply = { prompt: 900, completion: 300, total: 1_200, reasoning: 0, cached: 0, lastPrompt: 900,
+    lastCompletion: 300, calls: 1, lastWriteMs: 1_000, durationMs: 1_200, promptPrice: 0, completionPrice: 0,
+    modelProvider: 'llama-cpp', modelId: 'qwen4-35b-a3b' }
 
-    expect(lines.at(-1)).toBe('Speed and cost')
+  it('shows the calls a fallback answered in a Fallback group with their own counts, bill and metrics (JF-1251)', async () => {
+    const { c, rows, fallbackRows, lines } = await openCard(34, { ...freeReply,
+      failover: { ...kimi, providerMetrics: { 'cost_details.upstream_inference_cost': 0.0123 } } })
+
+    expect(lines).toEqual([
+      'This reply',
+      'Took 1.20 s',
+      'llama-cpp/qwen4-35b-a3b',
+      'One model call',
+      'Tokens',
+      'Memory',
+      'The meter at the top shows this for the latest reply.',
+      'Speed',
+      'Fallback',
+      'openrouter/moonshotai/kimi-k3',
+      'One model call',
+      'Reported by openrouter',
+    ])
     expect(rows).toEqual({
       'Read': '900',
       'Wrote': '300',
       'After this reply': '1,200 tokens',
       'Writing speed': '300.0 tokens/s',
-      'Fallback, openrouter/moonshotai/kimi-k3': '$0.0123',
+      'Upstream inference cost': '$0.0123',
+    })
+    expect(fallbackRows).toEqual({ Read: '1,000,000', Wrote: '40', Cost: '$0.0123' })
+    c.unmount()
+  })
+
+  it('shows a fallback that answered every call with its counts, and — for a cost with neither a bill nor a price (JF-1251)', async () => {
+    const { c, rows, fallbackRows, lines } = await openCard(35, { ...freeReply, prompt: 0, completion: 0, total: 0,
+      calls: 0, failover: { provider: 'openrouter', model: 'unlisted', calls: 2, prompt: 1_000, cached: 200,
+        cacheCreation: 0, completion: 10, reasoning: 6, usageSource: 'provider' } })
+
+    expect(lines.slice(-3)).toEqual(['Fallback', 'openrouter/unlisted', '2 model calls'])
+    expect(rows).toEqual({ 'Read': '0', 'Wrote': '0', 'After this reply': '1,200 tokens', 'Writing speed': '300.0 tokens/s' })
+    expect(fallbackRows).toEqual({
+      'Read': '1,000', 'Reused from earlier': '200', 'Wrote': '10', 'Thinking': '6', 'Cost': '—Cost unknown',
     })
     c.unmount()
   })
 
-  it('shows no fallback row on a reply that did not fail over, nor one whose fallback\'s cost is unknown', async () => {
-    const { c, rows } = await openCard(35, {
-      prompt: 900, completion: 300, total: 1_200, reasoning: 0, cached: 0, calls: 1, durationMs: 1_200,
-      promptPrice: 0, completionPrice: 0,
-      failover: { provider: 'openrouter', model: 'unlisted', calls: 1, prompt: 1_000, cached: 0, cacheCreation: 0,
-        completion: 10, usageSource: 'provider' },
-    })
+  it('shows a free fallback\'s cost as $0.00, and no Fallback group on a reply that did not fail over (JF-1251)', async () => {
+    const free = await openCard(36, { ...freeReply,
+      failover: { ...kimi, costUsd: undefined, promptPrice: 0, completionPrice: 0 } })
+    expect(free.fallbackRows).toEqual({ Read: '1,000,000', Wrote: '40', Cost: '$0.00' })
+    free.c.unmount()
 
-    expect(Object.keys(rows).filter(k => k?.startsWith('Fallback'))).toEqual([])
-    expect(document.body.querySelector('[data-testid="failover-cost"]')).toBeNull()
-    c.unmount()
+    const plain = await openCard(37, freeReply)
+    expect(document.body.querySelector('[data-testid="failover-part"]')).toBeNull()
+    expect(plain.fallbackRows).toEqual({})
+    plain.c.unmount()
   })
 
   it('on a reply saved before calls were counted, says only how long it took and names the average speed', async () => {

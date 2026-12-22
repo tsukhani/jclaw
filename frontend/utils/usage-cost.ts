@@ -18,16 +18,25 @@
 
 export interface MessageUsage {
   prompt: number
-  /** JCLAW-1201: prompt tokens of the turn's final model call, the context actually occupied. `prompt` is the sum across every call of the turn. */
+  /**
+   * JCLAW-1201: prompt tokens of the turn's final model call, whoever answered it, the context actually occupied.
+   * `prompt` is the sum across every call the turn's own model answered; a fallback's calls are in `failover`.
+   */
   lastPrompt?: number
   /** The final call's completion, thinking and cache reads, beside `lastPrompt`; the unprefixed fields sum every call. */
   lastCompletion?: number
   lastReasoning?: number
   lastCached?: number
-  /** JF-151: the first call's prompt and cache reads, the only call that can reuse what the previous turn cached. Absent on turns saved before it. */
+  /**
+   * JF-151: the first call of the turn's own model, its prompt and cache reads: the only call that can reuse what the
+   * previous turn cached. Absent on turns saved before it.
+   */
   firstPrompt?: number
   firstCached?: number
-  /** Model calls the turn made; `prompt` and `completion` add up all of them. Absent on turns saved before it. */
+  /**
+   * Model calls the turn's own model answered; `prompt` and `completion` add up all of them, and a fallback's calls
+   * count in `failover`. 0 when the fallback answered every call. Absent on turns saved before it.
+   */
   calls?: number
   /** Ms the final call spent writing, from its first thinking or visible chunk to its end; absent when it streamed neither. */
   lastWriteMs?: number
@@ -91,7 +100,10 @@ export interface MessageUsage {
   failover?: FailoverPart
 }
 
-/** The calls a fallback answered in a turn, with what its provider billed and its model's list prices when known. */
+/**
+ * The calls a fallback answered in a turn, counted, billed and matched to hosts as the turn's own are, with its
+ * model's list prices when known.
+ */
 export interface FailoverPart {
   provider: string
   model: string
@@ -100,12 +112,19 @@ export interface FailoverPart {
   cached: number
   cacheCreation: number
   completion: number
+  total?: number
+  reasoning?: number
   usageSource: 'provider' | 'jtokkit'
+  estimated?: boolean
   costUsd?: number
   promptPrice?: number
   completionPrice?: number
   cachedReadPrice?: number
   cacheWritePrice?: number
+  providerMetrics?: Record<string, number>
+  servedBy?: string[]
+  hostPrices?: HostPrices
+  hostGroups?: HostGroup[]
 }
 
 export interface HostPrices {
@@ -317,7 +336,10 @@ export function turnCost(usage: MessageUsage): TurnCost {
   return { amount: billed ?? estimate, billed, estimate }
 }
 
-const FAILOVER_PRICES = ['costUsd', 'promptPrice', 'completionPrice', 'cachedReadPrice', 'cacheWritePrice'] as const
+const FAILOVER_PRICING = [
+  'costUsd', 'promptPrice', 'completionPrice', 'cachedReadPrice', 'cacheWritePrice', 'providerMetrics', 'servedBy',
+  'hostPrices', 'hostGroups',
+] as const
 
 /**
  * A turn's failover part as a turn of its own on the fallback's model, so it is priced and billed there (JF-1251); null
@@ -334,14 +356,13 @@ export function failoverUsage(usage: MessageUsage): MessageUsage | null {
     cached: f.cached,
     cacheCreation: f.cacheCreation,
     completion: f.completion,
-    total: f.prompt + f.completion,
-    reasoning: 0,
+    total: f.total ?? f.prompt + f.completion,
+    reasoning: f.reasoning ?? 0,
     durationMs: 0,
     usageSource: f.usageSource,
   }
-  for (const key of FAILOVER_PRICES) {
-    const value = f[key]
-    if (value !== undefined) part[key] = value
+  for (const key of FAILOVER_PRICING) {
+    if (f[key] !== undefined) Object.assign(part, { [key]: f[key] })
   }
   if (f.usageSource === 'jtokkit') part.estimated = true
   return part
@@ -349,7 +370,8 @@ export function failoverUsage(usage: MessageUsage): MessageUsage | null {
 
 /**
  * A turn as the parts each model billed: its own model's, unless the fallback answered every call, then the
- * fallback's. A turn that did not fail over is its one part.
+ * fallback's. A turn that did not fail over is its one part. The first part carries the turn: a turn counts once,
+ * wherever its parts are counted.
  */
 export function usageParts(usage: MessageUsage): MessageUsage[] {
   const fallback = failoverUsage(usage)
@@ -357,6 +379,25 @@ export function usageParts(usage: MessageUsage): MessageUsage[] {
   const own: MessageUsage = { ...usage }
   delete own.failover
   return own.calls === 0 ? [fallback] : [own, fallback]
+}
+
+/** What a turn read and wrote over all its parts, its own model's and a fallback's (JF-1251). */
+export interface TurnTokens {
+  prompt: number
+  completion: number
+  cached: number
+  reasoning: number
+}
+
+export function turnTokens(usage: MessageUsage): TurnTokens {
+  const sum: TurnTokens = { prompt: 0, completion: 0, cached: 0, reasoning: 0 }
+  for (const part of usageParts(usage)) {
+    sum.prompt += part.prompt || 0
+    sum.completion += part.completion || 0
+    sum.cached += part.cached || 0
+    sum.reasoning += part.reasoning || 0
+  }
+  return sum
 }
 
 /** How a set of turns' cost divides between bills and estimates, and the bills that can be checked against an estimate. */
@@ -684,8 +725,9 @@ export function computeConversationCost(usages: MessageUsage[]): ConversationCos
   let turnCount = 0
   for (const u of usages) {
     turnCount++
-    // A fallback's calls count as a turn of the fallback's model (JF-1251); the reply still counts once in turnCount.
-    for (const part of usageParts(u)) {
+    // A fallback's calls count under the fallback's model, and the turn counts once, with its first part (JF-1251).
+    usageParts(u).forEach((part, i) => {
+      const turns = i === 0 ? 1 : 0
       const cost = turnCost(part)
       addToBilledSplit(split, part, cost)
       const turnTotal = cost.amount ?? 0
@@ -693,18 +735,18 @@ export function computeConversationCost(usages: MessageUsage[]): ConversationCos
       const key = part.modelId ?? '(unknown)'
       const existing = byModel.get(key)
       if (existing) {
-        existing.turnCount++
+        existing.turnCount += turns
         existing.total += turnTotal
       }
       else {
         byModel.set(key, {
           modelId: key,
           modelProvider: part.modelProvider,
-          turnCount: 1,
+          turnCount: turns,
           total: turnTotal,
         })
       }
-    }
+    })
   }
   return {
     total: grandTotal,
@@ -779,7 +821,12 @@ export interface FleetCostPerModel {
   modelId: string
   modelProvider?: string
   turnCount: number
-  /** Turns that ran with no recorded price ({@link usagePricing}) and no bill; their cost is unknown, not 0. */
+  /**
+   * The rows counted for the model: its turns, and each fallback's part of a turn recorded under another model, which
+   * adds no turn (JF-1251).
+   */
+  parts: number
+  /** Parts that ran with no recorded price ({@link usagePricing}) and no bill; their cost is unknown, not 0. */
   unpricedTurns: number
   split: BilledSplit
   total: number
@@ -830,6 +877,8 @@ export interface FleetCostRow {
    * provider was swapped after the turn ran.
    */
   modelProvider?: string
+  /** The turns the row counts as: 1 when absent, 0 for a fallback's part split from its turn (JF-1251). */
+  turns?: number
 }
 
 /** Filter shape for {@link computeFleetCost}. Null fields = no filter on that dimension. */
@@ -850,6 +899,7 @@ export interface FleetCostFilter {
  */
 interface TurnContribution {
   cost: TurnCost
+  turns: number
   turnTotal: number
   prompt: number
   completion: number
@@ -868,7 +918,7 @@ interface AggregateCounters {
 }
 
 function addContribution(row: AggregateCounters, t: TurnContribution): void {
-  row.turnCount++
+  row.turnCount += t.turns
   row.total += t.turnTotal
   row.prompt += t.prompt
   row.completion += t.completion
@@ -878,7 +928,7 @@ function addContribution(row: AggregateCounters, t: TurnContribution): void {
 
 function newCounters(t: TurnContribution): AggregateCounters {
   return {
-    turnCount: 1,
+    turnCount: t.turns,
     total: t.turnTotal,
     prompt: t.prompt,
     completion: t.completion,
@@ -903,10 +953,11 @@ function upsertAggregate<K, R extends AggregateCounters>(
   else map.set(key, seed())
 }
 
-function turnContribution(usage: MessageUsage): TurnContribution {
+function turnContribution(usage: MessageUsage, turns: number): TurnContribution {
   const cost = turnCost(usage)
   return {
     cost,
+    turns,
     turnTotal: cost.amount ?? 0,
     prompt: usage.prompt ?? 0,
     completion: usage.completion ?? 0,
@@ -934,7 +985,7 @@ export function splitFailoverRows(rows: FleetCostRow[]): FleetCostRow[] {
   return rows.flatMap((row) => {
     const usage = parseUsage(row.usageJson)
     if (!usage?.failover) return [row]
-    return usageParts(usage).map(part => ({ ...row, usageJson: JSON.stringify(part) }))
+    return usageParts(usage).map((part, i) => ({ ...row, usageJson: JSON.stringify(part), turns: i === 0 ? 1 : 0 }))
   })
 }
 
@@ -957,8 +1008,8 @@ export function computeFleetCost(
     const usage = parseUsage(row.usageJson)
     if (!usage) continue
 
-    const t = turnContribution(usage)
-    turnCount++
+    const t = turnContribution(usage, row.turns ?? 1)
+    turnCount += t.turns
     totals.turnTotal += t.turnTotal
     totals.prompt += t.prompt
     totals.completion += t.completion
@@ -975,9 +1026,11 @@ export function computeFleetCost(
     // that pre-date JCLAW-107's model-identity capture.
     const modelKey = usage.modelId ?? '(unknown)'
     upsertAggregate(perModel, modelKey, t, () => ({
-      modelId: modelKey, modelProvider: usage.modelProvider, unpricedTurns: 0, split: emptyBilledSplit(), ...newCounters(t),
+      modelId: modelKey, modelProvider: usage.modelProvider, parts: 0, unpricedTurns: 0, split: emptyBilledSplit(),
+      ...newCounters(t),
     }))
     const model = perModel.get(modelKey)!
+    model.parts++
     if (usagePricing(usage) === 'unpriced' && t.cost.billed === null) model.unpricedTurns++
     addToBilledSplit(model.split, usage, t.cost)
   }

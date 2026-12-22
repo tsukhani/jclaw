@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import {
   computeConversationCost, formatBilledSplit, formatConversationCost, formatConversationCostTooltip, mergeBilledSplits,
-  type BilledSplit, type MessageUsage,
+  turnTokens, type BilledSplit, type MessageUsage,
 } from '~/utils/usage-cost'
 import type { Message } from '~/types/api'
 import type { MessageUsageRow } from '~/utils/conversation-messages'
@@ -136,13 +136,15 @@ export function useChatUsageMeter(
   const conversationCumulativeTokens = computed<number>(() => {
     const msgs = displayMessages.value ?? []
     let total = 0
-    for (const { usage } of earlierUsages.value) total += (usage.prompt ?? 0) + (usage.completion ?? 0)
-    for (const m of msgs) {
-      if (m?.role === 'assistant' && m.usage) {
-        total += (m.usage.prompt ?? 0) + (m.usage.completion ?? 0)
-      }
+    const add = (usage: MessageUsage) => {
+      const tokens = turnTokens(usage)
+      total += tokens.prompt + tokens.completion
     }
-    for (const usage of sideAnswerUsages.value) total += (usage.prompt ?? 0) + (usage.completion ?? 0)
+    for (const { usage } of earlierUsages.value) add(usage)
+    for (const m of msgs) {
+      if (m?.role === 'assistant' && m.usage) add(m.usage)
+    }
+    for (const usage of sideAnswerUsages.value) add(usage)
     return total
   })
 

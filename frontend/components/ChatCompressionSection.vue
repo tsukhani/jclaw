@@ -9,7 +9,7 @@
  */
 import { ChartBarIcon, ExclamationTriangleIcon, TableCellsIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import type { Agent, CompressionTotals } from '~/types/api'
-import { cacheShare, computeFleetCost, formatShare, type FleetCostRow } from '~/utils/usage-cost'
+import { cacheShare, computeFleetCost, formatShare, splitFailoverRows, type FleetCostRow } from '~/utils/usage-cost'
 
 const props = defineProps<{ agents: Agent[] | null | undefined }>()
 
@@ -161,7 +161,8 @@ const agg = computed(() => {
 
 // JF-151: only a turn's first call can reuse what the turn before it cached, so its share is the headline.
 const cache = computed(() => {
-  const b = computeFleetCost(costRows.value, {
+  // A fallback's calls read tokens too (JF-1251); the split counts them and still counts each turn once.
+  const b = computeFleetCost(splitFailoverRows(costRows.value), {
     agentId: selectedAgentId.value === null ? null : Number(selectedAgentId.value),
     channelType: selectedChannel.value,
   })

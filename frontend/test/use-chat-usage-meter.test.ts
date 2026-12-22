@@ -92,6 +92,16 @@ describe('useChatUsageMeter', () => {
     expect(api.conversationCumulativeTokens.value).toBe(43) // 15 + 28
   })
 
+  it('counts a failed-over reply\'s tokens over both its parts, and its fallback\'s bill in the cost (JF-1251)', () => {
+    const { api } = mountMeter([assistant({ prompt: 10, completion: 5, calls: 1, promptPrice: 0, completionPrice: 0,
+      modelProvider: 'llama-cpp', modelId: 'small', failover: { provider: 'openrouter', model: 'big', calls: 1,
+        prompt: 1_000_000, cached: 0, cacheCreation: 0, completion: 7, usageSource: 'provider', costUsd: 0.5,
+        promptPrice: 0.5, completionPrice: 0 } })])
+
+    expect(api.conversationCumulativeTokens.value).toBe(1_000_022) // 10 + 5 + 1,000,000 + 7
+    expect(api.conversationCostSummary.value).toMatchObject({ label: '$0.5000', turnCount: 1 })
+  })
+
   it('counts the usage of rows older than the loaded ones in the totals and the first switch divider', () => {
     const { api } = mountMeter(
       [assistant({ prompt: 20, completion: 8, modelId: 'b' })],

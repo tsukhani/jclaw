@@ -286,6 +286,23 @@ describe('ChatCompressionSection', () => {
     expect(options('channel')).toEqual(['All channels', 'slack', 'telegram', 'web'])
   })
 
+  it('counts a fallback\'s calls in the all-calls cache share, and its turn once (JF-1251)', async () => {
+    registerEndpoint('/api/metrics/compression', () => totals())
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-01-01T00:00:00Z',
+      rows: [{ timestamp: '2026-06-01T12:00:00Z', agentId: 1, channelType: 'web',
+        usageJson: JSON.stringify({ ...JSON.parse(costUsage({ prompt: 1000, cached: 400, firstPrompt: 1000, firstCached: 400,
+          calls: 1 })), failover: { provider: 'other', model: 'big', calls: 1, prompt: 1000, cached: 0, cacheCreation: 0,
+          completion: 20, usageSource: 'provider' } }) }],
+    }))
+    const wrapper = await mountSuspended(ChatCompressionSection, { props: { agents: AGENTS as never } })
+    await flushPromises()
+
+    // All calls: 400 of 2,000. First call: the turn's own model's, 400 of 1,000.
+    expect(wrapper.find('[data-testid="cache-share-first-call"]').text()).toBe('40%')
+    expect(wrapper.find('[data-testid="cache-share-all"]').text()).toBe('20% over all calls')
+  })
+
   it('shows the tiles for a window with turns but no compression', async () => {
     registerEndpoint('/api/metrics/compression', () => totals())
     registerEndpoint('/api/metrics/cost', () => ({

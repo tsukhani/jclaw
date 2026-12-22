@@ -388,7 +388,7 @@ const unfilteredPerTokenBreakdown = computed<FleetCostBreakdown>(() =>
 function perModelCostTitle(m: FleetCostPerModel): string | undefined {
   const lines = [
     formatBilledSplit(m.split),
-    m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.turnCount} turns ran with no recorded price, so their cost is unknown` : null,
+    m.unpricedTurns > 0 ? `${m.unpricedTurns} of ${m.parts} turns ran with no recorded price, so their cost is unknown` : null,
   ].filter(Boolean)
   return lines.length ? lines.join('\n') : undefined
 }
@@ -396,7 +396,8 @@ function perModelCostTitle(m: FleetCostPerModel): string | undefined {
 const freeBreakdown = computed<FleetCostBreakdown>(() =>
   computeFleetCost(freeRows.value, filter.value),
 )
-const hasFreeData = computed(() => freeBreakdown.value.turnCount > 0)
+// A free model can have rows and no turn: a fallback's part of a turn counted under its own model (JF-1251).
+const hasFreeData = computed(() => freeBreakdown.value.perModel.length > 0)
 
 // Busiest first: with every cost at $0.00, turns are what tells the models apart.
 const freePerModel = computed<FleetCostPerModel[]>(() =>
@@ -487,7 +488,7 @@ const unfilteredSubscriptionBreakdown = computed<FleetCostBreakdown>(() =>
 const subscriptionProvidersWithUsage = computed<Set<string>>(() => {
   const set = new Set<string>()
   for (const m of unfilteredSubscriptionBreakdown.value.perModel) {
-    if (m.turnCount > 0 && m.modelProvider) set.add(m.modelProvider)
+    if (m.parts > 0 && m.modelProvider) set.add(m.modelProvider)
   }
   return set
 })
@@ -706,15 +707,16 @@ const sortedPerModel = computed<FleetCostPerModel[]>(() => {
 // because subscription rows have no per-row cost attribution (their cost
 // is the flat monthly fee surfaced in the strip above), so the table
 // drops the Cost column and shows only activity stats. Filters out
-// zero-turn entries — they shouldn't exist in `subscriptionBreakdown.perModel`
-// by construction but the filter guards against future edge cases.
+// entries with no rows — they shouldn't exist in `subscriptionBreakdown.perModel`
+// by construction but the filter guards against future edge cases. A model
+// that only answered a fallback's calls has rows but no turn (JF-1251).
 // Fixed sort: turn count descending, model name tie-break. The per-token
 // table's interactive sort is overkill here — subscription is a small set
 // (usually 1–2 models per provider) and the operator's question is
 // "what's running against my subscription," not "which is most expensive."
 const subscriptionPerModel = computed<FleetCostPerModel[]>(() => {
   const items = subscriptionBreakdown.value.perModel
-    .filter(m => m.turnCount > 0)
+    .filter(m => m.parts > 0)
   items.sort((a, b) => {
     if (a.turnCount !== b.turnCount) return b.turnCount - a.turnCount
     return modelLabel(a).localeCompare(modelLabel(b))
@@ -913,7 +915,7 @@ const chartMaxCost = computed(() => {
 // A subscription with no usage gets a bar for its fee, as it gets a table row.
 const subscriptionChartRows = computed(() => [
   ...subscriptionPerModelAllocated.value
-    .filter(m => m.turnCount > 0)
+    .filter(m => m.parts > 0)
     .map(m => ({
       label: m.modelProvider ? `${m.modelProvider}/${m.modelId}` : m.modelId,
       cost: m.allocatedCost,
@@ -1042,7 +1044,7 @@ function exportCsv() {
       csvCell(m.modelProvider ?? ''),
       csvCell(m.modelId),
       m.turnCount.toString(),
-      m.unpricedTurns === m.turnCount ? '' : m.total.toFixed(6),
+      m.unpricedTurns === m.parts ? '' : m.total.toFixed(6),
       m.prompt.toString(),
       m.completion.toString(),
       m.reasoning.toString(),
@@ -1790,7 +1792,7 @@ defineExpose({ refresh })
                     <span class="inline-flex items-baseline justify-end gap-1.5">
                       <CostAmount :breakdown="perModelCostTitle(m) ?? ''">
                         <span
-                          v-if="m.unpricedTurns === m.turnCount"
+                          v-if="m.unpricedTurns === m.parts"
                           class="text-emerald-700 dark:text-emerald-400"
                         ><span aria-hidden="true">—</span><span class="sr-only">Cost unknown</span></span>
                         <span

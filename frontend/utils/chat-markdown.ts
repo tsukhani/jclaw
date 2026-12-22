@@ -22,7 +22,7 @@ import { ensureLewisLoaded, isLewisLoaded, lewisVersion, renderLewis } from '~/u
 import { parseStructureFence } from '~/utils/structure/fence'
 import { parseVisualSpec, visualEnabled } from '~/utils/visual/spec'
 import { rewriteWorkspaceLinks } from '~/utils/markdown-links'
-import type { MessageUsage } from '~/utils/usage-cost'
+import { turnTokens, type MessageUsage } from '~/utils/usage-cost'
 
 // Configure marked for safe rendering
 marked.setOptions({
@@ -203,10 +203,14 @@ export function writingSpeed(usage: MessageUsage): number | null {
   return (tokens / ms) * 1000
 }
 
-/** The turn's output over its whole time, the wait for the first word and any tool runs included. */
+/**
+ * The turn's output over its whole time, the wait for the first word and any tool runs included: every call's, a
+ * fallback's too, since the time is the whole turn's.
+ */
 export function averageSpeed(usage: MessageUsage): number | null {
-  if (!usage.durationMs || usage.durationMs <= 0 || !usage.completion) return null
-  return (usage.completion / usage.durationMs) * 1000
+  const completion = turnTokens(usage).completion
+  if (!usage.durationMs || usage.durationMs <= 0 || !completion) return null
+  return (completion / usage.durationMs) * 1000
 }
 
 /** The badge under a reply: its writing speed, or its average marked "avg" so the two are never compared as one. */

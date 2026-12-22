@@ -115,6 +115,14 @@ describe('formatTokensPerSec', () => {
     expect(averageSpeed(turn)).toBe(76)
   })
 
+  it('averages a failed-over reply\'s output over both its parts, as its time is the whole reply\'s (JF-1251)', () => {
+    const turn = { durationMs: 2000, completion: 20, calls: 1, failover: { provider: 'openrouter', model: 'big', calls: 1,
+      prompt: 900, cached: 0, cacheCreation: 0, completion: 30, usageSource: 'provider' } } as MessageUsage
+    expect(averageSpeed(turn)).toBe(25)
+    expect(formatTokensPerSec(turn)).toBe('25.0 tok/s avg')
+    expect(averageSpeed({ ...turn, completion: 0, calls: 0 })).toBe(15)
+  })
+
   it('times a final call from a quarter second, and falls back to the average below it', () => {
     const at = { durationMs: 2000, completion: 50, lastCompletion: 50, lastWriteMs: 250 } as MessageUsage
     const below = { ...at, lastWriteMs: 249 }

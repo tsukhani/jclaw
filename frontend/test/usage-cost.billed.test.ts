@@ -16,6 +16,7 @@ import {
   servedByLine,
   splitFailoverRows,
   turnCost,
+  turnTokens,
   usageParts,
   type FailoverPart,
   type FleetCostRow,
@@ -427,28 +428,68 @@ describe('a turn that failed over (JF-1251)', () => {
     expect(conversation.turnCount).toBe(1)
     expect(conversation.perModel).toEqual([
       { modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp', turnCount: 1, total: 0 },
-      { modelId: 'moonshotai/kimi-k3', modelProvider: 'openrouter', turnCount: 1, total: 0.0123 },
+      { modelId: 'moonshotai/kimi-k3', modelProvider: 'openrouter', turnCount: 0, total: 0.0123 },
     ])
     expect(conversation.split.billed).toBe(0.0123)
     expect(conversation.split.billedTurns).toBe(1)
     expect(conversation.split.billedBy).toEqual(['openrouter'])
   })
 
-  it('becomes a Chat Cost row per part, each under its own model, and leaves a row that did not fail over as it is', () => {
-    const row = (usage: MessageUsage): FleetCostRow =>
-      ({ timestamp: '2026-12-20T10:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(usage) })
+  it('counts the turn under the fallback\'s model when the fallback answered every call', () => {
+    const conversation = computeConversationCost([failedOver({ calls: 0, prompt: 0, completion: 0, total: 0 })])
+    expect(conversation.turnCount).toBe(1)
+    expect(conversation.perModel).toEqual([
+      { modelId: 'moonshotai/kimi-k3', modelProvider: 'openrouter', turnCount: 1, total: 0.0123 },
+    ])
+  })
+
+  const row = (usage: MessageUsage): FleetCostRow =>
+    ({ timestamp: '2026-12-20T10:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(usage) })
+
+  it('becomes a Chat Cost row per part, the turn counted with its first, and leaves a row that did not fail over as it is', () => {
     const plain = row(local())
     const rows = splitFailoverRows([row(failedOver()), plain])
 
     expect(rows.map(r => JSON.parse(r.usageJson))).toEqual([...usageParts(failedOver()), local()]
       .map(u => JSON.parse(JSON.stringify(u))))
-    expect(rows.map(r => [r.timestamp, r.agentId, r.channelType])).toEqual([
-      ['2026-12-20T10:00:00Z', 1, 'task'], ['2026-12-20T10:00:00Z', 1, 'task'], ['2026-12-20T10:00:00Z', 1, 'task'],
+    expect(rows.map(r => [r.timestamp, r.agentId, r.channelType, r.turns])).toEqual([
+      ['2026-12-20T10:00:00Z', 1, 'task', 1], ['2026-12-20T10:00:00Z', 1, 'task', 0],
+      ['2026-12-20T10:00:00Z', 1, 'task', undefined],
     ])
     expect(rows[2]).toBe(plain)
-    const fleet = computeFleetCost(rows, { agentId: null, channelType: null })
-    expect(fleet.total).toBe(0.0123)
-    expect(fleet.perModel.map(m => [m.modelId, m.turnCount, m.total]))
-      .toEqual([['moonshotai/kimi-k3', 1, 0.0123], ['qwen4-35b-a3b', 2, 0]])
+  })
+
+  it('counts a failed-over turn once in every Chat Cost total, its fallback\'s part with its tokens and bill and no turn', () => {
+    const fleet = computeFleetCost(splitFailoverRows([row(failedOver()), row(local())]), { agentId: null, channelType: null })
+
+    expect([fleet.turnCount, fleet.total, fleet.prompt, fleet.completion]).toEqual([2, 0.0123, 1_004_000, 200])
+    expect(fleet.perAgent.map(a => [a.agentId, a.turnCount, a.total])).toEqual([[1, 2, 0.0123]])
+    expect(fleet.perChannel.map(c => [c.channelType, c.turnCount, c.total])).toEqual([['task', 2, 0.0123]])
+    expect(fleet.perModel.map(m => [m.modelId, m.turnCount, m.parts, m.total, m.prompt])).toEqual([
+      ['moonshotai/kimi-k3', 0, 1, 0.0123, 1_000_000],
+      ['qwen4-35b-a3b', 2, 2, 0, 4_000],
+    ])
+  })
+
+  it('carries the failover part\'s host prices, served-by hosts and metrics, so it is priced at its host', () => {
+    const together = { promptPrice: 0.24, completionPrice: 0.96, cachedReadPrice: 0.0048, cacheWritePrice: 0.24 }
+    const part = failoverUsage(failedOver({
+      failover: { ...KIMI, costUsd: 0.24, servedBy: ['Together (together)'], hostPrices: together,
+        providerMetrics: { 'cost_details.upstream_inference_cost': 0.24 } },
+    }))!
+
+    expect([part.servedBy, part.hostPrices, part.providerMetrics])
+      .toEqual([['Together (together)'], together, { 'cost_details.upstream_inference_cost': 0.24 }])
+    expect(turnCost(part)).toEqual({ amount: 0.24, billed: 0.24, estimate: 0.24 })
+    expect(billedDiff(billedSplitOf([part]))).toBeNull()
+    expect(servedByLine(part)).toBe('Served by Together (together), 19.5× the listed price')
+  })
+
+  it('carries the failover part\'s reasoning, and adds up a turn\'s tokens over both parts', () => {
+    const turn = failedOver({ reasoning: 7, cached: 300, failover: { ...KIMI, completion: 40, reasoning: 30, cached: 600 } })
+
+    expect(failoverUsage(turn)!.reasoning).toBe(30)
+    expect(turnTokens(turn)).toEqual({ prompt: 1_002_000, completion: 140, cached: 900, reasoning: 37 })
+    expect(turnTokens(local())).toEqual({ prompt: 2_000, completion: 100, cached: 0, reasoning: 0 })
   })
 })

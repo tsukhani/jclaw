@@ -438,30 +438,60 @@ describe('ChatCostSection (JCLAW-28)', () => {
     wrapper.unmount()
   })
 
-  it('counts a free turn\'s failover part under the fallback in the per-token table, its own part in Free, and the bill once (JF-1251)', async () => {
-    // The fallback read 1M tokens at $0.0123/M, so its bill matches its list price and no chip shows.
-    const failedOver = { prompt: 2_000, completion: 100, total: 2_100, reasoning: 0, cached: 0, durationMs: 100, calls: 1,
-      promptPrice: 0, completionPrice: 0, modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp',
-      failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
-        cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 1.23, promptPrice: 1.23, completionPrice: 0 } }
+  // The fallback read 1M tokens at $1.23/M, so its bill matches its list price and no chip shows.
+  const kimi = { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
+    cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 1.23, promptPrice: 1.23, completionPrice: 0 }
+  const freeTurn = (over: object = {}) => ({ prompt: 2_000, completion: 100, total: 2_100, reasoning: 0, cached: 0,
+    durationMs: 100, calls: 1, promptPrice: 0, completionPrice: 0, modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp',
+    failover: kimi, ...over })
+  const cells = (tr: { findAll: (s: string) => { text: () => string }[] }) => tr.findAll('td').map(c => c.text())
+
+  async function mountWith(...usages: object[]) {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',
-      rows: [{ timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(failedOver) }],
+      rows: usages.map(u => ({ timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(u) })),
     }))
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
+    return wrapper
+  }
 
-    const cells = (tr: { findAll: (s: string) => { text: () => string }[] }) => tr.findAll('td').map(c => c.text())
+  it('counts a free turn\'s failover part\'s tokens and bill under the fallback, and the turn once, with its own model (JF-1251)', async () => {
+    const wrapper = await mountWith(freeTurn())
+
     const free = wrapper.find('[data-testid="chat-cost-free"]')
     expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
     expect(wrapper.findAll('[data-testid^="per-token-cost-"]').map(c => [c.attributes('data-testid'), c.text()]))
       .toEqual([['per-token-cost-moonshotai/kimi-k3', '$1.2300']])
     const perTokenTotal = wrapper.findAll('tfoot tr').find(r => !free.element.contains(r.element))!
-    expect(cells(perTokenTotal).slice(0, 3)).toEqual(['Total', '1', '1,000,000'])
+    expect(cells(perTokenTotal).slice(0, 3)).toEqual(['Total', '0', '1,000,000'])
     expect(cells(perTokenTotal).at(-1)).toBe('$1.23')
     const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
-    expect(cells(combined).slice(0, 2)).toEqual(['2', '1,002,000'])
+    expect(cells(combined).slice(0, 2)).toEqual(['1', '1,002,000'])
     expect(cells(combined).at(-1)).toBe('$1.23')
+  })
+
+  it('counts a turn the fallback answered whole as one turn of the fallback\'s model (JF-1251)', async () => {
+    const wrapper = await mountWith(freeTurn({ calls: 0, prompt: 0, completion: 0, total: 0 }))
+
+    expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
+    const perTokenTotal = wrapper.findAll('tfoot tr').find(r => r.text().startsWith('Total'))!
+    expect(cells(perTokenTotal).slice(0, 3)).toEqual(['Total', '1', '1,000,000'])
+    const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
+    expect(cells(combined).slice(0, 2)).toEqual(['1', '1,000,000'])
+  })
+
+  it('shows a free fallback\'s part of a paid turn in Free with its tokens and no turn (JF-1251)', async () => {
+    const wrapper = await mountWith(freeTurn({
+      promptPrice: 1.23, modelId: 'paid-model', modelProvider: 'custom-compat', prompt: 1_000_000, total: 1_000_100,
+      failover: { ...kimi, provider: 'llama-cpp', model: 'qwen4-35b-a3b', prompt: 2_000, costUsd: undefined,
+        promptPrice: 0 },
+    }))
+
+    const free = wrapper.find('[data-testid="chat-cost-free"]')
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '0', '2,000', '0', '0', '0', '$0.00']])
+    const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
+    expect(cells(combined).slice(0, 2)).toEqual(['1', '1,002,000'])
   })
 
   it('keeps the turns and tokens of unpriced turns in the summary row', async () => {

@@ -24,7 +24,7 @@ import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import {
   billedSplitOf, failoverUsage, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows,
-  servedByLine, type MessageUsage,
+  servedByLine, usagePricing, type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
@@ -260,19 +260,24 @@ function onCardFocus(inside: boolean) {
 }
 
 /**
- * The fallback's part of a reply's cost, under the provider and model that billed it: one entry, or none when nothing
- * failed over or its cost is unknown. A function, not a computed: a streamed reply's usage lands on the same plain
- * object, which a computed would not see change.
+ * The calls a fallback answered in a reply, as the card's Fallback group shows them: one entry, or none when nothing
+ * failed over. Its cost is null when unknown, and $0.00 on a model priced at 0. A function, not a computed: a streamed
+ * reply's usage lands on the same plain object, which a computed would not see change.
  */
-function failoverCosts(usage: MessageUsage) {
+function failoverCards(usage: MessageUsage) {
   const part = failoverUsage(usage)
-  const amount = part ? formatUsageCost(part) : null
-  if (!part || amount === null) return []
+  if (!part) return []
+  const calls = part.calls ?? 0
   return [{
+    provider: part.modelProvider ?? 'the provider',
     model: `${part.modelProvider}/${part.modelId}`,
-    amount,
+    calls: calls === 1 ? 'One model call' : `${calls.toLocaleString()} model calls`,
+    usage: part,
+    amount: usagePricing(part) === 'free' ? '$0.00' : formatUsageCost(part),
     breakdown: formatUsageCostTooltip(part),
     split: billedSplitOf([part]),
+    servedBy: servedByLine(part),
+    metrics: providerMetricRows(part),
   }]
 }
 
@@ -1073,7 +1078,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                 </div>
                 <div>
                   <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
-                    {{ formatUsageCost(msg.usage) || failoverCosts(msg.usage).length ? 'Speed and cost' : 'Speed' }}
+                    {{ formatUsageCost(msg.usage) ? 'Speed and cost' : 'Speed' }}
                   </p>
                   <dl class="grid gap-0.5">
                     <div
@@ -1115,28 +1120,6 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                         <BilledCostChip
                           :split="billedSplitOf([msg.usage])"
                           @tip-open="onTip('chip', $event)"
-                        />
-                      </dd>
-                    </div>
-                    <div
-                      v-for="fallback in failoverCosts(msg.usage)"
-                      :key="fallback.model"
-                      data-testid="failover-cost"
-                      class="flex items-baseline justify-between gap-4 leading-5"
-                    >
-                      <dt class="text-muted-foreground">
-                        Fallback, {{ fallback.model }}
-                      </dt>
-                      <dd class="inline-flex items-baseline gap-1.5">
-                        <CostAmount
-                          :breakdown="fallback.breakdown"
-                          @tip-open="onTip('failover-amount', $event)"
-                        >
-                          <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ fallback.amount }}</span>
-                        </CostAmount>
-                        <BilledCostChip
-                          :split="fallback.split"
-                          @tip-open="onTip('failover-chip', $event)"
                         />
                       </dd>
                     </div>
@@ -1191,6 +1174,129 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                       </div>
                     </dl>
                   </div>
+                </template>
+                <!-- JF-1251: the calls a fallback answered, kept apart from this model's counts above. -->
+                <template
+                  v-for="fallback in failoverCards(msg.usage)"
+                  :key="fallback.model"
+                >
+                  <div
+                    aria-hidden="true"
+                    class="border-t border-neutral-200 dark:border-neutral-700/50"
+                  />
+                  <div data-testid="failover-part">
+                    <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                      Fallback
+                    </p>
+                    <p class="font-mono text-xs leading-[18px] text-muted-foreground break-all">
+                      {{ fallback.model }}
+                    </p>
+                    <p class="leading-[18px] text-muted-foreground">
+                      {{ fallback.calls }}
+                    </p>
+                    <dl class="mt-1 grid gap-0.5">
+                      <div class="flex items-baseline justify-between gap-4 leading-5">
+                        <dt class="text-muted-foreground">
+                          Read
+                        </dt>
+                        <dd class="tabular-nums">
+                          {{ fallback.usage.prompt.toLocaleString() }}
+                        </dd>
+                      </div>
+                      <div
+                        v-if="fallback.usage.cached"
+                        class="flex items-baseline justify-between gap-4 leading-5"
+                      >
+                        <dt class="pl-3 text-fg-muted">
+                          Reused from earlier
+                        </dt>
+                        <dd class="tabular-nums">
+                          {{ fallback.usage.cached.toLocaleString() }}
+                        </dd>
+                      </div>
+                      <div class="flex items-baseline justify-between gap-4 leading-5">
+                        <dt class="text-muted-foreground">
+                          Wrote
+                        </dt>
+                        <dd class="tabular-nums">
+                          {{ fallback.usage.completion.toLocaleString() }}
+                        </dd>
+                      </div>
+                      <div
+                        v-if="fallback.usage.reasoning"
+                        class="flex items-baseline justify-between gap-4 leading-5"
+                      >
+                        <dt class="text-muted-foreground">
+                          Thinking
+                        </dt>
+                        <dd class="tabular-nums">
+                          {{ fallback.usage.reasoning.toLocaleString() }}
+                        </dd>
+                      </div>
+                      <div class="flex items-baseline justify-between gap-4 leading-5">
+                        <dt class="text-muted-foreground">
+                          Cost
+                        </dt>
+                        <dd
+                          v-if="fallback.amount"
+                          class="inline-flex items-baseline gap-1.5"
+                        >
+                          <CostAmount
+                            :breakdown="fallback.breakdown"
+                            @tip-open="onTip('failover-amount', $event)"
+                          >
+                            <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ fallback.amount }}</span>
+                          </CostAmount>
+                          <BilledCostChip
+                            :split="fallback.split"
+                            @tip-open="onTip('failover-chip', $event)"
+                          />
+                        </dd>
+                        <dd v-else>
+                          <span aria-hidden="true">—</span><span class="sr-only">Cost unknown</span>
+                        </dd>
+                      </div>
+                    </dl>
+                    <p
+                      v-if="fallback.servedBy"
+                      data-testid="failover-served-by"
+                      class="mt-1.5 text-xs leading-4 text-fg-muted"
+                    >
+                      {{ fallback.servedBy }}
+                    </p>
+                  </div>
+                  <template v-if="fallback.metrics.length">
+                    <div
+                      aria-hidden="true"
+                      class="border-t border-neutral-200 dark:border-neutral-700/50"
+                    />
+                    <div>
+                      <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
+                        Reported by {{ fallback.provider }}
+                      </p>
+                      <dl class="grid gap-0.5">
+                        <div
+                          v-for="row in fallback.metrics"
+                          :key="row.key"
+                          class="flex items-baseline justify-between gap-4 leading-5"
+                        >
+                          <dt class="text-muted-foreground">
+                            <TextTip
+                              :text="row.key"
+                              :testid="`failover-metric-key-${row.key}`"
+                              align="start"
+                              @tip-open="onTip(`failover-metric:${row.key}`, $event)"
+                            >
+                              {{ row.label }}
+                            </TextTip>
+                          </dt>
+                          <dd class="tabular-nums">
+                            {{ row.value }}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </template>
                 </template>
               </div>
             </PopoverContent>

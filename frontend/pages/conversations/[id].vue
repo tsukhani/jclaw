@@ -12,7 +12,7 @@ import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationLinks from '~/components/ConversationLinks.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import {
-  addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, usageParts,
+  addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, turnTokens, usageParts,
   type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
@@ -86,14 +86,17 @@ const conversationStats = computed(() => {
   // The side answers' calls are billed as the replies' are, each on the prices of the model that answered, and a
   // fallback's calls on its own model's (JF-1251).
   const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
-  for (const usage of usages.flatMap(usageParts)) {
-    inputTokens += usage.prompt || 0
-    outputTokens += usage.completion || 0
-    cachedTokens += usage.cached || 0
-    if (usage.durationMs > 0 && usage.completion > 0) {
-      totalDurationMs += usage.durationMs
-      totalOutputTokens += usage.completion
+  for (const turn of usages) {
+    const tokens = turnTokens(turn)
+    inputTokens += tokens.prompt
+    outputTokens += tokens.completion
+    cachedTokens += tokens.cached
+    if (turn.durationMs > 0 && tokens.completion > 0) {
+      totalDurationMs += turn.durationMs
+      totalOutputTokens += tokens.completion
     }
+  }
+  for (const usage of usages.flatMap(usageParts)) {
     const cost = turnCost(usage)
     addToBilledSplit(costSplit, usage, cost)
     if (cost.amount !== null) {
