@@ -43,10 +43,11 @@ class ModelRouterTest extends UnitTest {
                 model("eyes", 100_000, true));
         sub2 = provider("mr-sub2-" + id, true, model("light", 100_000, false));
         perToken = provider("mr-pt-" + id, false, model("light", 100_000, false), model("heavy", 100_000, false));
-        for (var i = 0; i < 50 && !minted.stream().allMatch(n -> ProviderRegistry.get(n) != null); i++) {
+        // refresh() returns at once while another thread's refresh runs, and that one may predate these writes.
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-        }
-        minted.forEach(n -> assertNotNull(ProviderRegistry.get(n), "test precondition: " + n + " must register"));
+            minted.forEach(n -> assertNotNull(ProviderRegistry.get(n), "test precondition: " + n + " must register"));
+        });
     }
 
     @AfterEach

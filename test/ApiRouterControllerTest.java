@@ -107,9 +107,9 @@ class ApiRouterControllerTest extends FunctionalTest {
                     "{\"key\":\"" + RouterPolicy.CLASSIFIER_MODEL + "\",\"value\":\"" + JevApi.MODEL + "\"}"));
             assertIsOk(DELETE("/api/config/" + RouterPolicy.CLASSIFIER_MODEL));
             // A request's transaction can commit after its response is written, and the event waits for that commit.
-            for (var deadline = System.nanoTime() + 5_000_000_000L; heard.size() < 3 && System.nanoTime() < deadline; ) {
-                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L);
-            }
+            AwaitFixture.await().untilAsserted(() -> assertEquals(
+                    List.of(Map.of(), Map.of("classifier", jev), Map.of()), heard,
+                    "a provider alone routes nothing, the pair routes as JEV, and clearing the model routes nothing again"));
         } finally {
             off.run();
             Tx.run(() -> {
@@ -118,8 +118,6 @@ class ApiRouterControllerTest extends FunctionalTest {
                 return null;
             });
         }
-        assertEquals(List.of(Map.of(), Map.of("classifier", jev), Map.of()), heard,
-                "a provider alone routes nothing, the pair routes as JEV, and clearing the model routes nothing again");
     }
 
     @Test
