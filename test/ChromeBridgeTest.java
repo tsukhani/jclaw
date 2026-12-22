@@ -80,7 +80,7 @@ class ChromeBridgeTest extends UnitTest {
                 outcome.set(message(() -> ChromeBridge.call("read", new JsonObject(), 10_000)));
                 done.countDown();
             });
-            while (fake.sent.isEmpty()) Thread.onSpinWait();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, fake.sent.size(), "the call reached the extension"));
 
             ChromeBridge.detach(fake);
 
@@ -117,7 +117,7 @@ class ChromeBridgeTest extends UnitTest {
                 outcome.set(message(() -> ChromeBridge.call("read", new JsonObject(), 300)));
                 done.countDown();
             });
-            while (live.sent.isEmpty()) Thread.onSpinWait();
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, live.sent.size(), "the call reached the extension"));
 
             ChromeBridge.onResult(stranger, args("{\"id\":" + live.sent.getFirst().get("id") + ",\"ok\":true,\"result\":{}}"));
 

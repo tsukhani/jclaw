@@ -143,7 +143,7 @@ class ChromeBridgeSessionTest extends TransactionalUnitTest {
             answer.set(ChromeBridge.call("tabs_list", new com.google.gson.JsonObject(), 10_000).toString());
             done.countDown();
         });
-        while (wire.frames.size() < 2) Thread.onSpinWait();
+        AwaitFixture.await().untilAsserted(() -> assertEquals(2, wire.frames.size(), "the call reached the wire"));
         var id = com.google.gson.JsonParser.parseString(wire.frames.get(1)).getAsJsonObject().get("id").getAsLong();
 
         session.onText("{\"id\":" + id + ",\"ok\":true,\"result\":[{\"id\":9}]}");
