@@ -2,12 +2,13 @@ import org.hibernate.Session;
 import play.db.jpa.JPA;
 import services.Tx;
 
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -15,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * other runs into it, an insert into a unique key the holder inserted or a write waiting on a row the holder locked.
  */
 public final class RaceFixture {
+
+    private static final Duration TEN_SECONDS = Duration.ofSeconds(10);
 
     private RaceFixture() {}
 
@@ -48,17 +51,15 @@ public final class RaceFixture {
     public static void awaitASessionWaitingOnThisTransaction() {
         // Over the connection itself: a query would flush first, and the caller may be inside a flush.
         JPA.em().unwrap(Session.class).doWork(connection -> {
-            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             try (var waiting = connection.prepareStatement(
                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID()")) {
-                while (true) {
+                // Every 5 ms, not the fixture's 10: the session waits within a few ms, and a race class waits here often.
+                AwaitFixture.await().atMost(TEN_SECONDS).pollInterval(Duration.ofMillis(5)).untilAsserted(() -> {
                     try (var result = waiting.executeQuery()) {
                         result.next();
-                        if (result.getInt(1) > 0) return;
+                        assertNotEquals(0, result.getInt(1), "no session waited on a row this transaction holds");
                     }
-                    assertTrue(System.nanoTime() < deadline, "no session waited on a row this transaction holds");
-                    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
-                }
+                });
             }
         });
     }
@@ -68,12 +69,10 @@ public final class RaceFixture {
      * another transaction has inserted and not committed until that one ends, without naming it in BLOCKER_ID.
      */
     public static void awaitInsertRunningInto(String table) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (((Number) Tx.run(() -> JPA.em().createNativeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS"
-                + " WHERE SESSION_STATE = 'RUNNING' AND LOWER(EXECUTING_STATEMENT) LIKE ?1")
-                .setParameter(1, "insert into " + table + " %").getSingleResult())).longValue() == 0) {
-            assertTrue(System.nanoTime() < deadline, "no insert into " + table + " started");
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
-        }
+        AwaitFixture.await().atMost(TEN_SECONDS).untilAsserted(() -> assertNotEquals(0L,
+                ((Number) Tx.run(() -> JPA.em().createNativeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS"
+                        + " WHERE SESSION_STATE = 'RUNNING' AND LOWER(EXECUTING_STATEMENT) LIKE ?1")
+                        .setParameter(1, "insert into " + table + " %").getSingleResult())).longValue(),
+                "no insert into " + table + " started"));
     }
 }
