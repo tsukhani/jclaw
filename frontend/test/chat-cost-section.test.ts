@@ -438,6 +438,32 @@ describe('ChatCostSection (JCLAW-28)', () => {
     wrapper.unmount()
   })
 
+  it('counts a free turn\'s failover part under the fallback in the per-token table, its own part in Free, and the bill once (JF-1251)', async () => {
+    // The fallback read 1M tokens at $0.0123/M, so its bill matches its list price and no chip shows.
+    const failedOver = { prompt: 2_000, completion: 100, total: 2_100, reasoning: 0, cached: 0, durationMs: 100, calls: 1,
+      promptPrice: 0, completionPrice: 0, modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp',
+      failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
+        cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 1.23, promptPrice: 1.23, completionPrice: 0 } }
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-04-10T00:00:00Z',
+      rows: [{ timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(failedOver) }],
+    }))
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    await flushPromises()
+
+    const cells = (tr: { findAll: (s: string) => { text: () => string }[] }) => tr.findAll('td').map(c => c.text())
+    const free = wrapper.find('[data-testid="chat-cost-free"]')
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
+    expect(wrapper.findAll('[data-testid^="per-token-cost-"]').map(c => [c.attributes('data-testid'), c.text()]))
+      .toEqual([['per-token-cost-moonshotai/kimi-k3', '$1.2300']])
+    const perTokenTotal = wrapper.findAll('tfoot tr').find(r => !free.element.contains(r.element))!
+    expect(cells(perTokenTotal).slice(0, 3)).toEqual(['Total', '1', '1,000,000'])
+    expect(cells(perTokenTotal).at(-1)).toBe('$1.23')
+    const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
+    expect(cells(combined).slice(0, 2)).toEqual(['2', '1,002,000'])
+    expect(cells(combined).at(-1)).toBe('$1.23')
+  })
+
   it('keeps the turns and tokens of unpriced turns in the summary row', async () => {
     // Filter is display-layer only — the summary row above the breakdown
     // must answer "what happened in this window" comprehensively, including

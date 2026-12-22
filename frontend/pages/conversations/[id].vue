@@ -12,7 +12,8 @@ import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationLinks from '~/components/ConversationLinks.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import {
-  addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, type MessageUsage,
+  addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, usageParts,
+  type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
@@ -82,9 +83,10 @@ const conversationStats = computed(() => {
   let hasListCost = false
   const costSplit = emptyBilledSplit()
 
-  // The side answers' calls are billed as the replies' are, each on the prices of the model that answered.
+  // The side answers' calls are billed as the replies' are, each on the prices of the model that answered, and a
+  // fallback's calls on its own model's (JF-1251).
   const usages = [...messages.value.flatMap(msg => (msg.usage ? [msg.usage] : [])), ...sideAnswerUsages.value]
-  for (const usage of usages) {
+  for (const usage of usages.flatMap(usageParts)) {
     inputTokens += usage.prompt || 0
     outputTokens += usage.completion || 0
     cachedTokens += usage.cached || 0

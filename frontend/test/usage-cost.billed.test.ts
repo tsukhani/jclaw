@@ -9,11 +9,16 @@ import {
   computeConversationCost,
   computeUsageCostBreakdown,
   computeFleetCost,
+  failoverUsage,
   formatBilledSplit,
   formatUsageCost,
   formatUsageCostTooltip,
   servedByLine,
+  splitFailoverRows,
   turnCost,
+  usageParts,
+  type FailoverPart,
+  type FleetCostRow,
   type HostGroup,
   type MessageUsage,
 } from '~/utils/usage-cost'
@@ -61,7 +66,9 @@ describe('billed cost of one turn (JF-1229)', () => {
     expect(formatUsageCost(auto(0.0141256))).toBe('$0.0141')
   })
 
-  it('reads a model priced at 0 as free even when the turn recorded a bill, and a turn with neither as unknown', () => {
+  // A turn saved before failover parts (JF-1251) summed a fallback's bill onto its own model, with no record of which
+  // model's it was, so that bill still reads as the free model's: $0.00.
+  it('reads a model priced at 0 as free even when an older turn recorded a bill on it, and a turn with neither as unknown', () => {
     expect(turnCost(local(0.0227))).toEqual({ amount: null, billed: null, estimate: null })
     expect(formatUsageCost(local(0.0227))).toBeNull()
     expect(diffOf(local(0.0227))).toBeNull()
@@ -368,5 +375,80 @@ describe('a turn OpenRouter split across providers, each part priced at its own 
     expect(turnCost(listed())).toEqual({ amount: 0.1, billed: null, estimate: 0.1 })
     expect(servedByLine(listed())).toBeNull()
     expect(formatUsageCostTooltip(listed())).toBe('Input: $0.100000 (1,000,000 × $0.1/M)')
+  })
+})
+
+// One million prompt tokens at $0.0123/M: the fallback's list price × tokens is exactly its bill.
+const KIMI: FailoverPart = {
+  provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0, cacheCreation: 0,
+  completion: 0, usageSource: 'provider', costUsd: 0.0123, promptPrice: 0.0123, completionPrice: 0,
+}
+
+function failedOver(partial: Partial<MessageUsage> = {}): MessageUsage {
+  return { ...local(), costUsd: undefined, calls: 1, failover: KIMI, ...partial }
+}
+
+describe('a turn that failed over (JF-1251)', () => {
+  it('reads its failover part as a turn of the fallback\'s model, priced and billed there', () => {
+    expect(failoverUsage(failedOver())).toEqual({
+      modelProvider: 'openrouter', modelId: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
+      cacheCreation: 0, completion: 0, total: 1_000_000, reasoning: 0, durationMs: 0, usageSource: 'provider',
+      costUsd: 0.0123, promptPrice: 0.0123, completionPrice: 0,
+    })
+    expect(turnCost(failoverUsage(failedOver())!)).toEqual({ amount: 0.0123, billed: 0.0123, estimate: 0.0123 })
+    expect(failoverUsage(local())).toBeNull()
+  })
+
+  it('marks a failover part its provider did not count as estimated, and leaves out prices it does not know', () => {
+    const measured = failoverUsage(failedOver({
+      failover: { ...KIMI, usageSource: 'jtokkit', costUsd: undefined, promptPrice: undefined, completionPrice: undefined },
+    }))!
+    expect(measured.estimated).toBe(true)
+    expect(Object.keys(measured).filter(k => k.endsWith('Price') || k === 'costUsd')).toEqual([])
+    expect(turnCost(measured)).toEqual({ amount: null, billed: null, estimate: null })
+  })
+
+  it('splits into its own model\'s part, still free, and the fallback\'s, billed', () => {
+    const [own, fallback] = usageParts(failedOver())
+    expect(own).toEqual({ ...local(), costUsd: undefined, calls: 1 })
+    expect(turnCost(own!)).toEqual({ amount: null, billed: null, estimate: null })
+    expect(fallback).toEqual(failoverUsage(failedOver()))
+  })
+
+  it('is its failover part alone when the fallback answered every call, and one part when nothing failed over', () => {
+    expect(usageParts(failedOver({ calls: 0, prompt: 0, completion: 0, total: 0 })))
+      .toEqual([failoverUsage(failedOver())])
+    expect(usageParts(local(0.0227))).toEqual([local(0.0227)])
+  })
+
+  it('counts the fallback\'s bill once in a conversation\'s cost, under the fallback\'s model, and the reply as one turn', () => {
+    const conversation = computeConversationCost([failedOver()])
+    expect(conversation.total).toBe(0.0123)
+    expect(conversation.turnCount).toBe(1)
+    expect(conversation.perModel).toEqual([
+      { modelId: 'qwen4-35b-a3b', modelProvider: 'llama-cpp', turnCount: 1, total: 0 },
+      { modelId: 'moonshotai/kimi-k3', modelProvider: 'openrouter', turnCount: 1, total: 0.0123 },
+    ])
+    expect(conversation.split.billed).toBe(0.0123)
+    expect(conversation.split.billedTurns).toBe(1)
+    expect(conversation.split.billedBy).toEqual(['openrouter'])
+  })
+
+  it('becomes a Chat Cost row per part, each under its own model, and leaves a row that did not fail over as it is', () => {
+    const row = (usage: MessageUsage): FleetCostRow =>
+      ({ timestamp: '2026-12-20T10:00:00Z', agentId: 1, channelType: 'task', usageJson: JSON.stringify(usage) })
+    const plain = row(local())
+    const rows = splitFailoverRows([row(failedOver()), plain])
+
+    expect(rows.map(r => JSON.parse(r.usageJson))).toEqual([...usageParts(failedOver()), local()]
+      .map(u => JSON.parse(JSON.stringify(u))))
+    expect(rows.map(r => [r.timestamp, r.agentId, r.channelType])).toEqual([
+      ['2026-12-20T10:00:00Z', 1, 'task'], ['2026-12-20T10:00:00Z', 1, 'task'], ['2026-12-20T10:00:00Z', 1, 'task'],
+    ])
+    expect(rows[2]).toBe(plain)
+    const fleet = computeFleetCost(rows, { agentId: null, channelType: null })
+    expect(fleet.total).toBe(0.0123)
+    expect(fleet.perModel.map(m => [m.modelId, m.turnCount, m.total]))
+      .toEqual([['moonshotai/kimi-k3', 1, 0.0123], ['qwen4-35b-a3b', 2, 0]])
   })
 })

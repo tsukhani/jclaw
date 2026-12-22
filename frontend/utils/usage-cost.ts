@@ -84,6 +84,28 @@ export interface MessageUsage {
   hostGroups?: HostGroup[]
   /** JCLAW-1222: why the model router picked this turn's model. Absent for a turn not on the router. */
   route?: MessageRoute
+  /**
+   * JF-1251: the calls a fallback answered after this turn's model failed them, kept out of the counts above, which
+   * are the turn's own model's. Absent when nothing failed over, and on turns saved before it.
+   */
+  failover?: FailoverPart
+}
+
+/** The calls a fallback answered in a turn, with what its provider billed and its model's list prices when known. */
+export interface FailoverPart {
+  provider: string
+  model: string
+  calls: number
+  prompt: number
+  cached: number
+  cacheCreation: number
+  completion: number
+  usageSource: 'provider' | 'jtokkit'
+  costUsd?: number
+  promptPrice?: number
+  completionPrice?: number
+  cachedReadPrice?: number
+  cacheWritePrice?: number
 }
 
 export interface HostPrices {
@@ -293,6 +315,48 @@ export function turnCost(usage: MessageUsage): TurnCost {
   // A model priced at 0 reads $0.00 whatever it reports, as the Free section counts it (JF-1225).
   const billed = usagePricing(usage) !== 'free' && usage.costUsd !== undefined && usage.costUsd > 0 ? usage.costUsd : null
   return { amount: billed ?? estimate, billed, estimate }
+}
+
+const FAILOVER_PRICES = ['costUsd', 'promptPrice', 'completionPrice', 'cachedReadPrice', 'cacheWritePrice'] as const
+
+/**
+ * A turn's failover part as a turn of its own on the fallback's model, so it is priced and billed there (JF-1251); null
+ * when nothing failed over.
+ */
+export function failoverUsage(usage: MessageUsage): MessageUsage | null {
+  const f = usage.failover
+  if (!f) return null
+  const part: MessageUsage = {
+    modelProvider: f.provider,
+    modelId: f.model,
+    calls: f.calls,
+    prompt: f.prompt,
+    cached: f.cached,
+    cacheCreation: f.cacheCreation,
+    completion: f.completion,
+    total: f.prompt + f.completion,
+    reasoning: 0,
+    durationMs: 0,
+    usageSource: f.usageSource,
+  }
+  for (const key of FAILOVER_PRICES) {
+    const value = f[key]
+    if (value !== undefined) part[key] = value
+  }
+  if (f.usageSource === 'jtokkit') part.estimated = true
+  return part
+}
+
+/**
+ * A turn as the parts each model billed: its own model's, unless the fallback answered every call, then the
+ * fallback's. A turn that did not fail over is its one part.
+ */
+export function usageParts(usage: MessageUsage): MessageUsage[] {
+  const fallback = failoverUsage(usage)
+  if (!fallback) return [usage]
+  const own: MessageUsage = { ...usage }
+  delete own.failover
+  return own.calls === 0 ? [fallback] : [own, fallback]
 }
 
 /** How a set of turns' cost divides between bills and estimates, and the bills that can be checked against an estimate. */
@@ -620,23 +684,26 @@ export function computeConversationCost(usages: MessageUsage[]): ConversationCos
   let turnCount = 0
   for (const u of usages) {
     turnCount++
-    const cost = turnCost(u)
-    addToBilledSplit(split, u, cost)
-    const turnTotal = cost.amount ?? 0
-    grandTotal += turnTotal
-    const key = u.modelId ?? '(unknown)'
-    const existing = byModel.get(key)
-    if (existing) {
-      existing.turnCount++
-      existing.total += turnTotal
-    }
-    else {
-      byModel.set(key, {
-        modelId: key,
-        modelProvider: u.modelProvider,
-        turnCount: 1,
-        total: turnTotal,
-      })
+    // A fallback's calls count as a turn of the fallback's model (JF-1251); the reply still counts once in turnCount.
+    for (const part of usageParts(u)) {
+      const cost = turnCost(part)
+      addToBilledSplit(split, part, cost)
+      const turnTotal = cost.amount ?? 0
+      grandTotal += turnTotal
+      const key = part.modelId ?? '(unknown)'
+      const existing = byModel.get(key)
+      if (existing) {
+        existing.turnCount++
+        existing.total += turnTotal
+      }
+      else {
+        byModel.set(key, {
+          modelId: key,
+          modelProvider: part.modelProvider,
+          turnCount: 1,
+          total: turnTotal,
+        })
+      }
     }
   }
   return {
@@ -857,6 +924,18 @@ function parseUsage(usageJson: string): MessageUsage | null {
     // The conversation-detail view does the same defensive handling.
     return null
   }
+}
+
+/**
+ * Each row as a row per part ({@link usageParts}), so a fallback's bill is counted under the fallback's provider and
+ * model, and the turn's own model's part stays where its modality and price put it (JF-1251).
+ */
+export function splitFailoverRows(rows: FleetCostRow[]): FleetCostRow[] {
+  return rows.flatMap((row) => {
+    const usage = parseUsage(row.usageJson)
+    if (!usage?.failover) return [row]
+    return usageParts(usage).map(part => ({ ...row, usageJson: JSON.stringify(part) }))
+  })
 }
 
 export function computeFleetCost(

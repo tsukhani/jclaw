@@ -340,8 +340,11 @@ class FailoverUsageTest extends UnitTest {
         ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort());
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
         ConfigService.set("provider." + name + ".models", modelsJson);
-        for (var i = 0; i < 50 && ProviderRegistry.get(name) == null; i++) ProviderRegistry.refresh();
-        assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
+        // A refresh another thread is already running returns at once, before this one's keys are read.
+        AwaitFixture.await().untilAsserted(() -> {
+            ProviderRegistry.refresh();
+            assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
+        });
     }
 
     /** Reads the request, so the server can answer it, and counts the tool results it carries. */

@@ -27,6 +27,7 @@ import {
   formatCostUsd,
   formatStatCurrency,
   listChannelsInRows,
+  splitFailoverRows,
   usagePricing,
   type FleetCostBreakdown,
   type FleetCostFilter,
@@ -197,7 +198,8 @@ watch(pending, (p) => {
 // pending flicker that staggered timers caused. defineExpose at the
 // bottom keeps refresh() callable from outside.
 
-const rows = computed<FleetCostRow[]>(() => costData.value?.rows ?? [])
+// A turn that failed over is a row per part, so the fallback's bill is counted under its provider (JF-1251).
+const rows = computed<FleetCostRow[]>(() => splitFailoverRows(costData.value?.rows ?? []))
 
 const resetAt = computed(() => costData.value?.resetAt ?? null)
 const resetting = ref(false)

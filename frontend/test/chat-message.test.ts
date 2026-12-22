@@ -466,6 +466,40 @@ describe('ChatMessage usage card', () => {
     c.unmount()
   })
 
+  it('heads a free model\'s reply with its cost when a fallback billed some of its calls, under the fallback\'s name (JF-1251)', async () => {
+    const { c, rows, lines } = await openCard(34, {
+      prompt: 900, completion: 300, total: 1_200, reasoning: 0, cached: 0, lastPrompt: 900, lastCompletion: 300,
+      calls: 1, lastWriteMs: 1_000, durationMs: 1_200, promptPrice: 0, completionPrice: 0,
+      modelProvider: 'llama-cpp', modelId: 'qwen4-35b-a3b',
+      failover: { provider: 'openrouter', model: 'moonshotai/kimi-k3', calls: 1, prompt: 1_000_000, cached: 0,
+        cacheCreation: 0, completion: 0, usageSource: 'provider', costUsd: 0.0123, promptPrice: 0.0123,
+        completionPrice: 0 },
+    })
+
+    expect(lines.at(-1)).toBe('Speed and cost')
+    expect(rows).toEqual({
+      'Read': '900',
+      'Wrote': '300',
+      'After this reply': '1,200 tokens',
+      'Writing speed': '300.0 tokens/s',
+      'Fallback, openrouter/moonshotai/kimi-k3': '$0.0123',
+    })
+    c.unmount()
+  })
+
+  it('shows no fallback row on a reply that did not fail over, nor one whose fallback\'s cost is unknown', async () => {
+    const { c, rows } = await openCard(35, {
+      prompt: 900, completion: 300, total: 1_200, reasoning: 0, cached: 0, calls: 1, durationMs: 1_200,
+      promptPrice: 0, completionPrice: 0,
+      failover: { provider: 'openrouter', model: 'unlisted', calls: 1, prompt: 1_000, cached: 0, cacheCreation: 0,
+        completion: 10, usageSource: 'provider' },
+    })
+
+    expect(Object.keys(rows).filter(k => k?.startsWith('Fallback'))).toEqual([])
+    expect(document.body.querySelector('[data-testid="failover-cost"]')).toBeNull()
+    c.unmount()
+  })
+
   it('on a reply saved before calls were counted, says only how long it took and names the average speed', async () => {
     const { c, rows, lines } = await openCard(33, {
       prompt: 1_000, completion: 50, total: 1_050, reasoning: 0, cached: 0, durationMs: 2_000,

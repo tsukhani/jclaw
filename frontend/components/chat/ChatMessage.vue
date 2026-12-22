@@ -23,8 +23,8 @@ import { vStructureViewers } from '~/utils/structure/directive'
 import { vVisualFigures } from '~/utils/visual/directive'
 import { vYoutubeEmbeds } from '~/utils/youtube-embed'
 import {
-  billedSplitOf, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows, servedByLine,
-  type MessageUsage,
+  billedSplitOf, failoverUsage, formatNanosDuration, formatUsageCost, formatUsageCostTooltip, providerMetricRows,
+  servedByLine, type MessageUsage,
 } from '~/utils/usage-cost'
 import { routeClassLabel, routeDescription, routeOf } from '~/utils/model-route'
 import { thinkingHeaderLabel } from '~/utils/thinking'
@@ -257,6 +257,23 @@ function onCardFocus(inside: boolean) {
   focusInCard = inside
   if (inside) showUsageCard()
   else emit('set-tok-stats-hover-key', null)
+}
+
+/**
+ * The fallback's part of a reply's cost, under the provider and model that billed it: one entry, or none when nothing
+ * failed over or its cost is unknown. A function, not a computed: a streamed reply's usage lands on the same plain
+ * object, which a computed would not see change.
+ */
+function failoverCosts(usage: MessageUsage) {
+  const part = failoverUsage(usage)
+  const amount = part ? formatUsageCost(part) : null
+  if (!part || amount === null) return []
+  return [{
+    model: `${part.modelProvider}/${part.modelId}`,
+    amount,
+    breakdown: formatUsageCostTooltip(part),
+    split: billedSplitOf([part]),
+  }]
 }
 
 function onTip(tip: string, open: boolean) {
@@ -1056,7 +1073,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                 </div>
                 <div>
                   <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
-                    {{ formatUsageCost(msg.usage) ? 'Speed and cost' : 'Speed' }}
+                    {{ formatUsageCost(msg.usage) || failoverCosts(msg.usage).length ? 'Speed and cost' : 'Speed' }}
                   </p>
                   <dl class="grid gap-0.5">
                     <div
@@ -1098,6 +1115,28 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                         <BilledCostChip
                           :split="billedSplitOf([msg.usage])"
                           @tip-open="onTip('chip', $event)"
+                        />
+                      </dd>
+                    </div>
+                    <div
+                      v-for="fallback in failoverCosts(msg.usage)"
+                      :key="fallback.model"
+                      data-testid="failover-cost"
+                      class="flex items-baseline justify-between gap-4 leading-5"
+                    >
+                      <dt class="text-muted-foreground">
+                        Fallback, {{ fallback.model }}
+                      </dt>
+                      <dd class="inline-flex items-baseline gap-1.5">
+                        <CostAmount
+                          :breakdown="fallback.breakdown"
+                          @tip-open="onTip('failover-amount', $event)"
+                        >
+                          <span class="tabular-nums text-amber-700 dark:text-amber-400">{{ fallback.amount }}</span>
+                        </CostAmount>
+                        <BilledCostChip
+                          :split="fallback.split"
+                          @tip-open="onTip('failover-chip', $event)"
                         />
                       </dd>
                     </div>
