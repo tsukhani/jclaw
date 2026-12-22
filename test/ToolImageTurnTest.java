@@ -1062,13 +1062,15 @@ class ToolImageTurnTest extends UnitTest {
         var recording = seedRecording(convo, null);
         var transcribing = new CompletableFuture<String>();
         PendingTranscripts.register(recording.id(), transcribing);
+        var writerFailure = new AtomicReference<Throwable>();
         script.addAll(List.of(exchange -> {
-            // Written well after the primary fails, so a fallback's request built without waiting lacks it.
+            // Written only once the turn waits for it, so a fallback's request built without waiting lacks it.
             Thread.ofVirtual().start(() -> {
                 try {
-                    Thread.sleep(300);
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
+                    AwaitFixture.await().untilAsserted(() -> assertEquals(1, transcribing.getNumberOfDependents(),
+                            "the fallback never waited for the transcript"));
+                } catch (Throwable t) {
+                    writerFailure.set(t);
                 }
                 Tx.run(() -> {
                     MessageAttachment att = MessageAttachment.findById(recording.id());
@@ -1082,6 +1084,7 @@ class ToolImageTurnTest extends UnitTest {
         try {
             var outcome = streamed(convo);
 
+            assertNull(writerFailure.get());
             assertEquals(replied(convo, "Noon at the harbor."), outcome);
             assertTheFallbackGotTheTranscript(recording);
             assertTrue(PendingTranscripts.lookup(recording.id()).isEmpty(), "the fallback read the transcript");
