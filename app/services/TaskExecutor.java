@@ -370,11 +370,8 @@ public final class TaskExecutor {
             // task_run_message rather than conversation_message.
             var outcome = AgentRunner.runForTask(prep.agent(), prep.userPrompt(), sink,
                     prep.allowedTools(), prep.taskName(), prep.modelProvider(), prep.modelId());
-            // The provider's own exception, so the catch below fails the run and the failure handler reads the
-            // provider's message, rather than the apology completing it.
             var failure = outcome.failure();
-            if (failure instanceof RuntimeException unchecked) throw unchecked;
-            if (failure != null) throw new IllegalStateException(failure.getMessage(), failure);
+            if (failure != null) throw fireFailure(failure, sink);
 
             // The assistant's final reply becomes the outputSummary the
             // monitoring UI surfaces. truncated lives on the TaskRun's
@@ -417,6 +414,22 @@ public final class TaskExecutor {
             // handler emits TASK_FAILED only when its Decision is Fail.
             throw e;
         }
+    }
+
+    /**
+     * What a fire whose model call failed outright throws, so the catch in {@link #driveAgentLoop} fails the run rather
+     * than the apology completing it: the provider's own exception, whose message the failure handler classifies,
+     * unless a tool already ran, which a retry would run again. A cancel or deadline that landed during the call wins
+     * and ends the run CANCELLED, since the failure would otherwise overwrite it and be retried.
+     */
+    private static RuntimeException fireFailure(Exception failure, TaskRunSink sink) {
+        AgentRunner.checkTaskRunCancel(sink.taskRunId());
+        if (sink.toolRan()) {
+            return new JClawFailureHandler.NotRetried(Objects.toString(failure.getMessage(), failure.toString())
+                    + " (not retried: a tool already ran in this fire)", failure);
+        }
+        if (failure instanceof RuntimeException unchecked) return unchecked;
+        return new IllegalStateException(String.valueOf(failure), failure);
     }
 
     /** What canceled the fire of run {@code taskRunId}, for its log line; {@code timeoutNote} is its deadline's note. */

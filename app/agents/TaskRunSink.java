@@ -14,6 +14,7 @@ import utils.AppClock;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -47,6 +48,7 @@ public class TaskRunSink implements AgentExecutionSink {
 
     private final Long taskRunId;
     private final AtomicInteger turnIndex = new AtomicInteger(0);
+    private final AtomicBoolean toolRan = new AtomicBoolean(false);
 
     public TaskRunSink(TaskRun taskRun) {
         if (taskRun == null || taskRun.id == null) {
@@ -58,6 +60,16 @@ public class TaskRunSink implements AgentExecutionSink {
 
     public Long taskRunId() {
         return taskRunId;
+    }
+
+    /** Whether the fire handed any call to its tool, so running the fire again could repeat what the tool did. */
+    public boolean toolRan() {
+        return toolRan.get();
+    }
+
+    @Override
+    public void noteToolOutcome(@Nullable String toolCallId, ToolRegistry.ToolResult.Outcome outcome) {
+        if (outcome == ToolRegistry.ToolResult.Outcome.DISPATCHED) toolRan.set(true);
     }
 
     @Override

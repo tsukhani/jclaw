@@ -65,6 +65,16 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
     public static final String PAUSE_AFTER_KEY = "tasks.pauseAfterFailedOccurrences";
 
     /**
+     * A fire's failure that is permanent whatever its cause says: the fire already ran a tool, which a retry would
+     * run again. Its cause is the failure itself.
+     */
+    public static final class NotRetried extends RuntimeException {
+        public NotRetried(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
      * Outcome of {@link #decide}: retry at the carried instant (transient + retry budget
      * remains), move a recurring Task on to its next occurrence, or stop the scheduler row
      * and mark the Task FAILED.
@@ -162,7 +172,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
      * @param due when the failed fire was due, which a CRON task's next occurrence counts from; null counts from now
      */
     public static Decision decide(Long jclawTaskId, @Nullable Throwable throwable, @Nullable Instant due) {
-        boolean isTransient = TransientErrorClassifier.isTransient(throwable);
+        boolean isTransient = !(throwable instanceof NotRetried) && TransientErrorClassifier.isTransient(throwable);
         String errorMessage = describeError(throwable);
         int pauseAfter = ConfigService.getInt(PAUSE_AFTER_KEY, 0);
 

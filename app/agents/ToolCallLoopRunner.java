@@ -122,9 +122,10 @@ public final class ToolCallLoopRunner {
      *                  max_tokens}
      * @param yieldedRunIds the runs a {@code subagent_yield} suspended the
      *                  loop on, in call order; empty otherwise
-     * @param failure   the exception of a model call that failed outright, its retries and fallback spent, when
+     * @param failure   the exception of a model call that failed with nothing left to try, whether the provider
+     *                  refused it outright or it failed through whatever retries and fallback it had, when
      *                  {@code content} is the provider-error reply standing in for an answer; a task fire throws it
-     *                  so the run fails and the task's retry policy runs. Null on every other outcome.
+     *                  so the run fails and the task's failure policy decides. Null on every other outcome.
      */
     public record LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds,
                               @Nullable Exception failure) {

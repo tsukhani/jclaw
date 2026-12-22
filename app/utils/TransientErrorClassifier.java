@@ -28,7 +28,10 @@ import java.util.regex.Pattern;
  *       {@link #MAX_CAUSE_DEPTH} levels — provider exceptions
  *       sometimes wrap the actual transient cause two or three
  *       deep (OkHttp → IOException → SocketTimeoutException is the
- *       canonical case).</li>
+ *       canonical case) — and each layer's
+ *       {@link Throwable#getSuppressed suppressed} exceptions, where a
+ *       failed failover carries the primary's failure under the
+ *       fallback's.</li>
  *   <li>For each layer, checks the exception class's simple name
  *       against {@link #TRANSIENT_EXCEPTION_CLASSES} first — that's
  *       the cheapest signal and catches all the JDK network classes
@@ -40,8 +43,8 @@ import java.util.regex.Pattern;
  *       {@code resource_exhausted}, etc.), POSIX error codes
  *       (ECONNREFUSED / ECONNRESET / ETIMEDOUT / etc.), and the
  *       generic "service unavailable" / "bad gateway" / "5xx" wording
- *       that almost every reverse-proxy errors as, and an open LLM
- *       circuit breaker's refusal.</li>
+ *       that almost every reverse-proxy errors as, plus JClaw's own
+ *       LLM breaker refusals and abandoned streams.</li>
  *   <li>Identity-tracks visited throwables so a self-referential
  *       cause chain (malformed wrapper, getter that returns
  *       {@code this}) doesn't loop.</li>
@@ -128,9 +131,10 @@ public final class TransientErrorClassifier {
                     + "bad gateway|gateway timeout|upstream (?:error|connect error)",
                     Pattern.CASE_INSENSITIVE),
 
-            // An open breaker's refusal (LlmResilience.openBreakerFailure): it closes on its own once its wait
-            // has passed. The operator's isolation words itself apart and stays permanent.
-            Pattern.compile("circuit breaker open for", Pattern.CASE_INSENSITIVE),
+            // LlmResilience's own failures: an open breaker and the operator's isolation each turn calls away for one
+            // cooldown, and an abandoned stream is a provider that went quiet.
+            Pattern.compile("circuit breaker open for|circuit breaker for .{1,200} was opened by the operator|"
+                    + "abandoning the stream", Pattern.CASE_INSENSITIVE),
     };
 
     private TransientErrorClassifier() {}
@@ -140,19 +144,16 @@ public final class TransientErrorClassifier {
      * (false). Null is permanent (no signal to retry on).
      */
     public static boolean isTransient(@Nullable Throwable t) {
-        if (t == null) return false;
-        var visited = Collections.newSetFromMap(
-                new IdentityHashMap<Throwable, Boolean>());
-        Throwable cursor = t;
-        int depth = 0;
-        while (cursor != null && depth < MAX_CAUSE_DEPTH && visited.add(cursor)) {
-            if (matchesClassName(cursor) || matchesMessage(cursor.getMessage())) {
-                return true;
-            }
-            cursor = cursor.getCause();
-            depth++;
+        return isTransient(t, 0, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static boolean isTransient(@Nullable Throwable t, int depth, Set<Throwable> visited) {
+        if (t == null || depth >= MAX_CAUSE_DEPTH || !visited.add(t)) return false;
+        if (matchesClassName(t) || matchesMessage(t.getMessage())) return true;
+        for (var suppressed : t.getSuppressed()) {
+            if (isTransient(suppressed, depth + 1, visited)) return true;
         }
-        return false;
+        return isTransient(t.getCause(), depth + 1, visited);
     }
 
     private static boolean matchesClassName(Throwable t) {

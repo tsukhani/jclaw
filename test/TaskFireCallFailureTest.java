@@ -13,6 +13,7 @@ import llm.ProviderRegistry;
 import models.Message;
 import models.MessageRole;
 import models.Task;
+import models.TaskRun;
 import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,8 +26,10 @@ import services.EventLogger;
 import services.JClawFailureHandler;
 import services.OperatorAlerts;
 import services.TaskExecutionHandler;
+import services.TaskRunRegistry;
 import services.Tx;
 import utils.AppClock;
+import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
 import java.io.IOException;
@@ -42,13 +45,16 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A task fire whose model call fails outright, its retries spent and any fallback failing too, ends FAILED with the
  * provider's error and goes to the task's retry policy, rather than COMPLETED with the chat's apology as its answer.
  * Nothing is delivered. The apology is still the run's last row, carrying the usage of any round billed before the
- * failure, and a chat turn keeps it as its reply.
+ * failure, and a chat turn keeps it as its reply. A fire that already ran a tool is not retried, and a cancel that
+ * lands during the failing call still ends the run CANCELLED.
  */
 class TaskFireCallFailureTest extends FunctionalTest {
 
@@ -62,11 +68,18 @@ class TaskFireCallFailureTest extends FunctionalTest {
             "tool_calls":[{"id":"call_1","type":"function","function":{"name":"datetime","arguments":"{\\"action\\":\\"now\\"}"}}]},
             "finish_reason":"tool_calls"}],
             "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""";
+    private static final String REJECTION = "{\"error\":{\"message\":\"bad request\"}}";
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-12-22T03:00:00Z"), ZoneOffset.UTC);
 
-    /** Whether the primary answers a request carrying no tool result with a tool call; otherwise it refuses all. */
-    private volatile boolean primaryCallsATool;
+    /** How the primary answers: a 503 to every call, a tool call and then 503s, or a 400 to every call. */
+    private enum Primary { REFUSES, CALLS_A_TOOL_THEN_REFUSES, REJECTS }
+
+    private volatile Primary primaryMode = Primary.REFUSES;
     private volatile boolean fallbackAnswers;
+    /** A task whose running fire the primary cancels as it refuses the call, as an operator or a deadline would. */
+    private volatile Long cancelFireOfTask;
+    private final AtomicBoolean cancelReachedAFire = new AtomicBoolean();
+    private final AtomicInteger primaryCalls = new AtomicInteger();
     private HttpServer primaryServer;
     private HttpServer fallbackServer;
     private String primary;
@@ -79,8 +92,16 @@ class TaskFireCallFailureTest extends FunctionalTest {
         primary = "jf1374-primary-" + suffix;
         fallback = "jf1374-fallback-" + suffix;
         primaryServer = server((exchange, toolResults) -> {
-            if (primaryCallsATool && toolResults == 0) LlmReplyFixture.send(exchange, TOOL_CALL);
-            else refuse(exchange);
+            primaryCalls.incrementAndGet();
+            if (cancelFireOfTask != null) cancelReachedAFire.compareAndSet(false, cancelRunningFire(cancelFireOfTask));
+            switch (primaryMode) {
+                case REJECTS -> reply(exchange, 400, REJECTION);
+                case CALLS_A_TOOL_THEN_REFUSES -> {
+                    if (toolResults == 0) LlmReplyFixture.send(exchange, TOOL_CALL);
+                    else refuse(exchange);
+                }
+                case REFUSES -> refuse(exchange);
+            }
         });
         fallbackServer = server((exchange, _) -> {
             if (fallbackAnswers) LlmReplyFixture.send(exchange, answer(FALLBACK_ANSWER));
@@ -153,17 +174,25 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireWhoseLaterCallFailsKeepsTheUsageOfTheRoundBilledBeforeIt() throws Exception {
-        primaryCallsATool = true;
+    void aFireThatFailsAfterAToolRanFailsForGoodAndKeepsTheBilledRoundsUsage() throws Exception {
+        primaryMode = Primary.CALLS_A_TOOL_THEN_REFUSES;
         var seeded = seed(false, 0, Task.Type.IMMEDIATE);
 
         var fired = new Fired[1];
         ToolRegistryFixture.withCanonicalTools(() -> fired[0] = fire(seeded));
 
-        assertEquals("All retries exhausted for " + primary, fired[0].thrown().getMessage());
+        var error = "All retries exhausted for " + primary + " (not retried: a tool already ran in this fire)";
+        assertEquals(error, fired[0].thrown().getMessage());
+        var events = new ArrayList<EventLogger.Captured>(fired[0].events());
+        assertEquals(new JClawFailureHandler.Decision.Fail("permanent error"), decide(seeded, fired[0].thrown(), events));
         login();
-        assertRunFailed(seeded, "All retries exhausted for " + primary);
-        assertNeitherCompletedNorDelivered(seeded, fired[0].events());
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("FAILED", task.get("status").getAsString(), task::toString);
+        assertEquals(0, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(error, task.get("lastError").getAsString(), task::toString);
+        assertEquals(List.of("TASK_FAILED"), categories(events, "TASK_FAILED"));
+        assertNeitherCompletedNorDelivered(seeded, events);
         var transcript = transcript(seeded);
         assertEquals(List.of("user", "assistant", "tool", "assistant"),
                 transcript.stream().map(row -> row.substring(0, row.indexOf(':'))).toList(), transcript::toString);
@@ -229,6 +258,76 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals(List.of("TASK_FAILED"), categories(events, "TASK_FAILED"));
         assertNeitherCompletedNorDelivered(seeded, events);
         assertEndsWithAnUnbilledApology(seeded);
+    }
+
+    @Test
+    void aFireTheProviderRejectsFailsForGoodWithoutARetry() throws Exception {
+        primaryMode = Primary.REJECTS;
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+
+        var fired = fire(seeded);
+
+        var error = "HTTP 400: " + REJECTION;
+        assertInstanceOf(LlmProvider.LlmException.ClientError.class, fired.thrown());
+        assertEquals(error, fired.thrown().getMessage());
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        assertEquals(new JClawFailureHandler.Decision.Fail("permanent error"), decide(seeded, fired.thrown(), events));
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("FAILED", task.get("status").getAsString(), task::toString);
+        assertEquals(0, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(error, task.get("lastError").getAsString(), task::toString);
+        assertEquals(List.of("TASK_FAILED"), categories(events, "TASK_FAILED"));
+        assertNeitherCompletedNorDelivered(seeded, events);
+        assertEndsWithAnUnbilledApology(seeded);
+    }
+
+    @Test
+    void aFireAnOpenBreakerRefusesRetriesOnTheBackoffWithoutCallingTheProvider() throws Exception {
+        var breaker = LlmResilience.breakerFor(primary);
+        for (var i = 0; i < 20 && breaker.state() != CircuitBreaker.State.OPEN; i++) breaker.recordFailure();
+        assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: the primary's breaker is open");
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+
+        var fired = fire(seeded);
+
+        var error = "Circuit breaker open for " + primary + ": not calling it until it recovers";
+        assertEquals(error, fired.thrown().getMessage());
+        assertEquals(0, primaryCalls.get());
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        assertEquals(new JClawFailureHandler.Decision.Reschedule(FIXED_NOW.instant().plusSeconds(30), 1),
+                decide(seeded, fired.thrown(), events));
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
+        assertEquals(1, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(error, task.get("lastError").getAsString(), task::toString);
+        assertEquals(FIXED_NOW.instant().plusSeconds(30).toString(), task.get("nextRunAt").getAsString(),
+                task::toString);
+        assertNeitherCompletedNorDelivered(seeded, events);
+    }
+
+    @Test
+    void aFireCancelledDuringItsFailingCallEndsCancelledAndIsNotRetried() throws Exception {
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+        cancelFireOfTask = seeded.taskId();
+
+        var fired = fire(seeded);
+
+        assertTrue(cancelReachedAFire.get(), "test precondition: the cancel reached the running fire");
+        assertNull(fired.thrown(), () -> "a cancelled fire must not reach the failure handler: " + fired.thrown());
+        login();
+        var run = onlyRun(seeded);
+        assertEquals("CANCELLED", run.get("status").getAsString(), run::toString);
+        assertEquals("Canceled by operator", run.get("outputSummary").getAsString(), run::toString);
+        assertTrue(run.get("error").isJsonNull(), run::toString);
+        var task = task(seeded);
+        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
+        assertEquals(0, task.get("retryCount").getAsInt(), task::toString);
+        assertTrue(task.get("lastError").isJsonNull(), task::toString);
+        assertNeitherCompletedNorDelivered(seeded, fired.events());
     }
 
     @Test
@@ -481,10 +580,23 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     /** A 503 before any delta: retried, then failed over on, as an overloaded provider answers. */
     private static void refuse(HttpExchange exchange) throws IOException {
-        var body = "{\"error\":{\"message\":\"overloaded\"}}".getBytes(StandardCharsets.UTF_8);
+        reply(exchange, 503, "{\"error\":{\"message\":\"overloaded\"}}");
+    }
+
+    private static void reply(HttpExchange exchange, int status, String json) throws IOException {
+        var body = json.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(503, body.length);
+        exchange.sendResponseHeaders(status, body.length);
         exchange.getResponseBody().write(body);
+    }
+
+    /** Flips the cancel flag of {@code taskId}'s running fire; false when no fire of it is running here. */
+    private static boolean cancelRunningFire(long taskId) {
+        var runId = Tx.run(() -> {
+            TaskRun run = TaskRun.find("task.id = ?1 AND status = ?2", taskId, TaskRun.Status.RUNNING).first();
+            return run == null ? null : run.id;
+        });
+        return runId != null && TaskRunRegistry.requestCancel(runId);
     }
 
     private static String answer(String content) {

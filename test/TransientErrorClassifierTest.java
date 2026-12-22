@@ -114,8 +114,6 @@ class TransientErrorClassifierTest extends UnitTest {
     void aCallAnOpenBreakerRefusedIsTransient() {
         var provider = "jf1374-open-" + System.nanoTime();
         try {
-            var breaker = LlmResilience.breakerFor(provider);
-            for (var i = 0; i < 20; i++) breaker.recordFailure();
             var refusal = LlmResilience.openBreakerFailure(provider);
 
             assertEquals("Circuit breaker open for " + provider + ": not calling it until it recovers",
@@ -126,9 +124,9 @@ class TransientErrorClassifierTest extends UnitTest {
         }
     }
 
-    /** The operator's isolation lasts until they restore the provider, so a retry on the backoff would only fail again. */
+    /** The operator's isolation lasts one cooldown, so a retry on the backoff can reach the provider again. */
     @Test
-    void aCallTheOperatorsIsolationRefusedIsNotTransient() {
+    void aCallTheOperatorsIsolationRefusedIsTransient() {
         var provider = "jf1374-isolated-" + System.nanoTime();
         try {
             LlmResilience.breakerFor(provider).trip();
@@ -136,10 +134,31 @@ class TransientErrorClassifierTest extends UnitTest {
 
             assertEquals("Circuit breaker for " + provider
                     + " was opened by the operator: not calling it until it is restored", refusal.getMessage());
-            assertFalse(TransientErrorClassifier.isTransient(refusal));
+            assertTrue(TransientErrorClassifier.isTransient(refusal));
         } finally {
             CircuitBreakers.remove(LlmResilience.breakerName(provider));
         }
+    }
+
+    /** A provider that went quiet mid-call may answer the next one. */
+    @Test
+    void anAbandonedStreamIsTransient() {
+        var abandoned = LlmResilience.abandonedStreamFailure("quiet-provider", 300_000L);
+
+        assertEquals("No response from quiet-provider for 300 s: abandoning the stream", abandoned.getMessage());
+        assertTrue(TransientErrorClassifier.isTransient(abandoned));
+    }
+
+    /** A failed failover throws the fallback's failure with the primary's suppressed in it; either may be transient. */
+    @Test
+    void aTransientPrimaryFailureSuppressedUnderAPermanentFallbackFailureIsTransient() {
+        var primary = new RuntimeException("All retries exhausted for primary",
+                new RuntimeException("HTTP 503 from primary: overloaded"));
+        var fallback = new RuntimeException("HTTP 401 from fallback: invalid api key");
+        fallback.addSuppressed(primary);
+
+        assertFalse(TransientErrorClassifier.isTransient(new RuntimeException("HTTP 401 from fallback: invalid api key")));
+        assertTrue(TransientErrorClassifier.isTransient(fallback));
     }
 
     // === Negative cases ===
