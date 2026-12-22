@@ -187,34 +187,37 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
     }
 
     @Test
-    void runNowWhileTheLastFireIsStillDeliveringFiresOnceItsExecutionEnds() throws Exception {
+    void runNowWhileTheLastFireIsStillDeliveringFiresOnceItsExecutionEnds() {
         stub.rescheduleExecutingTimes.set(2);
         var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
         persistRun(task, TaskRun.Status.COMPLETED, Instant.now().minusSeconds(60));
 
         outsideTx(() -> TaskSchedulingService.runNow(task.id));
-        awaitReschedules(3);
-        Thread.sleep(1_500);
-
-        assertEquals(List.of(task.id.toString(), task.id.toString(), task.id.toString()),
-                stub.reschedules.stream().map(r -> r.instanceId.getId()).toList(),
-                "retried each second until the execution ended, then no more");
+        var threeTries = List.of(task.id.toString(), task.id.toString(), task.id.toString());
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(threeTries,
+                rescheduledIds(), "retried each second until the execution ended"));
+        // Past the 1 s a fourth try would come after the third.
+        AwaitFixture.await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5))
+                .failFast("a reschedule came after the one that succeeded", () -> stub.reschedules.size() > 3)
+                .untilAsserted(() -> assertEquals(threeTries, rescheduledIds(), "then no more"));
     }
 
     @Test
-    void runNowWhileARunIsInFlightLeavesThatRunToAnswerIt() throws Exception {
+    void runNowWhileARunIsInFlightLeavesThatRunToAnswerIt() {
         stub.rescheduleExecutingTimes.set(5);
         var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
         persistRun(task, TaskRun.Status.RUNNING, Instant.now().minusSeconds(60));
 
         outsideTx(() -> TaskSchedulingService.runNow(task.id));
-        Thread.sleep(1_500);
 
-        assertEquals(1, stub.reschedules.size());
+        // Past the 1 s a retry would come after the first try.
+        AwaitFixture.await().during(Duration.ofMillis(1_500)).atMost(Duration.ofSeconds(5))
+                .failFast("a retry came while a run was in flight", () -> stub.reschedules.size() > 1)
+                .untilAsserted(() -> assertEquals(1, stub.reschedules.size()));
     }
 
     @Test
-    void runNowStopsRetryingOnceARunHasStartedSinceTheRequest() throws Exception {
+    void runNowStopsRetryingOnceARunHasStartedSinceTheRequest() {
         stub.rescheduleExecutingTimes.set(100);
         var task = persistTask(Task.Type.CRON, null, "0 0 9 * * *");
         persistRun(task, TaskRun.Status.COMPLETED, Instant.now().minusSeconds(60));
@@ -223,9 +226,12 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         persistRun(Task.findById(task.id), TaskRun.Status.RUNNING, Instant.now());
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
-        Thread.sleep(2_500);
 
-        assertEquals(1, stub.reschedules.size(), "the run the finishing execution opened answers the request");
+        // A retry that missed the run would reschedule at 1 s, then again at 2 s.
+        AwaitFixture.await().during(Duration.ofMillis(2_500)).atMost(Duration.ofSeconds(6))
+                .failFast("a retry fired after a run had started", () -> stub.reschedules.size() > 1)
+                .untilAsserted(() -> assertEquals(1, stub.reschedules.size(),
+                        "the run the finishing execution opened answers the request"));
     }
 
     // === Helpers ===
@@ -238,12 +244,8 @@ class TaskSchedulingServiceTest extends TransactionalUnitTest {
         run.save();
     }
 
-    private void awaitReschedules(int count) throws InterruptedException {
-        var deadline = Instant.now().plusSeconds(10);
-        while (stub.reschedules.size() < count) {
-            if (Instant.now().isAfter(deadline)) fail("saw " + stub.reschedules.size() + " reschedules, wanted " + count);
-            Thread.sleep(50);
-        }
+    private List<String> rescheduledIds() {
+        return stub.reschedules.stream().map(r -> r.instanceId.getId()).toList();
     }
 
     /**
