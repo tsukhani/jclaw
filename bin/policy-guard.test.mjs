@@ -211,6 +211,72 @@ const CASES = [
   ["cat /opt/play1/framework/src/play/version", null],
   ["grep -rn PlayTestSession /opt/play1/framework/src", null],
   ["git -C /opt/play1-old commit -m x", null],
+  // from the shell, the fork takes only reads (JF-1382, the operator's choice to fail closed)
+  ["sed -i '' 's/1.13/1.14/' /opt/play1/build.xml", "fork"],
+  ["cp lib/h2.jar /opt/play1/framework/lib/", "fork"],
+  ["mv /opt/play1/framework/a.jar /opt/play1/framework/b.jar", "fork"],
+  ["rm -rf /opt/play1/tmp", "fork"],
+  ["touch /opt/play1/framework/x", "fork"],
+  ["echo x > /opt/play1/framework/x.txt", "fork"],
+  ["echo x >> /opt/play1/notes.md", "fork"],
+  ["printf x | tee /opt/play1/x", "fork"],
+  ["cd /opt/play1 && ant jar", "fork"],
+  ["cd /opt/play1/framework && echo x > x.txt", "fork"],
+  ["(cd /opt/play1 && rm build.xml)", "fork"],
+  ["pushd /opt/play1 && rm build.xml", "fork"],
+  ["env -C /opt/play1 rm build.xml", "fork"],
+  ["find /opt/play1 -name '*.class' -delete", "fork"],
+  ["find /opt/play1 -name x -exec rm {} \\;", "fork"],
+  ["ls /opt/play1/*.tmp | xargs rm", "fork"],
+  ["P=/opt/play1; rm -rf $P/tmp", "fork"],
+  ["tar -C /opt/play1 -xf fork.tar", "fork"],
+  ["dd if=x of=/opt/play1/x", "fork"],
+  ["unzip build.zip -d /opt/play1/framework", "fork"],
+  ["rg --pre rm x /opt/play1", "fork"],
+  ["rm -rf /opt", "fork"],
+  ["rm -rf /opt/pla*", "fork"],
+  [`python3 -c "open('/opt/play1/x', 'w').write('')"`, "fork"],
+  ["python3 - <<'EOF'\nopen('/opt/play1/x', 'w').write('')\nEOF", "fork"],
+  [`python3 <<< "open('/opt/play1/x', 'w')"`, "fork"],
+  ["sh -c 'echo x > /opt/play1/x'", "fork"],
+  ["git -C /opt/play1 branch -D feature", "fork"],
+  ["git -C /opt/play1 fetch origin", "fork"],
+  ["git -C /opt/play1 update-ref refs/heads/x HEAD", "fork"],
+  ["git -C /opt/play1 config user.name x", "fork"],
+  ["git -C /opt/play1 -c core.pager=cat log", "fork"],
+  ["git -C /opt/play1 log -p --output=/tmp/x.patch", "fork"],
+  ["GIT_DIR=/opt/play1/.git git checkout main", "fork"],
+  ["git --git-dir=/opt/play1/.git --work-tree=/opt/play1 checkout main", "fork"],
+  ['git -C "$FORK" commit -m x; ls /opt/play1', "fork"],
+  // a JClaw file whose text names the fork is the Edit tool's: the shell cannot tell that text from a path it writes
+  ["sed -i '' 's|/opt/play1|/opt/fork|' AGENTS.md", "fork"],
+  ["head -20 /opt/play1/build.xml", null],
+  ["tail -n 5 /opt/play1/framework/src/play/version", null],
+  ["ls -la /opt/play1/framework/lib | grep h2", null],
+  ["wc -l /opt/play1/build.xml", null],
+  ["find /opt/play1/framework/lib -name '*.jar' | sort", null],
+  ["rg -n Invoker /opt/play1/framework/src", null],
+  ["unzip -l /opt/play1/framework/lib/play.jar", null],
+  ["unzip -p /opt/play1/framework/play.jar META-INF/MANIFEST.MF | head", null],
+  ["jar tf /opt/play1/framework/play.jar", null],
+  ["javap -cp /opt/play1/framework/play.jar play.Play", null],
+  ["diff /opt/play1/build.xml build.xml", null],
+  ["cd /opt/play1 && ls && git log -1 --oneline", null],
+  ["grep -rn Invoker /opt/play1/framework/src > /tmp/hits.txt 2>/dev/null", null],
+  ["find /opt/play1 -name '*.jar' | xargs -n1 unzip -l", null],
+  ["F=/opt/play1/framework; ls $F/lib", null],
+  ["git -C /opt/play1 rev-parse HEAD", null],
+  ["git -C /opt/play1 ls-files | wc -l", null],
+  ["git --git-dir=/opt/play1/.git log -1", null],
+  // JClaw commands that only mention the fork
+  ['git commit -m "fix: the guard refuses shell writes under /opt/play1"', null],
+  ["git commit -F - <<'EOF'\nfix: shell writes under /opt/play1\nEOF", null],
+  ['grep -rn "/opt/play1" docs/agents', null],
+  ["cat > /tmp/notes.md <<'EOF'\nThe fork lives at /opt/play1.\nEOF", null],
+  ["echo '/opt/play1' >> /tmp/x.txt", null],
+  ["rm -rf /opt/play1-old/tmp", null],
+  ["tr / _ < x.txt", null],
+  ["awk -F/ '{print $1}' x.txt", null],
   // stopping the instance
   ["./jclaw.sh status", null],
   ["./jclaw.sh test", null],
@@ -509,6 +575,32 @@ test("a symlink or a relative path that lands in the fork is refused", () => {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test("a shell write through a symlink or a relative path into the fork is refused, and a read through one is allowed", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "policy-guard-fork-shell-"));
+  try {
+    const fork = join(scratch, "play1");
+    const repo = join(scratch, "repo");
+    mkdirSync(join(fork, "framework"), { recursive: true });
+    mkdirSync(repo);
+    symlinkSync(join(fork, "framework"), join(repo, "fw"));
+    const c = { ...ctx(), cwd: repo, forkDir: fork };
+    deepStrictEqual(commandVerdict("cp x.jar fw/", c), refused("fork"));
+    deepStrictEqual(commandVerdict("echo x > fw/new.txt", c), refused("fork"));
+    deepStrictEqual(commandVerdict("rm ../play1/build.xml", c), refused("fork"));
+    deepStrictEqual(commandVerdict("cat fw/Play.java", c), null);
+    deepStrictEqual(commandVerdict("cp x.jar lib/", c), null);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a session whose directory is in the fork may read there and nothing else", () => {
+  const c = { ...ctx(), cwd: "/opt/play1/framework" };
+  deepStrictEqual(commandVerdict("rm build.xml", c), refused("fork"));
+  deepStrictEqual(commandVerdict("echo x > x.txt", c), refused("fork"));
+  deepStrictEqual(commandVerdict("ls -la && git status", c), null);
 });
 
 test("hookVerdict reads Bash commands and Jira transitions, and lets every edit outside the fork through, an imported skill's included", () => {

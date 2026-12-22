@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: node bin/policy-guard.mjs hook        (a PreToolUse event on stdin; prints a deny decision or nothing)
@@ -49,9 +49,12 @@ export const REASONS = {
   stash: "git stash with untracked files round-trips other sessions' work through the stash (AGENTS.md Policy): verify "
     + "in a detached worktree holding HEAD plus your diff instead.",
   fork: "A JClaw session does no work in the play1 fork (AGENTS.md Policy): its code, commits and releases belong to a "
-    + "fork session, and a change there reaches the jars every running instance loads. Reading it is fine: list its "
-    + "tags with git for-each-ref refs/tags, its stashes with git log -g refs/stash and its ignored files with git "
-    + "status --ignored. File a PF ticket for the defect and hand it to a fork session, or tell the operator it is "
+    + "fork session, and a change there reaches the jars every running instance loads. Reading it is fine: the Read and "
+    + "Grep tools; in the shell cat, head, tail, grep, rg, ls, wc, diff, stat, find without -exec or -delete, unzip -l "
+    + "or -p, jar tf and javap; and git log, show, diff, status, rev-parse, ls-files, for-each-ref (refs/tags for its "
+    + "tags), log -g refs/stash and status --ignored. Any other shell command that names a path in the fork, runs "
+    + "there or writes into it is refused, a mention in its text included: edit a JClaw file that names the fork "
+    + "with the Edit tool. File a PF ticket for the defect and hand it to a fork session, or tell the operator it is "
     + "ready.",
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
@@ -108,8 +111,9 @@ function closeBacktick(src, open) {
 
 /**
  * Words and control operators of one command line. Quotes are removed from a word's value; command substitutions,
- * backticks and process substitutions are returned as nested command lines; redirection targets and heredoc bodies
- * are dropped, so text a command only reads never counts as its arguments.
+ * backticks and process substitutions are returned as nested command lines. Redirection targets and heredoc bodies
+ * never count as a command's arguments: an output redirect's target comes back as a `write` token, and a heredoc's or
+ * here-string's text as an `input` token, whose body fills in once the lines after the command are read.
  */
 function lex(src) {
   const tokens = [];
@@ -118,12 +122,15 @@ function lex(src) {
   let word = null;
   let raw = "";
   let target = null;
+  let doc = null;
   let i = 0;
   const start = () => { if (word === null) { word = ""; raw = ""; } };
   const end = () => {
     if (word === null) return;
     if (target === "drop") target = null;
-    else if (target) { heredocs.push({ delim: word, strip: target === "heredoc-" }); target = null; }
+    else if (target === "write") { tokens.push({ write: word }); target = null; }
+    else if (target === "herestring") { tokens.push({ input: { body: word } }); target = null; }
+    else if (target) { doc.delim = word; heredocs.push(doc); target = null; }
     else tokens.push({ v: word, raw });
     word = null;
   };
@@ -142,6 +149,7 @@ function lex(src) {
         i = nl < 0 ? src.length : nl + 1;
         if (h.strip) line = line.replace(/^\t+/, "");
         if (line === h.delim) break;
+        h.body += `${line}\n`;
       }
     }
   };
@@ -204,9 +212,17 @@ function lex(src) {
     if (c === "<" || c === ">" || (c === "&" && n === ">")) {
       if (word !== null && /^\d+$/.test(word)) word = null;
       else end();
-      if (src.startsWith("<<<", i)) { i += 3; target = "drop"; continue; }
-      if (src.startsWith("<<-", i)) { i += 3; target = "heredoc-"; continue; }
-      if (src.startsWith("<<", i)) { i += 2; target = "heredoc"; continue; }
+      if (src.startsWith("<<<", i)) { i += 3; target = "herestring"; continue; }
+      const strip = src.startsWith("<<-", i);
+      if (src.startsWith("<<", i)) {
+        i += strip ? 3 : 2;
+        doc = { delim: "", strip, body: "" };
+        tokens.push({ input: doc });
+        target = "heredoc";
+        continue;
+      }
+      // > >> >| &> &>> >& and <> open their target for writing; a lone < only reads it.
+      const writes = c !== "<" || n === ">";
       let j = i;
       if (src[j] === "&") j++;
       while (src[j] === "<" || src[j] === ">") j++;
@@ -216,7 +232,7 @@ function lex(src) {
         if (/[\d-]/.test(src[j] ?? "")) { while (/[\d-]/.test(src[j] ?? "")) j++; i = j; continue; }
       }
       i = j;
-      target = "drop";
+      target = writes ? "write" : "drop";
       continue;
     }
     if (c === "|" || c === "&" || c === ";" || ((c === "(" || c === ")") && word === null)) {
@@ -235,30 +251,38 @@ function lex(src) {
   return { tokens, nested };
 }
 
-/** The simple commands a command line runs, wrappers unwrapped, including those inside substitutions and -c strings. */
-export function simpleCommands(line, depth = 0) {
+/**
+ * The simple commands a command line runs, wrappers unwrapped, including those inside substitutions and -c strings.
+ * Each carries the heredoc and here-string text it reads; the targets of every output redirect go into `sink.writes`.
+ */
+export function simpleCommands(line, depth = 0, sink = { writes: [] }) {
   if (depth > 8) return [];
   const { tokens, nested } = lex(line);
   const out = [];
   let words = [];
+  let inputs = [];
   const flush = () => {
-    if (words.length) out.push(...unwrap(words, depth));
+    if (words.length) out.push(...unwrap(words, depth, sink, inputs));
     words = [];
+    inputs = [];
   };
   for (const t of tokens) {
     if (t.op) flush();
+    else if (t.write !== undefined) sink.writes.push(t.write);
+    else if (t.input) inputs.push(t.input);
     else words.push(t);
   }
   flush();
-  for (const n of nested) out.push(...simpleCommands(n, depth + 1));
+  for (const n of nested) out.push(...simpleCommands(n, depth + 1, sink));
   return out;
 }
 
-function unwrap(tokens, depth) {
+function unwrap(tokens, depth, sink, inputs) {
   let words = tokens.map((t) => t.v);
   let raws = tokens.map((t) => t.raw);
   const assigns = new Map();
   let viaXargs = false;
+  let chdir = null;
   const shift = (k = 1) => { words = words.slice(k); raws = raws.slice(k); };
   const takeAssigns = () => {
     while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) {
@@ -277,7 +301,17 @@ function unwrap(tokens, depth) {
     while (words.length && RESERVED.has(words[0])) shift();
     takeAssigns();
     const name = basename(words[0] ?? "");
-    if (name === "env") { shift(); skipOptions(new Set(["-u", "-S", "-C"])); continue; }
+    if (name === "env") {
+      shift();
+      while (words.length && words[0].startsWith("-") && words[0] !== "-") {
+        const w = words[0];
+        if (w === "--") { shift(); break; }
+        if (w === "-C" || w === "--chdir") { chdir = words[1] ?? ""; shift(2); }
+        else if (w.startsWith("--chdir=") || /^-C./.test(w)) { chdir = w.slice(w.startsWith("-C") ? 2 : 8); shift(); }
+        else shift(w === "-u" || w === "-S" ? 2 : 1);
+      }
+      continue;
+    }
     if (["command", "exec", "nohup", "builtin", "noglob", "caffeinate"].includes(name)) { shift(); skipOptions(new Set(["-t", "-w"])); continue; }
     if (name === "sudo") { shift(); skipOptions(new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-U"])); continue; }
     if (name === "nice") { shift(); skipOptions(new Set(["-n"])); continue; }
@@ -291,10 +325,10 @@ function unwrap(tokens, depth) {
     if (name === "rtk") { shift(); if (words[0] === "proxy") shift(); continue; }
     if (SHELLS.has(name)) {
       const k = words.findIndex((w, idx) => idx > 0 && /^-[a-z]*c[a-z]*$/.test(w));
-      if (k > 0 && words[k + 1] !== undefined) return simpleCommands(words[k + 1], depth + 1);
+      if (k > 0 && words[k + 1] !== undefined) return simpleCommands(words[k + 1], depth + 1, sink);
     }
-    if (name === "eval") return simpleCommands(words.slice(1).join(" "), depth + 1);
-    return [{ assigns, words, raws, viaXargs }];
+    if (name === "eval") return simpleCommands(words.slice(1).join(" "), depth + 1, sink);
+    return [{ assigns, words, raws, viaXargs, inputs, chdir }];
   }
 }
 
@@ -461,22 +495,25 @@ function inFork(path, ctx) {
   return target === fork || target.startsWith(fork + sep);
 }
 
-const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick", "clean", "commit", "merge", "mv",
-  "pull", "push", "rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "worktree"]);
+// In the fork, git runs only the subcommands that read. Telling a read from a write inside tag, stash or clean meant
+// copying git's option parsing, and four copies leaked a write (JF-1358), so the fork fails closed: a subcommand this
+// list does not name is refused, as is any -c, an --exec-path, or an --output that writes a diff to a file.
+const FORK_GIT_READS = new Set(["blame", "cat-file", "cherry", "describe", "diff", "for-each-ref", "log", "ls-files",
+  "ls-tree", "merge-base", "name-rev", "rev-list", "rev-parse", "shortlog", "show", "show-ref", "status"]);
 
-// tag, stash and clean are refused in the fork in every form. Telling their reads from their writes meant copying
-// git's option parsing (unique long-option prefixes, value-taking options that swallow the next word), and four
-// copies leaked a write (JF-1358). Their reads go through commands that never write: for-each-ref, log -g, status.
-function writesInFork(sub, rest) {
-  if (!FORK_GIT_WRITES.has(sub)) return false;
-  return sub !== "worktree" || rest[0] !== "list";
+function gitReadsOnly(args) {
+  const { config, sub, rest } = gitArgs(args);
+  if (config.length || args.some((a) => a.startsWith("--exec-path")) || rest.some((a) => a.startsWith("--out"))) {
+    return false;
+  }
+  return FORK_GIT_READS.has(sub) || (sub === "worktree" && rest[0] === "list");
 }
 
 function gitRule(cmd, ctx) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
-  if (writesInFork(sub, rest) && inFork(where, ctx)) return deny("fork");
+  if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1))) return deny("fork");
   if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
@@ -588,6 +625,112 @@ function pkillsServer(cmd, ctx, line) {
   return argv !== "" && hits(argv) !== inverse ? "stopMatch" : null;
 }
 
+// ─── The fork, from the shell (JF-1358) ───
+
+// Shell commands that only read. One that reaches the fork passes only when it is one of these: the operator chose to
+// fail closed, as the git verbs do, since a list of writing commands misses whatever it does not name.
+const FORK_READS = new Set(["[", "basename", "cat", "cmp", "diff", "dirname", "du", "echo", "egrep", "false", "fgrep",
+  "grep", "head", "javap", "ls", "md5", "md5sum", "printf", "pwd", "readlink", "realpath", "sha1sum", "sha256sum",
+  "shasum", "stat", "strings", "tail", "test", "true", "wc"]);
+const FIND_WRITES = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]);
+// unzip lists (-l, -v, -Z) or writes to standard output (-p); any other option, -d and -o among them, extracts.
+const UNZIP_READ = /^-(?:l|v|lv|p|q|qq|Z[1lv]*)$/;
+
+function readsOnly(cmd) {
+  if (!cmd.words.length) return true;
+  const [first, ...args] = cmd.words;
+  const name = basename(first);
+  if (name === "git") return gitReadsOnly(args);
+  if (FORK_READS.has(name)) return true;
+  if (name === "find") return !args.some((a) => FIND_WRITES.has(a));
+  if (name === "rg") return !args.some((a) => a.startsWith("--pre"));
+  if (name === "unzip") {
+    const opts = args.filter((a) => a.startsWith("-"));
+    return opts.every((o) => UNZIP_READ.test(o)) && opts.some((o) => /^-(?:l|v|p|Z)/.test(o));
+  }
+  if (name === "jar") return /^-?t[vf]*$/.test(args[0] ?? "") || args[0] === "--list";
+  return false;
+}
+
+/** The directories and repository paths a git command is pointed at, by its options and its environment. */
+function gitPaths(cmd) {
+  const args = cmd.words.slice(1);
+  const paths = [];
+  for (let i = 0; i < args.length && args[i].startsWith("-"); i++) {
+    const a = args[i];
+    if (a === "-C" || a === "--git-dir" || a === "--work-tree") paths.push(args[++i] ?? "");
+    else if (/^--(?:git-dir|work-tree)=/.test(a)) paths.push(a.slice(a.indexOf("=") + 1));
+    else if (["-c", "--config-env", "--namespace", "--exec-path", "--super-prefix"].includes(a)) i++;
+  }
+  for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) {
+    if (cmd.assigns.has(k)) paths.push(cmd.assigns.get(k));
+  }
+  return paths;
+}
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What reaches the fork: its path written in a word, a path landing in it, or a parent or a glob that may reach it. */
+function forkProbe(ctx) {
+  const roots = [...new Set([resolve(ctx.forkDir), landing(resolve(ctx.forkDir))])];
+  const literal = new RegExp(`(?:${roots.map(escapeRegExp).join("|")})(?![\\w.-])`);
+  const memo = new Map();
+  const lands = (path) => {
+    if (!memo.has(path)) {
+      const target = landing(path);
+      memo.set(path, roots.some((r) => target === r || target.startsWith(r + sep)));
+    }
+    return memo.get(path);
+  };
+  const reaches = (part, dir, whole) => {
+    const glob = part.search(/[*?[]/);
+    const stem = glob < 0 ? part : part.slice(0, glob);
+    const abs = resolve(dir, stem.replace(/^~(?=$|\/)/, homedir()));
+    if (lands(abs)) return true;
+    // rm -rf /opt and rm /opt/pla* reach the fork too. The root is left out: / is a word in tr / _ and the like.
+    if (!whole || abs === sep) return false;
+    const open = glob >= 0 && stem !== "" && !stem.endsWith("/") ? abs : abs + sep;
+    return roots.some((r) => r.startsWith(open));
+  };
+  return {
+    literal,
+    inside: (dir) => lands(resolve(dir)),
+    names(word, dir) {
+      if (literal.test(word)) return true;
+      if (EXPANSION.test(word)) return false;
+      const eq = word.indexOf("=");
+      if (reaches(word, dir, true) || (eq > 0 && reaches(word.slice(eq + 1), dir, true))) return true;
+      return /^-[A-Za-z]./.test(word) && reaches(word.slice(2), dir, false);
+    },
+  };
+}
+
+/**
+ * The refusal for a command line that reaches the fork and does more than read it, or null. A line reaches the fork when
+ * it runs there, names a path there or redirects into it; in such a line, a command whose words are not all known before
+ * it runs (an expansion, the arguments xargs reads, a directory a cd cannot name) is taken to reach it as well. git is
+ * judged by where it runs and the repository it names, never by a message that mentions the fork.
+ */
+function forkVerdict(line, steps, writes, dirs, ctx) {
+  if (!ctx.forkDir) return null;
+  const fork = forkProbe(ctx);
+  const isGit = (cmd) => basename(cmd.words[0] ?? "") === "git";
+  const reaches = steps.map(({ cmd, dir }) => (isGit(cmd)
+    ? fork.inside(dir) || gitPaths(cmd).some((p) => fork.names(p, dir))
+    : fork.inside(dir) || [...cmd.assigns.values(), ...cmd.words.slice(1)].some((w) => fork.names(w, dir))
+      || cmd.inputs.some((doc) => fork.literal.test(doc.body))));
+  const writesInto = writes.some((w) => dirs.some((d) => fork.names(w, d)));
+  if (!writesInto && !reaches.some(Boolean) && !fork.literal.test(line) && !dirs.some((d) => fork.inside(d))) return null;
+  const known = steps.every((s) => s.dirKnown);
+  if (writesInto || writes.some((w) => EXPANSION.test(w) || (!known && !isAbsolute(w)))) return deny("fork");
+  for (const [k, { cmd, dirKnown }] of steps.entries()) {
+    const unknown = !dirKnown || cmd.viaXargs
+      || (isGit(cmd) ? gitPaths(cmd) : cmd.words.slice(1)).some((w) => EXPANSION.test(w));
+    if ((reaches[k] || unknown) && !readsOnly(cmd)) return deny("fork");
+  }
+  return null;
+}
+
 function commandRule(cmd, ctx, line) {
   const { assigns, words } = cmd;
   if (assigns.get("JCLAW_SKIP_TESTS") || (words[0] === "export" && words.some((w) => /^JCLAW_SKIP_TESTS=./.test(w)))) {
@@ -612,16 +755,33 @@ function commandRule(cmd, ctx, line) {
 
 /** The refusal for a Bash command line, or null. `ctx`: {cwd, state(dir, rev), serverPid(), serverArgv()}. */
 export function commandVerdict(line, ctx) {
+  const sink = { writes: [] };
+  const steps = [];
+  const dirs = [ctx.cwd];
   let dir = ctx.cwd;
-  for (const cmd of simpleCommands(line)) {
-    if (cmd.words[0] === "cd" && cmd.words[1] && !cmd.words[1].includes("\u0000")) {
-      dir = resolve(dir, cmd.words[1].replace(/^~(?=$|\/)/, homedir()));
+  let dirKnown = true;
+  for (const cmd of simpleCommands(line, 0, sink)) {
+    const name = cmd.words[0];
+    if (name === "cd" || name === "pushd" || name === "popd") {
+      const target = name === "popd" ? "-" : cmd.words.slice(1).find((w) => !/^-[LPe@]+$/.test(w));
+      if (target === undefined) dir = homedir();
+      else if (target === "-" || EXPANSION.test(target)) dirKnown = false;
+      else dir = resolve(dir, target.replace(/^~(?=$|\/)/, homedir()));
+      dirs.push(dir);
       continue;
     }
-    const v = commandRule(cmd, { ...ctx, dir }, line);
+    let cmdDir = dir;
+    let cmdDirKnown = dirKnown;
+    if (cmd.chdir !== null) {
+      if (EXPANSION.test(cmd.chdir)) cmdDirKnown = false;
+      else cmdDir = resolve(dir, cmd.chdir);
+      dirs.push(cmdDir);
+    }
+    const v = commandRule(cmd, { ...ctx, dir: cmdDir }, line);
     if (v) return v;
+    steps.push({ cmd, dir: cmdDir, dirKnown: cmdDirKnown });
   }
-  return null;
+  return forkVerdict(line, steps, sink.writes, dirs, ctx);
 }
 
 /**

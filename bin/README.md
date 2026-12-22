@@ -483,6 +483,17 @@ The command layer refuses:
   every library JClaw loads, so a cleanup such as `pkill -f playwright` reaches it by accident. A signal-0 probe passes,
   and all of these pass when the command carries `JCLAW_OPERATOR_APPROVED=1`. The agent asks in chat and adds the
   prefix on the operator's yes; nothing stops it adding the prefix unasked, so this catches forgetting.
+- **work in the play1 fork** (`/opt/play1`; JF-1358, JF-1382), whose reads alone fail closed, on the operator's
+  word: an Edit, Write, MultiEdit or NotebookEdit whose path lands there, symlinks and `..` resolved; git pointed
+  there by `-C`, a `cd`, `--git-dir`, `--work-tree` or `GIT_DIR`, unless its subcommand reads (`log`, `show`,
+  `diff`, `status`, `rev-parse`, `ls-files`, `for-each-ref` and the like, and `worktree list`) with no `-c` and no
+  `--output`; and any other shell command that names a path there, runs there (after `cd`, `pushd` or `env -C`) or
+  redirects into it, unless it reads: `cat`, `head`, `tail`, `grep`, `rg` without `--pre`, `ls`, `wc`, `diff`,
+  `stat`, `find` without `-exec` or `-delete`, `unzip -l` or `-p`, `jar tf` and `javap`. A parent of the fork
+  (`/opt`) or a glob that may match it (`/opt/pla*`) reaches it too. In a line that reaches the fork, a command whose
+  words are not known until it runs (an expansion, `xargs`' arguments, a `cd` it cannot resolve) is taken to reach it
+  as well, and the fork's path written in a command's text or heredoc counts as naming it, except in git's messages;
+  so a JClaw file whose text names the fork is changed with the Edit tool.
 
 Both layers pass only a commit on `main` whose subject is exactly `Release vX.Y.Z`, pushed from the main checkout on
 `main` to `origin` or `github` as `HEAD` or by its full SHA, that commit's own `vX.Y.Z` tag pushed alone (JF-503), the deletion of `renovate/*`
@@ -499,7 +510,8 @@ starts, so `git commit … && git push` in one call is refused, and it fails clo
 not an agent that writes a refused command into a script and runs it, though the ref layer still sees that script's push
 unless it skips hooks. Not checked: a `sed` into a skill, Codex's `apply_patch` edits, `kill $(pgrep …)`, `kill` of
 pid -1 (every process), a `jclaw.sh` a shell runs after options of its own (`bash -x jclaw.sh stop`) or through
-`source`, and a `pkill` option after the pattern, which GNU's option ordering accepts on Linux. If the guard itself
+`source`, a `pkill` option after the pattern, which GNU's option ordering accepts on Linux, and a path to the fork
+that a program builds while it runs or reads from a file. If the guard itself
 fails, the hook refuses only calls that mention what it guards, and the ref layer refuses the push.
 
 ## upgrade-rehearsal.sh
