@@ -27,10 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 class PerformanceFixesTest extends TransactionalUnitTest {
 
     @BeforeEach
-    void setup() throws InterruptedException {
-        // Let background virtual threads (processQueueDrain, title generation)
-        // spawned by prior AgentRunner.run() calls settle before wiping the DB.
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh(); // clear stale provider cache from prior tests
@@ -190,8 +187,7 @@ class PerformanceFixesTest extends TransactionalUnitTest {
             testThread.join(10_000);
             assertFalse(testThread.isAlive(), "run() should complete after LLM response");
             if (testError.get() != null) throw testError.get();
-
-            Thread.sleep(300);
+            AwaitFixture.awaitTurnEnded(convoId);
         } finally {
             server.stop(0);
         }
