@@ -289,20 +289,21 @@ class LlmActionableErrorTest extends UnitTest {
     // ── the window and prompt size a context refusal reports (JF-1271) ─────────────────────
 
     @Test
-    void aLlamaCppRefusalCarriesTheWindowAndThePromptSizeItReportedInPlaceOfTheCatalogs() {
+    void aLlamaCppRefusalCarriesTheWindowAndThePromptSizeItReportedBesideTheCatalogsWindow() {
         var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(400, llamaCppRefusal(REPORTED));
 
-        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, 7000), failure);
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, 6144, 7000),
+                failure);
     }
 
     @Test
     void theCallAndTheStreamBothCarryTheWindowLlamaCppReported() throws Exception {
-        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, 7000);
-
-        assertEquals(expected, remedyOf(chat(400, llamaCppRefusal(REPORTED))),
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, null, 6144, 7000),
+                remedyOf(chat(400, llamaCppRefusal(REPORTED))),
                 "the pinned model is not in the catalog, so the reported window is the only one");
-        assertEquals(expected, driverClassify(400, llamaCppRefusal(REPORTED), "Bearer " + API_KEY,
-                new CallSite(PROVIDER, PINNED_MODEL, 100_000)).failure());
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, 6144, 7000),
+                driverClassify(400, llamaCppRefusal(REPORTED), "Bearer " + API_KEY,
+                        new CallSite(PROVIDER, PINNED_MODEL, 100_000)).failure());
     }
 
     @Test
@@ -312,14 +313,14 @@ class LlmActionableErrorTest extends UnitTest {
                 resulted in 100500 tokens.","type":"invalid_request_error","param":"messages",\
                 "code":"context_length_exceeded"}}""");
 
-        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null),
+        assertEquals(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null, null),
                 failure);
     }
 
     @Test
     void aWindowThatIsNotAPositiveIntLeavesTheCatalogsAndTheirPromptSizeUnread() {
         var site = new CallSite(PROVIDER, PINNED_MODEL, 100_000);
-        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null);
+        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, null, null);
 
         for (var counts : List.of(",\"n_prompt_tokens\":7000", ",\"n_prompt_tokens\":7000,\"n_ctx\":0",
                 ",\"n_prompt_tokens\":7000,\"n_ctx\":-6144", ",\"n_prompt_tokens\":7000,\"n_ctx\":\"6144\"",
@@ -332,7 +333,7 @@ class LlmActionableErrorTest extends UnitTest {
     @Test
     void aReportedWindowWithoutAPositivePromptSizeIsCarriedAlone() {
         var site = new CallSite(PROVIDER, PINNED_MODEL, 100_000);
-        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 6144, null);
+        var expected = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null, 100_000, 6144, null);
 
         for (var counts : List.of(",\"n_ctx\":6144", ",\"n_prompt_tokens\":0,\"n_ctx\":6144",
                 ",\"n_prompt_tokens\":-7000,\"n_ctx\":6144", ",\"n_prompt_tokens\":\"7000\",\"n_ctx\":6144")) {
@@ -345,15 +346,17 @@ class LlmActionableErrorTest extends UnitTest {
         var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(401,
                 "{\"error\":{\"code\":\"invalid_api_key\",\"n_prompt_tokens\":7000,\"n_ctx\":6144}}");
 
-        assertEquals(new Failure(Remedy.INVALID_KEY, PROVIDER, PINNED_MODEL, null, 100_000, null), failure);
+        assertEquals(new Failure(Remedy.INVALID_KEY, PROVIDER, PINNED_MODEL, null, 100_000, null, null), failure);
     }
 
     @Test
-    void theOperatorIsToldTheWindowTheProviderReportedNotTheCatalogs() {
+    void aSlotSmallerThanTheCatalogsWindowIsNamedBesideItWithTheFixRatherThanALargerModel() {
         var failure = new CallSite(PROVIDER, PINNED_MODEL, 100_000).classifying(400, llamaCppRefusal(REPORTED));
 
-        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
-                + "(6,144 tokens).", LlmErrorTemplates.forFailure(failure).whatBroke());
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy: the "
+                + "server allows 6,144 tokens, less than the 100,000 set in Settings → Providers. " + EVERYTHING_COUNTS
+                + " Lower the model's context window in Settings → Providers to 6,144 or less, or raise the server's "
+                + "context size.", render(failure));
     }
 
     @Test
@@ -365,6 +368,70 @@ class LlmActionableErrorTest extends UnitTest {
                 + "prompt, standing orders, recalled memories, tool results and the whole conversation so far. "
                 + "Compact or start a fresh conversation, or switch to a model with a larger context window.",
                 rendered, "the pinned model is not in the catalog, so the reported window is the only one to quote");
+    }
+
+    // ── a server window smaller than the one in Settings (JF-1276) ─────────────────────────
+
+    @Test
+    void theOperatorsApprovedWordingNamesBothWindowsAndTheFix() {
+        var t = LlmErrorTemplates.forFailure(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, "llama-cpp", "qwen4-35b-a3b",
+                null, 228_352, 32_768, 40_000));
+
+        assertEquals("The request was longer than the context window of qwen4-35b-a3b on llama-cpp: the server allows "
+                + "32,768 tokens, less than the 228,352 set in Settings → Providers.", t.whatBroke());
+        assertEquals(EVERYTHING_COUNTS, t.whatToCheck());
+        assertEquals("Lower the model's context window in Settings → Providers to 32,768 or less, or raise the server's "
+                + "context size.", t.howToRetry());
+        assertEquals(Remedy.CONTEXT_WINDOW_EXCEEDED.code(), t.code());
+    }
+
+    @Test
+    void aServerWindowOneTokenShortOfTheSettingsOneIsAlreadyNamedBesideIt() {
+        var t = contextTemplate(100_000, 99_999);
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy: the "
+                + "server allows 99,999 tokens, less than the 100,000 set in Settings → Providers.", t.whatBroke());
+        assertEquals("Lower the model's context window in Settings → Providers to 99,999 or less, or raise the server's "
+                + "context size.", t.howToRetry());
+    }
+
+    @Test
+    void aServerWindowEqualToTheSettingsOneIsQuotedOnceWithTheUsualFix() {
+        var t = contextTemplate(100_000, 100_000);
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
+                + "(100,000 tokens).", t.whatBroke());
+        assertEquals(EVERYTHING_COUNTS, t.whatToCheck());
+        assertEquals(COMPACT_OR_SWITCH, t.howToRetry());
+    }
+
+    @Test
+    void aServerWindowLargerThanTheSettingsOneIsQuotedAloneAsTheLimitTheRequestCrossed() {
+        var t = contextTemplate(100_000, 131_072);
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
+                + "(131,072 tokens).", t.whatBroke());
+        assertEquals(COMPACT_OR_SWITCH, t.howToRetry());
+    }
+
+    @Test
+    void aSettingsWindowWithNoServerWindowIsQuotedWithTheUsualFix() {
+        var t = contextTemplate(100_000, null);
+
+        assertEquals("The request was longer than the context window of task-pinned-model on jclaw1134-remedy "
+                + "(100,000 tokens).", t.whatBroke());
+        assertEquals(COMPACT_OR_SWITCH, t.howToRetry());
+    }
+
+    @Test
+    void aSmallerServerWindowOnACallThatNamedNoModelStillNamesBothWindows() {
+        var t = LlmErrorTemplates.forFailure(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, null, null,
+                100_000, 6144, null));
+
+        assertEquals("The request was longer than the context window on jclaw1134-remedy: the server allows 6,144 "
+                + "tokens, less than the 100,000 set in Settings → Providers.", t.whatBroke());
+        assertEquals("Lower the model's context window in Settings → Providers to 6,144 or less, or raise the server's "
+                + "context size.", t.howToRetry());
     }
 
     // ── the remedy is a second cut, not a replacement for the first ────────────────────────
@@ -443,6 +510,18 @@ class LlmActionableErrorTest extends UnitTest {
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────
+
+    private static final String EVERYTHING_COUNTS = "Everything counts toward that limit, not just your last message: "
+            + "the system prompt, standing orders, recalled memories, tool results and the whole conversation so far.";
+
+    private static final String COMPACT_OR_SWITCH =
+            "Compact or start a fresh conversation, or switch to a model with a larger context window.";
+
+    /** The context-window template for {@link #PINNED_MODEL} with {@code settings} in the catalog and {@code server} reported. */
+    private static ErrorTemplate contextTemplate(Integer settings, Integer server) {
+        return LlmErrorTemplates.forFailure(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, PROVIDER, PINNED_MODEL, null,
+                settings, server, null));
+    }
 
     /** The window and prompt size a llama.cpp slot of 6,144 tokens reports for a prompt of 7,000. */
     private static final String REPORTED = ",\"n_prompt_tokens\":7000,\"n_ctx\":6144";

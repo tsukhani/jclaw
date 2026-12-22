@@ -20,9 +20,9 @@ import java.util.Map;
  *
  * <p><b>No provider text reaches a template.</b> A provider error body is
  * attacker-influenceable (JCLAW-730), so only values this codebase owns are interpolated: the
- * configured provider name, the model id sent on the wire, the already-clamped retry-after, and
- * the context window from our own model catalog. The body stays on the sanitized path, in the
- * exception message and the log entry.
+ * configured provider name, the model id sent on the wire, the already-clamped retry-after, the
+ * context window from our own model catalog, and the window a refusal reports, parsed as a
+ * positive int. The body stays on the sanitized path, in the exception message and the log entry.
  */
 public final class LlmErrorTemplates {
 
@@ -33,6 +33,10 @@ public final class LlmErrorTemplates {
 
     private static final String CHECK_LOGS = "Open Logs and find the matching entry — it carries "
             + "the status and the provider's own message, which this one deliberately omits.";
+
+    private static final String EVERYTHING_COUNTS = "Everything counts toward that limit, not just your last "
+            + "message: the system prompt, standing orders, recalled memories, tool results and the whole "
+            + "conversation so far.";
 
     /**
      * What an operator has to do about a failed call. Each constant owns an error code, so a
@@ -75,22 +79,22 @@ public final class LlmErrorTemplates {
      * the model that was rejected.
      *
      * @param retryAfterSeconds the wait the provider asked for, already clamped, or null
-     * @param contextWindow     the window the provider reported when it refused the request as
-     *                          longer than its context, as llama.cpp's {@code n_ctx} does, else
-     *                          this model's window from the provider's catalog, or null when the
-     *                          model is not listed
+     * @param contextWindow     this model's window in the provider's catalog, the one Settings →
+     *                          Providers shows, or null when the model is not listed there
+     * @param reportedWindow    the window the provider reported when it refused the request as
+     *                          longer than its context, as llama.cpp's {@code n_ctx} does, else null
      * @param promptTokens      the refused prompt as the provider counted it, given only beside
-     *                          the window it reported, else null
+     *                          {@code reportedWindow}, else null
      */
     public record Failure(@NonNull Remedy remedy, @NonNull String provider, @Nullable String model,
                           @Nullable Long retryAfterSeconds, @Nullable Integer contextWindow,
-                          @Nullable Integer promptTokens)
+                          @Nullable Integer reportedWindow, @Nullable Integer promptTokens)
             implements Serializable {
 
-        /** A failure that reports no prompt size. */
+        /** A failure the provider reported no window or prompt size for. */
         public Failure(@NonNull Remedy remedy, @NonNull String provider, @Nullable String model,
                        @Nullable Long retryAfterSeconds, @Nullable Integer contextWindow) {
-            this(remedy, provider, model, retryAfterSeconds, contextWindow, null);
+            this(remedy, provider, model, retryAfterSeconds, contextWindow, null, null);
         }
     }
 
@@ -130,13 +134,7 @@ public final class LlmErrorTemplates {
                             + "for %s in Settings → Providers.").formatted(provider),
                     ("Set a model %s serves, on the agent or on the task that pinned one, then "
                             + "retry.").formatted(provider));
-            case CONTEXT_WINDOW_EXCEEDED -> new ErrorTemplate(Remedy.CONTEXT_WINDOW_EXCEEDED.code(),
-                    contextExceeded(provider, model, failure.contextWindow()),
-                    "Everything counts toward that limit, not just your last message: the system "
-                            + "prompt, standing orders, recalled memories, tool results and the "
-                            + "whole conversation so far.",
-                    "Compact or start a fresh conversation, or switch to a model with a larger "
-                            + "context window.");
+            case CONTEXT_WINDOW_EXCEEDED -> contextExceeded(failure);
             case RATE_LIMITED -> new ErrorTemplate(Remedy.RATE_LIMITED.code(),
                     "%s is rate-limiting calls%s.".formatted(provider, forModel(model)),
                     rateLimitDetail(failure.retryAfterSeconds()),
@@ -174,6 +172,30 @@ public final class LlmErrorTemplates {
                         + "Loopback and LAN addresses are allowed for local inference; link-local "
                         + "addresses such as the 169.254.169.254 metadata endpoint are not.").formatted(provider),
                 null);
+    }
+
+    /**
+     * A server window below the one in Settings is a setup mismatch: JClaw sizes requests and compaction for the
+     * Settings window, which the server does not have, so the fix is to make the two agree, not a larger model.
+     */
+    private static ErrorTemplate contextExceeded(Failure failure) {
+        var provider = failure.provider();
+        var model = failure.model();
+        var settings = failure.contextWindow();
+        var server = failure.reportedWindow();
+        if (settings != null && server != null && server < settings) {
+            return new ErrorTemplate(Remedy.CONTEXT_WINDOW_EXCEEDED.code(),
+                    String.format(Locale.ROOT, "The request was longer than the context window %s: the server allows "
+                            + "%,d tokens, less than the %,d set in Settings → Providers.",
+                            model == null ? "on " + provider : "of %s on %s".formatted(model, provider), server,
+                            settings),
+                    EVERYTHING_COUNTS,
+                    String.format(Locale.ROOT, "Lower the model's context window in Settings → Providers to %,d or "
+                            + "less, or raise the server's context size.", server));
+        }
+        return new ErrorTemplate(Remedy.CONTEXT_WINDOW_EXCEEDED.code(),
+                contextExceeded(provider, model, server != null ? server : settings), EVERYTHING_COUNTS,
+                "Compact or start a fresh conversation, or switch to a model with a larger context window.");
     }
 
     private static String contextExceeded(String provider, @Nullable String model,

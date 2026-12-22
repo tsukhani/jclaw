@@ -556,8 +556,8 @@ class LlmProviderFailoverTest extends UnitTest {
 
             assertEquals(new Failure(Remedy.UNCLASSIFIED, secondaryName, "fallback-model", null, null),
                     ((LlmProvider.LlmException) thrown).failure());
-            assertEquals(List.of(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, primaryName, "test-model", null, 6144,
-                    7000)), Arrays.stream(thrown.getSuppressed())
+            assertEquals(List.of(new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, primaryName, "test-model", null, 100_000,
+                    6144, 7000)), Arrays.stream(thrown.getSuppressed())
                     .map(t -> ((LlmProvider.LlmException) t).failure()).toList(),
                     "the window the primary reported stays readable for a resend to it");
         } finally {

@@ -219,7 +219,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSyncRoundLlamaCppRefusesTwiceEndsWithTheContextWindowMessageNamingTheWindowItReported() throws Exception {
+    void aSyncRoundLlamaCppRefusesTwiceEndsWithTheMessageNamingItsSlotBesideTheWindowInSettings() throws Exception {
         var history = history(MIDDLE);
         var calls = new CopyOnWriteArrayList<String>();
         var refused = llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history));
@@ -228,7 +228,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         var outcome = runSyncLoop(provider, null, "web", history);
 
-        assertEquals(contextWindowMessage(provider.config().name(), "10,240"), outcome.content());
+        assertEquals("**What broke** — The request was longer than the context window of " + MODEL + " on "
+                + provider.config().name() + ": the server allows 10,240 tokens, less than the 100,000 set in "
+                + "Settings → Providers.\n\n"
+                + "**What to check** — Everything counts toward that limit, not just your last message: the system "
+                + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
+                + "**How to retry** — Lower the model's context window in Settings → Providers to 10,240 or less, or "
+                + "raise the server's context size.", outcome.content());
         assertEquals(List.of("primary", "primary"), calls, "exactly one recovery retry");
     }
 
@@ -747,6 +753,18 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theRetryBudgetTakesNoCeilingFromTheSettingsWindowARefusalCarriesWithoutAReportedOne() throws Exception {
+        var messages = history();
+        var settingsOnly = new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, "jf127-offline", MODEL, null, REPORTED_WINDOW,
+                null, null);
+
+        int budget = overflowBudget(messages, offlineProvider(), settingsOnly);
+
+        assertEquals(overflowBudget(messages, offlineProvider()), budget,
+                "only a window the provider reported binds the resend; the catalog's is read from the catalog itself");
+    }
+
+    @Test
     void aReportedWindowLargerThanTheCatalogsLeavesTheCatalogsCeiling() throws Exception {
         var messages = new ArrayList<>(history());
         messages.add(1, ChatMessage.user("Harbour ledger entry. ".repeat(30_000)));
@@ -870,12 +888,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private static String contextWindowMessage(String provider) {
-        return contextWindowMessage(provider, "100,000");
-    }
-
-    private static String contextWindowMessage(String provider, String window) {
         return "**What broke** — The request was longer than the context window of " + MODEL + " on " + provider
-                + " (" + window + " tokens).\n\n"
+                + " (100,000 tokens).\n\n"
                 + "**What to check** — Everything counts toward that limit, not just your last message: the system "
                 + "prompt, standing orders, recalled memories, tool results and the whole conversation so far.\n\n"
                 + "**How to retry** — Compact or start a fresh conversation, or switch to a model with a larger "
@@ -1232,9 +1246,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         return (int) m.invoke(null, messages, offlineAgent(), new Conversation(), provider, List.of(), refusal);
     }
 
-    /** {@code provider}'s refusal of {@link #MODEL}, carrying {@code window} and {@code prompt} as llama.cpp's does. */
+    /**
+     * {@code provider}'s refusal of {@link #MODEL} beside the catalog's {@link #WINDOW}, reporting {@code window} and
+     * {@code prompt} as llama.cpp's does.
+     */
     private static Failure offlineRefusal(String provider, Integer window, Integer prompt) {
-        return new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, provider, MODEL, null, window, prompt);
+        return new Failure(Remedy.CONTEXT_WINDOW_EXCEEDED, provider, MODEL, null, WINDOW, window, prompt);
     }
 
     @SuppressWarnings("unchecked")

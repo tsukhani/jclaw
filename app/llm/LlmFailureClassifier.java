@@ -123,9 +123,9 @@ public final class LlmFailureClassifier {
         }
 
         /**
-         * The failure for a non-200 answer, classified from its raw body. A context overflow carries the window and
-         * the prompt size the body reports in llama.cpp's {@code n_ctx} and {@code n_prompt_tokens}: the prompt size
-         * only beside the window, and the window in place of the catalog's.
+         * The failure for a non-200 answer, classified from its raw body. A context overflow carries, beside the
+         * catalog's window, the window and the prompt size the body reports in llama.cpp's {@code n_ctx} and
+         * {@code n_prompt_tokens}: the prompt size only beside the window.
          */
         public Failure classifying(int status, @Nullable String body) {
             var remedy = classify(status, body);
@@ -133,7 +133,8 @@ public final class LlmFailureClassifier {
             var error = Signals.errorObject(body);
             var window = error != null ? Signals.positiveInt(error, "n_ctx") : null;
             if (error == null || window == null) return failure(remedy, null);
-            return new Failure(remedy, provider, model, null, window, Signals.positiveInt(error, "n_prompt_tokens"));
+            return new Failure(remedy, provider, model, null, contextWindow, window,
+                    Signals.positiveInt(error, "n_prompt_tokens"));
         }
     }
 

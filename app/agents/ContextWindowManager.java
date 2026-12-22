@@ -596,7 +596,7 @@ public final class ContextWindowManager {
 
     /**
      * {@link #OVERFLOW_RETRY_SHARE} of the smallest of {@code refused}'s estimate, the catalog window's trim target
-     * and the trim target of the window {@code refusal} carries ({@link #reportedCeiling}).
+     * and the trim target of the window {@code refusal} reports ({@link #reportedCeiling}).
      */
     static int overflowBudget(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
                               @Nullable List<ToolDef> tools, LlmErrorTemplates.@Nullable Failure refusal) {
@@ -611,15 +611,16 @@ public final class ContextWindowManager {
     }
 
     /**
-     * The trim target of the window {@code refusal} carries, in the estimator's tokens. That window is in the
+     * The trim target of the window {@code refusal} reports, in the estimator's tokens. That window is in the
      * provider's tokens, so when the provider also counted the refused prompt, {@code estimate} over its count
-     * converts it. {@link Integer#MAX_VALUE} when it carries no window, or another provider than {@code provider}
-     * refused, as a fallback does: its window is not this one's.
+     * converts it. {@link Integer#MAX_VALUE} when it reports no window, or another provider than {@code provider}
+     * refused, as a fallback does: its window is not this one's. The catalog's window it also carries is
+     * {@link #overflowBudget}'s own ceiling already.
      */
     private static int reportedCeiling(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider,
                                        int estimate) {
         if (refusal == null || !refusal.provider().equals(providerNameFor(provider))) return Integer.MAX_VALUE;
-        var window = refusal.contextWindow();
+        var window = refusal.reportedWindow();
         if (window == null || window <= 0) return Integer.MAX_VALUE;
         int ceiling = window - reservationFor(window);
         var counted = refusal.promptTokens();
