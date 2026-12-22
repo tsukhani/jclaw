@@ -205,13 +205,11 @@ class ApiMetricsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void endedTraceRecordsAllSegments() throws Exception {
+    void endedTraceRecordsAllSegments() {
         login();
         var trace = new LatencyTrace();
         trace.mark(LatencyTrace.PROLOGUE_DONE);
-        Thread.sleep(3);
         trace.mark(LatencyTrace.FIRST_TOKEN);
-        Thread.sleep(3);
         trace.mark(LatencyTrace.STREAM_BODY_END);
         trace.mark(LatencyTrace.PERSIST_DONE);
         trace.addToolRound(2);
@@ -243,22 +241,16 @@ class ApiMetricsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void prologueSubSegmentsAreRecordedWhenMarksPresent() throws Exception {
+    void prologueSubSegmentsAreRecordedWhenMarksPresent() {
         login();
         var trace = new LatencyTrace();
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_REQUEST_PARSED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_CONV_RESOLVED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_PROMPT_ASSEMBLED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_DONE);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.FIRST_TOKEN);
         trace.mark(LatencyTrace.STREAM_BODY_END);
         trace.mark(LatencyTrace.PERSIST_DONE);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.TERMINAL_SENT);
         trace.end();
 
@@ -357,7 +349,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void forTurnWithNullProducesPopulatedTrace() throws Exception {
+    void forTurnWithNullProducesPopulatedTrace() {
         // Channels without a pre-runner timestamp (Telegram polling, TaskPoller)
         // pass null acceptedAtNs to forTurn. All segments except queue_wait
         // should still be recorded — that's the fix that makes non-web channels
@@ -366,15 +358,10 @@ class ApiMetricsControllerTest extends FunctionalTest {
 
         var trace = LatencyTrace.forTurn("telegram", null);
         trace.mark(LatencyTrace.PROLOGUE_REQUEST_PARSED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_CONV_RESOLVED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_PROMPT_ASSEMBLED);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.PROLOGUE_DONE);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.FIRST_TOKEN);
-        Thread.sleep(2);
         trace.mark(LatencyTrace.STREAM_BODY_END);
         trace.mark(LatencyTrace.TERMINAL_SENT);
         trace.end();
