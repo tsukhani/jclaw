@@ -6,6 +6,7 @@ import jakarta.persistence.NoResultException;
 import jakarta.persistence.PersistenceException;
 import jakarta.persistence.RollbackException;
 import models.EventLog;
+import org.awaitility.core.ConditionTimeoutException;
 import org.hibernate.Session;
 import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.jspecify.annotations.Nullable;
@@ -265,14 +266,17 @@ class TxTest extends UnitTest {
         var caller = Thread.currentThread();
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var waitFailure = new AtomicReference<ConditionTimeoutException>();
         var interrupter = Thread.ofPlatform().daemon().start(() -> {
             try {
                 started.await();
-                var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-                while (caller.getState() != Thread.State.WAITING && System.nanoTime() < deadline) Thread.onSpinWait();
+                AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.WAITING, caller.getState(),
+                        "the caller never waited for the work"));
                 caller.interrupt();
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
+            } catch (ConditionTimeoutException e) {
+                waitFailure.set(e);
             } finally {
                 release.countDown();
             }
@@ -296,6 +300,7 @@ class TxTest extends UnitTest {
         });
         interrupter.join();
 
+        assertNull(waitFailure.get());
         assertEquals("ended after the interrupt", result);
         assertTrue(keptInterrupt.get(), "the caller keeps its interrupt");
     }

@@ -75,7 +75,7 @@ class TaskScopeTest extends UnitTest {
             Thread.ofPlatform().daemon().start(() -> {
                 try {
                     sawCancel.await();
-                    while (release.getCount() > 0 && !parked(closer)) Thread.onSpinWait();
+                    AwaitFixture.await().until(() -> release.getCount() == 0 || parked(closer));
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 } finally {
