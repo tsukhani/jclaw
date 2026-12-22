@@ -15,8 +15,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -173,7 +173,7 @@ class SidecarStartAlertsTest extends UnitTest {
         var daemon = daemon(standInDir, freePort(), 30);
         var thrown = new AtomicReference<RuntimeException>();
 
-        var sent = sentNaming(() -> stopWhileStarting(daemon, thrown, 0));
+        var sent = sentNaming(() -> stopWhileStarting(daemon, thrown, false));
 
         assertEquals(name + " startup was canceled by a concurrent stop", thrown.get().getMessage());
         assertEquals(List.of(), sent);
@@ -185,27 +185,43 @@ class SidecarStartAlertsTest extends UnitTest {
         var daemon = daemon(standInDir, freePort(), 1);
         var thrown = new AtomicReference<RuntimeException>();
 
-        var sent = sentNaming(() -> stopWhileStarting(daemon, thrown, 300));
+        var sent = sentNaming(() -> stopWhileStarting(daemon, thrown, true));
 
         assertEquals(name + " startup was canceled by a concurrent stop", thrown.get().getMessage());
         assertEquals(List.of(), sent);
     }
 
-    /** Starts {@code daemon} on a thread of its own and stops it {@code afterMs} after its child is published. */
+    /**
+     * Starts {@code daemon} on a thread of its own and stops it once its child is published, or, given
+     * {@code inThePollsSleep}, once the start sleeps between health polls.
+     */
     private static void stopWhileStarting(LocalSidecarDaemon daemon, AtomicReference<RuntimeException> thrown,
-                                          long afterMs) {
+                                          boolean inThePollsSleep) {
         var starter = Thread.ofPlatform().start(() -> thrown.set(startFailing(daemon, STAYS_UP)));
+        AwaitFixture.await().untilAsserted(() -> assertTrue(daemon.hasProcess(), "the stand-in never started"));
+        if (inThePollsSleep) {
+            AwaitFixture.await().untilAsserted(() -> assertTrue(sleepingBetweenPolls(starter),
+                    "the start never slept between health polls"));
+        }
+        daemon.stop();
         try {
-            for (int i = 0; i < 100 && !daemon.hasProcess(); i++) TimeUnit.MILLISECONDS.sleep(50);
-            assertTrue(daemon.hasProcess(), "the stand-in never started");
-            TimeUnit.MILLISECONDS.sleep(afterMs);
-            daemon.stop();
             starter.join(10_000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
         assertFalse(starter.isAlive(), "the start must end once stopped");
+    }
+
+    /** Whether {@code starter} is in {@code awaitHealthy}'s own sleep, not in a call it makes, such as the health check. */
+    private static boolean sleepingBetweenPolls(Thread starter) {
+        if (starter.getState() != Thread.State.TIMED_WAITING) return false;
+        return Arrays.stream(starter.getStackTrace())
+                .filter(frame -> !frame.getClassName().startsWith("java.") && !frame.getClassName().startsWith("jdk."))
+                .findFirst()
+                .map(frame -> frame.getClassName().equals(LocalSidecarDaemon.class.getName())
+                        && frame.getMethodName().equals("awaitHealthy"))
+                .orElse(false);
     }
 
     private String scriptMissing() {
@@ -223,13 +239,7 @@ class SidecarStartAlertsTest extends UnitTest {
     }
 
     private static void awaitFile(File file) {
-        try {
-            for (int i = 0; i < 200 && !file.exists(); i++) TimeUnit.MILLISECONDS.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-        assertTrue(file.exists(), "the stand-in never exited on its own");
+        AwaitFixture.await().untilAsserted(() -> assertTrue(file.exists(), "the stand-in never exited on its own"));
     }
 
     private LocalSidecarDaemon daemon(String sidecarDir, int port, int startupTimeoutS) {
