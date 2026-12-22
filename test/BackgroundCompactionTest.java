@@ -603,9 +603,8 @@ class BackgroundCompactionTest extends TransactionalUnitTest {
         return running.get(30, TimeUnit.SECONDS);
     }
 
-    private void awaitSummaries(int count) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (summaries.size() < count && System.nanoTime() < deadline) Thread.sleep(20);
+    private void awaitSummaries(int count) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(() -> summaries.size() >= count);
         assertEquals(count, summaries.size(), "summary calls that reached the provider");
     }
 
