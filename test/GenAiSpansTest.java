@@ -377,7 +377,8 @@ class GenAiSpansTest extends UnitTest {
 
     private static void pause() {
         try {
-            Thread.sleep((long) (PAUSE_SECONDS * 1000));
+            // GenAiSpans reads System.nanoTime and OpenTelemetry's clock, which no fake clock reaches.
+            SimulatedDelay.of((long) (PAUSE_SECONDS * 1000));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
