@@ -14,7 +14,9 @@ import services.ConversationService;
 import services.Tx;
 import utils.LlmErrorTemplates;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * Wire-format integration tests for TelegramStreamingSink using the embedded
@@ -82,18 +84,22 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         // while that's mid-HTTP, a second flush attempt must short-circuit.
         // Without the guard we'd see 2 sendMessages (both as placeholders,
         // because messageId isn't set until the first response lands).
-        server.delay(150);
+        var release = new CountDownLatch(1);
+        server.holdNext("sendMessage", release);
         // chatType=null selects EDIT_IN_PLACE.
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 1L, null);
         pokePending(sink, "placeholder text");
 
-
         var t1 = Thread.ofVirtual().start(() -> TelegramStreamingSinkTestHooks.flush(sink));
-        Thread.sleep(10);
-        var t2 = Thread.ofVirtual().start(() -> TelegramStreamingSinkTestHooks.flush(sink));
-
+        try {
+            // The first flush's sendMessage is on the wire and held there, so the second starts mid-HTTP.
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.countRequests("sendMessage")));
+            var t2 = Thread.ofVirtual().start(() -> TelegramStreamingSinkTestHooks.flush(sink));
+            t2.join(2000);
+        } finally {
+            release.countDown();
+        }
         t1.join(2000);
-        t2.join(2000);
 
         assertEquals(1, server.countRequests("sendMessage"),
                 "re-entrance guard must prevent the second EDIT_IN_PLACE flush from sending; "
@@ -103,7 +109,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     // ==================== Gap 3: cross-sink parallelism timing ====================
 
     @Test
-    void tenConcurrentSinksDoNotSerialize() throws Exception {
+    void tenConcurrentSinksDoNotSerialize() {
         // JCLAW-95 AC3: 10 sinks each with one update(), mock delays each
         // sendMessage by 200ms. Parallel → ~200ms total. Serialized →
         // ~2000ms. Assert under 500ms (generous epsilon for CI jitter).
@@ -138,14 +144,10 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
             sinks[i].update("payload " + i);
         }
 
-        long deadline = start + 3000;
-        while (server.countRequests("sendMessage") < n && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
+        AwaitFixture.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(n,
+                server.countRequests("sendMessage"), "each sink should fire exactly one sendMessage placeholder"));
         long elapsedMs = System.currentTimeMillis() - start;
 
-        assertEquals(n, server.countRequests("sendMessage"),
-                "each sink should fire exactly one sendMessage placeholder");
         assertTrue(elapsedMs < 500,
                 "10 sinks @ 200ms/flush should complete in ~200ms total (parallel), "
                         + "not ~2000ms (serialized). actual=" + elapsedMs + "ms");
@@ -446,7 +448,7 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     }
 
     @Test
-    void typingHeartbeatFiresImmediatelyWhenStarted() throws Exception {
+    void typingHeartbeatFiresImmediatelyWhenStarted() {
         // AC: typingHeartbeat lifecycle — start on first flush is not how
         // jclaw works (the heartbeat starts BEFORE the LLM call from
         // AgentRunner). Verify the heartbeat actually hits the wire when
@@ -455,25 +457,21 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         sink.startTypingHeartbeat();
         assertTrue(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink));
 
-        // Wait briefly for the first scheduled fire (initialDelay=0L) to
-        // reach the mock. The scheduler hop + VT spawn + HTTP is fast on
-        // loopback.
-        long deadline = System.currentTimeMillis() + 1000;
-        while (server.countRequests("sendChatAction") == 0
-                && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
-        assertTrue(server.countRequests("sendChatAction") >= 1,
-                "typing heartbeat must fire at least one sendChatAction");
+        // initialDelay=0L: the first pulse is only a scheduler hop, a VT spawn and a loopback call away.
+        AwaitFixture.await().atMost(Duration.ofSeconds(1)).untilAsserted(() -> assertTrue(
+                server.countRequests("sendChatAction") >= 1, "typing heartbeat must fire at least one sendChatAction"));
 
         sink.seal("");
         assertFalse(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink),
                 "seal must cancel the heartbeat");
 
         long countAtSeal = server.countRequests("sendChatAction");
-        Thread.sleep(150);
-        assertEquals(countAtSeal, server.countRequests("sendChatAction"),
-                "no further sendChatAction after seal — heartbeat fully canceled");
+        var window = Duration.ofMillis(150);
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFast("a sendChatAction went out after seal",
+                        () -> server.countRequests("sendChatAction") != countAtSeal)
+                .untilAsserted(() -> assertEquals(countAtSeal, server.countRequests("sendChatAction"),
+                        "no further sendChatAction after seal — heartbeat fully canceled"));
     }
 
     // ==================== JCLAW-369: reply target + topic-aware sink ====================
@@ -823,19 +821,14 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
     }
 
     @Test
-    void typingHeartbeatCarriesTopicThreadIncludingGeneral() throws Exception {
+    void typingHeartbeatCarriesTopicThreadIncludingGeneral() {
         // AC3: the typing heartbeat scopes the indicator to the topic, with
         // General (thread id 1) INCLUDED — unlike sends.
         var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 13L, "supergroup",
                 null, 1);
         sink.startTypingHeartbeat();
-        long deadline = System.currentTimeMillis() + 1000;
-        while (server.countRequests("sendChatAction") == 0
-                && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
-        assertTrue(server.countRequests("sendChatAction") >= 1,
-                "typing heartbeat must fire at least once");
+        AwaitFixture.await().untilAsserted(() -> assertTrue(server.countRequests("sendChatAction") >= 1,
+                "typing heartbeat must fire at least once"));
         String body = server.requests().stream()
                 .filter(r -> r.method().equalsIgnoreCase("sendChatAction"))
                 .map(MockTelegramServer.RecordedRequest::body)

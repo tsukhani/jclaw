@@ -247,7 +247,8 @@ public final class MockTelegramServer implements AutoCloseable {
             long delayMs = override != null ? override.delayMs() : globalDelayMs;
             if (delayMs > 0) {
                 try {
-                    Thread.sleep(delayMs);
+                    // A slow Bot API: callers time sends against it (parallel flushes, upload order, timeouts).
+                    SimulatedDelay.of(delayMs);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 }
