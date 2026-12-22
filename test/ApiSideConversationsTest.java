@@ -119,7 +119,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
 
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             var expected = new JsonObject();
             expected.addProperty("status", "command");
             expected.addProperty("conversationId", chat.conversationId());
@@ -168,11 +168,11 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             boolean parentStillRunning = ConversationQueue.isBusy(chat.conversationId());
             var listedMeanwhile = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
             model.release();
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
 
             assertTrue(parentStillRunning, "the side answered while the parent's reply still ran");
             var side = new JsonArray();
@@ -206,7 +206,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             assertEquals(List.of("user " + ASKED, "user Here are the configs.", "assistant They differ in one block.",
                     "user " + PROMPT, "assistant " + SIDE_REPLY), transcript(sideId),
@@ -262,7 +262,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             var parent = sentAt(chat.conversationId(), Long.MAX_VALUE);
             long through = Tx.run(() -> Conversation.<Conversation>findById(sideId).sideInheritedThrough);
@@ -285,10 +285,10 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, next)))
                     .get("status").getAsString());
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
 
             assertEquals(2, requests.size(), "the side's call, then the parent's");
             var sideRequest = requests.get(0);
@@ -324,12 +324,12 @@ class ApiSideConversationsTest extends FunctionalTest {
             ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "2");
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var whole = sideOf(chat.conversationId());
-            awaitIdle(whole);
+            AwaitFixture.awaitIdle(whole);
             ConfigService.set(ConversationService.KEY_GLOBAL_MAX, "1");
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var cut = sideIds(chat.conversationId()).getLast();
             sides.add(cut);
-            awaitIdle(cut);
+            AwaitFixture.awaitIdle(cut);
 
             assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(whole));
             assertEquals(List.of("assistant " + ANSWERED), inherited(cut), "a limit of one leaves the oldest out");
@@ -434,13 +434,8 @@ class ApiSideConversationsTest extends FunctionalTest {
         try (var model = summarizing(turns, summaries, LONG_REPLY, callATool)) {
             var compacted = new AtomicReference<CompactedSide>();
             var retries = EventLogger.captureMatchingForTest(
-                    e -> e.message().startsWith("Compaction reply for conversation "), _ -> {
-                        try {
-                            compacted.set(compactedSide(model, () -> callATool.set(true)));
-                        } catch (InterruptedException e) {
-                            throw new AssertionError(e);
-                        }
-                    });
+                    e -> e.message().startsWith("Compaction reply for conversation "),
+                    _ -> compacted.set(compactedSide(model, () -> callATool.set(true))));
 
             assertEquals(List.of("INFO compaction Compaction reply for conversation "
                             + compacted.get().side().conversationId() + " called a tool; retrying without tools"),
@@ -521,13 +516,13 @@ class ApiSideConversationsTest extends FunctionalTest {
                 json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
                 sideId = sideOf(chat.conversationId());
                 assertTrue(model.called.await(30, TimeUnit.SECONDS), "the side's turn never called the model");
-                for (int i = 0; i < 100 && heard.isEmpty(); i++) Thread.sleep(50);
+                AwaitFixture.await().until(() -> !heard.isEmpty());
                 heardOnStart = List.copyOf(heard);
                 startedAt = ConversationQueue.runningSince(sideId);
                 whileRunning = jsonArray(GET("/api/conversations/" + chat.conversationId() + "/sides"));
                 model.release();
-                awaitIdle(sideId);
-                for (int i = 0; i < 100 && heard.size() < 2; i++) Thread.sleep(50);
+                AwaitFixture.awaitIdle(sideId);
+                AwaitFixture.await().until(() -> heard.size() >= 2);
             } finally {
                 unsubscribe.run();
             }
@@ -733,9 +728,9 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             model.release();
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
 
             assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED), inherited(sideId),
                     "the running turn's request took none of the limit's two places");
@@ -757,7 +752,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             var picks = Tx.run(() -> {
                 Conversation side = Conversation.findById(sideId);
@@ -780,8 +775,8 @@ class ApiSideConversationsTest extends FunctionalTest {
             json(POST("/api/chat/turn", "application/json", turnBody(plain, "/side " + PROMPT)));
             var ofMarked = sideOf(marked.conversationId());
             var ofPlain = sideOf(plain.conversationId());
-            awaitIdle(ofMarked);
-            awaitIdle(ofPlain);
+            AwaitFixture.awaitIdle(ofMarked);
+            AwaitFixture.awaitIdle(ofPlain);
 
             assertEquals(List.of(true, false), Tx.run(() -> List.of(
                     Conversation.<Conversation>findById(ofMarked).readOutsideContent,
@@ -824,7 +819,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             var copies = Tx.run(() -> {
                 List<MessageAttachment> rows = MessageAttachment.find("message.conversation.id = ?1 ORDER BY id", sideId)
@@ -875,7 +870,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             assertIsOk(DELETE("/api/conversations/" + parentId));
 
             assertEquals(parentJson(parentId, ASKED, true), json(GET("/api/conversations/" + sideId)).get("sideOf"),
@@ -910,7 +905,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             var chat = seed(model);
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
             var sidesUrl = "/api/conversations/" + chat.conversationId() + "/sides";
             assertEquals("failed", jsonArray(GET(sidesUrl)).get(0).getAsJsonObject().get("state").getAsString(),
                     "the side's first turn failed");
@@ -918,7 +913,7 @@ class ApiSideConversationsTest extends FunctionalTest {
             var again = json(POST("/api/chat/turn", "application/json",
                     turnBody(new Seeded(chat.agentId(), sideId), "Which table was that again?")));
             assertEquals("started", again.get("status").getAsString());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             var side = new JsonArray();
             side.add(sideJson(sideId, PROMPT, "answered", lastReplyAt(sideId), null));
@@ -950,7 +945,7 @@ class ApiSideConversationsTest extends FunctionalTest {
 
             json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
             var sideId = sideOf(chat.conversationId());
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             assertEquals(List.of(parentSegments.get(1)), segmentsOf(sideId),
                     "the side carries the summary the parent's next turn sends, and no context the operator cleared");
@@ -1168,7 +1163,7 @@ class ApiSideConversationsTest extends FunctionalTest {
      * {@code /compact} once {@code beforeCompact} has run, and given one more. {@code model} replies
      * {@link #LONG_REPLY}, so that the side's own rows reach {@code /compact}'s summary minimum as the parent's do.
      */
-    private CompactedSide compactedSide(HeldModel model, Runnable beforeCompact) throws InterruptedException {
+    private CompactedSide compactedSide(HeldModel model, Runnable beforeCompact) {
         ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "1000");
         var chat = compactedParent(model, Clock.offset(SUB_MICROSECOND, Duration.ofHours(-1)));
         var parentAck = loaded(chat.conversationId()).getLast();
@@ -1203,22 +1198,22 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     /** Starts a side of {@code chat} on {@link #PROMPT} and waits for its first turn to end; the side's id. */
-    private long startSide(Seeded chat) throws InterruptedException {
+    private long startSide(Seeded chat) {
         var before = sideIds(chat.conversationId());
         json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
         var started = new ArrayList<>(sideIds(chat.conversationId()));
         started.removeAll(before);
         assertEquals(1, started.size(), "one side started");
         sides.addAll(started);
-        awaitIdle(started.getFirst());
+        AwaitFixture.awaitIdle(started.getFirst());
         return started.getFirst();
     }
 
     /** Sends {@link #NEXT} to {@code chat}'s conversation and waits for its turn to end. */
-    private void nextTurn(Seeded chat) throws InterruptedException {
+    private void nextTurn(Seeded chat) {
         assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, NEXT)))
                 .get("status").getAsString());
-        awaitIdle(chat.conversationId());
+        AwaitFixture.awaitIdle(chat.conversationId());
     }
 
     /**
@@ -1572,11 +1567,6 @@ class ApiSideConversationsTest extends FunctionalTest {
 
     private static List<JsonElement> messages(JsonObject request, int from, int to) {
         return request.getAsJsonArray("messages").asList().subList(from, to);
-    }
-
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
     }
 
     private static List<String> transcript(long conversationId) {

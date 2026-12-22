@@ -115,7 +115,7 @@ class ApiSideThreadTest extends FunctionalTest {
             var answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK)));
             boolean busyMeanwhile = ConversationQueue.isBusy(chat.conversationId());
             model.release();
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
 
             assertEquals(Commands.SIDE_ANSWER_LABEL + side, answer.get("content").getAsString());
             assertEquals(side, answer.getAsJsonObject("btw").get("answer").getAsString());
@@ -188,7 +188,7 @@ class ApiSideThreadTest extends FunctionalTest {
             var chat = seed(model);
             assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, "Hello")))
                     .get("status").getAsString());
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw When does it run?"));
             var transcriptBefore = transcript(chat.conversationId());
@@ -349,7 +349,7 @@ class ApiSideThreadTest extends FunctionalTest {
             var chat = seed(model);
             assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(chat, "Hello")))
                     .get("status").getAsString());
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw " + ASK));
             POST("/api/chat/turn", "application/json", turnBody(chat, "/btw When does it run?"));
 
@@ -575,11 +575,6 @@ class ApiSideThreadTest extends FunctionalTest {
                     ? content.getAsString() : content.toString()));
         }
         return out;
-    }
-
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
     }
 
     private static List<String> transcript(long conversationId) {

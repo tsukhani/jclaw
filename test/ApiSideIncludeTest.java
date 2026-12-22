@@ -111,7 +111,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             });
             try {
                 assertBody("{\"result\":\"started\"}", include(parent, side));
-                awaitIdle(parent.id);
+                AwaitFixture.awaitIdle(parent.id);
             } finally {
                 unsubscribe.run();
             }
@@ -141,22 +141,14 @@ class ApiSideIncludeTest extends FunctionalTest {
                     .formatted(included.id) + "whose words are the side's, not the operator's";
 
             EventLogger.captureMatchingForTest(e -> skipped.equals(e.message()), seen -> {
-                try {
-                    assertBody("{\"result\":\"started\"}", include(included, side));
-                    awaitIdle(included.id);
-                    assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(plain,
-                            "Summarize the incident."))).get("status").getAsString());
-                    awaitIdle(plain.id);
-                    // Capture follows the turn's release of its line, so wait for each turn's decision.
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                    while ((seen.isEmpty() || !MemoryAutoCapture.captureRequestedForTest(plain.id))
-                            && System.nanoTime() < deadline) {
-                        Thread.sleep(50);
-                    }
-                } catch (InterruptedException e) {
-                    // The flag stays clear: this thread reads H2 next, and an interrupt there closes the database file.
-                    throw new AssertionError("interrupted while waiting for the turns' capture decisions", e);
-                }
+                assertBody("{\"result\":\"started\"}", include(included, side));
+                AwaitFixture.awaitIdle(included.id);
+                assertEquals("started", json(POST("/api/chat/turn", "application/json", turnBody(plain,
+                        "Summarize the incident."))).get("status").getAsString());
+                AwaitFixture.awaitIdle(plain.id);
+                // Capture follows the turn's release of its line, so wait for each turn's decision.
+                AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                        .until(() -> !seen.isEmpty() && MemoryAutoCapture.captureRequestedForTest(plain.id));
                 assertEquals(1, seen.size(), "the included answer's turn says why it captured nothing");
             });
 
@@ -197,7 +189,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(new Message.Kind("side_answer", stored.metadata), ConversationQueue.restore(stored).kind(),
                     "a restart runs it as an included answer too");
             model.release();
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user Summarize the incident.",
                     "assistant " + HeldModel.REPLY, "user " + FRAMED, "assistant " + HeldModel.REPLY),
@@ -212,7 +204,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertError(409, "side_already_included", "Its latest answer is already included.", include(parent, side));
             assertEquals(4, transcript(parent.id).size(), "nothing more was queued");
@@ -222,7 +214,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             answered.add(sideJson(side, "answered", newer, null));
             assertEquals(answered, sides(parent), "a new answer makes it answered again");
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             var rows = transcript(parent.id);
             assertEquals(List.of("user From side conversation \u201c" + TITLE + "\u201d:\n\n" + OLD_ANSWER,
@@ -301,7 +293,8 @@ class ApiSideIncludeTest extends FunctionalTest {
         var gate = holdRow(side.id());
         try {
             include = Thread.ofPlatform().start(() -> outcome.set(SideConversations.include(parent.id, side.id())));
-            for (int i = 0; i < 600 && include.isAlive() && gate[0].getCount() == 1; i++) Thread.sleep(50);
+            var including = include;
+            AwaitFixture.await().until(() -> !including.isAlive() || gate[0].getCount() == 0);
             assertEquals(1, gate[0].getCount(), "a full line refused the Include before it wrote the side's row");
         } finally {
             releaseRow(gate, include);
@@ -485,12 +478,12 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
             var before = rowIds(parent.id);
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
@@ -513,7 +506,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             var other = seedParent(model.provider);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
             // Rows saved after the answer, with higher ids: the side keeps working after its answer went.
             append(side, "user And the renew hook?", "assistant It only logs.");
@@ -523,7 +516,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parentAbove = rowIds(parent.id).subList(0, 2);
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of(sideRows, otherRows, parentAbove),
                     List.of(rowIds(side.id()), rowIds(other.id), rowIds(parent.id).subList(0, 2)),
@@ -606,14 +599,14 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertBody("{\"stopped\":true}", POST("/api/conversations/" + parent.id + "/stop", "application/json",
                     "{\"turn\":" + turn + "}"));
             model.release();
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var interrupted = queue(parent).getAsJsonArray("interrupted");
             assertEquals(1, interrupted.size(), "the stop listed the included answer as interrupted");
             var entry = interrupted.get(0).getAsJsonObject().get("id").getAsLong();
 
             assertBody("{\"result\":\"started\"}", POST("/api/conversations/" + parent.id + "/queue/interrupted/"
                     + entry + "/requeue", "application/json", "{}"));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             var rows = savedRows(parent.id, FRAMED);
             assertEquals(2, rows.size(), "the stopped request's row, and the one its run again saved");
@@ -649,7 +642,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             pausedLine(parent, 19);
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
@@ -682,7 +675,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             Files.write(frames.resolve("2/0.jpg"), new byte[] {(byte) 0xFF, (byte) 0xD8});
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of(false, false, false, true),
                     List.of(Files.exists(video), Files.exists(transcode), Files.exists(frames), Files.exists(above)));
@@ -807,7 +800,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     "jf692reloadtoken", 10), "the reply kept is still found");
 
             assertBody("{\"result\":\"started\"}", requeue(parent, included));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
             assertEquals(List.of(), search.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "jf692reloadtoken", 10),
@@ -1110,7 +1103,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 awaitBlockedIn(stopper, SideConversations.class, "releaseUnheld");
             }
             stopper.join(TimeUnit.SECONDS.toMillis(30));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertFalse(stopper.isAlive(), "the stop never ended");
             assertEquals(List.of("user Msg 1", "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
@@ -1142,7 +1135,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var rows = rowIds(parent.id);
             assertEquals(4, rows.size(), "test precondition: the request, its reply, the answer and its reply");
 
@@ -1157,7 +1150,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     seen, "only the answer's own row takes the Include back");
             assertEquals(answered(side), sides(parent));
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id));
         }
     }
@@ -1173,16 +1166,16 @@ class ApiSideIncludeTest extends FunctionalTest {
             var first = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             var second = seedSide(parent, renewTitle, "user What renews it?", "assistant " + renewAnswer);
             assertBody("{\"result\":\"started\"}", include(parent, first));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var firstIncludedAt = includedAt(first);
             assertBody("{\"result\":\"started\"}", include(parent, second));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("included", "included"), states(parent), "test precondition: both answers included");
             var included = savedRow(parent.id, FRAMED).get("id").getAsLong();
 
             // Regenerate on the first answer's reply: the rows from that answer down go, the second answer's among them.
             var heard = sidesHeard(() -> assertBody("{\"result\":\"started\"}", requeue(parent, included)));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
@@ -1191,7 +1184,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(listed, sides(parent), "the answer sent again keeps its side included, the one taken out not");
             assertEquals(List.of(parent.id), heard, "a page open on the parent heard the second side's state change");
             assertBody("{\"result\":\"started\"}", include(parent, second));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user " + renewFramed, "assistant " + HeldModel.REPLY),
                     transcript(parent.id).subList(4, 6));
         }
@@ -1205,22 +1198,22 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + OLD_ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             append(side, "user Check the deploy folder too.", "assistant " + ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("included"), states(parent), "test precondition: the newer answer is included");
             var older = savedRow(parent.id, oldFramed).get("id").getAsLong();
 
             var heard = sidesHeard(() -> assertBody("{\"result\":\"started\"}", requeue(parent, older)));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + oldFramed,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
             assertEquals(answered(side), sides(parent), "the newer answer left the parent, so the side is answered");
             assertEquals(List.of(parent.id), heard);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(4, 6));
         }
     }
@@ -1315,7 +1308,7 @@ class ApiSideIncludeTest extends FunctionalTest {
 
             refusingAnswerRows(() -> heard.addAll(sidesHeard(() -> {
                 assertBody("{\"result\":\"started\"}", include(parent, side));
-                awaitIdleUnchecked(parent.id);
+                AwaitFixture.awaitIdle(parent.id);
                 awaitAnswered(parent, side);
             })));
 
@@ -1323,7 +1316,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(answered(side), sides(parent));
             assertEquals(List.of(parent.id, parent.id), heard, "marked by the Include, then answered once it failed");
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
         }
     }
@@ -1359,7 +1352,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     } catch (InterruptedException e) {
                         throw new AssertionError(e);
                     }
-                    awaitIdleUnchecked(parent.id);
+                    AwaitFixture.awaitIdle(parent.id);
                     awaitAnswered(parent, side);
                     whileWritten.set(sides(parent));
                 });
@@ -1399,7 +1392,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     }
                     whileHeld.set(states(parent));
                 }
-                awaitIdleUnchecked(parent.id);
+                AwaitFixture.awaitIdle(parent.id);
                 awaitAnswered(parent, side);
             });
 
@@ -1436,7 +1429,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 whileHeld = states(parent);
             }
             handOn.join(TimeUnit.SECONDS.toMillis(30));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertFalse(handOn.isAlive(), "the hand-on never ended");
             assertEquals(List.of("included"), whileHeld, "test precondition: the recheck waited on the lock");
@@ -1459,7 +1452,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             try {
                 refusingAnswerRows(() -> {
                     assertBody("{\"result\":\"started\"}", include(parent, side));
-                    awaitIdleUnchecked(parent.id);
+                    AwaitFixture.awaitIdle(parent.id);
                     awaitAnswered(parent, side);
                 });
             } finally {
@@ -1506,7 +1499,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(marked, sides(parent), "the answer Queue again took from the list runs in the parent");
             assertTrue(model.called.await(30, TimeUnit.SECONDS), "the answer queued again never ran");
             model.release();
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
             assertEquals(marked, sides(parent));
@@ -1519,7 +1512,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             long row = savedRow(parent.id, FRAMED).get("id").getAsLong();
             // As evictIdle leaves a conversation nothing has run in for a while.
             ConversationQueue.forgetForTest(parent.id);
@@ -1566,7 +1559,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         Tx.run(() -> ConversationService.appendUserMessage(Conversation.findById(parent.id), FRAMED, null, null,
                 writing.request().kind()));
         ConversationQueue.endRequestWrite(parent.id, writing.generation(), true);
-        awaitIdle(parent.id);
+        AwaitFixture.awaitIdle(parent.id);
         assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(savedRow(parent.id, FRAMED)));
         assertEquals(marked, sides(parent));
     }
@@ -1588,7 +1581,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         try {
             ConversationQueue.endRequestWrite(parent.id, writing.generation(), false);
             // The recheck runs on the stop marker's thread, once the line is handed on.
-            for (int i = 0; i < 200 && heard.isEmpty(); i++) Thread.sleep(50);
+            AwaitFixture.await().until(() -> !heard.isEmpty());
         } finally {
             unsubscribe.run();
         }
@@ -1637,7 +1630,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(0L, (long) Tx.run(() -> PendingInbound.count("conversation.id = ?1", parent.id)),
                     "test precondition: the waiting answer was not stored");
             model.release();
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Summarize the incident.", "assistant " + HeldModel.REPLY, "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 6));
@@ -1653,12 +1646,12 @@ class ApiSideIncludeTest extends FunctionalTest {
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
 
             refusingStore(() -> assertBody("{\"result\":\"started\"}", include(parent, side)));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var first = savedRow(parent.id, FRAMED);
             assertEquals(kind("side_answer", metadata(side, ANSWER)), kindOf(first));
 
             refusingStore(() -> assertBody("{\"result\":\"started\"}", requeue(parent, first.get("id").getAsLong())));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
@@ -1679,7 +1672,7 @@ class ApiSideIncludeTest extends FunctionalTest {
 
             assertEquals(1, TelegramStreamingRecoveryJob.sweep(AppClock.now()).requeued());
             assertEquals(marked, sides(parent));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY),
                     transcript(parent.id).subList(2, 4));
@@ -1709,7 +1702,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                     + "answered again"), events.stream().filter(e -> e.category().equals("queue"))
                     .map(EventLogger.Captured::message).toList());
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
         }
@@ -1823,7 +1816,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             var parent = seedParent(model.provider);
             var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             var marked = listedIncluded(side);
             ConversationQueue.forgetForTest(parent.id);
 
@@ -1850,7 +1843,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 heard = sidesHeard(1, () -> {
                     long generation = ConversationQueue.currentGeneration(parent.id);
                     QueueDrainOrchestrator.runOwned(parent.id, generation, handOverUnrun(parent));
-                    awaitIdleUnchecked(parent.id);
+                    AwaitFixture.awaitIdle(parent.id);
                     awaitAnswered(parent, side);
                 });
             } finally {
@@ -1863,7 +1856,7 @@ class ApiSideIncludeTest extends FunctionalTest {
             assertEquals(answered(side), sides(parent));
             assertEquals(List.of(parent.id), heard);
             assertBody("{\"result\":\"started\"}", include(parent, side));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
             assertEquals(List.of("user " + FRAMED, "assistant " + HeldModel.REPLY), transcript(parent.id).subList(2, 4));
         }
     }
@@ -2049,7 +2042,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                 assertBody("{\"result\":\"steered\"}", POST("/api/conversations/" + parent.id + "/queue/" + item
                         + "/steer", "application/json", "{\"form\":\"%s\",\"turn\":%d}".formatted(form.wire, turn)));
                 model.release();
-                awaitIdle(parent.id);
+                AwaitFixture.awaitIdle(parent.id);
 
                 assertEquals(2, requests.size(), "the steer made no model call of its own");
                 var second = wire(requests.get(1));
@@ -2081,7 +2074,7 @@ class ApiSideIncludeTest extends FunctionalTest {
                             new Message.Kind("side_answer", metadata(side, ANSWER).toString()))).id);
 
             assertBody("{\"result\":\"started\"}", requeue(parent, steered));
-            awaitIdle(parent.id);
+            AwaitFixture.awaitIdle(parent.id);
 
             assertEquals(List.of("user Is the hook fixed?", "assistant Not yet.", "user " + FRAMED,
                     "assistant " + HeldModel.REPLY), transcript(parent.id));
@@ -2318,15 +2311,7 @@ class ApiSideIncludeTest extends FunctionalTest {
      */
     private static void awaitAnswered(Conversation parent, Side side) {
         var expected = answered(side);
-        for (int i = 0; i < 200 && !expected.equals(sides(parent)); i++) {
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
-        }
-        assertEquals(expected, sides(parent));
+        AwaitFixture.await().untilAsserted(() -> assertEquals(expected, sides(parent)));
     }
 
     /** The parent's Side list holding only {@code side}, answered at its latest row's time as the database keeps it. */
@@ -2356,14 +2341,7 @@ class ApiSideIncludeTest extends FunctionalTest {
         });
         try {
             body.run();
-            for (int i = 0; i < 200 && heard.size() < count; i++) {
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(e);
-                }
-            }
+            AwaitFixture.await().until(() -> heard.size() >= count);
         } finally {
             unsubscribe.run();
         }
@@ -2481,15 +2459,6 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
     }
 
-    private static void awaitIdleUnchecked(long conversationId) {
-        try {
-            awaitIdle(conversationId);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
-        }
-    }
-
     /** Runs {@code body} while the parent's row of an included answer cannot be saved, as a failed save leaves it. */
     private static void refusingAnswerRows(Runnable body) {
         refusing("message", "jf955_no_answer_row", "message_kind IS NULL OR message_kind <> 'side_answer'", body);
@@ -2568,14 +2537,14 @@ class ApiSideIncludeTest extends FunctionalTest {
     }
 
     /** Waits until {@code thread} waits for the parent's line, or has ended without reaching it. */
-    private static void awaitAtTheLine(Thread thread) throws InterruptedException {
+    private static void awaitAtTheLine(Thread thread) {
         // Queue again, as every acquire, takes the line's lock in this helper.
         awaitBlockedIn(thread, ConversationQueue.class, "underLiveLock");
     }
 
     /** Waits until {@code thread} waits for a lock in {@code owner}'s {@code method}, or has ended short of it. */
-    private static void awaitBlockedIn(Thread thread, Class<?> owner, String method) throws InterruptedException {
-        for (int i = 0; i < 600 && thread.isAlive() && !blockedIn(thread, owner, method); i++) Thread.sleep(50);
+    private static void awaitBlockedIn(Thread thread, Class<?> owner, String method) {
+        AwaitFixture.await().until(() -> !thread.isAlive() || blockedIn(thread, owner, method));
         assertTrue(blockedIn(thread, owner, method), "test precondition: the Include reached " + method);
     }
 
@@ -2950,11 +2919,6 @@ class ApiSideIncludeTest extends FunctionalTest {
                     ? content.getAsString() : content.toString()));
         }
         return out;
-    }
-
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
     }
 
     private static List<Long> rowIds(long conversationId) {

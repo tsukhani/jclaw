@@ -23,6 +23,7 @@ import services.SideThreads;
 import services.Tx;
 import utils.AppClock;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -33,7 +34,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * JF-693 over HTTP: {@code POST /api/conversations/{id}/btw/{exchangeId}/side} continues a {@code /btw} exchange as a
@@ -107,7 +107,7 @@ class ApiSideContinuationTest extends FunctionalTest {
 
             var started = json(POST("/api/chat/turn", "application/json",
                     turnBody(chat.agentId(), sideId, "And which one changed last?")));
-            awaitIdle(sideId);
+            AwaitFixture.awaitIdle(sideId);
 
             assertEquals("started", started.get("status").getAsString());
             assertEquals(1, requests.size());
@@ -312,7 +312,7 @@ class ApiSideContinuationTest extends FunctionalTest {
             var sideId = continued(chat.conversationId(), exchange.id());
             boolean parentStillRunning = ConversationQueue.isBusy(chat.conversationId());
             model.release();
-            awaitIdle(chat.conversationId());
+            AwaitFixture.awaitIdle(chat.conversationId());
 
             assertTrue(parentStillRunning, "the parent's reply was still running after the side started");
             assertEquals(List.of("user " + ASKED, "assistant " + ANSWERED, "user " + QUESTION, "assistant " + ANSWER),
@@ -397,7 +397,8 @@ class ApiSideContinuationTest extends FunctionalTest {
      */
     private static Instant soon() {
         var soon = AppClock.now().plusMillis(5).truncatedTo(ChronoUnit.MILLIS);
-        while (!AppClock.now().isAfter(soon)) LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        // Request threads write the rows after it, and a clock bound here never reaches them: wait out the real one.
+        AwaitFixture.await().pollInterval(Duration.ofMillis(1)).until(() -> AppClock.now().isAfter(soon));
         return soon;
     }
 
@@ -589,10 +590,5 @@ class ApiSideContinuationTest extends FunctionalTest {
                     ? content.getAsString() : content.toString()));
         }
         return out;
-    }
-
-    private static void awaitIdle(long conversationId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(conversationId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the turn never ended");
     }
 }
