@@ -2,6 +2,7 @@ import llm.LlmFailureClassifier.CallSite;
 import llm.LlmProvider.LlmException;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
@@ -95,10 +96,17 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
             var events = new CopyOnWriteArrayList<String>();
             var errors = new CopyOnWriteArrayList<Throwable>();
             var completed = new AtomicBoolean();
-
-            streamSse(server.url("/v1/chat/completions").toString(), events::add, () -> completed.set(true), errors::add);
-            // The cancel's own onFailure lands on OkHttp's thread after streamSse returns; give a second report time to show.
-            Thread.sleep(300);
+            var dispatcher = new Dispatcher();
+            try {
+                var client = HttpFactories.llmStreamingGuarded().newBuilder().dispatcher(dispatcher).build();
+                streamSse(client, server.url("/v1/chat/completions").toString(), events::add,
+                        () -> completed.set(true), errors::add);
+                // The cancel's own onFailure lands on OkHttp's thread after streamSse returns, and the call leaves
+                // its dispatcher only once that has run: a second report would be in by then.
+                AwaitFixture.await().untilAsserted(() -> assertEquals(0, dispatcher.runningCallsCount()));
+            } finally {
+                dispatcher.executorService().shutdown();
+            }
 
             assertEquals(List.of("{\"n\":1}"), events);
             assertEquals(1, errors.size(), () -> "errors: " + errors);
@@ -121,7 +129,7 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
             var completed = new AtomicBoolean();
             var broken = new IllegalStateException("the consumer broke");
 
-            streamSse(server.url("/v1/chat/completions").toString(), data -> {
+            streamSse(HttpFactories.llmStreamingGuarded(), server.url("/v1/chat/completions").toString(), data -> {
                 events.add(data);
                 if (data.contains("2")) throw broken;
             }, () -> completed.set(true), errors::add);
@@ -139,14 +147,14 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
         return (LlmException) m.invoke(null, payload, "Bearer jf75-key", new CallSite("jf75-driver", "m", null));
     }
 
-    private static void streamSse(String url, Consumer<String> onEvent, Runnable onComplete,
+    private static void streamSse(OkHttpClient client, String url, Consumer<String> onEvent, Runnable onComplete,
                                   Consumer<Throwable> onError) throws Exception {
         var m = Class.forName("llm.OkHttpLlmHttpDriver").getDeclaredMethod("streamSse", OkHttpClient.class,
                 URI.class, String.class, String.class, CallSite.class, Consumer.class, Runnable.class,
                 Consumer.class, Consumer.class, String.class);
         m.setAccessible(true);
         Consumer<Runnable> publishCancel = _ -> { };
-        m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), "Bearer jf75-key", "{}",
+        m.invoke(null, client, URI.create(url), "Bearer jf75-key", "{}",
                 new CallSite("jf75-driver", "m", null), onEvent, onComplete, onError, publishCancel, null);
     }
 
