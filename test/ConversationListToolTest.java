@@ -17,9 +17,12 @@ import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 import tools.ConversationListTool;
+import utils.AppClock;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -168,10 +171,12 @@ class ConversationListToolTest extends TransactionalUnitTest {
     void paginationLimitAndOffset() throws Exception {
         // Five runs, ordered by startedAt DESC. labels carry the seeding index.
         for (int i = 0; i < 5; i++) {
-            seedRun(parentAgent, childAgentA, "row-" + i, SubagentRun.Status.RUNNING);
-            // Strictly-increasing startedAt across seedings so ORDER BY DESC
-            // is deterministic.
-            try { Thread.sleep(2); } catch (InterruptedException _) { Thread.currentThread().interrupt(); }
+            var label = "row-" + i;
+            // A minute apart, so ORDER BY startedAt DESC has no tie to break.
+            var startedAt = nextStart;
+            nextStart = nextStart.plusSeconds(60);
+            AppClock.runWith(Clock.fixed(startedAt, ZoneOffset.UTC),
+                    () -> seedRun(parentAgent, childAgentA, label, SubagentRun.Status.RUNNING));
         }
         // limit=2, offset=2 over 5 rows → returns rows 3,4 (counting from the
         // newest as 1); has_more=true (one more remains).

@@ -365,11 +365,6 @@ class ConversationHistoryToolTest extends TransactionalUnitTest {
             msg.content = content;
             msg.toolCalls = toolCalls;
             msg.save();
-            // Ensure strictly-increasing createdAt across calls so the
-            // chronological ordering assertion is stable on systems with
-            // microsecond clock resolution.
-            try { Thread.sleep(1); }
-            catch (InterruptedException _) { Thread.currentThread().interrupt(); }
             return msg;
         });
     }
