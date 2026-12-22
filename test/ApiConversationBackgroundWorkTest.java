@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
 /**
  * {@code GET /api/conversations/{id}/background-work} (JF-207) beside the routes that stop each kind of work: a chat
@@ -60,7 +59,8 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
     void cleanUp() {
         release.countDown();
         for (var id : liveJobs) {
-            await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "job " + id + " ends");
+            AwaitFixture.await().untilAsserted(() -> assertTrue(
+                    Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(id)).state.terminal()), "job " + id + " never ended"));
         }
         for (var agent : agents) {
             Tx.run(() -> {
@@ -126,7 +126,8 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
                 rows(stopping.getAsJsonArray("running")), "the job finishes the fetches in flight before it ends");
 
         release.countDown();
-        await(() -> Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(scrape)).state.terminal()), "the job ends");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(ScrapeJob.State.CANCELLED,
+                Tx.run(() -> ((ScrapeJob) ScrapeJob.findById(scrape)).state), "the cancelled job ends"));
         var afterScrape = work(chat);
         assertEquals(List.of(
                 "SUBAGENT#" + subagent + " research (" + helper.name + ") RUNNING/RUNNING outcome=null stopping=false",
@@ -168,7 +169,8 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
         });
         try {
             assertIsOk(POST("/api/task-runs/" + run + "/cancel", "application/json", "{}"));
-            await(() -> !heard.isEmpty(), "the cancel is announced");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("TASK " + run + " STOPPED"),
+                    List.copyOf(heard), "the cancel is announced"));
             // Play's bare badRequest() for a run that is no longer running, which the panel reads as having ended.
             assertEquals(400, POST("/api/task-runs/" + run + "/cancel", "application/json", "{}").status.intValue());
             // The fire loop then bails on the cancel and closes the run itself, finding the cancel's stamp already there.
@@ -320,19 +322,6 @@ class ApiConversationBackgroundWorkTest extends FunctionalTest {
                 Thread.currentThread().interrupt();
             }
             return new WebScrapeTool.JobCrawl("Scraped 0 pages\n", null, null);
-        }
-    }
-
-    private static void await(BooleanSupplier condition, String what) {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (!condition.getAsBoolean()) {
-            if (System.nanoTime() > deadline) fail("timed out waiting until " + what);
-            try {
-                Thread.sleep(25);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
         }
     }
 }
