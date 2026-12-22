@@ -72,7 +72,8 @@ class FactoryProcessTest extends UnitTest {
         long wakeAt = System.nanoTime() + timeout.plusMillis(400).toNanos();
         return FactoryProcess.runStreaming(command, timeout, (buf, off, len) -> {
             try {
-                TimeUnit.NANOSECONDS.sleep(wakeAt - System.nanoTime());
+                // Late on the wall clock FactoryProcess times out on: the sink has no handle on the process to await its kill.
+                SimulatedDelay.of(Math.max(0, TimeUnit.NANOSECONDS.toMillis(wakeAt - System.nanoTime())));
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -121,9 +122,8 @@ class FactoryProcessTest extends UnitTest {
         var starter = Thread.ofPlatform().start(() ->
                 first.complete(FactoryProcess.runHarnessCommand(List.of("sh", "-c", script), Duration.ofSeconds(30))));
         try {
-            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-            while (!Files.exists(started) && System.nanoTime() < deadline) Thread.sleep(20);
-            assertTrue(Files.exists(started), "the first command never started");
+            AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                    .untilAsserted(() -> assertTrue(Files.exists(started), "the first command never started"));
             assertNull(FactoryProcess.runHarnessCommand(List.of("true"), Duration.ofSeconds(5)),
                     "a second harness command ran beside the first");
         } finally {
