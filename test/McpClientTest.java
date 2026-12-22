@@ -32,6 +32,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -252,12 +253,8 @@ class McpClientTest extends UnitTest {
             newTools.add("tools", arr);
             transport.deliver(new JsonRpc.Response(refresh.id(), newTools, null));
 
-            // Wait briefly for the VT to complete the refresh and fire the callback.
-            var deadline = System.currentTimeMillis() + 2000;
-            while (fired.get() == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
-            assertNotNull(fired.get(), "onToolsChanged callback must fire after refresh");
+            AwaitFixture.await().untilAsserted(() -> assertNotNull(fired.get(),
+                    "onToolsChanged callback must fire after refresh"));
             assertEquals(2, fired.get().size());
             assertEquals(2, client.tools().size());
         }
@@ -392,12 +389,9 @@ class McpClientTest extends UnitTest {
         try (var client = new McpClient("test", t, "0.0.1", Duration.ofSeconds(5), Duration.ofSeconds(30))) {
             client.connect();
             var pendingCall = callOnItsOwnThread(client);
-            var deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (!t.methods.contains("tools/call")) {
-                if (pendingCall.isDone()) fail("the call ended before it went out: " + pendingCall.join());
-                assertTrue(System.nanoTime() < deadline, "the call never went out");
-                Thread.sleep(10);
-            }
+            AwaitFixture.await()
+                    .failFast("the call ended before it went out", pendingCall::isDone)
+                    .untilAsserted(() -> assertTrue(t.methods.contains("tools/call"), "the call never went out"));
 
             client.close();
 
@@ -869,15 +863,12 @@ class McpClientTest extends UnitTest {
         return out;
     }
 
-    private static McpElicitations.Question awaitQuestion(long conversationId, String message) throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            for (var q : McpElicitations.pendingFor(conversationId)) {
-                if (q.message().equals(message)) return q;
-            }
-            Thread.sleep(10);
-        }
-        throw new AssertionError("no form '" + message + "' ever waited in conversation " + conversationId);
+    private static McpElicitations.Question awaitQuestion(long conversationId, String message) {
+        return AwaitFixture.await()
+                .alias("a form '" + message + "' waiting in conversation " + conversationId)
+                .until(() -> McpElicitations.pendingFor(conversationId).stream()
+                        .filter(q -> q.message().equals(message)).findFirst(), Optional::isPresent)
+                .orElseThrow();
     }
 
     private static String capabilities(JsonRpc.Request request) {
@@ -1133,8 +1124,10 @@ class McpClientTest extends UnitTest {
             client.connect();
             var result = onTurn(web, () -> client.callTool("echo", new JsonObject()));
             var question = awaitQuestion(web, "Your email?");
-            Thread.sleep(900);
-            assertFalse(result.isDone(), "three request budgets later the call still waits for the operator");
+            AwaitFixture.await().during(Duration.ofMillis(900)).atMost(Duration.ofSeconds(5))
+                    .failFast("the call ended while the operator had not answered", result::isDone)
+                    .untilAsserted(() -> assertFalse(result.isDone(),
+                            "three request budgets later the call still waits for the operator"));
             McpElicitations.resolve(question.id(), "accept", JsonParser.parseString("{\"email\":\"ops@example.com\"}"));
             assertEquals("{\"email\":{\"action\":\"accept\",\"content\":{\"email\":\"ops@example.com\"}}}",
                     result.get(10, TimeUnit.SECONDS).content());
@@ -1165,19 +1158,21 @@ class McpClientTest extends UnitTest {
         try (var client = modernClient(transports, (_, r) -> ok(r,
                 "{\"resultType\":\"input_required\",\"inputRequests\":{\"email\":" + EMAIL_FORM + "}}"))) {
             var result = onTurn(web, () -> client.callTool("echo", new JsonObject()));
-            var answered = 0;
-            var deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
-            while (!result.isDone() && System.nanoTime() < deadline) {
+            var answered = new AtomicInteger();
+            // Each round waits for this loop to decline its form, so the loop polls faster than the fixture's 10 ms.
+            AwaitFixture.await().pollInterval(Duration.ofMillis(2)).until(() -> {
                 for (var q : McpElicitations.pendingFor(web)) {
-                    if (McpElicitations.resolve(q.id(), "decline", null) instanceof McpElicitations.Outcome.Answered) answered++;
+                    if (McpElicitations.resolve(q.id(), "decline", null) instanceof McpElicitations.Outcome.Answered) {
+                        answered.incrementAndGet();
+                    }
                 }
-                Thread.sleep(10);
-            }
+                return result.isDone();
+            });
             var ex = assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(1, TimeUnit.SECONDS));
             assertEquals("tools/call still asked for another round after " + McpClient.MAX_INPUT_RETRIES
                     + " retries, so JClaw stopped: the server never completed the request\nJClaw: the operator declined the"
                     + " request for input from MCP server 'fake'.", ex.getCause().getMessage(), "the operator's answers stay told");
-            assertEquals(McpClient.MAX_INPUT_RETRIES, answered, "a form is shown only for a retry JClaw will make");
+            assertEquals(McpClient.MAX_INPUT_RETRIES, answered.get(), "a form is shown only for a retry JClaw will make");
             assertEquals(McpClient.MAX_INPUT_RETRIES + 1, calls(transports.getFirst()).size());
         }
     }
