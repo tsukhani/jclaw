@@ -15,6 +15,8 @@ import services.scanners.VirusTotalScanner;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -43,6 +45,10 @@ class ScannerTest extends UnitTest {
     /** SHA-256 of the empty string — any hash shape works here; the scanners
      *  just format it into the request path. */
     private static final String SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    private static final String MALICIOUS = """
+            {"data":{"attributes":{"last_analysis_stats":{"malicious":3,"undetected":60,"harmless":5}}}}
+            """;
 
     private HttpServer server;
     private AtomicReference<Handler> handlerRef;
@@ -86,14 +92,17 @@ class ScannerTest extends UnitTest {
     }
 
     private void respond(int status, String body) {
-        handlerRef.set(exchange -> {
-            var bytes = body.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(status, bytes.length);
-            try (var os = exchange.getResponseBody()) {
-                os.write(bytes);
-            }
-        });
+        handlerRef.set(exchange -> writeJson(exchange, status, body));
+    }
+
+    private static void writeJson(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
+            throws IOException {
+        var bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (var os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
     }
 
     private void respondEmpty(int status) {
@@ -197,13 +206,26 @@ class ScannerTest extends UnitTest {
         wireVirusTotal();
         ConfigService.set("scanner.virustotal.timeoutMs", "100");
         ConfigService.clearCache();
+        var lookupReturned = new CountDownLatch(1);
         handlerRef.set(exchange -> {
-            try { Thread.sleep(500); } catch (InterruptedException _) {}
-            exchange.sendResponseHeaders(200, -1);
-            exchange.close();
+            try {
+                // Answers nothing until the lookup returns, so only its timeout ends it. One still waiting after 10 s,
+                // inside the client's own 30 s read timeout, reads a malicious verdict and fails the test.
+                if (lookupReturned.await(10, TimeUnit.SECONDS)) {
+                    exchange.close();
+                    return;
+                }
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+            writeJson(exchange, 200, MALICIOUS);
         });
-        assertFalse(new VirusTotalScanner().lookup(SHA).malicious(),
-                "connect/read timeout must fail-open to clean");
+        try {
+            assertFalse(new VirusTotalScanner().lookup(SHA).malicious(),
+                    "connect/read timeout must fail-open to clean");
+        } finally {
+            lookupReturned.countDown();
+        }
     }
 
     /**
