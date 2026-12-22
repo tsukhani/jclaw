@@ -17,11 +17,11 @@ import tools.ShellExecTool;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
@@ -109,21 +109,15 @@ class ApiProcessesControllerTest extends FunctionalTest {
         assertEquals(1, sleepers("sleep 4771").size(), "a process from no deleted conversation keeps running");
     }
 
-    private static long startInBackground(String agentName, String command) throws InterruptedException {
+    private static long startInBackground(String agentName, String command) {
         return startInBackground(agentName, command, null);
     }
 
-    private static long startInBackground(String agentName, String command, Long conversationId)
-            throws InterruptedException {
+    private static long startInBackground(String agentName, String command, Long conversationId) {
         Tx.run(() -> ToolContext.withScope(conversationId, null, () -> new ShellExecTool().execute(
                 "{\"command\": \"" + command + " & echo started\"}", Agent.findByName(agentName))));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            var found = sleepers(command);
-            if (!found.isEmpty()) return found.getFirst().pid();
-            Thread.sleep(50);
-        }
-        throw new AssertionError(command + " never started");
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10)).alias(command + " started")
+                .until(() -> sleepers(command), found -> !found.isEmpty()).getFirst().pid();
     }
 
     private static List<Long> pids(Http.Response response) {
@@ -135,10 +129,9 @@ class ApiProcessesControllerTest extends FunctionalTest {
         return pids;
     }
 
-    private static void awaitGone(String command) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (!sleepers(command).isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
-        assertTrue(sleepers(command).isEmpty(), command + " was stopped");
+    private static void awaitGone(String command) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertEquals(List.of(), sleepers(command), command + " was stopped"));
     }
 
     private static List<ProcessHandle> sleepers(String... commands) {
