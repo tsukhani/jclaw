@@ -48,7 +48,8 @@ class ToolCallTailTest extends UnitTest {
                 for (var part : parts) {
                     if (part == null) {
                         try {
-                            Thread.sleep(PAUSE_MS);
+                            // The recorded tail is a nanoTime span of the stream, so the pause must really pass.
+                            SimulatedDelay.of(PAUSE_MS);
                         } catch (InterruptedException _) {
                             Thread.currentThread().interrupt();
                         }
