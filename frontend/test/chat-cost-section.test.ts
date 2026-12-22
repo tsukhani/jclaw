@@ -3,6 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import ChatCostSection from '~/components/ChatCostSection.vue'
+import { until } from './until'
 import type { Agent } from '~/types/api'
 
 /**
@@ -48,6 +49,22 @@ function makeUsage(partial: UsagePartial = {}): string {
 }
 
 describe('ChatCostSection (JCLAW-28)', () => {
+  /** A per-model cost cell's explanation, read from the tip its amount opens on keyboard focus (JF-1322). */
+  async function costTip(cell: { find: (selector: string) => { element: Element } }) {
+    if (document.body.querySelector('[role="tooltip"]')) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => document.body.querySelector('[role="tooltip"]') === null)
+    }
+    const trigger = cell.find('[data-testid="cost-breakdown-trigger"]').element as HTMLButtonElement
+    trigger.focus()
+    trigger.dispatchEvent(new FocusEvent('focus'))
+    await until(() => document.body.querySelector('[role="tooltip"]') !== null)
+    const text = document.body.querySelector('[role="tooltip"]')!.textContent
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await until(() => document.body.querySelector('[role="tooltip"]') === null)
+    return text
+  }
+
   // clearNuxtData() between tests so useFetch's per-URL cache doesn't
   // leak a prior test's /api/providers or /api/metrics/cost payload
   // into the next mount. Same gotcha as the OCR section in
@@ -330,13 +347,21 @@ describe('ChatCostSection (JCLAW-28)', () => {
           }) },
       ],
     }))
-    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS }, attachTo: document.body })
     await flushPromises()
 
-    const cost = wrapper.find('[data-testid="per-token-cost-kimi-k2.5"]')
-    expect(cost.text()).toBe('—')
-    expect(cost.attributes('title')).toBe('1 of 1 turns ran with no recorded price, so their cost is unknown')
-    expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
+    try {
+      const cost = wrapper.find('[data-testid="per-token-cost-kimi-k2.5"]')
+      // The dash is hidden from screen readers, which hear "Cost unknown" instead.
+      expect(cost.text()).toBe('—Cost unknown')
+      expect(cost.find('[aria-hidden="true"]').text()).toBe('—')
+      expect(cost.attributes('title')).toBeUndefined()
+      expect(await costTip(cost)).toBe('1 of 1 turns ran with no recorded price, so their cost is unknown')
+      expect(wrapper.find('[data-testid="chat-cost-free"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
   })
 
   it('shows the known part of a model\'s cost and says how many of its turns had no price', async () => {
@@ -353,12 +378,18 @@ describe('ChatCostSection (JCLAW-28)', () => {
           }) },
       ],
     }))
-    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+    const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS }, attachTo: document.body })
     await flushPromises()
 
-    const cost = wrapper.find('[data-testid="per-token-cost-gpt-4.1"]')
-    expect(cost.text()).toBe('$2.0000')
-    expect(cost.attributes('title')).toBe('1 of 2 turns ran with no recorded price, so their cost is unknown')
+    try {
+      const cost = wrapper.find('[data-testid="per-token-cost-gpt-4.1"]')
+      expect(cost.text()).toBe('$2.0000')
+      expect(cost.attributes('title')).toBeUndefined()
+      expect(await costTip(cost)).toBe('1 of 2 turns ran with no recorded price, so their cost is unknown')
+    }
+    finally {
+      wrapper.unmount()
+    }
   })
 
   it('totals a model\'s bills where its turns recorded one, with a chip comparing them with their estimate (JF-1229)', async () => {
@@ -379,7 +410,8 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const glmCost = wrapper.find('[data-testid="per-token-cost-z-ai/glm-5.3-flash"]')
     expect(glmCost.text()).toBe('$0.2180▲ 18%')
-    expect(glmCost.attributes('title')).toBe('$0.1180 billed · $0.1000 estimated')
+    expect(glmCost.attributes('title')).toBeUndefined()
+    expect(await costTip(glmCost)).toBe('$0.1180 billed · $0.1000 estimated')
     const chip = glmCost.find('[data-testid="billed-diff-chip"]')
     expect(chip.attributes('aria-label')).toBe('Billed 18% above the estimate')
     ;(chip.element as HTMLButtonElement).focus()
@@ -394,7 +426,8 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const autoCost = wrapper.find('[data-testid="per-token-cost-openrouter/auto"]')
     expect(autoCost.text()).toBe('$0.0500billed')
-    expect(autoCost.attributes('title')).toBe('$0.0500 billed')
+    expect(autoCost.attributes('title')).toBeUndefined()
+    expect(await costTip(autoCost)).toBe('$0.0500 billed')
 
     const free = wrapper.find('[data-testid="chat-cost-free"]')
     expect(free.findAll('tbody tr').map(tr => tr.findAll('td').map(c => c.text())))

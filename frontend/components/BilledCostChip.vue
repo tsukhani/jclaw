@@ -24,6 +24,10 @@ function onOpenChange(next: boolean) {
 onBeforeUnmount(() => {
   if (open) emit('tip-open', false)
 })
+// A chip gone under an open tip drops the trigger without unmounting this component, so the close is reported here.
+watch(chip, (shown) => {
+  if (!shown && open) onOpenChange(false)
+})
 </script>
 
 <template>

@@ -4,6 +4,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import ChatMessage from '~/components/chat/ChatMessage.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
+import TextTip from '~/components/TextTip.vue'
 import type { Message } from '~/types/api'
 import type { HostGroup, MessageUsage } from '~/utils/usage-cost'
 import { renderMarkdownStreaming } from '~/utils/chat-markdown'
@@ -482,13 +483,46 @@ describe('ChatMessage usage card', () => {
     c.unmount()
   })
 
-  it('names the router\'s choice beside the call count, with its reason on hover', async () => {
+  /** Focuses a tip's trigger in the open usage card, as Tab does, and returns the tip's text once it shows. */
+  async function tipOnFocus(selector: string) {
+    const tooltip = () => document.body.querySelector('[role="tooltip"]')
+    const escape = async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => tooltip() === null)
+    }
+    if (tooltip()) await escape()
+    const trigger = document.body.querySelector<HTMLButtonElement>(`[data-testid="usage-card"] ${selector}`)!
+    trigger.focus()
+    trigger.dispatchEvent(new FocusEvent('focus'))
+    await until(() => tooltip() !== null)
+    const text = tooltip()!.textContent
+    await escape()
+    return text
+  }
+
+  it('names the router\'s choice beside the call count, with its reason on hover, focus or tap (JF-1322)', async () => {
     const route = { class: 'agentic', provider: 'ollama-cloud', model: 'deepseek-v4.1-flash', reason: 'tool markers', failover: true }
     const { c } = await openCard(35, { ...twoCalls, route })
     const card = document.body.querySelector('[data-testid="usage-card"]')!
     const meta = [...card.querySelectorAll('p')].find(p => p.textContent?.includes('model calls'))!
     expect(meta.textContent?.trim()).toBe('2 model calls · Chosen by Auto · Agent work (failover)')
-    expect(meta.getAttribute('title')).toBe('tool markers')
+    expect(meta.hasAttribute('title')).toBe(false)
+    expect(await tipOnFocus('[data-testid="route-reason-trigger"]')).toBe('tool markers')
+    c.unmount()
+  })
+
+  it('shows a reply not chosen by the router with its call count as plain text, with no tab stop (JF-1322)', async () => {
+    const { c } = await openCard(37, twoCalls)
+    expect(document.body.querySelector('[data-testid="usage-card"] [data-testid="route-reason-trigger"]')).toBeNull()
+    c.unmount()
+  })
+
+  it('names each Reported by row\'s own field on hover, focus or tap (JF-1322)', async () => {
+    const { c } = await openCard(36, twoCalls)
+    const card = document.body.querySelector('[data-testid="usage-card"]')!
+    const row = [...card.querySelectorAll('dl > div')].find(r => r.querySelector('dt')?.textContent?.trim() === 'Model time')!
+    expect(row.hasAttribute('title')).toBe(false)
+    expect(await tipOnFocus('[data-testid="metric-key-total_duration"]')).toBe('total_duration')
     c.unmount()
   })
 
@@ -761,6 +795,36 @@ describe('ChatMessage usage card', () => {
     }
   })
 
+  it.each([['route', 'route-reason-trigger'], ['metric', 'metric-key-total_duration']] as const)(
+    'stays open while the %s tip is, though the pointer has left the card for the tip, and closes after it (JF-1322)',
+    async (_name, testid) => {
+      const route = { class: 'agentic', provider: 'ollama-cloud', model: 'deepseek-v4.1-flash', reason: 'tool markers' }
+      const { c, pill } = await mountLive(61, { ...twoCalls, route })
+      try {
+        await pill.trigger('mouseenter')
+        await pill.trigger('mouseleave')
+        cardContent().dispatchEvent(new MouseEvent('mouseenter'))
+        const tip = c.findAllComponents(TextTip).find(t => t.props('testid') === testid)!
+        // The card's close waits 200 ms; fake timers step past it rather than sleeping.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        tip.vm.$emit('tip-open', true)
+        cardContent().dispatchEvent(new MouseEvent('mouseleave'))
+        vi.advanceTimersByTime(300)
+        await nextTick()
+        expect(usageCard()).not.toBeNull()
+
+        tip.vm.$emit('tip-open', false)
+        vi.advanceTimersByTime(300)
+        vi.useRealTimers()
+        await until(() => usageCard() === null)
+      }
+      finally {
+        vi.useRealTimers()
+        c.unmount()
+      }
+    },
+  )
+
   // One tip closes as the other opens, so either may report last.
   it.each([['cost', 'chip'], ['chip', 'cost']] as const)(
     'stays open while either tip is: the %s\'s closing leaves it open for the %s\'s',
@@ -940,6 +1004,26 @@ describe('ChatMessage usage card', () => {
       await until(() => document.activeElement === chip() && onlyTip(CHIP_TIP))
 
       tab(chip()!)
+      await until(() => document.activeElement === pillEl && usageCard() === null)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('opens a routed reply\'s card from the keyboard onto its cost, and Tabs on through the chip and the Reported by row to the pill (JF-1322)', async () => {
+    const route = { class: 'agentic', provider: 'ollama-cloud', model: 'deepseek-v4.1-flash', reason: 'tool markers' }
+    const { c, pillEl } = await mountLive(62, { ...listed, costUsd: 0.118, route, providerMetrics: { total_duration: 2_051_161_715 } })
+    const metric = () => document.body.querySelector<HTMLButtonElement>('[data-testid="usage-card"] [data-testid="metric-key-total_duration"]')
+    try {
+      pillEl.focus()
+      await until(() => document.activeElement === amount() && onlyTip(LISTED_BREAKDOWN))
+
+      tab(amount()!)
+      await until(() => document.activeElement === chip())
+      tab(chip()!)
+      await until(() => document.activeElement === metric() && onlyTip('total_duration'))
+      tab(metric()!)
       await until(() => document.activeElement === pillEl && usageCard() === null)
     }
     finally {

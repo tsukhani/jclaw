@@ -19,6 +19,7 @@ import {
 } from '@heroicons/vue/24/outline'
 import type { Agent } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
+import CostAmount from '~/components/CostAmount.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
   computeFleetCost,
@@ -1782,11 +1783,19 @@ defineExpose({ refresh })
                   </td>
                   <td
                     class="px-3 py-2 text-right font-mono"
-                    :title="perModelCostTitle(m)"
                     :data-testid="`per-token-cost-${m.modelId}`"
                   >
                     <span class="inline-flex items-baseline justify-end gap-1.5">
-                      <span class="text-emerald-700 dark:text-emerald-400">{{ m.unpricedTurns === m.turnCount ? '—' : formatCostUsd(m.total) }}</span>
+                      <CostAmount :breakdown="perModelCostTitle(m) ?? ''">
+                        <span
+                          v-if="m.unpricedTurns === m.turnCount"
+                          class="text-emerald-700 dark:text-emerald-400"
+                        ><span aria-hidden="true">—</span><span class="sr-only">Cost unknown</span></span>
+                        <span
+                          v-else
+                          class="text-emerald-700 dark:text-emerald-400"
+                        >{{ formatCostUsd(m.total) }}</span>
+                      </CostAmount>
                       <BilledCostChip
                         :split="m.split"
                         aggregate

@@ -39,6 +39,7 @@ import type { VideoJobStatus } from '~/utils/video-job'
 import type { Message, MessageAttachment, ScrapeJobRef, ToolCall } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
+import TextTip from '~/components/TextTip.vue'
 import ChatAttachmentChip from '~/components/chat/ChatAttachmentChip.vue'
 import ChatAudioAttachment from '~/components/chat/ChatAudioAttachment.vue'
 import ChatGeneratedImage from '~/components/chat/ChatGeneratedImage.vue'
@@ -201,10 +202,10 @@ function speedLabel(tokensPerSecond: number | null): string {
 const USAGE_CARD_CLOSE_DELAY_MS = 200
 let usageCardCloseTimer: ReturnType<typeof setTimeout> | undefined
 
-// The cost's and its chip's tips lie outside the card, so the pointer crossing onto one leaves the card: the card waits
-// for both, each on its own flag, since one tip closes as the other opens.
-const tipOpen = { amount: false, chip: false }
-const anyTipOpen = () => tipOpen.amount || tipOpen.chip
+// The card's tips lie outside it, so the pointer crossing onto one leaves the card: it stays open while any tip is,
+// since one tip closes as another opens.
+const openTips = new Set<string>()
+const anyTipOpen = () => openTips.size > 0
 let pointerInCard = false
 let focusInCard = false
 // The tip closes after the pointer has come back onto the pill, so its close must not take the card from under it.
@@ -258,13 +259,24 @@ function onCardFocus(inside: boolean) {
   else emit('set-tok-stats-hover-key', null)
 }
 
-function onTip(tip: keyof typeof tipOpen, open: boolean) {
-  tipOpen[tip] = open
+function onTip(tip: string, open: boolean) {
+  if (open) openTips.add(tip)
+  else openTips.delete(tip)
   if (!anyTipOpen() && !pointerInCard && !focusInCard) hideUsageCardSoon()
 }
 
+// The route line and the Reported by rows are tab stops too, so the cost is chosen here rather than the first stop.
 function onCardOpenAutoFocus(e: Event) {
-  if (!openedByKeyboard) e.preventDefault()
+  if (!openedByKeyboard) {
+    e.preventDefault()
+    return
+  }
+  const cost = (e.target as HTMLElement).querySelector<HTMLElement>(
+    '[data-testid="cost-breakdown-trigger"], [data-testid="billed-diff-chip"]')
+  if (cost) {
+    e.preventDefault()
+    cost.focus()
+  }
 }
 
 // The card is portaled to the page's end, so Tab steps through its own stops and, past either end, returns focus to its
@@ -958,9 +970,15 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   <p
                     v-if="usageMetaLine(msg.usage)"
                     class="leading-[18px] text-muted-foreground"
-                    :title="msg.usage.route?.reason"
                   >
-                    {{ usageMetaLine(msg.usage) }}
+                    <TextTip
+                      :text="msg.usage.route?.reason ?? ''"
+                      testid="route-reason-trigger"
+                      align="start"
+                      @tip-open="onTip('route', $event)"
+                    >
+                      {{ usageMetaLine(msg.usage) }}
+                    </TextTip>
                   </p>
                 </div>
                 <div
@@ -1117,10 +1135,16 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                         v-for="row in providerMetricRows(msg.usage)"
                         :key="row.key"
                         class="flex items-baseline justify-between gap-4 leading-5"
-                        :title="row.key"
                       >
                         <dt class="text-muted-foreground">
-                          {{ row.label }}
+                          <TextTip
+                            :text="row.key"
+                            :testid="`metric-key-${row.key}`"
+                            align="start"
+                            @tip-open="onTip(`metric:${row.key}`, $event)"
+                          >
+                            {{ row.label }}
+                          </TextTip>
                         </dt>
                         <dd class="tabular-nums">
                           {{ row.value }}
