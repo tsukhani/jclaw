@@ -54,7 +54,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -674,7 +673,7 @@ class JavaRuntimeServiceTest extends UnitTest {
 
         var progress = new Download();
         JavaRuntimeService.requestStage(env, latest, progress, (r, home, p) -> stage(client, r, home, p));
-        waitUntil(() -> !progress.active());
+        awaitDownloadEnded(progress);
         assertNull(progress.lastError());
         assertEquals("version=25.0.5\nsha256=" + sha(bytes) + "\narchive=" + ARCHIVE + "\nbuild=25.38.107\nvendor=Zulu\n",
                 Files.readString(tmp.resolve("jre.staged/manifest")));
@@ -1052,7 +1051,7 @@ class JavaRuntimeServiceTest extends UnitTest {
         assertEquals("A newer Java is already downloading.", again.getMessage());
 
         release.countDown();
-        waitUntil(() -> !progress.active());
+        awaitDownloadEnded(progress);
         assertEquals(tmp, staging.get());
         assertNull(progress.currentPercent());
         assertEquals("Java 25.0.5 could not be downloaded: the network went away", progress.lastError());
@@ -1399,11 +1398,8 @@ class JavaRuntimeServiceTest extends UnitTest {
         }
     }
 
-    private static void waitUntil(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!condition.getAsBoolean()) {
-            assertTrue(System.nanoTime() < deadline, "timed out");
-            Thread.sleep(10);
-        }
+    private static void awaitDownloadEnded(Download progress) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertFalse(progress.active(), "the download is still in flight"));
     }
 }
