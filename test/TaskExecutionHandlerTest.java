@@ -25,11 +25,15 @@ import utils.AppClock;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -514,9 +518,9 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
     @Test
     void findTaskWithRaceBackoffFindsTaskCommittedByAnotherThreadMidRetry() throws Exception {
         // Race repro: an inserter VT holds an open Tx with the new Task
-        // staged but UNCOMMITTED for ~40ms, then commits. The main thread
-        // starts the helper while the VT is mid-sleep. The first findById
-        // attempts must miss (row uncommitted, isolation hides it from the
+        // staged but UNCOMMITTED until the main thread's helper has missed
+        // it and parked in its backoff, then commits. The first findById
+        // attempt must miss (row uncommitted, isolation hides it from the
         // main thread's tx); a later attempt — after the VT commits — must
         // see the row.
         //
@@ -531,6 +535,8 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         var taskIdRef = new java.util.concurrent.atomic.AtomicLong();
         var taskInserted = new java.util.concurrent.CountDownLatch(1);
         var mainCanProceed = new java.util.concurrent.CountDownLatch(1);
+        var finder = Thread.currentThread();
+        var holdFailure = new AtomicReference<Exception>();
 
         var inserter = Thread.ofVirtual().start(() -> services.Tx.run(() -> {
             var t = new Task();
@@ -549,14 +555,16 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
             play.db.jpa.JPA.em().flush();
             taskIdRef.set(t.id);
             taskInserted.countDown();
-            // Hold the Tx open while main starts polling. ~40ms straddles
-            // the first findById attempt's budget without exhausting the
-            // ~80ms total — at least one retry should land after commit.
+            // Hold the Tx open until main's first attempt has missed the row,
+            // so the attempt that finds it is a retry.
             try {
                 mainCanProceed.await(2, java.util.concurrent.TimeUnit.SECONDS);
-                Thread.sleep(40);
-            } catch (InterruptedException _) {
+                awaitEachInBackoff(List.of(finder));
+            } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                holdFailure.set(e);
+            } catch (RuntimeException e) {
+                holdFailure.set(e);
             }
             return null;
         }));
@@ -565,16 +573,16 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         assertTrue(taskInserted.await(5, java.util.concurrent.TimeUnit.SECONDS),
                 "inserter must publish the new Task id within 5s");
         long taskId = taskIdRef.get();
-        // Let the inserter sleep with the row uncommitted while we begin
-        // the retry loop. Without this gate the main thread might race
-        // ahead of the VT's commit AND its sleep, which would make the
-        // test pass for the wrong reason (timing rather than retry).
+        // The inserter holds the row uncommitted until this thread has
+        // begun the retry loop and missed it, so the test cannot pass for
+        // the wrong reason (timing rather than retry).
         mainCanProceed.countDown();
 
         var m = invokeFindWithBackoff();
         var found = (Task) m.invoke(null, taskId);
         inserter.join(10_000);
 
+        assertNull(holdFailure.get(), "the inserter never saw the finder parked in its backoff");
         assertNotNull(found,
                 "helper must retry until the inserter's Tx commits and the row "
                         + "becomes visible — retrieved null means the loop bailed early");
@@ -587,7 +595,7 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         // thread, and the failure mode it guards (an INSERT/poll race)
         // is precisely the burst case — many newly-scheduled tasks firing
         // near-simultaneously, each parking in the backoff at once. That
-        // is the JDK-8373224 many-VTs-in-Thread.sleep starvation scenario.
+        // is the JDK-8373224 starvation scenario of many VTs in a timed sleep.
         // After the off-carrier LockSupport.parkNanos fix, a fleet of
         // concurrent backoff loops must each still resolve once their row
         // commits mid-retry — no fire is starved into the missing-Task
@@ -597,12 +605,14 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
         commitAndReopen();
         var agentId = agent.id;
 
-        // Stage `fleet` Tasks in one Tx, hold it open ~30ms so every
-        // finder's first attempt misses (rows uncommitted), then commit so
-        // a later attempt sees them. Mirrors the production single-Tx
+        // Stage `fleet` Tasks in one Tx, hold it open until every finder's
+        // first attempt has missed (rows uncommitted), then commit so a
+        // later attempt sees them. Mirrors the production single-Tx
         // INSERT-then-commit the poll thread races against.
         var ids = new java.util.concurrent.CopyOnWriteArrayList<Long>();
         var rowsStaged = new java.util.concurrent.CountDownLatch(1);
+        var finders = new CompletableFuture<List<Thread>>();
+        var holdFailure = new AtomicReference<Exception>();
         var inserter = Thread.ofVirtual().start(() -> services.Tx.run(() -> {
             for (int i = 0; i < fleet; i++) {
                 var t = new Task();
@@ -619,12 +629,15 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 ids.add(t.id);
             }
             rowsStaged.countDown();
-            // Hold the Tx open so the finders' first attempts miss, then
-            // let the commit make the rows visible mid-retry.
+            // Hold the Tx open until every finder has missed once, then let
+            // the commit make the rows visible mid-retry.
             try {
-                Thread.sleep(30);
-            } catch (InterruptedException _) {
+                awaitEachInBackoff(finders.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                holdFailure.set(e);
+            } catch (Exception e) {
+                holdFailure.set(e);
             }
             return null;
         }));
@@ -648,17 +661,37 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 }
             }));
         }
+        finders.complete(List.copyOf(finishers));
         // Release the whole fleet at once so they all park in the backoff
         // concurrently — the burst the fix is about.
         start.countDown();
         for (var f : finishers) f.join(15_000);
         inserter.join(15_000);
 
+        assertNull(holdFailure.get(), "the inserter never saw every finder parked in its backoff");
         if (firstError.get() != null) throw new RuntimeException(firstError.get());
         assertEquals(fleet, resolved.get(),
                 "every concurrent race-backoff must resolve its row once the "
                         + "inserter's Tx commits mid-retry — a starved/early-bailed "
                         + "finder would leave resolved < fleet");
+    }
+
+    /**
+     * Returns once each of {@code finders} has been seen parked in the finder's backoff, so its first attempt has
+     * missed. Polls every millisecond: a backoff lasts 20 ms, and the finder gives up after four.
+     */
+    private static void awaitEachInBackoff(List<Thread> finders) {
+        var seen = ConcurrentHashMap.<Thread>newKeySet();
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(1))
+                .alias("each finder parked in its backoff").until(() -> {
+                    finders.stream().filter(TaskExecutionHandlerTest::inBackoff).forEach(seen::add);
+                    return seen.size() == finders.size();
+                });
+    }
+
+    private static boolean inBackoff(Thread finder) {
+        return Arrays.stream(finder.getStackTrace())
+                .anyMatch(frame -> "backoffWait".equals(frame.getMethodName()));
     }
 
     private static java.lang.reflect.Method invokeFindWithBackoff() throws Exception {
