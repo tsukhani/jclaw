@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.NotificationBus;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests for the in-memory pub/sub NotificationBus.
@@ -14,9 +17,12 @@ import java.util.Map;
 class NotificationBusTest extends UnitTest {
 
     private final java.util.List<Runnable> unsubscribers = new ArrayList<>();
+    /** What a slow listener blocks on: the deadline interrupts it, and this frees it if that interrupt never comes. */
+    private final CountDownLatch slowRelease = new CountDownLatch(1);
 
     @AfterEach
     void cleanup() {
+        slowRelease.countDown();
         // Unsubscribe all listeners added during the test
         for (var unsub : unsubscribers) {
             unsub.run();
@@ -173,13 +179,18 @@ class NotificationBusTest extends UnitTest {
     void detachedPublishesReachAClientInTheOrderTheyWereMade() {
         var type = "test.detached-order-" + System.nanoTime();
         var received = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var overtaken = new AtomicReference<RuntimeException>();
         subscribe(type, msg -> {
             // The first write is slow, so a later event dispatched beside it would overtake it.
             if (msg.contains("\"n\":1}")) {
+                var window = Duration.ofMillis(200);
                 try {
-                    Thread.sleep(200);
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
+                    AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                            .failFast("an event reached the client while its first write was still going",
+                                    () -> !received.isEmpty())
+                            .until(() -> true);
+                } catch (RuntimeException e) {
+                    overtaken.set(e);
                 }
             }
             received.add(msg.substring(msg.indexOf("\"n\":") + 4, msg.indexOf('}')));
@@ -188,6 +199,7 @@ class NotificationBusTest extends UnitTest {
         for (int n = 1; n <= 5; n++) NotificationBus.publishDetached(type, Map.of("n", n));
         NotificationBus.awaitDetachedForTest();
 
+        assertNull(overtaken.get());
         assertEquals(java.util.List.of("1", "2", "3", "4", "5"), received);
     }
 
@@ -312,13 +324,13 @@ class NotificationBusTest extends UnitTest {
         // busier CI box). Tracked via @AfterEach cleanup.
         subscribe(msg -> { if (msg.contains("timeout.test")) received.add(msg); });
 
-        // Slow listener: sleeps well past the per-listener timeout. Tracked too — even though
+        // Slow listener: blocks past the per-listener timeout. Tracked too — even though
         // the fan-out will remove it, the unsubscribe handle is a safe no-op if already gone.
         var slowEntered = new java.util.concurrent.CountDownLatch(1);
         subscribe("timeout.test", msg -> {
             slowEntered.countDown();
             try {
-                Thread.sleep(NotificationBus.LISTENER_TIMEOUT_MS + 2_000L);
+                slowRelease.await();
             } catch (InterruptedException _) {
                 // Future.cancel(true) interrupts us — expected.
                 Thread.currentThread().interrupt();
@@ -434,7 +446,7 @@ class NotificationBusTest extends UnitTest {
     }
 
     /**
-     * Subscribe {@code count} listeners that each stall well past the timeout, publish
+     * Subscribe {@code count} listeners that each stall past the timeout, publish
      * {@code event}, and return how long its fan-out took. They all time out and
      * are removed, so the bus is left as it was found and the call can be repeated.
      *
@@ -446,7 +458,7 @@ class NotificationBusTest extends UnitTest {
             subscribe(event, msg -> {
                 if (entered != null) entered.countDown();
                 try {
-                    Thread.sleep(NotificationBus.LISTENER_TIMEOUT_MS + 5_000L);
+                    slowRelease.await();
                 } catch (InterruptedException _) {
                     // Future.cancel(true) interrupts us — expected.
                     Thread.currentThread().interrupt();
