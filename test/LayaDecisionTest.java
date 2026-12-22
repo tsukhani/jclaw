@@ -8,6 +8,8 @@ import llm.routing.RouterClassifier;
 import llm.routing.RouterPolicy;
 import llm.routing.RouterPolicy.Candidate;
 import llm.routing.TaskClass;
+import okhttp3.Call;
+import okhttp3.EventListener;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -40,6 +42,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -62,6 +66,8 @@ class LayaDecisionTest extends UnitTest {
 
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
+    /** Opens once the client gives its call up, as the call's timeout does. */
+    private final CountDownLatch canceled = new CountDownLatch(1);
 
     @BeforeEach
     void reset() {
@@ -91,7 +97,14 @@ class LayaDecisionTest extends UnitTest {
             }
             return answer.reply(chain);
         };
-        return HttpFactories.callWith(new OkHttpClient.Builder().addInterceptor(laya).build(), body);
+        var gaveUp = new EventListener() {
+            @Override
+            public void canceled(Call call) {
+                canceled.countDown();
+            }
+        };
+        return HttpFactories.callWith(new OkHttpClient.Builder().addInterceptor(laya).eventListener(gaveUp).build(),
+                body);
     }
 
     private static Response reply(Interceptor.Chain chain, int code, String body) {
@@ -151,11 +164,13 @@ class LayaDecisionTest extends UnitTest {
         return layaPolicy(8, 0.50);
     }
 
-    /** Answers confidently, but only after 1.3 s. */
-    private static Answer hang() {
+    /** Answers confidently, but only once the client has given the call up. */
+    private Answer hang() {
         return chain -> {
             try {
-                Thread.sleep(1_300);
+                if (!canceled.await(30, TimeUnit.SECONDS)) {
+                    throw new AssertionError("the client never gave the call up");
+                }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
