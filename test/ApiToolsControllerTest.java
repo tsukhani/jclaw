@@ -664,10 +664,9 @@ class ApiToolsControllerTest extends FunctionalTest {
                 return srv;
             });
             McpConnectionManager.connect(row);
-            for (int i = 0; McpConnectionManager.status(server) != McpServer.Status.CONNECTED; i++) {
-                if (i == 500) fail("never connected: " + McpConnectionManager.lastError(server));
-                Thread.sleep(20);
-            }
+            AwaitFixture.await().untilAsserted(() -> assertEquals(McpServer.Status.CONNECTED,
+                    McpConnectionManager.status(server),
+                    () -> "never connected: " + McpConnectionManager.lastError(server)));
             var agentId = agentWithSkillNeeding(name, "mcp_" + server, stub);
             id = agentId;
             assertIsOk(PUT("/api/agents/" + agentId + "/tool-groups/" + server, "application/json", "{\"enabled\":true}"));
