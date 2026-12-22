@@ -1,0 +1,9 @@
+# Every Thread.interrupt() on another thread, and every Future.cancel(true), in app/ (JF-1361). An interrupt during a
+# blocked H2 FileChannel read or write closes the channel and the file database with it (AGENTS.md Known pitfalls,
+# JF-15), so each site says why its thread touches no H2 or JPA. ThreadInterruptConformanceTest fails on a site this
+# file does not list and on a line no site matches; delete a stale line by hand.
+# file under app/ | receiver.call | count | why its thread touches no H2 or JPA
+services/ConversationQueue.java | decided.interrupt() | 1 | a record accessor named interrupt(), not Thread.interrupt
+services/LocalSidecarDaemon.java | out.interrupt() | 1 | the reader thread of a sidecar process's stdout, stopped after the process exits; it reads the pipe and logs
+services/LocalSidecarDaemon.java | err.interrupt() | 1 | the reader thread of a sidecar process's stderr, stopped after the process exits; it reads the pipe and logs
+services/NotificationBus.java | future.cancel(true) | 2 | an SSE listener's send: the only listener is ApiEventsController's sse::sendRaw, a write to the client stream, and the interrupt breaks the fork's PF-134 back-pressure wait
