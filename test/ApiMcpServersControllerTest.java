@@ -2309,7 +2309,7 @@ class ApiMcpServersControllerTest extends FunctionalTest {
                     + " and one that started behind a sandbox that does not keep what this save would let the server"
                     + " start from changing could still change it. Save again in a moment.";
             for (var lsof : List.of(Path.of("/nonexistent-jf799/lsof"), slowLsof)) {
-                assertEquals(unlisted, BackgroundProcesses.callWithLsofForTest(lsof,
+                assertEquals(unlisted, BackgroundProcesses.callWithLsofForTest(lsof, LSOF_TIMEOUT,
                         () -> Tx.run(() -> McpServerFence.runningProcessesRefusal("x"))), lsof.toString());
             }
             var named = runningRefusal("pid " + sleeper.pid() + " (" + sleeper.info().commandLine().orElseThrow() + ")");
@@ -2372,6 +2372,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         });
     }
 
+    /** A fixture's background process holds fd 3 until it is stopped, so any grace counts it as left running (JF-1386). */
+    private static final Duration FIXTURE_GRACE = Duration.ofMillis(50);
+    /** The stand-in lsof never answers, so the test needs only its cut-off, not lsof's 10 s (JF-1386). */
+    private static final Duration LSOF_TIMEOUT = Duration.ofMillis(300);
+
     /** The {@code sleep} given {@code seconds} alone, once {@code command}, run as the Main Agent's, started it. */
     private static ProcessHandle startedByTheMainAgent(String command, String seconds) {
         return startedBy(models.Agent.MAIN_AGENT_NAME, command, seconds);
@@ -2381,8 +2386,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
     private static ProcessHandle startedBy(String agent, String command, String seconds) {
         var args = new JsonObject();
         args.addProperty("command", command);
-        Tx.run(() -> ToolContext.withScope(null, null, () -> new ShellExecTool().execute(args.toString(),
-                models.Agent.findByName(agent))));
+        ShellExecTool.callWithSentinelGraceForTest(FIXTURE_GRACE, () -> Tx.run(() -> ToolContext.withScope(null, null,
+                () -> new ShellExecTool().execute(args.toString(), models.Agent.findByName(agent)))));
         return await(command + " starting sleep " + seconds).atMost(Duration.ofSeconds(10))
                 .until(() -> ProcessHandle.allProcesses()
                         .filter(h -> h.info().command().map(c -> c.endsWith("/sleep")).orElse(false)

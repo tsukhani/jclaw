@@ -87,6 +87,7 @@ public final class BackgroundProcesses {
     private static final long LSOF_TIMEOUT_SECONDS = 10;
     private static final Path LSOF = Path.of("/usr/sbin/lsof");
     private static final ScopedValue<Path> LSOF_FOR_TEST = ScopedValue.newInstance();
+    private static final ScopedValue<Duration> LSOF_TIMEOUT_FOR_TEST = ScopedValue.newInstance();
     private static final boolean LINUX = System.getProperty("os.name", "").toLowerCase().startsWith("linux");
 
     /** One process left running, with the output file it holds and the TCP addresses it listens on. */
@@ -462,11 +463,12 @@ public final class BackgroundProcesses {
                     // the pipe closes when the process is destroyed; what was read still counts
                 }
             });
-            var whole = process.waitFor(LSOF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            var timeout = LSOF_TIMEOUT_FOR_TEST.orElse(Duration.ofSeconds(LSOF_TIMEOUT_SECONDS));
+            var whole = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
             if (!whole) {
                 process.destroyForcibly();
                 EventLogger.warn("tool", null, "exec",
-                        "lsof did not finish within %ds; its answer is partial".formatted(LSOF_TIMEOUT_SECONDS));
+                        "lsof did not finish within %d ms; its answer is partial".formatted(timeout.toMillis()));
             }
             reader.join();
             return new LsofOutput(out.toString(StandardCharsets.UTF_8).lines().toList(), whole);
@@ -622,5 +624,11 @@ public final class BackgroundProcesses {
      */
     public static <T, X extends Throwable> T callWithLsofForTest(Path lsof, CallableOp<T, X> body) throws X {
         return ScopedValue.where(LSOF_FOR_TEST, lsof).call(body);
+    }
+
+    /** As {@link #callWithLsofForTest(Path, CallableOp)}, with {@code timeout} in place of lsof's 10 s. */
+    public static <T, X extends Throwable> T callWithLsofForTest(Path lsof, Duration timeout, CallableOp<T, X> body)
+            throws X {
+        return ScopedValue.where(LSOF_FOR_TEST, lsof).where(LSOF_TIMEOUT_FOR_TEST, timeout).call(body);
     }
 }

@@ -27,6 +27,7 @@ import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
+import java.lang.ScopedValue.CallableOp;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.channels.FileChannel;
@@ -37,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -685,7 +687,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
             }
 
             // Most launchers pass fd 3 on; one that closes inherited descriptors is caught only by its &.
-            boolean leftRunning = sentinel.stillHeld(SENTINEL_GRACE_MS)
+            boolean leftRunning = sentinel.stillHeld(SENTINEL_GRACE_FOR_TEST.orElse(SENTINEL_GRACE).toMillis())
                     || BACKGROUND_OPERATOR.matcher(unquoted(command)).find();
             // What the grace second brought: a background command's first output, such as a port already in use.
             tail.readAvailable();
@@ -956,7 +958,18 @@ public class ShellExecTool implements ToolRegistry.Tool {
     }
 
     /** How long after the shell exits a process it started may take to let go of fd 3 before it counts as left running. */
-    private static final long SENTINEL_GRACE_MS = 1_000;
+    private static final Duration SENTINEL_GRACE = Duration.ofSeconds(1);
+    private static final ScopedValue<Duration> SENTINEL_GRACE_FOR_TEST = ScopedValue.newInstance();
+
+    /**
+     * Test seam: a command this thread runs inside {@code body} counts as having left something running once {@code grace}
+     * has passed after its shell exits, in place of {@link #SENTINEL_GRACE}, for a test that starts a background process
+     * only as a fixture. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     */
+    public static <T, X extends Throwable> T callWithSentinelGraceForTest(Duration grace, CallableOp<T, X> body)
+            throws X {
+        return ScopedValue.where(SENTINEL_GRACE_FOR_TEST, grace).call(body);
+    }
 
     /** The output read so far. */
     private record ReadResult(StringBuilder output, long totalRead, boolean truncated) {}

@@ -690,6 +690,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("utils.HttpFactories", Set.of("runWith", "callWith")),
             Map.entry("utils.AppClock", Set.of("runWith", "callWith")),
             Map.entry("tools.PlaywrightBrowserTool", Set.of("callWithFailingScreenForTest")),
+            Map.entry("tools.ShellExecTool", Set.of("callWithSentinelGraceForTest")),
             Map.entry("tools.SubagentSpawnTool", Set.of("callWithModelChoiceForTest", "failChildSetupStepForTest",
                     "doomChildSetupForTest", "failChildDiscardForTest", "callWithFailingWakeForTest",
                     "runWithParentWakeHookForTest")),
