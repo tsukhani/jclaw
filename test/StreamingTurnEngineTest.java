@@ -2310,27 +2310,23 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     /** {@code thread}'s state once it is parked waiting on a model call. */
-    private static Thread.State parkedOnItsCall(Thread thread) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
+    private static Thread.State parkedOnItsCall(Thread thread) {
+        var parked = new AtomicReference<Thread.State>();
+        AwaitFixture.await().pollInterval(Duration.ofMillis(5)).untilAsserted(() -> {
             var state = thread.getState();
-            if ((state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) && onItsCall(thread)
-                    && thread.getState() == state) {
-                return state;
-            }
-            Thread.sleep(5);
-        }
-        throw new AssertionError("the turn never waited on its call: " + Arrays.toString(thread.getStackTrace()));
+            assertTrue((state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) && onItsCall(thread)
+                    && thread.getState() == state,
+                    () -> "the turn never waited on its call: " + Arrays.toString(thread.getStackTrace()));
+            parked.set(state);
+        });
+        return parked.get();
     }
 
     /** How long after {@code stoppedAt}, a {@link System#nanoTime} reading, {@code thread} stopped waiting on its call. */
-    private static Duration untilItLeavesItsCall(Thread thread, long stoppedAt) throws InterruptedException {
-        long deadline = stoppedAt + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            if (!onItsCall(thread)) return Duration.ofNanos(System.nanoTime() - stoppedAt);
-            Thread.sleep(1);
-        }
-        throw new AssertionError("the stop never ended the turn's wait on its call");
+    private static Duration untilItLeavesItsCall(Thread thread, long stoppedAt) {
+        AwaitFixture.await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(10)).untilAsserted(
+                () -> assertFalse(onItsCall(thread), "the stop never ended the turn's wait on its call"));
+        return Duration.ofNanos(System.nanoTime() - stoppedAt);
     }
 
     private static boolean onItsCall(Thread thread) {
@@ -2486,21 +2482,10 @@ class StreamingTurnEngineTest extends UnitTest {
 
     /** Waits until {@code thread} is parked inside {@code method}, as a retry's backoff parks the turn's thread. */
     private static void awaitParkedIn(Thread thread, String method) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
-            if (thread.getState() == Thread.State.WAITING
-                    && Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getMethodName().equals(method))) {
-                return;
-            }
-            try {
-                Thread.sleep(5);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
-        }
-        throw new AssertionError("the turn never parked in %s: %s".formatted(method,
-                Arrays.toString(thread.getStackTrace())));
+        AwaitFixture.await().pollInterval(Duration.ofMillis(5)).untilAsserted(() -> assertTrue(
+                thread.getState() == Thread.State.WAITING
+                        && Arrays.stream(thread.getStackTrace()).anyMatch(f -> f.getMethodName().equals(method)),
+                () -> "the turn never parked in %s: %s".formatted(method, Arrays.toString(thread.getStackTrace()))));
     }
 
     private static void assertStoppedNotFailed(Tab tab) {
@@ -2565,22 +2550,12 @@ class StreamingTurnEngineTest extends UnitTest {
     }
 
     private static void awaitBlockedIn(Thread thread, String method) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (System.nanoTime() < deadline) {
+        AwaitFixture.await().pollInterval(Duration.ofMillis(5)).untilAsserted(() -> {
             var stack = thread.getStackTrace();
-            if (thread.getState() == Thread.State.BLOCKED && stack.length > 0
-                    && stack[0].getMethodName().equals(method)) {
-                return;
-            }
-            try {
-                Thread.sleep(5);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError(e);
-            }
-        }
-        throw new AssertionError("the turn never waited in %s: %s".formatted(method,
-                Arrays.toString(thread.getStackTrace())));
+            assertTrue(thread.getState() == Thread.State.BLOCKED && stack.length > 0
+                    && stack[0].getMethodName().equals(method),
+                    () -> "the turn never waited in %s: %s".formatted(method, Arrays.toString(thread.getStackTrace())));
+        });
     }
 
     private void register(String name, String model) {
