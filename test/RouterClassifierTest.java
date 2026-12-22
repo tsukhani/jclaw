@@ -288,7 +288,8 @@ class RouterClassifierTest extends UnitTest {
             if (request.body() != null) request.body().writeTo(sink);
             requests.add(sink.readUtf8());
             try {
-                Thread.sleep(delayMs);
+                // The classifier times its call on System.nanoTime, so the delay it must report has to be real.
+                if (delayMs > 0) SimulatedDelay.of(delayMs);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 throw new InterruptedIOException();

@@ -570,10 +570,14 @@ class RouteSpeculationTest extends TransactionalUnitTest {
         return JsonParser.parseString(assistant.usageJson).getAsJsonObject();
     }
 
+    /**
+     * A stub's hold: the provider latency the turn's first token is timed against, or the keepalive cadence by which a
+     * held stream finds its client gone, since only a write notices. Both run on the wall clock.
+     */
     private static void sleep(long ms) {
         if (ms <= 0) return;
         try {
-            Thread.sleep(ms);
+            SimulatedDelay.of(ms);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
