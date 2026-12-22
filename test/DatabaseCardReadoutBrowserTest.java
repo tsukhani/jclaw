@@ -92,7 +92,9 @@ class DatabaseCardReadoutBrowserTest extends FunctionalTest {
             var base = "http://127.0.0.1:" + Play.configuration.getProperty("http.port");
             var login = context.request().post(base + "/api/auth/login",
                     RequestOptions.create().setData(Map.of("username", "admin", "password", PASSWORD)));
-            assertEquals(200, login.status(), login.text());
+            // The listener's own headers and URL, should another than this JVM's server answer on its port (JF-1379).
+            assertEquals(200, login.status(), () -> base + " answered " + login.status() + " " + login.headers()
+                    + ": " + login.text());
 
             var page = context.newPage();
             page.navigate(base + "/settings?section=database");
