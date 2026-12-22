@@ -3,6 +3,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
+
 /**
  * Unit tests for {@link TelegramWebhookRateLimiter} (M1 webhook ingress
  * hardening). Verifies the fixed-window counter allows under the limit, blocks
@@ -47,16 +50,19 @@ class TelegramWebhookRateLimiterTest extends UnitTest {
     }
 
     @Test
-    void windowRolloverAllowsAgain() throws InterruptedException {
+    void windowRolloverAllowsAgain() {
         long binding = 3L;
+        long openedNs = System.nanoTime();
         // window of 1 second, max 1: first allowed, second blocked.
         assertTrue(TelegramWebhookRateLimiter.allow(binding, 1, 1));
         assertFalse(TelegramWebhookRateLimiter.allow(binding, 1, 1),
                 "second request in the same 1s window is blocked");
 
-        Thread.sleep(1100);
+        // A refused request leaves the window's start alone, so asking until one is allowed finds the rollover.
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).until(() -> TelegramWebhookRateLimiter.allow(binding, 1, 1));
+        long rolledOverMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - openedNs);
 
-        assertTrue(TelegramWebhookRateLimiter.allow(binding, 1, 1),
-                "after the 1s window elapses the counter rolls over and allows again");
+        // allow() reads System.currentTimeMillis, which can sit a few ms off nanoTime (whole ms, NTP slew).
+        assertTrue(rolledOverMs >= 990, "the counter rolled over " + rolledOverMs + " ms into its 1 s window");
     }
 }
