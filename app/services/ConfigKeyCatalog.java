@@ -176,6 +176,7 @@ public final class ConfigKeyCatalog {
             otel.metrics.interval.seconds
             otel.service.name
             otel.traces.sampler.ratio
+            pricing.ollamaCloud.rates
             pricing.refresh.enabled
             printer.default.host
             printer.default.name
@@ -191,6 +192,7 @@ public final class ConfigKeyCatalog {
             provider.*.models
             provider.*.paymentModality
             provider.*.subscriptionMonthlyUsd
+            provider.*.subscriptionStartedAt
             provider.*.useNativeApi
             provider.loadtest-mock.maxConcurrency
             provider.loadtest-mock.maxTurns

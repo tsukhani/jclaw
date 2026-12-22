@@ -1,0 +1,173 @@
+/**
+ * A subscription's money's worth (JF-1353): what its turns would cost at the provider's published per-model rates,
+ * against the fee each window accrues, as `GET /api/metrics/cost` sends it in `subscriptions`. The server prices each
+ * turn at the rate for when it ran and accrues each window's fee, so the panel only formats and compares.
+ */
+
+export type SubscriptionWindowKey = '7d' | '30d' | 'all'
+
+/** Per 1M tokens; null where the published table gives none ("-" on ollama.com/pricing). */
+export interface SubscriptionRates {
+  input: number | null
+  cachedInput: number | null
+  output: number | null
+}
+
+export interface SubscriptionModel {
+  modelId: string
+  turns: number
+  tokens: number
+  uncachedInput: number
+  cached: number
+  output: number
+  /** Null when none of its tokens could be priced. */
+  value: number | null
+  unpricedTokens: number
+  inputCost: number
+  cachedCost: number
+  outputCost: number
+  /** Peak rates; null when the provider publishes no price for the model. */
+  rates: SubscriptionRates | null
+  offPeakRates: SubscriptionRates | null
+  /** Tokens of its turns priced at the off-peak rates. */
+  offPeakTokens: number
+}
+
+export interface SubscriptionWindow {
+  key: SubscriptionWindowKey
+  from: string
+  to: string
+  /** Fractional days from `from` to `to`. */
+  days: number
+  /** monthly × days ÷ 30: the fee the panel accrues for this window. */
+  fee: number
+  startKind: 'window' | 'start-date' | 'first-turn' | 'reset' | 'none'
+  turns: number
+  /** Prompt and output tokens, fleet-wide. */
+  tokens: number
+  cached: number
+  /** Null when the provider has no published rate table. */
+  value: number | null
+  unpricedTokens: number
+  unpricedModels: string[]
+  models: SubscriptionModel[]
+}
+
+export interface SubscriptionValue {
+  provider: string
+  monthlyUsd: number
+  /** `provider.<name>.subscriptionStartedAt`, YYYY-MM-DD. */
+  startedAt: string | null
+  firstTurnAt: string | null
+  ratesFetchedAt: string | null
+  /** 7d, 30d and all, in that order. */
+  windows: SubscriptionWindow[]
+  /** JClaw's own value since the plan's credit period began, or since the reset when that is later. */
+  creditPeriod: { from: string, value: number, unpricedTokens: number, turns: number } | null
+}
+
+export const WINDOW_ORDER: SubscriptionWindowKey[] = ['7d', '30d', 'all']
+
+export const WINDOW_LABEL: Record<SubscriptionWindowKey, string> = {
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+  'all': 'All time',
+}
+
+/** True when the provider has a published rate table, which is what gives it the money's-worth card. */
+export function hasPublishedRates(sub: SubscriptionValue | undefined): sub is SubscriptionValue {
+  return !!sub && sub.windows.some(w => w.value !== null)
+}
+
+export type VerdictKind = 'worth' | 'not-worth' | 'cant-tell'
+
+/** Priced value at or above the fee is worth it even with tokens unpriced, since those can only add to it. */
+export function verdictKind(w: SubscriptionWindow): VerdictKind {
+  if (w.turns === 0) return 'not-worth'
+  if ((w.value ?? 0) >= w.fee) return 'worth'
+  return w.unpricedTokens > 0 ? 'cant-tell' : 'not-worth'
+}
+
+/** "≥ " on every figure a window with unpriced tokens makes a floor of. */
+export function bound(w: { unpricedTokens: number }): string {
+  return w.unpricedTokens > 0 ? '≥ ' : ''
+}
+
+/** Two decimals always, so a verdict's figures line up: "$139.73", "$100.00". */
+export function money(amount: number): string {
+  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+export function signedMoney(amount: number): string {
+  return `${amount < 0 ? '−' : '+'}${money(Math.abs(amount))}`
+}
+
+export function ratio(value: number, fee: number): string {
+  return fee > 0 ? `${(value / fee).toFixed(2)}×` : '—'
+}
+
+export function percent(part: number, whole: number): string {
+  return whole > 0 ? `${Math.round(part / whole * 100)}%` : '—'
+}
+
+/**
+ * Two decimals in the single-to-double-digit range where per-token rates usually land, whole dollars above $100, three
+ * decimals below $1 so a cheap rate does not collapse to "$0.00".
+ */
+export function formatRatePerMillion(rate: number): string {
+  if (rate >= 100) return `$${rate.toFixed(0)}`
+  if (rate >= 1) return `$${rate.toFixed(2)}`
+  return `$${rate.toFixed(3)}`
+}
+
+/** A published rate as ollama.com prints it: up to four decimals, "$0.006", "$1.20". */
+export function formatPublishedRate(rate: number | null): string {
+  if (rate === null) return '—'
+  return `$${rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
+}
+
+/** Token volumes span orders of magnitude, so a fixed unit would be unreadable: 8_900_000 → "8.9M". */
+export function formatTokensCompact(tokens: number): string {
+  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(0)}K`
+  return `${Math.round(tokens)}`
+}
+
+/** A window's length: whole days as "30", a fraction to one decimal, "280.4". */
+export function formatDays(days: number): string {
+  const tenths = Math.round(days * 10) / 10
+  return Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1)
+}
+
+/** A YYYY-MM-DD date is the operator's own calendar day; anything else is an instant, shown in the browser's zone. */
+function toDate(value: string): Date {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00`) : new Date(value)
+}
+
+export function formatDay(value: string, withYear = true): string {
+  return toDate(value).toLocaleDateString(undefined, withYear
+    ? { month: 'short', day: 'numeric', year: 'numeric' }
+    : { month: 'short', day: 'numeric' })
+}
+
+export function formatSpan(from: string, to: string): string {
+  const sameYear = toDate(from).getFullYear() === toDate(to).getFullYear()
+  return `${formatDay(from, !sameYear)} – ${formatDay(to)}`
+}
+
+/** What the priced tokens average at the published rates, per 1M; null when nothing was priced. */
+export function paygRatePerMillion(w: { value: number | null, tokens: number, unpricedTokens: number }): number | null {
+  const priced = w.tokens - w.unpricedTokens
+  if (w.value === null || w.value <= 0 || priced <= 0) return null
+  return w.value / priced * 1_000_000
+}
+
+/** The tokens a month at which the monthly fee buys what they would cost at `ratePerMillion`. */
+export function paysForItselfAt(monthlyUsd: number, ratePerMillion: number | null): number | null {
+  if (ratePerMillion === null || ratePerMillion <= 0 || monthlyUsd <= 0) return null
+  return monthlyUsd / ratePerMillion * 1_000_000
+}
+
+/** The figure a tip explains carries a dotted underline, so a mouse and a touch user can tell which do (M6 D12). */
+export const FIGURE_TRIGGER = 'underline decoration-dotted decoration-fg-muted underline-offset-[3px]'
