@@ -8,11 +8,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import utils.AppClock;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 
@@ -330,7 +334,7 @@ class McpGrantsTest extends TransactionalUnitTest {
     // ==================== duplicate visibility (JCLAW-982) ====================
 
     @Test
-    void anIdenticalSecondRegistrationIsFlaggedAgainstTheOlderOne() throws Exception {
+    void anIdenticalSecondRegistrationIsFlaggedAgainstTheOlderOne() {
         // Two byte-identical registrations sat side by side for two days: same command,
         // same env, different name. Telling them apart meant reading two long endpoint
         // strings and noticing they matched.
@@ -339,15 +343,16 @@ class McpGrantsTest extends TransactionalUnitTest {
         first.transport = McpServer.Transport.STDIO;
         first.configJson = "{\"command\":\"uvx\",\"args\":[\"workspace-mcp\"]}";
         first.enabled = false;
-        first.save();
-        Thread.sleep(5);   // createdAt decides which of the pair is "the newer one"
+        // createdAt decides which of the pair is "the newer one"
+        var registered = Instant.parse("2026-10-01T09:00:00Z");
+        AppClock.runWith(Clock.fixed(registered, ZoneOffset.UTC), first::save);
 
         var second = new McpServer();
         second.name = "workspace-temp";
         second.transport = McpServer.Transport.STDIO;
         second.configJson = first.configJson;
         second.enabled = false;
-        second.save();
+        AppClock.runWith(Clock.fixed(registered.plusSeconds(1), ZoneOffset.UTC), second::save);
 
         var views = services.McpServerService.listAll();
         var older = views.stream().filter(v -> v.name().equals("workspace")).findFirst().orElseThrow();
