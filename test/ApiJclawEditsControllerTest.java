@@ -98,14 +98,11 @@ class ApiJclawEditsControllerTest extends FunctionalTest {
         return JsonParser.parseString(getContent(response)).getAsJsonObject();
     }
 
-    private JsonArray awaitPending(long conversationId) throws InterruptedException {
-        var deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (System.nanoTime() < deadline) {
-            var listed = JsonParser.parseString(getContent(pendingIn(conversationId))).getAsJsonArray();
-            if (!listed.isEmpty()) return listed;
-            Thread.sleep(20);
-        }
-        throw new AssertionError("no request ever waited in conversation " + conversationId);
+    private JsonArray awaitPending(long conversationId) {
+        return AwaitFixture.await().atMost(Duration.ofSeconds(10))
+                .alias("a request waiting in conversation " + conversationId)
+                .until(() -> JsonParser.parseString(getContent(pendingIn(conversationId))).getAsJsonArray(),
+                        listed -> !listed.isEmpty());
     }
 
     /** The conversation's messages as the chat page loads them. */
