@@ -632,15 +632,18 @@ class ControllerApiTest extends FunctionalTest {
         // Ends a red run: the next frame (a 30 s heartbeat at the latest) closes the stream, so a stream
         // the fix failed to close cannot hold the functional-test executor past this test.
         var abandon = new java.util.concurrent.atomic.AtomicBoolean();
+        // Never counted down before the test ends: only the bus's interrupt ends the stalled write.
+        var stalled = new java.util.concurrent.CountDownLatch(1);
         response.onWriteChunk(chunk -> {
             if (abandon.get()) throw new IllegalStateException("test over");
             if (!new String((byte[]) chunk, StandardCharsets.UTF_8).contains("\"type\":\"" + type + "\"")) return;
             parked.countDown();
             try {
-                Thread.sleep(20_000);
+                stalled.await();
             } catch (InterruptedException e) {
                 throw new IllegalStateException("write aborted", e);
             }
+            throw new IllegalStateException("test over");
         });
         int before = services.NotificationBus.listenerCount();
         var done = new java.util.concurrent.CountDownLatch(1);
@@ -652,11 +655,8 @@ class ControllerApiTest extends FunctionalTest {
             }
         });
         try {
-            long subscribeBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (services.NotificationBus.listenerCount() == before && System.nanoTime() < subscribeBy) {
-                Thread.sleep(20);
-            }
-            assertEquals(before + 1, services.NotificationBus.listenerCount(), "the stream never subscribed");
+            AwaitFixture.await().atMost(java.time.Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(before + 1,
+                    services.NotificationBus.listenerCount(), "the stream never subscribed"));
 
             services.NotificationBus.publishDetached(type, java.util.Map.of("n", 1));
 
@@ -665,6 +665,7 @@ class ControllerApiTest extends FunctionalTest {
             assertEquals(before, services.NotificationBus.listenerCount(), "the aborted stream is still subscribed");
         } finally {
             abandon.set(true);
+            stalled.countDown();
         }
     }
 
