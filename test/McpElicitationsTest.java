@@ -210,6 +210,37 @@ class McpElicitationsTest extends UnitTest {
     }
 
     @Test
+    void aFormsCloseIsAnnouncedBeforeTheCallWaitingOnItIsReleased() throws Exception {
+        var conversation = conversation("web");
+        var announcing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (!McpElicitations.BUS_CLOSED.equals(type) || !(data.get("conversationId") instanceof Number id)
+                    || id.longValue() != conversation) return;
+            announcing.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("the test never let the close go");
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            var answer = onTurn(conversation, new AtomicBoolean(), () -> McpElicitations.callWithWaitForTest(
+                    Duration.ofMillis(200), () -> McpElicitations.ask("srv", form("Quick?"), McpElicitations.newWait())));
+            assertTrue(announcing.await(10, TimeUnit.SECONDS), "the form never closed");
+            AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
+                    .failFast("the call was released while its form's close was still being announced", answer::isDone)
+                    .until(() -> !answer.isDone());
+            release.countDown();
+            assertEquals("{\"action\":\"cancel\"} JClaw: the operator did not answer the request for input from MCP server"
+                    + " 'srv' within 0.2 seconds.", answered(answer));
+        } finally {
+            release.countDown();
+            unsubscribe.run();
+        }
+    }
+
+    @Test
     void aFormRaisedOnATurnWaitsForNoEventClientWhoseWritesBlock() throws Exception {
         var conversation = conversation("web");
         var unblock = new CountDownLatch(1);

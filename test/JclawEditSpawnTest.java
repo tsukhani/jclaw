@@ -62,6 +62,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1164,6 +1165,37 @@ class JclawEditSpawnTest extends UnitTest {
             assertEquals("deadline", record.get("reason"));
             assertEquals("2026-12-05T09:00:00.300Z", record.get("deadline"));
         } finally {
+            unsubscribe.run();
+        }
+    }
+
+    @Test
+    void aRequestsCloseIsAnnouncedBeforeTheSpawnWaitingOnItIsReleased() throws Exception {
+        var chat = chat("web");
+        var announcing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (!JclawEditApprovals.BUS_CLOSED.equals(type) || !(data.get("conversationId") instanceof Number id)
+                    || id.longValue() != chat.conversationId()) return;
+            announcing.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("the test never let the close go");
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            var reply = spawn(chat, EDIT, body -> JclawEditApprovals.callWithWaitForTest(Duration.ofMillis(300),
+                    () -> turn(chat, new AtomicBoolean()).around(body)));
+            assertTrue(announcing.await(10, TimeUnit.SECONDS), "the request never closed");
+            AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
+                    .failFast("the spawn was released while its request's close was still being announced", reply::isDone)
+                    .until(() -> !reply.isDone());
+            release.countDown();
+            assertEquals("Error: the operator did not answer the request to edit JClaw's own files within 0.3 seconds,"
+                    + " so no coding run started.", reply.get(10, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
             unsubscribe.run();
         }
     }

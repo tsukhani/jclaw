@@ -372,12 +372,16 @@ public final class McpElicitations {
         var action = answer.response().get("action").getAsString();
         EventLogger.info(CATEGORY, "MCP server '%s' asked %s: %s (%s)"
                 .formatted(question.server(), quoted(question.message()), action, why));
-        waiting.answer().complete(answer);
         var closed = new LinkedHashMap<String, Object>();
         closed.put("id", id);
         closed.put("conversationId", question.conversationId());
         closed.put("action", action);
-        NotificationBus.publishDetached(BUS_CLOSED, closed);
+        // Announced before the waiting call is released, so by the time it returns its close is queued for every client.
+        try {
+            NotificationBus.publishDetached(BUS_CLOSED, closed);
+        } finally {
+            waiting.answer().complete(answer);
+        }
         return true;
     }
 
