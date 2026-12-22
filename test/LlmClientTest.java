@@ -177,16 +177,17 @@ class LlmClientTest extends UnitTest {
     void streamAccumulatorCapturesReasoningSpan() throws Exception {
         // Simulates JCLAW-70 timing capture: first reasoning chunk stamps the
         // start, the last chunk extends the end. Duration must be positive
-        // and within a sane upper bound (the ~5ms sleep plus scheduler noise).
+        // and within a sane upper bound (the ~5ms delay plus scheduler noise).
         var acc = new LlmProvider.StreamAccumulator();
         acc.appendReasoningText("Thinking about sky...");
-        Thread.sleep(5);
+        // The accumulator stamps chunks with System.nanoTime, which no fake clock reaches.
+        SimulatedDelay.of(5);
         acc.appendReasoningText(" because of Rayleigh.");
 
         var firstStart = acc.reasoningStartNanos();
         var duration = acc.reasoningDurationMs();
         assertTrue(duration >= 1L, "duration must be >= 1ms");
-        assertTrue(duration < 500L, "duration must be < 500ms (sleep was 5ms)");
+        assertTrue(duration < 500L, "duration must be < 500ms (the delay was 5ms)");
 
         // Start is latched on first append — later appends extend end, not start.
         acc.appendReasoningText(" Done.");

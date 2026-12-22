@@ -25,9 +25,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -169,7 +169,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
 
     /** One {@code streamSse} call on its own thread, with everything it reported back. */
     private static final class StreamRun {
-        final AtomicReference<Runnable> cancel = new AtomicReference<>();
+        final CompletableFuture<Runnable> cancel = new CompletableFuture<>();
         final CompletableFuture<Throwable> error = new CompletableFuture<>();
         final AtomicBoolean completed = new AtomicBoolean();
         final AtomicBoolean interruptedOnReturn = new AtomicBoolean();
@@ -187,11 +187,12 @@ class LlmStreamTransportReleaseTest extends UnitTest {
         }
 
         /** The published abort, which exists from the moment there is an in-flight call. */
-        Runnable abort() throws InterruptedException {
-            for (var i = 0; i < 100 && cancel.get() == null; i++) Thread.sleep(20);
-            var abort = cancel.get();
-            assertNotNull(abort, "streamSse must publish its cancel before it parks");
-            return abort;
+        Runnable abort() throws Exception {
+            try {
+                return cancel.get(10, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                throw new AssertionError("streamSse must publish its cancel before it parks", e);
+            }
         }
     }
 
@@ -201,7 +202,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
      */
     private static void streamSse(String url, AtomicBoolean completed,
                                   CompletableFuture<Throwable> error,
-                                  AtomicReference<Runnable> publishCancel) {
+                                  CompletableFuture<Runnable> publishCancel) {
         try {
             var cls = Class.forName("llm.OkHttpLlmHttpDriver");
             var m = cls.getDeclaredMethod("streamSse", OkHttpClient.class, URI.class, String.class, String.class,
@@ -211,7 +212,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             Consumer<String> onEvent = _ -> { };
             Runnable onComplete = () -> completed.set(true);
             Consumer<Throwable> onError = error::complete;
-            Consumer<Runnable> onCancel = publishCancel::set;
+            Consumer<Runnable> onCancel = publishCancel::complete;
             m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), "Bearer sk-test", "{}",
                     new LlmFailureClassifier.CallSite("stream-release", "m", null),
                     onEvent, onComplete, onError, onCancel, null);
@@ -281,7 +282,8 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             try {
                 while (true) {
                     write(out, ": keepalive\n\n");
-                    Thread.sleep(50);
+                    // A stalled provider's keepalives come over real time, each a read, so no read timeout ends it.
+                    SimulatedDelay.of(50);
                 }
             } catch (IOException | InterruptedException _) {
                 // the socket is gone, or the fixture is being torn down

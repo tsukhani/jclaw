@@ -188,8 +188,8 @@ class LoadTestHarnessTest extends UnitTest {
 
         assertEquals(200, resp.statusCode());
         // Should take at least ~150ms because of the simulated TTFT. Allow
-        // generous slack since test hosts can be slow and Thread.sleep only
-        // guarantees a lower bound.
+        // generous slack since test hosts can be slow and a scheduled delay
+        // only guarantees a lower bound.
         assertTrue(elapsedMs >= 140,
                 "expected >=140ms, got " + elapsedMs + "ms (ttft=150)");
     }
