@@ -253,9 +253,14 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         }
         long now = AppClock.now().toEpochMilli();
         if (now - lastFlushMs >= throttleMs) {
-            // Before the append, so one that throws waits out the throttle as a failed one does, not retried per token.
             lastFlushMs = now;
-            flush();
+            var appended = false;
+            try {
+                appended = flush();
+            } finally {
+                // From when it returned, so an append that hung until a timeout is not made again by the very next token.
+                if (!appended) lastFlushMs = AppClock.now().toEpochMilli();
+            }
         }
     }
 
@@ -482,11 +487,12 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         }
     }
 
-    private void flush() {
-        if (pending.isEmpty()) return;
+    /** Appends what is pending; false when the append failed and the text stays pending. */
+    private boolean flush() {
+        if (pending.isEmpty()) return true;
         var ts = Objects.requireNonNull(streamTs, "flush() runs only after the stream started");
-        if (slacker.appendStream(channelId, ts, pending.toString())) {
-            pending.setLength(0);
-        }
+        if (!slacker.appendStream(channelId, ts, pending.toString())) return false;
+        pending.setLength(0);
+        return true;
     }
 }

@@ -2,6 +2,8 @@ import channels.SlackStreamingSink;
 import channels.SlackStreamingSink.Slacker;
 import llm.LlmProvider;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
@@ -13,6 +15,7 @@ import java.io.File;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,6 +59,9 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         volatile RuntimeException appendFailure;
         volatile RuntimeException postFailure;
         volatile RuntimeException editFailure;
+        boolean appendResult = true;
+        /** Runs inside appendStream before it returns or throws, as the time a slow call takes. */
+        volatile Runnable whileAppending;
 
         @Override public String startStream(String channelId, String threadTs, String recipientUserId, String initialMarkdown) {
             startedThread = threadTs;
@@ -78,8 +84,10 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         @Override public boolean appendStream(String channelId, String ts, String markdownDelta) {
             appended.add(markdownDelta);
             calls.add("appendStream " + markdownDelta);
+            var slow = whileAppending;
+            if (slow != null) slow.run();
             if (appendFailure != null) throw appendFailure;
-            return true;
+            return appendResult;
         }
 
         @Override public boolean stopStream(String channelId, String ts) {
@@ -625,5 +633,125 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         assertEquals(List.of(false, true, false, false, false), threw);
         assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream lo world!",
                 "stopStream 1700000000.0001"), f.calls);
+    }
+
+    @ParameterizedTest(name = "throws={0}")
+    @ValueSource(booleans = {false, true})
+    void aStreamAppendThatFailsSlowlyWaitsAWholeThrottleFromWhenItReturned(boolean throwsInstead) {
+        var f = new FakeSlacker();
+        var clock = new SteppedClock();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 500L);
+        var threw = new ArrayList<Boolean>();
+        var beforeSeal = new ArrayList<String>();
+        AppClock.runWith(clock, () -> {
+            sink.begin();
+            threw.add(deliver(sink, "Hel"));
+            // An append that hangs until a timeout, then fails or throws.
+            f.whileAppending = () -> clock.advance(10_000);
+            if (throwsInstead) f.appendFailure = UNREADABLE;
+            else f.appendResult = false;
+            clock.advance(500);
+            threw.add(deliver(sink, "lo"));
+            f.whileAppending = null;
+            f.appendFailure = null;
+            f.appendResult = true;
+            clock.advance(499);
+            threw.add(deliver(sink, " wor"));
+            clock.advance(1);
+            threw.add(deliver(sink, "ld"));
+            beforeSeal.addAll(f.calls);
+            sink.seal("Hello world");
+        });
+
+        assertEquals(List.of(false, throwsInstead, false, false), threw);
+        // Before the seal, so the retry a whole throttle after the failed append returned is the token's, not the seal's.
+        assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream lo world"), beforeSeal);
+        assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream lo world",
+                "stopStream 1700000000.0001"), f.calls);
+    }
+
+    @Test
+    void aSlowAppendThatSucceedsKeepsTheThrottleCountedFromItsStart() {
+        var f = new FakeSlacker();
+        var clock = new SteppedClock();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 500L);
+        var beforeSeal = new ArrayList<String>();
+        AppClock.runWith(clock, () -> {
+            sink.begin();
+            sink.update("Hel");
+            f.whileAppending = () -> clock.advance(300);
+            clock.advance(500);
+            sink.update("lo");
+            clock.advance(199);
+            sink.update(" wor");
+            clock.advance(1);
+            sink.update("ld");
+            beforeSeal.addAll(f.calls);
+            sink.seal("Hello world");
+        });
+
+        assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream  world"), beforeSeal);
+        assertEquals(List.of("startStream Hel", "appendStream lo", "appendStream  world",
+                "stopStream 1700000000.0001"), f.calls);
+    }
+
+    @Test
+    void aToolProgressPostThatThrowsEndsTheLiveDraftAndTheSealPostsTheReplyOnce() {
+        var f = new FakeSlacker();
+        f.postFailure = UNREADABLE;
+        var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
+        sink.begin();
+
+        var thrown = assertThrows(IllegalStateException.class, () -> sink.toolProgress("web_search"));
+        f.postFailure = null;
+        var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"));
+        sink.seal("Hello");
+
+        assertSame(UNREADABLE, thrown);
+        assertEquals(List.of(false, false), threw);
+        assertEquals(List.of("postMessage Working…\n• web_search", "postFallback Hello in null"), f.calls);
+    }
+
+    @Test
+    void aToolProgressEditThatThrowsEndsTheLiveDraftAndTheSealStillMakesTheFinalEdit() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
+        sink.begin();
+
+        sink.toolProgress("web_search");
+        f.editFailure = UNREADABLE;
+        var thrown = assertThrows(IllegalStateException.class, () -> sink.toolProgress("read_file"));
+        f.editFailure = null;
+        var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"));
+        sink.seal("Hello");
+
+        assertSame(UNREADABLE, thrown);
+        assertEquals(List.of(false, false), threw);
+        assertEquals(List.of("postMessage Working…\n• web_search", "editMessage Working…\n• web_search\n• read_file",
+                "editMessage Hello"), f.calls);
+    }
+
+    /** A clock the test moves by hand, and a slow fake call moves while it runs; bound through {@link AppClock#runWith}. */
+    private static final class SteppedClock extends Clock {
+        private volatile Instant now = Instant.ofEpochMilli(1_700_000_000_000L);
+
+        void advance(long millis) {
+            now = now.plusMillis(millis);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
     }
 }
