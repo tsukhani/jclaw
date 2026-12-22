@@ -22,6 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,7 +30,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * JF-201: {@code GET /api/conversations/{id}/stream}. The operator's session gets the open comment at once, then
@@ -84,15 +84,26 @@ class ApiConversationStreamTest extends FunctionalTest {
     void anIdleConversationSendsTheOpenCommentAtOnceThenNothingUntilATurnStarts() {
         login();
         var conversation = seedConversation();
+        var heard = new AtomicReference<List<String>>(List.of());
+        var idle = new AtomicReference<Throwable>();
         var publisher = Thread.ofPlatform().start(() -> {
-            awaitSubscribers(conversation, 1);
-            sleepQuietly(300);
+            try {
+                awaitSubscribers(conversation, 1);
+                AwaitFixture.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(5))
+                        .untilAsserted(() -> assertEquals(List.of(OPEN), heard.get(),
+                                "an idle stream sends its open comment, then nothing"));
+            } catch (Throwable t) {
+                idle.set(t);
+            }
             var turn = ConversationTurnStream.begin(conversation, ConversationTurnStreamTest.generation());
             turn.publish(bytes(INIT));
             turn.end(bytes(COMPLETE));
         });
 
-        var chunks = read(conversation, "", Map.of(), heard -> heard.getLast().contains(COMPLETE));
+        var chunks = read(conversation, "", Map.of(), sent -> {
+            heard.set(List.copyOf(sent));
+            return sent.getLast().contains(COMPLETE);
+        });
 
         assertEquals(3, chunks.size(), "the open comment, then the turn's two frames: " + chunks);
         assertEquals(OPEN, chunks.getFirst());
@@ -103,6 +114,7 @@ class ApiConversationStreamTest extends FunctionalTest {
                 "an event's id and its data come in one chunk");
         assertTrue(complete.id() > init.id());
         join(publisher);
+        assertNull(idle.get(), "the stream stayed quiet until the turn began");
         awaitNoSubscriber(conversation);
     }
 
@@ -753,29 +765,14 @@ class ApiConversationStreamTest extends FunctionalTest {
     }
 
     private static void awaitSubscribers(long conversationId, int count) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (ConversationTurnStream.subscriberCount(conversationId) < count && System.nanoTime() < deadline) {
-            sleepQuietly(10);
-        }
+        AwaitFixture.await().untilAsserted(() -> assertEquals(count,
+                ConversationTurnStream.subscriberCount(conversationId), "the stream's subscribers"));
     }
 
     /** The stream's close hook unsubscribes it on the request's thread, after the handler threw. */
     private static void awaitNoSubscriber(long conversationId) {
-        awaitCondition(() -> !ConversationTurnStream.holdsState(conversationId));
-        assertFalse(ConversationTurnStream.holdsState(conversationId), "the closed stream left no state behind");
-    }
-
-    private static void awaitCondition(Supplier<Boolean> condition) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!condition.get() && System.nanoTime() < deadline) sleepQuietly(10);
-    }
-
-    private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException _) {
-            Thread.currentThread().interrupt();
-        }
+        AwaitFixture.await().untilAsserted(() -> assertFalse(ConversationTurnStream.holdsState(conversationId),
+                "the closed stream left no state behind"));
     }
 
     private static void join(Thread thread) {
