@@ -462,9 +462,9 @@ class ScriptNodeTest extends UnitTest {
         }
     }
 
-    private static void awaitWaiting(Thread t) throws InterruptedException {
-        for (int i = 0; i < 3000 && t.getState() != Thread.State.WAITING; i++) Thread.sleep(10);
-        assertEquals(Thread.State.WAITING, t.getState(), "the second script should wait on the first download");
+    private static void awaitWaiting(Thread t) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.WAITING, t.getState(),
+                "the second script should wait on the first download"));
     }
 
     private static void deleteTree(Path dir) throws IOException {
