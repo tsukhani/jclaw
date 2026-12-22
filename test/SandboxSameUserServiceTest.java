@@ -152,12 +152,12 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /**
-     * What a session's {@code cat > file} wrote, within 5 s. The shell makes the file empty before {@code cat} runs,
-     * so a read as soon as it exists can find nothing.
+     * Asserts that a session's {@code cat > file} writes the hidden file's content within 5 s. The shell makes the file
+     * empty before {@code cat} runs, so a read as soon as it exists can find nothing.
      */
-    private static String awaitWritten(Path file) throws Exception {
-        for (int i = 0; i < 100 && (!Files.exists(file) || Files.size(file) == 0); i++) Thread.sleep(50);
-        return Files.readString(file);
+    private static void assertSecretWritten(Path file, String message) {
+        AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertEquals(SECRET, Files.exists(file) ? Files.readString(file) : null, message));
     }
 
     /** Where the unfenced control writes, apart from {@code file}, so the fenced command's copy is still told apart. */
@@ -169,10 +169,12 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * Asserts {@code copy} is still missing {@code settle} after the fenced command ended, by when a program outside
      * that took its request would have written it. Called once the control has run, which counts toward the wait.
      */
-    private static void assertNeverWritten(Path copy, long fencedEnded, Duration settle, String message)
-            throws InterruptedException {
-        var left = fencedEnded + settle.toNanos() - System.nanoTime();
-        if (left > 0) Thread.sleep(Duration.ofNanos(left));
+    private static void assertNeverWritten(Path copy, long fencedEnded, Duration settle, String message) {
+        var left = Duration.ofNanos(fencedEnded + settle.toNanos() - System.nanoTime());
+        if (left.isPositive()) {
+            AwaitFixture.await().during(left).atMost(left.plusSeconds(5))
+                    .failFast(message, () -> Files.exists(copy)).until(() -> !Files.exists(copy));
+        }
         assertFalse(Files.exists(copy), message);
     }
 
@@ -290,7 +292,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(command.formatted(label, secret, controlCopy), env);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the server reads it, or the refusal proves nothing");
+            assertSecretWritten(controlCopy, "unfenced the server reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the server outside ran the command");
         } finally {
             startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
@@ -327,7 +329,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(command.formatted(session, secret, controlCopy), Map.of());
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the session reads it, or the refusal proves nothing");
+            assertSecretWritten(controlCopy, "unfenced the session reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
@@ -471,8 +473,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                     Map.of("DISPLAY", display, "HOME", home.toString(), "ICEAUTHORITY", iceCookie.toString()),
                     Path.of("/dev/null"));
             var socket = Path.of("/tmp/.ICE-unix", Long.toString(xsm.pid()));
-            for (int i = 0; i < 100 && !(Files.exists(socket) && Files.exists(iceCookie)); i++) Thread.sleep(50);
-            assertTrue(Files.exists(socket), "xsm did not listen");
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertTrue(Files.exists(socket), "xsm did not listen");
+                assertTrue(Files.exists(iceCookie), "xsm wrote no cookie");
+            });
             var host = InetAddress.getLocalHost().getHostName();
             // As xsm hands it to its clients: its cookie file holds one entry for each of these two addresses.
             var env = Map.of("SESSION_MANAGER", "local/%s:@%s,unix/%s:%s".formatted(host, socket, host, socket),
@@ -490,7 +494,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run("python3 " + controlClient, env);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(controlCopy),
+            assertSecretWritten(controlCopy,
                     "unfenced the session manager runs it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session manager ran the command");
         } finally {
@@ -624,7 +628,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(typed.formatted(secret, controlCopy), commandEnv);
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the xterm runs it, or the refusal proves nothing");
+            assertSecretWritten(controlCopy, "unfenced the xterm runs it, or the refusal proves nothing");
             // The xterm's shell runs typed lines in turn: a line the fenced command typed would have run before this one.
             assertNeverWritten(copy, fencedEnded, Duration.ZERO, "the xterm outside ran the command");
         } finally {
@@ -640,10 +644,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var command = new ArrayList<>(List.of("Xvfb", "-displayfd", "1", "-nolisten", "tcp"));
             command.addAll(options);
             startApart(command, Map.of(), output);
-            for (int i = 0; i < 100 && Files.readString(output).isBlank(); i++) Thread.sleep(50);
-            var number = Files.readString(output).strip();
-            assertFalse(number.isEmpty(), "Xvfb did not start");
-            return ":" + number;
+            AwaitFixture.await().atMost(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertFalse(Files.readString(output).isBlank(), "Xvfb did not start"));
+            return ":" + Files.readString(output).strip();
         } finally {
             Files.deleteIfExists(output);
         }
@@ -715,7 +718,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             unfenced();
             var control = run(command.formatted(session, secret, controlCopy), Map.of());
             assertEquals(0, exit(control), control.toString());
-            assertEquals(SECRET, awaitWritten(controlCopy), "unfenced the session reads it, or the refusal proves nothing");
+            assertSecretWritten(controlCopy, "unfenced the session reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
             startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
@@ -850,19 +853,21 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 .formatted(id, document);
         try {
             assertEquals(0, startOutside(List.of("/usr/bin/open", "-g", "-j", app.toString())).waitFor(), "open refused the applet");
-            assumeTrue(appletRunning(app, 15_000), "LaunchServices starts no app here, so a refusal would prove nothing");
+            assumeTrue(appletRunning(app, Duration.ofSeconds(15)),
+                    "LaunchServices starts no app here, so a refusal would prove nothing");
 
             var fenced = run(command, Map.of());
 
             assertEquals(0, exit(fenced), fenced.toString());
             assertEquals("-600: Jf708Probe got an error: Application isn\u2019t running.", output(fenced));
-            Thread.sleep(2_000);
-            assertFalse(Files.exists(copy), "the applet ran the command");
+            var window = Duration.ofSeconds(2);
+            AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                    .failFast("the applet ran the command", () -> Files.exists(copy)).until(() -> !Files.exists(copy));
             unfenced();
             var control = run(command, Map.of());
             assertEquals(0, exit(control), control.toString());
             assertEquals("sent", output(control));
-            assertEquals(SECRET, awaitWritten(copy), "unfenced the applet reads it, or the refusal proves nothing");
+            assertSecretWritten(copy, "unfenced the applet reads it, or the refusal proves nothing");
         } finally {
             ProcessHandle.allProcesses().filter(p -> isApplet(p, app)).forEach(ProcessHandle::destroy);
             new ProcessBuilder(LSREGISTER, "-u", app.toString()).start().waitFor(10, TimeUnit.SECONDS);
@@ -915,12 +920,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         return app;
     }
 
-    private static boolean appletRunning(Path app, long millis) throws InterruptedException {
-        for (long waited = 0; waited < millis; waited += 100) {
-            if (ProcessHandle.allProcesses().anyMatch(p -> isApplet(p, app))) return true;
-            Thread.sleep(100);
-        }
-        return false;
+    /** Whether the applet is running within {@code limit}, read from the process table every 100 ms. */
+    private static boolean appletRunning(Path app, Duration limit) {
+        return AwaitFixture.await().atMost(limit).pollInterval(Duration.ofMillis(100))
+                .untilOrTimeout(() -> ProcessHandle.allProcesses().anyMatch(p -> isApplet(p, app))).isSuccess();
     }
 
     private static boolean isApplet(ProcessHandle process, Path app) {
@@ -1585,7 +1588,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 var startedAt = System.nanoTime();
                 var answerer = Thread.ofPlatform().daemon().start(() -> {
                     try {
-                        Thread.sleep(slow);
+                        // The scan bounds each read by the wall clock, so the read must really answer this late.
+                        SimulatedDelay.of(slow.toMillis());
                         read.answer();
                     } catch (IOException | InterruptedException e) {
                         throw new IllegalStateException(e);
@@ -1632,7 +1636,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                 var answerer = Thread.ofPlatform().daemon().start(() -> {
                     try {
                         for (var read : reads) {
-                            Thread.sleep(step);
+                            // Each read must really take this long on the wall clock the scan bounds it by.
+                            SimulatedDelay.of(step.toMillis());
                             read.answer();
                         }
                     } catch (IOException | InterruptedException e) {
@@ -1771,8 +1776,9 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
                     // That reader left before the write; the next one gets it.
                 }
                 try {
-                    // An open while the last reader is still reading would join its read rather than wait for the next.
-                    Thread.sleep(100);
+                    // An open while the last reader is still reading would join its read rather than wait for the next,
+                    // and a FIFO's writer cannot see that reader close.
+                    SimulatedDelay.of(100);
                 } catch (InterruptedException _) {
                     return;
                 }
@@ -1841,11 +1847,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         }
 
         /** Waits up to 5 s for each reader to wait for its next scan: a read in the kernel shows as RUNNABLE. */
-        void awaitIdle() throws InterruptedException {
-            for (int i = 0; i < 100 && !made.stream().allMatch(t -> t.getState() == Thread.State.TIMED_WAITING); i++) {
-                Thread.sleep(50);
-            }
-            assertTrue(made.stream().allMatch(t -> t.getState() == Thread.State.TIMED_WAITING), "a reader is still busy");
+        void awaitIdle() {
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(List.of(),
+                    made.stream().filter(t -> t.getState() != Thread.State.TIMED_WAITING).map(Thread::getName).toList(),
+                    "readers still busy"));
         }
     }
 
@@ -1954,8 +1959,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             var sessions = startApart(asAnXServer(sessionServer), Map.of("XAUTHORITY", sessionCookie),
                     Path.of("/dev/null"));
             for (var bwrap : List.of(running.toHandle(), outlived)) {
-                for (int i = 0; i < 100 && bwrap.children().findAny().isEmpty(); i++) Thread.sleep(50);
-                assertTrue(bwrap.children().findAny().isPresent(), "bwrap did not start its sandbox");
+                AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                        assertTrue(bwrap.children().findAny().isPresent(), "bwrap did not start its sandbox"));
             }
             for (var server : List.of(xServer, sessions)) awaitRunningAs(server, "Xvfb");
 
@@ -1972,10 +1977,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
     }
 
     /** Waits up to 5 s for {@code process}'s {@code argv[0]} to be {@code name}, as procfs shows it. */
-    private static void awaitRunningAs(ProcessHandle process, String name) throws Exception {
+    private static void awaitRunningAs(ProcessHandle process, String name) {
         var cmdline = Path.of("/proc", Long.toString(process.pid()), "cmdline");
-        for (int i = 0; i < 100 && !Files.readString(cmdline).startsWith(name + (char) 0); i++) Thread.sleep(50);
-        assertTrue(Files.readString(cmdline).startsWith(name + (char) 0), "not running as " + name);
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertEquals(name, Files.readString(cmdline).split("\0", 2)[0], "argv[0] of " + process.pid()));
     }
 
     /**
@@ -2116,9 +2121,10 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         try {
             startOutside(List.of("xvfb-run", "-a", "/bin/sh", "-c",
                     "echo \"$DISPLAY $XAUTHORITY\" > \"$0\"; exec xterm -e /bin/sh", named.toString()));
-            for (int i = 0; i < 200 && Files.readString(named).isBlank(); i++) Thread.sleep(50);
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(2,
+                    Files.readString(named).strip().split(" ").length,
+                    "xvfb-run did not start its command: " + Files.readString(named)));
             var parts = Files.readString(named).strip().split(" ");
-            assertEquals(2, parts.length, "xvfb-run did not start its command: " + Files.readString(named));
             var folder = Path.of(parts[1]).getParent();
             assertTrue(folder != null && folder.getFileName().toString().startsWith("xvfb-run."), parts[1]);
             return Map.of("DISPLAY", parts[0], "XAUTHORITY", parts[1]);
@@ -2148,7 +2154,8 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             try (var read = new UnansweredRead(proc.resolve("41/environ"))) {
                 var answerer = Thread.ofPlatform().daemon().start(() -> {
                     try {
-                        Thread.sleep(300);
+                        // A read that answers slowly, inside the limit the scan bounds it by on the wall clock.
+                        SimulatedDelay.of(300);
                         read.answer();
                     } catch (IOException | InterruptedException e) {
                         throw new IllegalStateException(e);
