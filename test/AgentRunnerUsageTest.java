@@ -230,14 +230,12 @@ class AgentRunnerUsageTest extends UnitTest {
     void reasoningDurationMatchesFrontendLiveSemantics_singleRound() {
         // The persisted "Thought for X seconds" must equal what the user saw
         // streaming live — first reasoning chunk → first content chunk of the
-        // turn. For a single-round turn that's just the round's own
-        // appendReasoningText → noteFirstContentChunk span.
+        // turn. For a single-round turn that's just the round's own span,
+        // here 2 ms on the nanoTime clock.
         var round = LlmProvider.StreamAccumulator.builder()
                 .usage(new Usage(100, 10, 110, 5, 0, 0))
+                .timing(1_000_000_000L, 1_002_000_000L, 0L)
                 .build();
-        round.appendReasoningText("thinking");
-        try { Thread.sleep(2); } catch (InterruptedException _) {}
-        round.noteFirstContentChunk();
 
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(round);
@@ -246,8 +244,7 @@ class AgentRunnerUsageTest extends UnitTest {
         var obj = JsonParser.parseString(json).getAsJsonObject();
 
         assertTrue(obj.has("reasoningDurationMs"), "duration field present for single-round turn: " + json);
-        var persisted = obj.get("reasoningDurationMs").getAsLong();
-        assertTrue(persisted >= 1L, "reasoning span must be >= 1ms, got " + persisted);
+        assertEquals(2L, obj.get("reasoningDurationMs").getAsLong(), "the round's reasoning span: " + json);
     }
 
     @Test
@@ -258,38 +255,32 @@ class AgentRunnerUsageTest extends UnitTest {
         // subsequent rounds. Now the turn-level measurement runs from the
         // first reasoning chunk of round 1 to the first content chunk of
         // whatever round eventually emits content.
+        // Round 1 reasons from 1 s on the nanoTime clock and emits no content (only tool calls fire in real flows).
         var round1 = LlmProvider.StreamAccumulator.builder()
                 .usage(new Usage(100, 0, 100, 5, 0, 0))
+                .timing(1_000_000_000L, 0L, 0L)
                 .build();
-        round1.appendReasoningText("planning the search");
-        // round 1 emits no content (only tool calls fire in real flows)
 
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(round1);
-        var round1ReasoningEnd = round1.reasoningEndNanos();
 
         // Simulate tool execution gap — far longer than the in-round
         // reasoning span, so round-1-anchored timing would massively
-        // underreport the user-perceived wait.
-        try { Thread.sleep(20); } catch (InterruptedException _) {}
-
+        // underreport the user-perceived wait. Round 2 streams content
+        // directly, 20 ms after round 1 began reasoning.
         var round2 = LlmProvider.StreamAccumulator.builder()
                 .usage(new Usage(150, 50, 200, 0, 0, 0))
+                .timing(0L, 1_020_000_000L, 0L)
                 .build();
-        round2.noteFirstContentChunk();   // round 2 streams content directly
         turn.addRound(round2);
 
         var json = UsageMetricsBuilder.buildUsageJson(turn, null, System.currentTimeMillis(), null, null);
         var obj = JsonParser.parseString(json).getAsJsonObject();
 
         assertTrue(obj.has("reasoningDurationMs"), "duration field present: " + json);
-        var persisted = obj.get("reasoningDurationMs").getAsLong();
-        var roundLocal = (round1ReasoningEnd - round1.reasoningStartNanos()) / 1_000_000L;
-        assertTrue(persisted >= 20L,
-                "turn-level duration must include the inter-round gap (>= 20ms), got " + persisted);
-        assertTrue(persisted > roundLocal + 10L,
-                "turn-level duration (" + persisted + "ms) must exceed round-1-only duration ("
-                        + roundLocal + "ms) by at least the gap");
+        assertEquals(0L, round1.reasoningDurationMs(), "round 1's own reasoning span");
+        assertEquals(20L, obj.get("reasoningDurationMs").getAsLong(),
+                "the turn-level duration runs to round 2's first content, the inter-round gap included: " + json);
     }
 
     @Test
@@ -306,11 +297,9 @@ class AgentRunnerUsageTest extends UnitTest {
         var turn = new LlmProvider.TurnUsage();
         turn.addRound(round);
 
-        try { Thread.sleep(5); } catch (InterruptedException _) {}
-        var duration = turn.reasoningDurationMs(System.nanoTime());
+        var duration = turn.reasoningDurationMs(round.reasoningStartNanos() + 5_000_000L);
 
-        assertTrue(duration >= 5L,
-                "reasoning-only turn must use turnEndNanos as fallback; got " + duration);
+        assertEquals(5L, duration, "reasoning-only turn must use turnEndNanos as fallback");
     }
 
     @Test
@@ -331,7 +320,7 @@ class AgentRunnerUsageTest extends UnitTest {
         acc.noteFirstContentChunk();   // first call records this instant
         var earlyContentNanos = acc.firstContentNanos();
 
-        try { Thread.sleep(5); } catch (InterruptedException _) {}
+        awaitClockPast(earlyContentNanos);
         acc.noteFirstContentChunk();   // second call MUST be idempotent
 
         assertEquals(earlyContentNanos, acc.firstContentNanos(),
@@ -346,15 +335,16 @@ class AgentRunnerUsageTest extends UnitTest {
         // multi-chunk (would over-report by the gap to first content).
         var acc = new LlmProvider.StreamAccumulator();
         acc.appendReasoningText("first");
-        try { Thread.sleep(2); } catch (InterruptedException _) {}
+        awaitClockPast(acc.reasoningStartNanos());
         acc.appendReasoningText("second");
-        var durationBeforeBookend = acc.reasoningDurationMs();
-        assertTrue(durationBeforeBookend >= 1L, "setup sanity: multi-chunk reasoning >= 1ms");
+        var reasoningEndBeforeBookend = acc.reasoningEndNanos();
+        assertTrue(reasoningEndBeforeBookend > acc.reasoningStartNanos(),
+                "setup sanity: multi-chunk reasoning ends after it starts");
 
-        try { Thread.sleep(5); } catch (InterruptedException _) {}
+        awaitClockPast(reasoningEndBeforeBookend);
         acc.noteFirstContentChunk();
 
-        assertEquals(durationBeforeBookend, acc.reasoningDurationMs(),
+        assertEquals(reasoningEndBeforeBookend, acc.reasoningEndNanos(),
                 "bookend must not extend reasoningEndNanos when reasoning was multi-chunk");
     }
 
@@ -767,6 +757,11 @@ class AgentRunnerUsageTest extends UnitTest {
     }
 
     // --- Helpers ---
+
+    /** Waits until {@link System#nanoTime}, which the accumulator stamps with, has moved past {@code nanos}. */
+    private static void awaitClockPast(long nanos) {
+        AwaitFixture.await().until(() -> System.nanoTime() > nanos);
+    }
 
     private static LlmProvider.StreamAccumulator roundWithUsage(Usage u) {
         return LlmProvider.StreamAccumulator.builder().usage(u).build();
