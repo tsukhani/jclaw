@@ -109,7 +109,7 @@ class TransientErrorClassifierTest extends UnitTest {
                 new RuntimeException("gateway timeout from upstream")));
     }
 
-    /** JF-1374: a task that fires while its provider's breaker is open retries once the breaker has had time to close. */
+    /** A task that fires while its provider's breaker is open retries once the breaker has had time to close. */
     @Test
     void aCallAnOpenBreakerRefusedIsTransient() {
         var provider = "jf1374-open-" + System.nanoTime();

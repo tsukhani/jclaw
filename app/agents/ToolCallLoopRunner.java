@@ -124,7 +124,7 @@ public final class ToolCallLoopRunner {
      *                  loop on, in call order; empty otherwise
      * @param failure   the exception of a model call that failed outright, its retries and fallback spent, when
      *                  {@code content} is the provider-error reply standing in for an answer; a task fire throws it
-     *                  so the run fails and the task's retry policy runs (JF-1374). Null on every other outcome.
+     *                  so the run fails and the task's retry policy runs. Null on every other outcome.
      */
     public record LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds,
                               @Nullable Exception failure) {

@@ -129,7 +129,7 @@ public final class TransientErrorClassifier {
                     Pattern.CASE_INSENSITIVE),
 
             // An open breaker's refusal (LlmResilience.openBreakerFailure): it closes on its own once its wait
-            // has passed (JF-1374). The operator's isolation words itself apart and stays permanent.
+            // has passed. The operator's isolation words itself apart and stays permanent.
             Pattern.compile("circuit breaker open for", Pattern.CASE_INSENSITIVE),
     };
 

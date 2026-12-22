@@ -115,11 +115,9 @@ class TaskRunUsageTest extends FunctionalTest {
         refuseCalls.set(true);
         var ids = seedAgentAndTask("task-usage-failing-agent");
 
-        // JF-1374: the refused call fails the run, which saves no reply to carry a usage record.
         assertThrows(LlmProvider.LlmException.ClientError.class, () -> fire(ids[1]));
 
-        assertEquals(0L, (long) Tx.run(() -> TaskRunMessage.count("taskRun.task.id = ?1 AND role = ?2", ids[1],
-                MessageRole.ASSISTANT)));
+        assertNull(finalReplyUsage(ids[1]));
         login();
         assertEquals(0, costRows("?agentId=" + ids[0]).size());
     }

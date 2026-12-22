@@ -911,8 +911,6 @@ public class AgentRunner {
                 new ArrayList<>(), new ArrayList<>(), // fires carry no attachments
                 sink, taskRunId, maxToolRounds(), null,
                 steer == null ? null : steer.turnFlag(), steer == null ? null : steer.conversationId()));
-        // The run's error is the record of a failed call; the apology would read as the fire's answer (JF-1374).
-        if (outcome.failure() != null) return outcome;
 
         final var response = outcome.content();
         final var truncated = outcome.truncated();

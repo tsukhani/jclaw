@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import com.github.kagkarlsson.scheduler.task.Execution;
 import com.github.kagkarlsson.scheduler.task.ExecutionContext;
 import com.github.kagkarlsson.scheduler.task.TaskInstance;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
@@ -10,6 +11,7 @@ import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
 import models.Message;
+import models.MessageRole;
 import models.Task;
 import models.TaskRunMessage;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +23,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.JClawFailureHandler;
+import services.OperatorAlerts;
 import services.TaskExecutionHandler;
 import services.Tx;
 import utils.AppClock;
@@ -32,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,9 +45,10 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JF-1374: a task fire whose model call fails outright, its retries spent and any fallback failing too, ends FAILED
- * with the provider's error and goes to the task's retry policy, rather than COMPLETED with the chat's apology as its
- * answer. Nothing is delivered and no apology is saved as the fire's reply; a chat turn keeps the apology.
+ * A task fire whose model call fails outright, its retries spent and any fallback failing too, ends FAILED with the
+ * provider's error and goes to the task's retry policy, rather than COMPLETED with the chat's apology as its answer.
+ * Nothing is delivered. The apology is still the run's last row, carrying the usage of any round billed before the
+ * failure, and a chat turn keeps it as its reply.
  */
 class TaskFireCallFailureTest extends FunctionalTest {
 
@@ -52,8 +57,15 @@ class TaskFireCallFailureTest extends FunctionalTest {
     private static final String FALLBACK_ANSWER = "Answered by the fallback.";
     private static final String APOLOGY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
+    private static final String TOOL_CALL = """
+            {"choices":[{"index":0,"message":{"role":"assistant","content":"Let me check.",
+            "tool_calls":[{"id":"call_1","type":"function","function":{"name":"datetime","arguments":"{\\"action\\":\\"now\\"}"}}]},
+            "finish_reason":"tool_calls"}],
+            "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""";
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-12-22T03:00:00Z"), ZoneOffset.UTC);
 
+    /** Whether the primary answers a request carrying no tool result with a tool call; otherwise it refuses all. */
+    private volatile boolean primaryCallsATool;
     private volatile boolean fallbackAnswers;
     private HttpServer primaryServer;
     private HttpServer fallbackServer;
@@ -66,8 +78,11 @@ class TaskFireCallFailureTest extends FunctionalTest {
         var suffix = UUID.randomUUID().toString().substring(0, 8);
         primary = "jf1374-primary-" + suffix;
         fallback = "jf1374-fallback-" + suffix;
-        primaryServer = server(TaskFireCallFailureTest::refuse);
-        fallbackServer = server(exchange -> {
+        primaryServer = server((exchange, toolResults) -> {
+            if (primaryCallsATool && toolResults == 0) LlmReplyFixture.send(exchange, TOOL_CALL);
+            else refuse(exchange);
+        });
+        fallbackServer = server((exchange, _) -> {
             if (fallbackAnswers) LlmReplyFixture.send(exchange, answer(FALLBACK_ANSWER));
             else refuse(exchange);
         });
@@ -91,7 +106,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     @Test
     void aFireWhoseEveryCallFailsEndsFailedWithTheProvidersErrorAndRetriesInThirtySeconds() throws Exception {
-        var seeded = seed(false, 0);
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
 
@@ -108,13 +123,14 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals(FIXED_NOW.instant().plusSeconds(30).toString(), task.get("nextRunAt").getAsString(),
                 task::toString);
         assertEquals("PENDING", task.get("status").getAsString(), task::toString);
-        assertNothingCompletedOrDelivered(seeded, events);
+        assertNeitherCompletedNorDelivered(seeded, events);
+        assertEndsWithAnUnbilledApology(seeded);
         assertEquals(List.of(), categories(events, "TASK_FAILED"));
     }
 
     @Test
     void aFireWhoseFallbackFailsTooEndsFailedWithTheFallbacksErrorCarryingThePrimarys() throws Exception {
-        var seeded = seed(true, 0);
+        var seeded = seed(true, 0, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
 
@@ -132,12 +148,44 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals(FIXED_NOW.instant().plusSeconds(30).toString(), task.get("nextRunAt").getAsString(),
                 task::toString);
         assertEquals("PENDING", task.get("status").getAsString(), task::toString);
-        assertNothingCompletedOrDelivered(seeded, events);
+        assertNeitherCompletedNorDelivered(seeded, events);
+        assertEndsWithAnUnbilledApology(seeded);
+    }
+
+    @Test
+    void aFireWhoseLaterCallFailsKeepsTheUsageOfTheRoundBilledBeforeIt() throws Exception {
+        primaryCallsATool = true;
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+
+        var fired = new Fired[1];
+        ToolRegistryFixture.withCanonicalTools(() -> fired[0] = fire(seeded));
+
+        assertEquals("All retries exhausted for " + primary, fired[0].thrown().getMessage());
+        login();
+        assertRunFailed(seeded, "All retries exhausted for " + primary);
+        assertNeitherCompletedNorDelivered(seeded, fired[0].events());
+        var transcript = transcript(seeded);
+        assertEquals(List.of("user", "assistant", "tool", "assistant"),
+                transcript.stream().map(row -> row.substring(0, row.indexOf(':'))).toList(), transcript::toString);
+        assertEquals("assistant: " + APOLOGY, transcript.getLast());
+        var usage = JsonParser.parseString(Objects.requireNonNull(finalReplyUsage(seeded))).getAsJsonObject();
+        assertEquals(primary, usage.get("modelProvider").getAsString(), usage::toString);
+        assertEquals(MODEL, usage.get("modelId").getAsString(), usage::toString);
+        assertEquals(100, usage.get("prompt").getAsInt(), usage::toString);
+        assertEquals(5, usage.get("completion").getAsInt(), usage::toString);
+        assertEquals(105, usage.get("total").getAsInt(), usage::toString);
+        assertEquals(1, usage.get("calls").getAsInt(), usage::toString);
+        assertEquals("provider", usage.get("usageSource").getAsString(), usage::toString);
+        var rows = costRows(seeded);
+        assertEquals(1, rows.size(), rows::toString);
+        var row = rows.get(0).getAsJsonObject();
+        assertEquals("task", row.get("channelType").getAsString(), row::toString);
+        assertEquals(usage, JsonParser.parseString(row.get("usageJson").getAsString()), row::toString);
     }
 
     @Test
     void aFireWhoseRetriesAreSpentFailsTheTaskAndLogsTaskFailedOnce() throws Exception {
-        var seeded = seed(false, 3);
+        var seeded = seed(false, 3, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
 
@@ -151,13 +199,42 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals(3, task.get("retryCount").getAsInt(), task::toString);
         assertEquals("All retries exhausted for " + primary, task.get("lastError").getAsString(), task::toString);
         assertEquals(List.of("TASK_FAILED"), categories(events, "TASK_FAILED"));
-        assertNothingCompletedOrDelivered(seeded, events);
+        assertNeitherCompletedNorDelivered(seeded, events);
+        assertEndsWithAnUnbilledApology(seeded);
+    }
+
+    @Test
+    void aRecurringFireWhoseRetriesAreSpentFailsItsOccurrenceAndWaitsForTheNextOne() throws Exception {
+        var seeded = seed(false, 3, Task.Type.CRON);
+
+        var fired = fire(seeded);
+
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        var decision = new AtomicReference<JClawFailureHandler.Decision>();
+        var alerts = OperatorAlerts.captureTaskAlertsForTest(
+                () -> decision.set(decide(seeded, fired.thrown(), events)));
+        var next = Instant.parse("2026-12-22T09:00:00Z");
+        var error = "All retries exhausted for " + primary;
+        assertEquals(new JClawFailureHandler.Decision.NextOccurrence(next, "retries exhausted"), decision.get());
+        assertEquals(List.of(OperatorAlerts.occurrenceAlert(seeded.taskName(), seeded.agentName(), "retries exhausted",
+                error, next.atZone(ZoneId.of("UTC")))), alerts);
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("ACTIVE", task.get("status").getAsString(), task::toString);
+        assertEquals(1, task.get("failedOccurrences").getAsInt(), task::toString);
+        assertEquals(0, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(error, task.get("lastError").getAsString(), task::toString);
+        assertFalse(task.get("paused").getAsBoolean(), task::toString);
+        assertEquals(List.of("TASK_FAILED"), categories(events, "TASK_FAILED"));
+        assertNeitherCompletedNorDelivered(seeded, events);
+        assertEndsWithAnUnbilledApology(seeded);
     }
 
     @Test
     void aFireTheFallbackAnsweredCompletesAndDeliversItsAnswer() throws Exception {
         fallbackAnswers = true;
-        var seeded = seed(true, 0);
+        var seeded = seed(true, 0, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
 
@@ -174,7 +251,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     @Test
     void aChatTurnWhoseEveryCallFailsRepliesWithTheApology() throws Exception {
-        var seeded = seed(false, 0);
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
         var reply = new AtomicReference<String>();
         var error = new AtomicReference<Throwable>();
 
@@ -197,12 +274,15 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     // === Seeding and firing ===
 
-    private record Seeded(long agentId, String agentName, long conversationId, long taskId) {}
+    private record Seeded(long agentId, String agentName, long conversationId, long taskId, String taskName) {}
 
     private record Fired(Throwable thrown, List<EventLogger.Captured> events) {}
 
-    /** An agent on the refusing primary, its web conversation, and a one-shot task delivering there. */
-    private Seeded seed(boolean withFallback, int retryCount) {
+    /**
+     * An agent on the primary, its web conversation, and a task delivering there: a one-shot, or a CRON task due
+     * daily at 09:00 UTC.
+     */
+    private Seeded seed(boolean withFallback, int retryCount, Task.Type type) {
         var name = "jf1374-" + UUID.randomUUID().toString().substring(0, 8);
         return Tx.run(() -> {
             var agent = AgentService.create(name, primary, MODEL, null, null, false);
@@ -216,8 +296,12 @@ class TaskFireCallFailureTest extends FunctionalTest {
             task.agent = agent;
             task.name = "Morning report " + name;
             task.description = PROMPT;
-            task.type = Task.Type.IMMEDIATE;
-            task.status = Task.Status.PENDING;
+            task.type = type;
+            task.status = type == Task.Type.CRON ? Task.Status.ACTIVE : Task.Status.PENDING;
+            if (type == Task.Type.CRON) {
+                task.cronExpression = "0 0 9 * * *";
+                task.timezone = "UTC";
+            }
             task.maxRetries = 3;
             task.retryCount = retryCount;
             task.delivery = "web:" + convo.id;
@@ -225,7 +309,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
             task.createdAt = Instant.now();
             task.updatedAt = Instant.now();
             task.save();
-            return new Seeded(agent.id, agent.name, convo.id, task.id);
+            return new Seeded(agent.id, agent.name, convo.id, task.id, task.name);
         });
     }
 
@@ -274,13 +358,18 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertTrue(run.get("deliveryStatus").isJsonNull(), run::toString);
     }
 
-    /** No TASK_COMPLETED or delivery, nothing in the delivery conversation, and no apology saved as the reply. */
-    private static void assertNothingCompletedOrDelivered(Seeded seeded, List<EventLogger.Captured> events) {
+    /** No TASK_COMPLETED or delivery logged, and nothing in the delivery conversation. */
+    private static void assertNeitherCompletedNorDelivered(Seeded seeded, List<EventLogger.Captured> events) {
         var categories = events.stream().map(EventLogger.Captured::category).toList();
         assertFalse(categories.contains("TASK_COMPLETED"), categories::toString);
         assertFalse(categories.contains("TASK_DELIVERED"), categories::toString);
         assertEquals(List.of(), delivered(seeded));
-        assertEquals(List.of("user: " + PROMPT), transcript(seeded));
+    }
+
+    /** The run ends on the apology, which carries no usage when no round answered. */
+    private static void assertEndsWithAnUnbilledApology(Seeded seeded) {
+        assertEquals(List.of("user: " + PROMPT, "assistant: " + APOLOGY), transcript(seeded));
+        assertNull(finalReplyUsage(seeded));
     }
 
     private JsonObject onlyRun(Seeded seeded) {
@@ -291,6 +380,11 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     private JsonObject task(Seeded seeded) {
         return JsonParser.parseString(getContent(GET("/api/tasks/" + seeded.taskId()))).getAsJsonObject();
+    }
+
+    private JsonArray costRows(Seeded seeded) {
+        return JsonParser.parseString(getContent(GET("/api/metrics/cost?agentId=" + seeded.agentId())))
+                .getAsJsonObject().getAsJsonArray("rows");
     }
 
     private void login() {
@@ -311,6 +405,15 @@ class TaskFireCallFailureTest extends FunctionalTest {
                 rows.add(message.role + ": " + message.content);
             }
             return rows;
+        });
+    }
+
+    private static String finalReplyUsage(Seeded seeded) {
+        return Tx.run(() -> {
+            TaskRunMessage reply = TaskRunMessage.find("taskRun.task.id = ?1 AND role = ?2 ORDER BY id DESC",
+                    seeded.taskId(), MessageRole.ASSISTANT).first();
+            assertNotNull(reply, "the run saved a final reply");
+            return reply.usageJson;
         });
     }
 
@@ -341,15 +444,21 @@ class TaskFireCallFailureTest extends FunctionalTest {
     // === Stub providers ===
 
     private interface Responder {
-        void respond(HttpExchange exchange) throws IOException;
+        void respond(HttpExchange exchange, int toolResults) throws IOException;
     }
 
+    /** A chat-completions server answering by {@code responder}, told how many tool results each request carries. */
     private static HttpServer server(Responder responder) throws IOException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/chat/completions", exchange -> {
             try {
-                exchange.getRequestBody().readAllBytes();
-                responder.respond(exchange);
+                var request = JsonParser.parseString(
+                        new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+                var toolResults = 0;
+                for (var m : request.getAsJsonArray("messages")) {
+                    if ("tool".equals(m.getAsJsonObject().get("role").getAsString())) toolResults++;
+                }
+                responder.respond(exchange, toolResults);
             } finally {
                 exchange.close();
             }
