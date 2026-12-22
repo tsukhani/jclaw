@@ -34,12 +34,12 @@ class MemorySubjectTest extends UnitTest {
 
     @Test
     void onlyAMemoryThatStatesTheOwnersNameCountsAsOne() {
-        assertTrue(MemorySubject.statesOwnerName("The user's name is Tarun.", null));
-        assertTrue(MemorySubject.statesOwnerName("The user goes by the name Tarun.", null));
-        assertTrue(MemorySubject.statesOwnerName("Tarun prefers to be called Ty.", "Tarun"));
-        assertTrue(MemorySubject.statesOwnerName("Tarun's full name is Tarun Sukhani.", "Tarun"));
+        assertTrue(MemorySubject.statesOwnerName("The user's name is Priya.", null));
+        assertTrue(MemorySubject.statesOwnerName("The user goes by the name Priya.", null));
+        assertTrue(MemorySubject.statesOwnerName("Priya prefers to be called Pia.", "Priya"));
+        assertTrue(MemorySubject.statesOwnerName("Priya's full name is Priya Nair.", "Priya"));
         assertFalse(MemorySubject.statesOwnerName("The user's son's name is Theo.", null), "a child's name is a memory");
-        assertFalse(MemorySubject.statesOwnerName("Tarun prefers metric units.", "Tarun"));
+        assertFalse(MemorySubject.statesOwnerName("Priya prefers metric units.", "Priya"));
     }
 
     @Test

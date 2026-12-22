@@ -42,7 +42,7 @@ released install: see [Optional extras](INSTALL.md#optional-extras).
 ## Clone
 
 ```bash
-git clone https://bitbucket.abundent.com/scm/jclaw/jclaw.git
+git clone <origin-url>      # the team's Bitbucket origin; ask a maintainer for its URL
 cd jclaw
 ```
 

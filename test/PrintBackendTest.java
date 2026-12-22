@@ -355,11 +355,11 @@ class PrintBackendTest extends UnitTest {
         // separately. Keying the merge by port showed the operator the same
         // device three times, each row a different protocol, with no indication
         // which to choose.
-        var ipp = new DiscoveredPrinter("Canon", "192.168.68.60", 631,
+        var ipp = new DiscoveredPrinter("Canon", "192.168.1.60", 631,
                 PrintProtocol.IPP, Map.of());
-        var raw = new DiscoveredPrinter("Canon", "192.168.68.60", 9100,
+        var raw = new DiscoveredPrinter("Canon", "192.168.1.60", 9100,
                 PrintProtocol.RAW, Map.of());
-        var lpd = new DiscoveredPrinter("Canon", "192.168.68.60", 515,
+        var lpd = new DiscoveredPrinter("Canon", "192.168.1.60", 515,
                 PrintProtocol.LPD, Map.of());
 
         // PrintProtocol is declared in capability order, so the ordinal is the

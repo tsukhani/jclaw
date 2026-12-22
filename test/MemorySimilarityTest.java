@@ -58,7 +58,7 @@ class MemorySimilarityTest extends UnitTest {
      */
     @Test
     void paraphraseWithNoSharedWordingIsBeyondTheLexicalRule() {
-        assertFalse(dup("Tarun has a reminder scheduled for the last Friday of every month at 5 PM to pay salaries.",
+        assertFalse(dup("Priya has a reminder scheduled for the last Friday of every month at 5 PM to pay salaries.",
                 "The user has a recurring reminder to pay salaries on the last Friday of every month at 5:00 PM."));
     }
 

@@ -239,30 +239,30 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
     void aNameTheOwnerStatesGoesToUserMdNotToMemory() {
         var name = "agent-states-name";
         services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Tarun\n");
+        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
         MemoryAutoCapture.Extractor extractor = msgs -> """
-                {"memories":[{"text":"Tarun prefers to be called Ty","category":"preference","importance":0.6},
-                             {"text":"Tarun works at Acme Corp on widgets","category":"fact","importance":0.6}],
-                 "ownerName":"Ty"}""";
-        MemoryAutoCapture.capture(agentId(name), name, "Call me Ty from now on. I work at Acme Corp on widgets", "Will do, Ty.",
+                {"memories":[{"text":"Priya prefers to be called Pia","category":"preference","importance":0.6},
+                             {"text":"Priya works at Acme Corp on widgets","category":"fact","importance":0.6}],
+                 "ownerName":"Pia"}""";
+        MemoryAutoCapture.capture(agentId(name), name, "Call me Pia from now on. I work at Acme Corp on widgets", "Will do, Pia.",
                 extractor, null, freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.HUMAN_TURN));
 
-        assertEquals("Ty", services.WorkspaceFiles.ownerName(name));
-        assertTrue(services.WorkspaceFiles.readWorkspaceFile(name, "USER.md").contains("Also known as: Tarun"),
+        assertEquals("Pia", services.WorkspaceFiles.ownerName(name));
+        assertTrue(services.WorkspaceFiles.readWorkspaceFile(name, "USER.md").contains("Also known as: Priya"),
                 "the earlier name stays an alias");
         var texts = MemoryStoreFactory.get().list(agentId(name)).stream().map(MemoryStore.MemoryEntry::text).toList();
-        assertEquals(java.util.List.of("Tarun works at Acme Corp on widgets"), texts, "the name is not stored as a memory");
+        assertEquals(java.util.List.of("Priya works at Acme Corp on widgets"), texts, "the name is not stored as a memory");
     }
 
     @Test
     void aGuestCannotRenameTheOwner() {
         var name = "agent-guest-rename";
         services.WorkspaceFiles.resetWorkspace(name);
-        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Tarun\n");
+        services.WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName: Priya\n");
         MemoryAutoCapture.Extractor extractor = msgs -> "{\"memories\":[],\"ownerName\":\"Priya\"}";
         MemoryAutoCapture.capture(agentId(name), name, "[Priya (id 3)]: My name is Priya and I work at Acme on widgets", "Hi Priya.",
                 extractor, null, freshBreaker(), memory.MemoryProvenance.extractor("m", models.MemoryAuthorType.GUEST_TURN));
-        assertEquals("Tarun", services.WorkspaceFiles.ownerName(name));
+        assertEquals("Priya", services.WorkspaceFiles.ownerName(name));
     }
 
     // ─── JF-147: a guest's turn never writes the core tier ───────────────────

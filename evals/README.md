@@ -615,7 +615,7 @@ concatenated with the statement for both the vector and the keyword leg, never r
 into a prompt. Retrieval otherwise matches a question against a statement, and those are
 further apart than the statement is from unrelated memories: on this corpus "the user's
 son Mateo has the nickname Ziggy" scored 0.588 against "what do I call my children?"
-while "the user's name is Tarun" scored 0.656. Keying it turns the comparison into
+while "the user's name is <name>" scored 0.656. Keying it turns the comparison into
 question-to-question, which the same model scores at 0.830.
 
 Keys are combined with the statement rather than replacing it, from a measurement worth

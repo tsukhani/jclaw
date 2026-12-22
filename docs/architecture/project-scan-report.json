@@ -7,8 +7,8 @@
   },
   "mode": "full_rescan",
   "scan_level": "deep",
-  "project_root": "/Users/tarun/Programming/jclaw",
-  "project_knowledge": "/Users/tarun/Programming/jclaw/docs/architecture",
+  "project_root": ".",
+  "project_knowledge": "docs/architecture",
   "completed_steps": [
     {
       "step": "step_0.5",

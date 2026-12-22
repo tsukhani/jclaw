@@ -57,7 +57,7 @@ test("a clean compile yields no records", () => {
 // ./gradlew test --tests ScratchFailProbeTest, a scratch class whose addsUp() asserts 3 == 2 + 2, whose archShaped()
 // throws an ArchUnit-shaped AssertionError and whose passes() passes.
 const GRADLE_REPORT = `<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="ScratchFailProbeTest" tests="3" skipped="0" failures="2" errors="0" timestamp="2026-12-02T07:06:59.265Z" hostname="MacBook-Pro-6.local" time="0.025">
+<testsuite name="ScratchFailProbeTest" tests="3" skipped="0" failures="2" errors="0" timestamp="2026-12-02T07:06:59.265Z" hostname="test-host.local" time="0.025">
   <properties/>
   <testcase name="addsUp()" classname="ScratchFailProbeTest" time="0.01">
     <failure message="org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;4&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;4&gt;
@@ -102,7 +102,7 @@ test("a passing testcase Gradle closes in its own tag takes no failure of the ne
 
 test("a passing suite yields no records", () => {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="ScratchPlainProbe" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-02T07:07:00.486Z" hostname="MacBook-Pro-6.local" time="0.011">
+<testsuite name="ScratchPlainProbe" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-02T07:07:00.486Z" hostname="test-host.local" time="0.011">
   <properties/>
   <testcase name="plainJUnitRuns()" classname="ScratchPlainProbe" time="0.007"/>
   <system-out><![CDATA[]]></system-out>

@@ -863,7 +863,7 @@ public final class WorkspaceFiles {
                 text -> withOwnerName(text.isEmpty() ? USER_TEMPLATE : text, name));
     }
 
-    /** The value with surrounding Markdown emphasis removed: **Tarun** and _Tarun_ both read as Tarun. */
+    /** The value with surrounding Markdown emphasis removed: **Priya** and _Tarun_ both read as Priya. */
     private static String withoutEmphasis(String value) {
         return value.strip().replaceAll("^[*_]+", "").replaceAll("[*_]+$", "").strip();
     }

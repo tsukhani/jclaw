@@ -5,7 +5,7 @@
 //
 //   1. New Item → Pipeline → name "JClaw Renovate".
 //   2. Pipeline definition: "Pipeline script from SCM"
-//      → SCM: Git, URL: https://bitbucket.abundent.com/scm/jclaw/jclaw.git
+//      → SCM: Git, URL: the team's Bitbucket Server clone URL (…/scm/jclaw/jclaw.git)
 //      → Branch: */main
 //      → Script Path: Jenkinsfile.renovate
 //   3. Save. The cron trigger inside this file fires it weekly on its own;
@@ -87,10 +87,14 @@ pipeline {
                     // treats RENOVATE_PASSWORD as the PAT for HTTP basic
                     // auth, same model Bitbucket Server itself uses).
                     //
+                    // RENOVATE_ENDPOINT is the server this job clones from:
+                    // GIT_URL less its /scm/... path, so this public file
+                    // names no host (JF-1391).
+                    //
                     // RENOVATE_REPOSITORIES uses Bitbucket Server's
                     // "<projectKey>/<repoSlug>" form — both lowercase.
                     // The project key is the URL segment after /scm/ in
-                    // https://bitbucket.abundent.com/scm/jclaw/jclaw.git.
+                    // the job's clone URL, …/scm/jclaw/jclaw.git.
                     //
                     // GITHUB_COM_TOKEN is read by Renovate transparently to
                     // hit the github.com REST API for release-note lookups
@@ -127,7 +131,7 @@ pipeline {
                         set +x
                         docker run --rm \\
                             -e RENOVATE_PLATFORM=bitbucket-server \\
-                            -e RENOVATE_ENDPOINT=https://bitbucket.abundent.com \\
+                            -e RENOVATE_ENDPOINT="${GIT_URL%%/scm/*}" \\
                             -e RENOVATE_USERNAME="$RENOVATE_USERNAME" \\
                             -e RENOVATE_PASSWORD="$RENOVATE_PASSWORD" \\
                             -e RENOVATE_GIT_AUTHOR='Renovate Bot <renovate@abundent.com>' \\

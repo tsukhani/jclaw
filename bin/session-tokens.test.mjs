@@ -60,7 +60,7 @@ test("the report prints counts and sizes, never a transcript's text or a file it
 });
 
 test("a project's transcripts are found in the folder Claude Code names after its path", () => {
-  strictEqual(projectDir("/Users/t/Programming/jclaw", "/h"), "/h/.claude/projects/-Users-t-Programming-jclaw");
+  strictEqual(projectDir("/Users/op/Programming/jclaw", "/h"), "/h/.claude/projects/-Users-op-Programming-jclaw");
   strictEqual(projectDir("/srv/my_repo.v2", "/h"), "/h/.claude/projects/-srv-my-repo-v2");
 });
 

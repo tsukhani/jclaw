@@ -53,7 +53,7 @@ describe('Remote/Local grouping', () => {
     baseEndpoints(
       [],
       [
-        { key: 'provider.llama-cpp.baseUrl', value: 'http://100.108.220.119:8080/v1' },
+        { key: 'provider.llama-cpp.baseUrl', value: 'http://100.64.12.34:8080/v1' },
         declare('llama-cpp', false),
         { key: 'provider.together.baseUrl', value: 'https://api.together.xyz/v1' },
         declare('together', true),
@@ -68,7 +68,7 @@ describe('Remote/Local grouping', () => {
   it('groups a provider that is absent from /api/providers', async () => {
     baseEndpoints(
       [],
-      [{ key: 'provider.llama-cpp.baseUrl', value: 'http://100.108.220.119:8080/v1' }, declare('llama-cpp', true)],
+      [{ key: 'provider.llama-cpp.baseUrl', value: 'http://100.64.12.34:8080/v1' }, declare('llama-cpp', true)],
     )
     const component = await mountProviders()
 
@@ -80,7 +80,7 @@ describe('Remote/Local grouping', () => {
     // escape hatch, and ConfigService rejects a non-boolean on the way in.
     baseEndpoints(
       [],
-      [{ key: 'provider.llama-cpp.baseUrl', value: 'http://100.108.220.119:8080/v1' }, declare('llama-cpp', true)],
+      [{ key: 'provider.llama-cpp.baseUrl', value: 'http://100.64.12.34:8080/v1' }, declare('llama-cpp', true)],
     )
     const component = await mountProviders()
 

@@ -24,7 +24,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
 
     /** Stored first. */
     private static final String STORED =
-            "Tarun has a reminder scheduled for the last Friday of every month at 5 PM to pay salaries.";
+            "Priya has a reminder scheduled for the last Friday of every month at 5 PM to pay salaries.";
     /** Same fact, different wording — containment 0.818, under any safe lexical bound. */
     private static final String PARAPHRASE =
             "The user has a recurring reminder to pay salaries on the last Friday of every month at 5:00 PM.";

@@ -67,15 +67,15 @@ function reportOf(run, history, host) {
   return render({ analysis, conformance: { pass: true, results: [] }, versions, turns: [], history: history.map(e => ({ versions, ...e })), host: 'testhost' })
 }
 const changes = (text) => text.slice(text.indexOf('**Against the previous'), text.indexOf('## Per-task')).split('\n').filter(Boolean)
-const busyAt = (otherCoresMedian) => ({ cpus: 48, load1Median: 2.4, load1Peak: 3.1, otherCoresMedian, otherCoresPeak: 12, users: [] })
+const busyAt = (otherCoresMedian) => ({ cpus: 32, load1Median: 2.4, load1Peak: 3.1, otherCoresMedian, otherCoresPeak: 12, users: [] })
 
 test('the report names a harness worth a look with the host then and now, and says when none moved or it was left out', () => {
   const base = entryOf(runOf(1), { hostLoad: busyAt(0.4) })
   assert.deepEqual(changes(reportOf(runOf(1.2), [base], busyAt(9.6))).slice(2), [
-    "- **Worth a look:** JClaw's own time moved +20% across its 8 tasks, the median of their changes (Mann–Whitney p below 0.0001 over 120 turns then and 120 now). Outside the harnesses the host used a median of 0.4 cores then and 9.6 now, of 48.",
+    "- **Worth a look:** JClaw's own time moved +20% across its 8 tasks, the median of their changes (Mann–Whitney p below 0.0001 over 120 turns then and 120 now). Outside the harnesses the host used a median of 0.4 cores then and 9.6 now, of 32.",
     'A move across tasks is a first sign, not proof of a slowdown: its 10% line was set on five identical runs from one quiet night. Across those and three more in the daytime it moved by 6.8% at most.',
   ])
-  assert.equal(changes(reportOf(runOf(1.2), [{ ...base, hostLoad: undefined }], busyAt(9.6)))[2].endsWith(' Outside the harnesses the host used a median of 9.6 of its 48 cores; that run did not record it.'), true)
+  assert.equal(changes(reportOf(runOf(1.2), [{ ...base, hostLoad: undefined }], busyAt(9.6)))[2].endsWith(' Outside the harnesses the host used a median of 9.6 of its 32 cores; that run did not record it.'), true)
   assert.deepEqual(changes(reportOf(runOf(1), [base], busyAt(0.4))).slice(2), ["No harness's own time moved by 10% or more across its tasks with a rank test p below 0.01."])
   assert.deepEqual(changes(reportOf(runOf(1.2), [{ ...base, ownSamples: undefined }], busyAt(0.4))).slice(2), ["The check across tasks was left out: that run's history line keeps no per-turn own times."])
 })
@@ -88,7 +88,7 @@ test('the history keeps each harness\'s own time per timed turn to 0.01 ms, and 
   const meta = { at: '2026-11-25T00:00:00.000Z', model: 'm' }
   const entry = historyEntry({ analysis: { meta, rows, summary: {}, memory: null, host: { ...busyAt(0.4), users: [{ user: 'root', cores: 0.1 }] } }, versions: {}, host: 'testhost', runDir: '/r' })
   assert.deepEqual(entry.ownSamples, { jclaw: [12.35], openclaw: [], hermes: [205] })
-  assert.deepEqual(entry.hostLoad, { cpus: 48, load1Median: 2.4, load1Peak: 3.1, otherCoresMedian: 0.4, otherCoresPeak: 12 })
+  assert.deepEqual(entry.hostLoad, { cpus: 32, load1Median: 2.4, load1Peak: 3.1, otherCoresMedian: 0.4, otherCoresPeak: 12 })
   assert.equal(historyEntry({ analysis: { meta, rows, summary: {}, memory: null, host: null }, versions: {}, host: 'testhost', runDir: '/r' }).hostLoad, undefined)
 })
 
@@ -101,14 +101,14 @@ const tick = (s, busy, harness, byUser) => ({ kind: 'memory', host: { load1: s, 
 
 test('the host summary turns ticks into the cores used outside the harnesses, by user, never below zero', () => {
   const lines = [
-    tick(1, 100, 50, { jenkins: 0, root: 40 }),
-    tick(2, 300, 100, { jenkins: 100, root: 50 }), // 150 busy outside the trees: 1.5 cores
-    tick(3, 380, 180, { jenkins: 100, root: 30 }), // none outside; root's sum fell as another user reaped its process
-    tick(4, 780, 200, { jenkins: 400, root: 40 }), // 380 outside: 3.8 cores
+    tick(1, 100, 50, { ci: 0, root: 40 }),
+    tick(2, 300, 100, { ci: 100, root: 50 }), // 150 busy outside the trees: 1.5 cores
+    tick(3, 380, 180, { ci: 100, root: 30 }), // none outside; root's sum fell as another user reaped its process
+    tick(4, 780, 200, { ci: 400, root: 40 }), // 380 outside: 3.8 cores
   ]
   assert.deepEqual(summarizeHost(lines), {
     cpus: 4, load1Median: 2.5, load1Peak: 4, otherCoresMedian: 1.5, otherCoresPeak: 3.8,
-    users: [{ user: 'jenkins', cores: 400 / 1200 * 4 }, { user: 'root', cores: 20 / 1200 * 4 }],
+    users: [{ user: 'ci', cores: 400 / 1200 * 4 }, { user: 'root', cores: 20 / 1200 * 4 }],
   })
   assert.deepEqual(summarizeHost([{ kind: 'memory', host: { load1: 1.5, cpus: 8 } }, { kind: 'memory', host: { load1: 2.5, cpus: 8 } }]),
     { cpus: 8, load1Median: 2, load1Peak: 2.5, otherCoresMedian: null, otherCoresPeak: null, users: [] })
@@ -118,9 +118,9 @@ test('the host summary turns ticks into the cores used outside the harnesses, by
 const hostSection = (text) => text.slice(text.indexOf('## Host'), text.indexOf('## Wrong')).split('\n').filter(Boolean)
 
 test('the report shows the host\'s load and who else used its CPU, naming the benchmark\'s own user, and what it could not read', () => {
-  const users = [{ user: 'jenkins', cores: 6.04 }, { user: 'harnessbench', cores: 0.21 }, { user: 'root', cores: 0.05 }, { user: 'nobody', cores: 0.04 }]
+  const users = [{ user: 'ci', cores: 6.04 }, { user: 'harnessbench', cores: 0.21 }, { user: 'root', cores: 0.05 }, { user: 'nobody', cores: 0.04 }]
   assert.deepEqual(hostSection(reportOf(runOf(1), [], { ...busyAt(0.4), users })), ['## Host during the run',
-    "Sampled with memory, when no request was in flight. The 1-minute load average was 2.4 at the median and 3.1 at the most, on 48 cores. Processes outside the three harnesses' trees used 0.4 cores at the median between consecutive samples and 12.0 at the most. Averaged over the run, by user: jenkins 6.0, harnessbench (this benchmark's proxy and driver) 0.2, root 0.1."])
+    "Sampled with memory, when no request was in flight. The 1-minute load average was 2.4 at the median and 3.1 at the most, on 32 cores. Processes outside the three harnesses' trees used 0.4 cores at the median between consecutive samples and 12.0 at the most. Averaged over the run, by user: ci 6.0, harnessbench (this benchmark's proxy and driver) 0.2, root 0.1."])
   assert.deepEqual(hostSection(reportOf(runOf(1), [], { cpus: 8, load1Median: 2, load1Peak: 2.5, otherCoresMedian: null, otherCoresPeak: null, users: [] })), ['## Host during the run',
     "Sampled with memory, when no request was in flight. The 1-minute load average was 2.0 at the median and 2.5 at the most, on 8 cores. Which processes kept the host busy is read from Linux's /proc, so it is not known here."])
   assert.deepEqual(hostSection(reportOf(runOf(1), [], null)), ['## Host during the run', 'Not measured in this run.'])

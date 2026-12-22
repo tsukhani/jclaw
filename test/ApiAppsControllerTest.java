@@ -57,7 +57,7 @@ class ApiAppsControllerTest extends FunctionalTest {
     @Test
     void listsAValidAppWithDerivedUrlAndIcon() throws IOException {
         var slug = makeApp("""
-                {"name":"Demo","version":"1.2.3","creator":"Tarun","icon":"icon.png","price":"$9/mo"}
+                {"name":"Demo","version":"1.2.3","creator":"Priya","icon":"icon.png","price":"$9/mo"}
                 """, true);
         var response = GET("/api/apps");
         assertIsOk(response);
@@ -73,7 +73,7 @@ class ApiAppsControllerTest extends FunctionalTest {
     @Test
     void surfacesDesignatedAgentId() throws IOException {
         var slug = makeApp("""
-                {"name":"Bot","version":"1.0.0","creator":"Tarun","agent":42}
+                {"name":"Bot","version":"1.0.0","creator":"Priya","agent":42}
                 """, true);
         var body = getContent(GET("/api/apps"));
         assertTrue(body.contains("\"id\":\"" + slug + "\""), "app listed: " + body);
@@ -83,7 +83,7 @@ class ApiAppsControllerTest extends FunctionalTest {
     @Test
     void agentIsNullWhenManifestOmitsIt() throws IOException {
         makeApp("""
-                {"name":"NoAgent","version":"1.0.0","creator":"Tarun"}
+                {"name":"NoAgent","version":"1.0.0","creator":"Priya"}
                 """, true);
         assertTrue(getContent(GET("/api/apps")).contains("\"agent\":null"),
                 "an app without an agent field surfaces agent:null");

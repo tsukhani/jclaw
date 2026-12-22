@@ -48,7 +48,7 @@ describe('Apps page', () => {
   it('renders a card per app with name/version/creator/price and a new-tab launch link', async () => {
     appsEndpoint([
       { id: 'proposal-generator', url: '/apps/proposal-generator/', name: 'Proposal Generator',
-        version: '1.2.3', creator: 'Tarun', icon: '/apps/proposal-generator/icon.png', price: '$9/mo', description: null },
+        version: '1.2.3', creator: 'Priya', icon: '/apps/proposal-generator/icon.png', price: '$9/mo', description: null },
     ])
     const c = await mountSuspended(Apps)
     await flushPromises()
@@ -62,7 +62,7 @@ describe('Apps page', () => {
     const text = c.text()
     expect(text).toContain('Proposal Generator')
     expect(text).toContain('v1.2.3')
-    expect(text).toContain('Tarun')
+    expect(text).toContain('Priya')
     expect(text).toContain('$9/mo')
     expect(card.find('img').attributes('src')).toBe('/apps/proposal-generator/icon.png')
   })
@@ -128,7 +128,7 @@ describe('Apps page', () => {
   it('per-card update affordance hands off a scoped update request with a version bump', async () => {
     appsEndpoint([
       { id: 'proposal-generator', url: '/apps/proposal-generator/', name: 'Proposal Generator',
-        version: '1.2.3', creator: 'Tarun', icon: null, price: null, description: null },
+        version: '1.2.3', creator: 'Priya', icon: null, price: null, description: null },
     ])
     const c = await mountSuspended(Apps)
     await flushPromises()

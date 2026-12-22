@@ -1,6 +1,6 @@
 # Scrape corpus
 
-The measuring stick for [JCLAW-1080](https://jira.abundent.com/browse/JCLAW-1080). `corpus.json`
+The measuring stick for JCLAW-1080. `corpus.json`
 is what `./jclaw.sh scrapetest` runs against; `prevalence.json` turns its per-stratum results into
 a real-world estimate.
 

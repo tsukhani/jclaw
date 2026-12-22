@@ -18,7 +18,7 @@ How to set up, run, test, and iterate on jclaw locally.
 ## Clone + bootstrap
 
 ```bash
-git clone https://bitbucket.abundent.com/scm/jclaw/jclaw.git
+git clone <origin-url>      # the team's Bitbucket origin
 cd jclaw
 ./jclaw.sh setup            # wires git hooks, installs frontend deps, generates .env, verifies remotes
 ```

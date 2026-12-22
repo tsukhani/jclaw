@@ -196,7 +196,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 "suffix strip must coexist with trailing args");
         assertEquals(Commands.Command.NEW, Commands.parse("  /new@some_bot  ").orElseThrow(),
                 "surrounding whitespace + suffix both handled");
-        assertTrue(Commands.parse("/tarun@jclaw_bot").isEmpty(),
+        assertTrue(Commands.parse("/priya@jclaw_bot").isEmpty(),
                 "unknown command keeps falling through even with a bot suffix");
     }
 
@@ -209,7 +209,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void parseReturnsEmptyForUnknownSlashCommand() {
-        assertTrue(Commands.parse("/tarun").isEmpty(),
+        assertTrue(Commands.parse("/priya").isEmpty(),
                 "unknown slash commands must pass through so LLM sees them");
         assertTrue(Commands.parse("/start").isEmpty(),
                 "/start is Telegram's auto-onboarding — reserved for JCLAW-97");

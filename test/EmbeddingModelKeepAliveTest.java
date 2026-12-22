@@ -66,7 +66,7 @@ class EmbeddingModelKeepAliveTest extends UnitTest {
      */
     @Test
     void pinsADeclaredSelfHostedBackendReachedOverAVpn() {
-        var tailnet = "http://100.108.220.119:11434/v1";
+        var tailnet = "http://100.64.12.34:11434/v1";
         assertEquals(Strategy.NONE,
                 EmbeddingModelKeepAlive.strategyFor("ollama-local", tailnet, false));
         assertEquals(Strategy.OLLAMA_KEEP_ALIVE,
@@ -77,7 +77,7 @@ class EmbeddingModelKeepAliveTest extends UnitTest {
     @Test
     void theDeclarationDoesNotInventAPinForABackendThatHasNone() {
         assertEquals(Strategy.NONE,
-                EmbeddingModelKeepAlive.strategyFor("vllm-remote", "http://100.108.220.119:8000/v1", true));
+                EmbeddingModelKeepAlive.strategyFor("vllm-remote", "http://100.64.12.34:8000/v1", true));
     }
 
     /** The classification names a provider; with no URL there is no host to pin against. */

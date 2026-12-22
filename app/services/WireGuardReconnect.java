@@ -82,7 +82,7 @@ public final class WireGuardReconnect {
     private static final String NOT_RECONNECTED = "No WireGuard tunnel was reconnected: ";
     private static final Duration SETTLE_POLL = Duration.ofMillis(250);
 
-    /** {@code * (Connected)  <id> VPN (com.wireguard.macos) "abundent"  [VPN:com.wireguard.macos]}: status, id, kind
+    /** {@code * (Connected)  <id> VPN (com.wireguard.macos) "office"  [VPN:com.wireguard.macos]}: status, id, kind
      *  and type, name. */
     private static final Pattern SERVICE_LINE =
             Pattern.compile("^\\s*\\*?\\s*\\(([^)]*)\\)\\s+(\\S+)\\s+(.*?)\\s*\"(.*)\"\\s+\\[[^\\]]*\\]\\s*$");

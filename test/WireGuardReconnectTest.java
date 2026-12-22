@@ -39,16 +39,16 @@ class WireGuardReconnectTest extends UnitTest {
     private static final String NEW = "198.51.100.7";
     private static final String HEADER = "Available network connection services in the current set (*=enabled):";
     private static final String TOO_MANY_CHECKS = "Too many checks are running at once. JClaw checks again in a minute.";
-    private static final List<String> RECONNECT = List.of("list", "show abundent", "stop abundent", "status abundent",
-            "start abundent", "status abundent");
-    private static final List<String> OWED_START = List.of("status abundent", "start abundent", "status abundent");
-    private static final String SINCE = "the WireGuard tunnel \"abundent\", since https://jclaw.example.com did not "
+    private static final List<String> RECONNECT = List.of("list", "show office", "stop office", "status office",
+            "start office", "status office");
+    private static final List<String> OWED_START = List.of("status office", "start office", "status office");
+    private static final String SINCE = "the WireGuard tunnel \"office\", since https://jclaw.example.com did not "
             + "answer 2 checks in a row";
     private static final String FIRST_RECONNECT = "info: Reconnected " + SINCE;
     private static final String STARTS_AGAIN = "; JClaw starts it again at the next failed check that finds it "
             + "Disconnected";
 
-    /** Each command run, as its verb and quoted name: {@code stop abundent}. */
+    /** Each command run, as its verb and quoted name: {@code stop office}. */
     private final List<String> ran = new ArrayList<>();
     /** Answers by command; a command not here is answered by the stand-in tunnels in {@link #tunnels}. */
     private final Map<String, Result> answers = new HashMap<>();
@@ -62,8 +62,8 @@ class WireGuardReconnectTest extends UnitTest {
     @BeforeEach
     void standIn() {
         putBack();
-        tunnels.put("abundent", "Connected");
-        endpoints.put("abundent", ENDPOINT_HOST + ":51820");
+        tunnels.put("office", "Connected");
+        endpoints.put("office", ENDPOINT_HOST + ":51820");
         dns.put(URL_HOST, Set.of(OLD));
         dns.put(ENDPOINT_HOST, Set.of(OLD));
         WireGuardReconnect.setRunnerForTest(recordingRunner(_ -> null));
@@ -102,7 +102,7 @@ class WireGuardReconnectTest extends UnitTest {
         var third = afterCheck(failed());
         var fourth = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office", "list", "show office"), ran);
         assertEquals(List.of(), third);
         assertEquals(List.of(), fourth);
     }
@@ -121,10 +121,10 @@ class WireGuardReconnectTest extends UnitTest {
         var stillDown = afterCheck(failed());
 
         assertEquals(RECONNECT, after);
-        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"abundent\", since its endpoint vpn.example.net "
+        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"office\", since its endpoint vpn.example.net "
                 + "now resolves to 198.51.100.7 rather than 203.0.113.5"), caughtUp);
         assertEquals(List.of(), stillDown);
-        assertEquals(1, ran.stream().filter("stop abundent"::equals).count());
+        assertEquals(1, ran.stream().filter("stop office"::equals).count());
     }
 
     @Test
@@ -140,7 +140,7 @@ class WireGuardReconnectTest extends UnitTest {
         dns.put(ENDPOINT_HOST, Set.of(NEW));
         var rotated = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office", "list", "show office"), ran);
         assertEquals(List.of(), shrunk);
         assertEquals(List.of(), rotated);
     }
@@ -155,7 +155,7 @@ class WireGuardReconnectTest extends UnitTest {
         var grown = afterCheck(failed());
 
         assertEquals(RECONNECT, ran);
-        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"abundent\", since its endpoint vpn.example.net "
+        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"office\", since its endpoint vpn.example.net "
                 + "now resolves to 198.51.100.7, 203.0.113.5 rather than 203.0.113.5"), grown);
     }
 
@@ -217,7 +217,7 @@ class WireGuardReconnectTest extends UnitTest {
         var second = afterCheck(failed());
         var third = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office", "list", "show office"), ran);
         assertEquals(List.of("warn: No WireGuard tunnel was reconnected: no WireGuard tunnel's endpoint resolves to "
                 + "an address of jclaw.example.com"), second);
         assertEquals(List.of(), third);
@@ -225,16 +225,16 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void twoMatchingTunnelsReconnectNeither() {
-        answers.put("list", ok(list(service("Connected", "abundent"), service("Connected", "abundent-backup"))));
-        endpoints.put("abundent-backup", OLD + ":51820");
+        answers.put("list", ok(list(service("Connected", "office"), service("Connected", "office-backup"))));
+        endpoints.put("office-backup", OLD + ":51820");
         dns.put(OLD, Set.of(OLD));
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "show abundent-backup"), ran);
+        assertEquals(List.of("list", "show office", "show office-backup"), ran);
         assertEquals(List.of("warn: No WireGuard tunnel was reconnected: 2 WireGuard tunnels' endpoints resolve to "
-                + "an address of jclaw.example.com: \"abundent\", \"abundent-backup\""), second);
+                + "an address of jclaw.example.com: \"office\", \"office-backup\""), second);
     }
 
     @Test
@@ -276,41 +276,41 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void aStopThatFailsIsLoggedWithItsStderrStartsNothingAndCountsAsTheReconnect() {
-        answers.put("stop abundent", new Result(1, "", "stop connection: Permission denied\n", false));
+        answers.put("stop office", new Result(1, "", "stop connection: Permission denied\n", false));
 
         afterCheck(failed());
         var second = afterCheck(failed());
         var third = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "stop abundent", "list", "show abundent"), ran);
-        assertEquals(List.of("warn: Could not reconnect the WireGuard tunnel \"abundent\", since "
-                + "https://jclaw.example.com did not answer 2 checks in a row: scutil --nc stop \"abundent\" exited 1: "
+        assertEquals(List.of("list", "show office", "stop office", "list", "show office"), ran);
+        assertEquals(List.of("warn: Could not reconnect the WireGuard tunnel \"office\", since "
+                + "https://jclaw.example.com did not answer 2 checks in a row: scutil --nc stop \"office\" exited 1: "
                 + "stop connection: Permission denied"), second);
         assertEquals(List.of(), third);
     }
 
     @Test
     void aStartThatTimesOutIsLogged() {
-        answers.put("start abundent", new Result(Result.NOT_STARTED, "", "", true));
+        answers.put("start office", new Result(Result.NOT_STARTED, "", "", true));
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "stop abundent", "status abundent", "start abundent"), ran);
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc start \"abundent\" did not finish "
+        assertEquals(List.of("list", "show office", "stop office", "status office", "start office"), ran);
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc start \"office\" did not finish "
                 + "within 10 s" + STARTS_AGAIN), second);
     }
 
     @Test
     void aShowThatFailsIsLoggedWithItsStderrAndReconnectsNothing() {
-        answers.put("show abundent", new Result(1, "", "No service\n", false));
+        answers.put("show office", new Result(1, "", "No service\n", false));
 
         afterCheck(failed());
         var second = afterCheck(failed());
         var third = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "list", "show abundent"), ran);
-        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: scutil --nc show \"abundent\" exited 1: "
+        assertEquals(List.of("list", "show office", "list", "show office"), ran);
+        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: scutil --nc show \"office\" exited 1: "
                 + "No service"), second);
         assertEquals(List.of(), third);
     }
@@ -333,31 +333,31 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void aDisconnectedTunnelIsNeverStarted() {
-        answers.put("list", ok(list(service("Disconnected", "abundent"))));
+        answers.put("list", ok(list(service("Disconnected", "office"))));
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent"), ran);
-        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"abundent\" is Disconnected, and JClaw "
+        assertEquals(List.of("list", "show office"), ran);
+        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"office\" is Disconnected, and JClaw "
                 + "starts no tunnel it did not stop"), second);
     }
 
     @Test
     void aConnectingTunnelIsLeftToConnect() {
-        answers.put("list", ok(list(service("Connecting", "abundent"))));
+        answers.put("list", ok(list(service("Connecting", "office"))));
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent"), ran);
-        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"abundent\" is Connecting, and JClaw "
+        assertEquals(List.of("list", "show office"), ran);
+        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"office\" is Connecting, and JClaw "
                 + "reconnects only a tunnel that is Connected"), second);
     }
 
     @Test
     void aFirstReconnectLaterInTheOutageNamesHowManyChecksFailed() {
-        answers.put("list", ok(list(service("Connecting", "abundent"))));
+        answers.put("list", ok(list(service("Connecting", "office"))));
         afterCheck(failed());
         afterCheck(failed());
         answers.remove("list");
@@ -366,26 +366,26 @@ class WireGuardReconnectTest extends UnitTest {
         var third = afterCheck(failed());
 
         assertEquals(RECONNECT, ran);
-        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"abundent\", since https://jclaw.example.com "
+        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"office\", since https://jclaw.example.com "
                 + "did not answer 3 checks in a row"), third);
     }
 
     @Test
     void aNameAnotherServiceSharesIsNotReconnected() {
-        answers.put("list", ok(list(service("Connected", "abundent"),
-                "  (Disconnected)   00000000-0000-4000-8000-000000000003 IPSec             \"abundent\"   [IPSec]")));
+        answers.put("list", ok(list(service("Connected", "office"),
+                "  (Disconnected)   00000000-0000-4000-8000-000000000003 IPSec             \"office\"   [IPSec]")));
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent"), ran);
-        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: more than one service is named \"abundent\""),
+        assertEquals(List.of("list", "show office"), ran);
+        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: more than one service is named \"office\""),
                 second);
     }
 
     @Test
     void anIpv6EndpointIsMatchedByItsAddress() {
-        endpoints.put("abundent", "[2001:db8::5]:51820");
+        endpoints.put("office", "[2001:db8::5]:51820");
         dns.put("2001:db8::5", Set.of("2001:db8:0:0:0:0:0:5"));
         dns.put(URL_HOST, Set.of(OLD, "2001:db8:0:0:0:0:0:5"));
 
@@ -397,24 +397,24 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void aRemoteAddressThatIsNoHostMatchesNothing() {
-        endpoints.put("abundent", "Multiple endpoints");
+        endpoints.put("office", "Multiple endpoints");
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of("warn: No WireGuard tunnel was reconnected: no WireGuard tunnel's endpoint resolves to "
                 + "an address of jclaw.example.com"), second);
     }
 
     @Test
     void anEmptyRemoteAddressDoesNotTakeTheNextLineAsItsHost() {
-        endpoints.put("abundent", "\n  " + ENDPOINT_HOST + ":51820");
+        endpoints.put("office", "\n  " + ENDPOINT_HOST + ":51820");
 
         afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of("warn: No WireGuard tunnel was reconnected: no WireGuard tunnel's endpoint resolves to "
                 + "an address of jclaw.example.com"), second);
     }
@@ -430,8 +430,8 @@ class WireGuardReconnectTest extends UnitTest {
         afterCheck(failed());
         afterCheck(failed());
 
-        assertEquals(List.of("list", "show abundent", "stop abundent", "status abundent", "status abundent",
-                "start abundent", "status abundent"), ran);
+        assertEquals(List.of("list", "show office", "stop office", "status office", "status office",
+                "start office", "status office"), ran);
     }
 
     @Test
@@ -443,31 +443,31 @@ class WireGuardReconnectTest extends UnitTest {
         var second = afterCheck(failed(), Duration.ZERO);
 
         assertEquals(RECONNECT, ran);
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"abundent\" never reported Disconnected after "
-                + "the stop; \"abundent\" was Disconnecting rather than Connected after the start" + STARTS_AGAIN),
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"office\" never reported Disconnected after "
+                + "the stop; \"office\" was Disconnecting rather than Connected after the start" + STARTS_AGAIN),
                 second);
     }
 
     @Test
     void aStopTheTunnelIgnoresIsLoggedAsAWarningAndCountsAsTheReconnect() {
-        WireGuardReconnect.setRunnerForTest(recordingRunner(key -> key.equals("stop abundent") ? ok("") : null));
+        WireGuardReconnect.setRunnerForTest(recordingRunner(key -> key.equals("stop office") ? ok("") : null));
 
         afterCheck(failed(), Duration.ZERO);
         var second = afterCheck(failed(), Duration.ZERO);
         ran.clear();
         var third = afterCheck(failed(), Duration.ZERO);
 
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"abundent\" never reported Disconnected after "
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"office\" never reported Disconnected after "
                 + "the stop"), second);
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of(), third);
     }
 
     @Test
     void aStopThatTimesOutAfterReachingTheTunnelIsAReconnect() {
         WireGuardReconnect.setRunnerForTest(recordingRunner(key -> {
-            if (!key.equals("stop abundent")) return null;
-            tunnels.put("abundent", "Disconnected");
+            if (!key.equals("stop office")) return null;
+            tunnels.put("office", "Disconnected");
             return new Result(Result.NOT_STARTED, "", "", true);
         }));
 
@@ -479,21 +479,21 @@ class WireGuardReconnectTest extends UnitTest {
 
         assertEquals(RECONNECT, afterSecond);
         assertEquals(List.of(FIRST_RECONNECT), second);
-        assertEquals("Connected", tunnels.get("abundent"));
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals("Connected", tunnels.get("office"));
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of(), third);
     }
 
     @Test
     void aStopThatTimesOutWithoutTheTunnelEverReportingDisconnectedIsLogged() {
-        answers.put("stop abundent", new Result(Result.NOT_STARTED, "", "", true));
+        answers.put("stop office", new Result(Result.NOT_STARTED, "", "", true));
 
         afterCheck(failed(), Duration.ZERO);
         var second = afterCheck(failed(), Duration.ZERO);
 
         assertEquals(RECONNECT, ran);
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc stop \"abundent\" did not finish "
-                + "within 10 s; \"abundent\" never reported Disconnected after the stop"), second);
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc stop \"office\" did not finish "
+                + "within 10 s; \"office\" never reported Disconnected after the stop"), second);
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
     }
 
@@ -502,7 +502,7 @@ class WireGuardReconnectTest extends UnitTest {
     @Test
     void aStartThatFailsIsRunAgainAtTheNextFailedCheck() throws IOException {
         var startsLeft = new int[] {1};
-        WireGuardReconnect.setRunnerForTest(recordingRunner(key -> key.equals("start abundent") && startsLeft[0]-- > 0
+        WireGuardReconnect.setRunnerForTest(recordingRunner(key -> key.equals("start office") && startsLeft[0]-- > 0
                 ? new Result(1, "", "start connection: failed\n", false) : null));
 
         afterCheck(failed());
@@ -514,13 +514,13 @@ class WireGuardReconnectTest extends UnitTest {
         ran.clear();
         var fourth = afterCheck(failed());
 
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc start \"abundent\" exited 1: "
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": scutil --nc start \"office\" exited 1: "
                 + "start connection: failed" + STARTS_AGAIN), second);
-        assertEquals("abundent", owedAfterSecond);
+        assertEquals("office", owedAfterSecond);
         assertEquals(OWED_START, afterThird);
         assertEquals(List.of(FIRST_RECONNECT), third);
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of(), fourth);
     }
 
@@ -535,25 +535,25 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void theStartOwedBeforeARestartIsRunAfterItAndLoggedOnceConnected() throws IOException {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         afterCheck(failed());
         afterCheck(failed());
         restart();
-        answers.remove("start abundent");
+        answers.remove("start office");
         ran.clear();
 
         var first = afterCheck(failed());
 
         assertEquals(OWED_START, ran);
-        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"abundent\", which JClaw stopped before it "
+        assertEquals(List.of("info: Reconnected the WireGuard tunnel \"office\", which JClaw stopped before it "
                 + "restarted"), first);
-        assertEquals("Connected", tunnels.get("abundent"));
+        assertEquals("Connected", tunnels.get("office"));
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
     }
 
     @Test
     void theStartOwedBeforeARestartKeepsBeingOwedWhileItFails() throws IOException {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         afterCheck(failed());
         afterCheck(failed());
         restart();
@@ -562,12 +562,12 @@ class WireGuardReconnectTest extends UnitTest {
         var first = afterCheck(failed());
         var second = afterCheck(failed());
 
-        assertEquals(List.of("status abundent", "start abundent", "status abundent", "start abundent"), ran);
-        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"abundent\", which JClaw stopped: "
-                + "scutil --nc start \"abundent\" exited 1: start connection: failed"), first);
+        assertEquals(List.of("status office", "start office", "status office", "start office"), ran);
+        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"office\", which JClaw stopped: "
+                + "scutil --nc start \"office\" exited 1: start connection: failed"), first);
         assertEquals(List.of(), second);
-        assertEquals("abundent", owedMarker());
-        assertEquals("Disconnected", tunnels.get("abundent"));
+        assertEquals("office", owedMarker());
+        assertEquals("Disconnected", tunnels.get("office"));
     }
 
     @Test
@@ -584,7 +584,7 @@ class WireGuardReconnectTest extends UnitTest {
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
         assertEquals(List.of(), ran);
         assertEquals(List.of(), next);
-        assertEquals("Disconnected", tunnels.get("abundent"));
+        assertEquals("Disconnected", tunnels.get("office"));
     }
 
     @Test
@@ -614,7 +614,7 @@ class WireGuardReconnectTest extends UnitTest {
 
             assertEquals(RECONNECT, ran);
             assertEquals(List.of(
-                    "warn: Could not write " + marker + ", so a restart forgets the start JClaw owes \"abundent\": "
+                    "warn: Could not write " + marker + ", so a restart forgets the start JClaw owes \"office\": "
                             + marker + ": Is a directory",
                     "warn: Could not remove " + marker + ": " + marker,
                     FIRST_RECONNECT), second);
@@ -626,7 +626,7 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void anOwedStartThatKeepsFailingIsLoggedOncePerOutage() {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
 
         afterCheck(failed());
         afterCheck(failed());
@@ -634,7 +634,7 @@ class WireGuardReconnectTest extends UnitTest {
         var third = afterCheck(failed());
         var fourth = afterCheck(failed());
 
-        assertEquals(List.of("status abundent", "start abundent", "status abundent", "start abundent"), ran);
+        assertEquals(List.of("status office", "start office", "status office", "start office"), ran);
         assertEquals(List.of(), third);
         assertEquals(List.of(), fourth);
     }
@@ -648,20 +648,20 @@ class WireGuardReconnectTest extends UnitTest {
         ran.clear();
         var connecting = afterCheck(failed(), Duration.ZERO);
         var afterConnecting = new ArrayList<>(ran);
-        tunnels.put("abundent", "Connected");
+        tunnels.put("office", "Connected");
         ran.clear();
         var connected = afterCheck(failed(), Duration.ZERO);
         var afterConnected = new ArrayList<>(ran);
         ran.clear();
         var later = afterCheck(failed(), Duration.ZERO);
 
-        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"abundent\" was Connecting rather than "
+        assertEquals(List.of("warn: Could not reconnect " + SINCE + ": \"office\" was Connecting rather than "
                 + "Connected after the start" + STARTS_AGAIN), second);
-        assertEquals(List.of("status abundent"), afterConnecting);
+        assertEquals(List.of("status office"), afterConnecting);
         assertEquals(List.of(), connecting);
-        assertEquals(List.of("status abundent"), afterConnected);
+        assertEquals(List.of("status office"), afterConnected);
         assertEquals(List.of(FIRST_RECONNECT), connected);
-        assertEquals(List.of("list", "show abundent"), ran);
+        assertEquals(List.of("list", "show office"), ran);
         assertEquals(List.of(), later);
     }
 
@@ -690,11 +690,11 @@ class WireGuardReconnectTest extends UnitTest {
         afterCheck(answered());
         var next = afterCheck(failed(), Duration.ZERO);
 
-        assertEquals("abundent", owedBefore);
+        assertEquals("office", owedBefore);
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
         assertEquals(List.of(), ran);
         assertEquals(List.of(), next);
-        assertEquals("Disconnected", tunnels.get("abundent"));
+        assertEquals("Disconnected", tunnels.get("office"));
     }
 
     @Test
@@ -708,16 +708,16 @@ class WireGuardReconnectTest extends UnitTest {
         afterCheck(null);
         var next = afterCheck(failed(), Duration.ZERO);
 
-        assertEquals("abundent", owedBefore);
+        assertEquals("office", owedBefore);
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
         assertEquals(List.of(), ran);
         assertEquals(List.of(), next);
-        assertEquals("Disconnected", tunnels.get("abundent"));
+        assertEquals("Disconnected", tunnels.get("office"));
     }
 
     @Test
     void anOwedStartThatFailsAtAnotherAddressIsLoggedOnce() {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         afterCheck(failed());
         afterCheck(failed());
         ran.clear();
@@ -725,9 +725,9 @@ class WireGuardReconnectTest extends UnitTest {
         var first = afterCheck(failedAt("https://other.example.com"));
         var second = afterCheck(failedAt("https://other.example.com"));
 
-        assertEquals(List.of("status abundent", "start abundent", "status abundent", "start abundent"), ran);
-        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"abundent\", which JClaw stopped: "
-                + "scutil --nc start \"abundent\" exited 1: start connection: failed"), first);
+        assertEquals(List.of("status office", "start office", "status office", "start office"), ran);
+        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"office\", which JClaw stopped: "
+                + "scutil --nc start \"office\" exited 1: start connection: failed"), first);
         assertEquals(List.of(), second);
     }
 
@@ -795,7 +795,7 @@ class WireGuardReconnectTest extends UnitTest {
     void disablingWireGuardEndsTheOwedStartSoTheTunnelStaysOffOnceItIsOnAgain() {
         assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_PUBLIC_BASE_URL, URL));
         assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_ENABLED, "true"));
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         var refuses = client(_ -> {
             throw new IOException("timeout");
         });
@@ -809,7 +809,7 @@ class WireGuardReconnectTest extends UnitTest {
         WireGuardAccess.switchOff();
         assertFalse(Files.exists(WireGuardReconnect.owedFile()));
         assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_ENABLED, "true"));
-        answers.remove("start abundent");
+        answers.remove("start office");
         ran.clear();
         var first = events(() -> HttpFactories.runWith(refuses, WireGuardAccess::recheck));
         var afterFirst = new ArrayList<>(ran);
@@ -818,10 +818,10 @@ class WireGuardReconnectTest extends UnitTest {
         assertEquals(List.of(), afterFirst);
         assertEquals(List.of("warn: The WireGuard address https://jclaw.example.com does not answer: The address did "
                 + "not answer: timeout"), first);
-        assertEquals(List.of("list", "show abundent"), ran);
-        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"abundent\" is Disconnected, and JClaw "
+        assertEquals(List.of("list", "show office"), ran);
+        assertEquals(List.of("warn: No WireGuard tunnel was reconnected: \"office\" is Disconnected, and JClaw "
                 + "starts no tunnel it did not stop"), second);
-        assertEquals("Disconnected", tunnels.get("abundent"));
+        assertEquals("Disconnected", tunnels.get("office"));
     }
 
     @Test
@@ -849,7 +849,7 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void resetRemovesThisTestJvmsMarker() {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         afterCheck(failed());
         afterCheck(failed());
         assertTrue(Files.exists(WireGuardReconnect.owedFile()));
@@ -861,21 +861,21 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void anOwedStartWhoseStatusFailsIsLoggedOnceAndStaysOwed() throws IOException {
-        answers.put("start abundent", new Result(1, "", "start connection: failed\n", false));
+        answers.put("start office", new Result(1, "", "start connection: failed\n", false));
         afterCheck(failed());
         afterCheck(failed());
-        answers.put("status abundent", new Result(1, "", "No service\n", false));
+        answers.put("status office", new Result(1, "", "No service\n", false));
         ran.clear();
 
         // The reconnect already logged its failed start in this outage, so the warning needs a new one.
         var first = afterCheck(failedAt("https://other.example.com"));
         var second = afterCheck(failedAt("https://other.example.com"));
 
-        assertEquals(List.of("status abundent", "status abundent"), ran);
-        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"abundent\", which JClaw stopped: "
-                + "scutil --nc status \"abundent\" exited 1: No service"), first);
+        assertEquals(List.of("status office", "status office"), ran);
+        assertEquals(List.of("warn: Could not start the WireGuard tunnel \"office\", which JClaw stopped: "
+                + "scutil --nc status \"office\" exited 1: No service"), first);
         assertEquals(List.of(), second);
-        assertEquals("abundent", owedMarker());
+        assertEquals("office", owedMarker());
     }
 
     // ----- the real runner, which no test JVM hands scutil to -----
@@ -986,7 +986,7 @@ class WireGuardReconnectTest extends UnitTest {
     }
 
     private static String show(String remoteAddress) {
-        return service("Connected", "abundent") + "\nVPN <dictionary> {\n"
+        return service("Connected", "office") + "\nVPN <dictionary> {\n"
                 + "  NEProviderBundleIdentifier : com.wireguard.macos.network-extension\n"
                 + "  OnDemandEnabled : 0\n"
                 + "  RemoteAddress : " + remoteAddress + "\n}\n"

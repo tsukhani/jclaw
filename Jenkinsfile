@@ -51,20 +51,32 @@ def candidateRegistry() {
 // is no GitHub Release while any is open, so a candidate must leave none and the Release stage refuses while one is
 // (JF-441). Accepted issues and false positives are resolved, so they do not count. Call it once the analysis it
 // judges has been processed: waitForQualityGate waits for that.
-// Its token and host are those of the "SonarQube" server Jenkins is configured with, bound directly: withSonarQubeEnv
-// looks for an analysis's report-task.txt when its block ends, and warns when, as here, none ran (JF-465).
+// Its token and host are those of the "SonarQube" server Jenkins is configured with. envOnly injects SONAR_HOST_URL
+// without looking for an analysis's report-task.txt, which a plain withSonarQubeEnv warns about when, as here, none
+// ran (JF-465). The host comes from Jenkins, never this public file (JF-1391).
 def sonarOpenIssues() {
     def open = 0
-    withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')]) {
-        open = Integer.parseInt(sh(returnStdout: true, script: '''
-            set +x
-            body=$(curl -fsS -u "$SONAR_TOKEN:" \
-                "https://sonar.abundent.com/api/issues/search?componentKeys=abundent:jclaw&issueStatuses=OPEN,CONFIRMED&ps=100")
-            printf '%s' "$body" | jq -r '.issues[] | "  \\(.rule) \\(.component | sub("^abundent:jclaw:"; "")):\\(.line // "-") \\(.message)"' >&2
-            printf '%s' "$body" | jq -er '.paging.total'
-        ''').trim())
+    withSonarQubeEnv(installationName: 'SonarQube', envOnly: true) {
+        withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')]) {
+            open = Integer.parseInt(sh(returnStdout: true, script: '''
+                set +x
+                body=$(curl -fsS -u "$SONAR_TOKEN:" \
+                    "${SONAR_HOST_URL%/}/api/issues/search?componentKeys=abundent:jclaw&issueStatuses=OPEN,CONFIRMED&ps=100")
+                printf '%s' "$body" | jq -r '.issues[] | "  \\(.rule) \\(.component | sub("^abundent:jclaw:"; "")):\\(.line // "-") \\(.message)"' >&2
+                printf '%s' "$body" | jq -er '.paging.total'
+            ''').trim())
+        }
     }
     return open
+}
+
+// The project's dashboard on the "SonarQube" server Jenkins is configured with.
+def sonarDashboardUrl() {
+    def url = ''
+    withSonarQubeEnv(installationName: 'SonarQube', envOnly: true) {
+        url = env.SONAR_HOST_URL.replaceAll('/+$', '') + '/dashboard?id=abundent%3Ajclaw'
+    }
+    return url
 }
 
 pipeline {
@@ -270,7 +282,7 @@ pipeline {
                         }
                         // The Sonar plugin badges only a build that ran the analysis, so give this one the same
                         // badge (Badge plugin). Its tooltip is escaped twice, so it must hold no apostrophe.
-                        def sonarDashboard = 'https://sonar.abundent.com/dashboard?id=abundent%3Ajclaw'
+                        def sonarDashboard = sonarDashboardUrl()
                         addBadge(icon: '/plugin/sonar/images/SonarQube_Mark.png', link: sonarDashboard, target: '_blank',
                                  text: env.TESTED_CANDIDATE ? 'Analyzed by SonarQube in the candidate build of this commit'
                                                             : 'Analyzed by SonarQube in the push build of this commit')
@@ -449,8 +461,7 @@ pipeline {
                 // withSonarQubeEnv('SonarQube') injects SONAR_HOST_URL and
                 // SONAR_TOKEN (also SONAR_AUTH_TOKEN on older plugin versions)
                 // from the server configured in Manage Jenkins → System →
-                // SonarQube servers (label: SonarQube, pointing at
-                // https://sonar.abundent.com). The org.sonarqube Gradle plugin
+                // SonarQube servers (label: SonarQube). The org.sonarqube Gradle plugin
                 // (declared in build.gradle.kts) reads those env vars
                 // automatically — no `tool 'Sonar'` reference needed because
                 // the plugin downloads the scanner engine via Maven on first

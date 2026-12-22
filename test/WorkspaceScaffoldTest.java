@@ -165,16 +165,16 @@ class WorkspaceScaffoldTest extends TransactionalUnitTest {
         var name = "owner-name-set";
         WorkspaceFiles.resetWorkspace(name);
         WorkspaceFiles.writeWorkspaceFile(name, "USER.md", "# User Information\n\nName:\n\n## Movies\n\n- Likes sci-fi\n");
-        WorkspaceFiles.setOwnerName(name, "Tarun");
-        assertEquals("# User Information\n\nName: Tarun\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
+        WorkspaceFiles.setOwnerName(name, "Priya");
+        assertEquals("# User Information\n\nName: Priya\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
 
-        WorkspaceFiles.setOwnerName(name, "Ty");
-        WorkspaceFiles.setOwnerName(name, "Ty");
-        assertEquals("# User Information\n\nName: Ty\nAlso known as: Tarun\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
+        WorkspaceFiles.setOwnerName(name, "Pia");
+        WorkspaceFiles.setOwnerName(name, "Pia");
+        assertEquals("# User Information\n\nName: Pia\nAlso known as: Priya\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
 
-        WorkspaceFiles.setOwnerName(name, "T");
-        assertEquals("# User Information\n\nName: T\nAlso known as: Tarun, Ty\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
-        assertEquals("T", WorkspaceFiles.ownerName(name));
+        WorkspaceFiles.setOwnerName(name, "P");
+        assertEquals("# User Information\n\nName: P\nAlso known as: Priya, Pia\n\n## Movies\n\n- Likes sci-fi\n", read(name, "USER.md"));
+        assertEquals("P", WorkspaceFiles.ownerName(name));
     }
 
     @Test

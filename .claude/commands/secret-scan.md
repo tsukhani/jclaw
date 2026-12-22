@@ -1,5 +1,5 @@
 ---
-description: Scan everything a release publishes since the last release, the newest v* tag (every tracked file across every commit in that range, and the commit messages, release notes included), for hardcoded secrets, API keys, tokens, private keys, connection strings, and PII — project-aware false-positive filtering, redacted evidence, rotate-first remediation. /release-check runs it on every release. Read-only.
+description: Scan everything a release publishes since the last release, the newest v* tag (every tracked file across every commit in that range, and the commit messages, release notes included), for hardcoded secrets, API keys, tokens, private keys, connection strings, PII and details of the operator's own machines — project-aware false-positive filtering, redacted evidence, rotate-first remediation. /release-check runs it on every release. Read-only.
 ---
 
 **Secret & sensitive-data scan**
@@ -85,6 +85,12 @@ GitHub refuses a push carrying one of these, real or made up, and `/deploy` push
 - US SSN `\b\d{3}-\d{2}-\d{4}\b` · payment card `\b(?:\d[ -]?){13,16}\b` (report only if it passes a **Luhn** check)
 - Phone number — E.164 `\+[1-9][0-9]{0,3}[ .()-]?[0-9][0-9 .()-]{5,13}[0-9]` (a `+<country-code>` number) or separated national `\(?[0-9]{3}\)?[ .-][0-9]{3}[ .-][0-9]{4}`. Run this over comments **and** string/seed data. A `+<cc>` number sitting next to a **person's name** must be *checked* rather than assumed fixture noise — but decide it on the digits and the file's history, not on the surrounding prose. Worked example, because this one has been read both ways: the `+60` number in the memory-search seed data (`DirectLuceneMessageSearchRepositoryTest`) is attributed to a named person and so reads as PII, yet the value is the sequential placeholder `12-345 6789`, and `git log -S'+60'` on that file returns exactly one commit — the one that introduced it — so it has never held anything else. Dismissed. Had that search returned two commits, the earlier value would still be in history and compromised.
 
+*Local environment details (HIGH — the operator's rule, JF-1391: nothing public describes the operator's own machines, this Mac or a server):*
+- An SSH login `\bssh\b[^\n]*?\s[A-Za-z0-9._-]+@[A-Za-z0-9.-]+`, any `user@host` later on a line that names ssh, options and their values in between. The placeholder `<admin>@<test-host>` does not match, and a quoted key comment (`-C 'name@host'`) does not either; prose such as `user@host forms` does, so read the line before reporting it.
+- A real user's home path `/(?:Users|home)/(?!(?:op|operator|me|u|a|x|admin|user|alice|bob|sam|you|someone|agent|ops|runner|linuxbrew|harnessbench)\b|\.\.\.)[A-Za-z][A-Za-z0-9._-]*`
+- A tailnet or carrier-NAT address `\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b`. Fixtures keep to made-up 100.64.x.x values, so check a match against the local list below.
+- Each line of `.claude/env-identifiers.local` in the main checkout, run as a fixed string (`-F`). A worktree finds it at `"$(dirname "$(/usr/bin/git rev-parse --path-format=absolute --git-common-dir)")/.claude/env-identifiers.local"`. That gitignored file lists this install's own host names, LAN prefixes, user names and the Mac's host name, so the check publishes none of them. A clone without the file reports this item as not checked, never as clean.
+
 **Phase 3 — Suppress the known-safe (this is what makes the scan usable here)**
 
 Do **not** report a candidate that is any of the following. Note it in the "checked & dismissed" appendix instead:
@@ -97,6 +103,7 @@ Do **not** report a candidate that is any of the following. Note it in the "chec
 - **PII noise**: `@example.com` / `@test` addresses, `noreply@`, the org's own domains (e.g. `abundent.com`) used as config defaults, obviously-fabricated fixture data.
 - **Phone numbers — only the fiction-reserved ranges are dismissible**: US `555-01xx` / `(…) 555-xxxx`, UK Ofcom drama `+44 7700 900xxx` and `+44 20 7946 0xxx`, and clearly-sequential placeholders (`+60 12-345 6789`, `123-456-7890`). Any *other* real-format number is a MEDIUM PII finding — **do not** wave it through just because it's in a test. Malaysia (`+60`) and most countries have **no** 555-style fiction range, so a plausibly-real `+<country-code>` number, or any number tied to a person's name, must be reported.
 
+- **Environment placeholders**: `<admin>@<test-host>`, `test-host.local`, the documentation ranges (192.0.2.x, 198.51.100.x and 203.0.113.x), a generic fixture address such as 192.168.1.x or 10.0.0.x, and the placeholder home folders the pattern above skips. A line that matches an entry of `.claude/env-identifiers.local` is never dismissed as test data.
 - **Already released** (the range only): the recipe drops a line `BASE` held, but one moved or re-indented in the range comes back. When `git log -S<value>` shows the value was already in `BASE`, list it among the dismissed as released in `BASE`, which a `history` scan audits.
 
 A real-looking secret is still a finding **even inside a test file** — it's committed and, if live, compromised. Fake-but-real-shaped test data is not, unless its format is one GitHub's push protection refuses (Phase 2).

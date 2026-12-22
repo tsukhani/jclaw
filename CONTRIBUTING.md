@@ -85,8 +85,8 @@ ubiquitous language: names in code match the names in the ticket and in `app/mod
 ### Setup
 
 Use the dev container: see [Dev Container (Recommended)](DEVELOPMENT.md#dev-container-recommended) in DEVELOPMENT.md.
-Clone from the canonical origin (`bitbucket.abundent.com/scm/jclaw/jclaw.git`); GitHub is the public mirror and release
-channel.
+Clone from the team's canonical Bitbucket origin (ask a maintainer for its URL); GitHub is the public mirror and
+release channel.
 
 ### Standards
 

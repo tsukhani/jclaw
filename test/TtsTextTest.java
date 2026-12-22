@@ -55,8 +55,8 @@ class TtsTextTest extends UnitTest {
         // ("lotus", "waving hand"). They must be removed, leaving only words.
         assertEquals("Yes, I can hear you loud and clear lah. What can I help with?",
                 TtsText.toSpeakable("Yes, I can hear you loud and clear lah. 🦩 What can I help with?"));
-        assertEquals("Hey Tarun! How are you?",
-                TtsText.toSpeakable("Hey Tarun! 👋 How are you?"));
+        assertEquals("Hey Priya! How are you?",
+                TtsText.toSpeakable("Hey Priya! 👋 How are you?"));
         // checkmark, star, heart-with-variation-selector, flag, ZWJ family sequence
         assertEquals("done star heart flag family",
                 TtsText.toSpeakable("done ✅ star ⭐ heart ❤️ flag 🇺🇸 family 👨‍👩‍👧"));

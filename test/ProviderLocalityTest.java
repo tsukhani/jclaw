@@ -23,7 +23,7 @@ class ProviderLocalityTest extends TransactionalUnitTest {
     private static final String DECLARED_KEY = "provider." + PROVIDER + ProviderLocality.DECLARED_LOCAL_SUFFIX;
 
     /** A Tailscale address: RFC 6598 carrier-NAT space, which no URL check can call local. */
-    private static final String TAILNET_URL = "http://100.108.220.119:8080/v1";
+    private static final String TAILNET_URL = "http://100.64.12.34:8080/v1";
 
     @AfterEach
     void clearProbeKeys() {

@@ -57,7 +57,7 @@ An update to any harness can rename one of these settings, and the harness then 
 
 ## Host setup, once
 
-The benchmark runs third-party code (OpenClaw, Hermes, the community plugin and their dependencies) at whatever version is latest. So it runs as its own unprivileged user. On the abundent server, as `tsukhani`:
+The benchmark runs third-party code (OpenClaw, Hermes, the community plugin and their dependencies) at whatever version is latest. So it runs as its own unprivileged user. On the test host, as an administrator who can use `sudo`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/tsukhani/jclaw/main/bench/harness-compare/setup-host.sh | bash
@@ -70,18 +70,20 @@ This creates the `harnessbench` user and installs for it alone Node.js 26, the v
 The Ollama Cloud key lives in `~harnessbench/harness-bench/ollama.env`, as one line `OLLAMA_API_KEY=…`, readable only by `harnessbench`. To copy it from a file on your machine without it appearing anywhere:
 
 ```bash
-ssh tsukhani@abundent.com 'sudo -u harnessbench sh -c "umask 077; cat > /home/harnessbench/harness-bench/ollama.env"' < ollama.env
+ssh <admin>@<test-host> 'sudo -u harnessbench sh -c "umask 077; cat > ~harnessbench/harness-bench/ollama.env"' < ollama.env
 ```
+
+`<admin>` and `<test-host>` stand for your own administrator account and host.
 
 The run passes the key to each harness in its environment and to JClaw through its API. It never puts it on a command line or in a log.
 
 ## Running
 
 ```bash
-ssh tsukhani@abundent.com sudo -iu harnessbench jclaw/bench/harness-compare/run.sh
+ssh <admin>@<test-host> sudo -iu harnessbench jclaw/bench/harness-compare/run.sh
 ```
 
-A full run took 31 minutes on the abundent server (2026-11-24): about a minute to install JClaw and start the three harnesses, and 30 for the 390 turns. The first run on a host, and the first after a new OpenClaw or Hermes release, adds about 10 minutes: OpenClaw's build (4 minutes; a commit already built on the same Node.js is reused) and Hermes's runtime (kept in `work/hermes-runtime`). A new Node.js rebuilds OpenClaw from empty `node_modules`. A run stops everything it started and deletes its installs, keeping the results. Useful options (`run.sh --help` lists them all):
+A full run took 31 minutes on the test host (2026-11-24): about a minute to install JClaw and start the three harnesses, and 30 for the 390 turns. The first run on a host, and the first after a new OpenClaw or Hermes release, adds about 10 minutes: OpenClaw's build (4 minutes; a commit already built on the same Node.js is reused) and Hermes's runtime (kept in `work/hermes-runtime`). A new Node.js rebuilds OpenClaw from empty `node_modules`. A run stops everything it started and deletes its installs, keeping the results. Useful options (`run.sh --help` lists them all):
 
 - `--smoke`: one run of the question and one-search tasks, to check the setup (2 minutes once the builds are reused); it is not added to the history.
 - `--openclaw main`, `--hermes v0.23.3`, `--jclaw v1.0.30`: a version other than the latest release.

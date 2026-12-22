@@ -812,7 +812,7 @@ public final class MemoryAutoCapture {
 
     /** Writes a name the turn states to USER.md and drops the candidates stating the owner's old or new name. */
     private static List<Candidate> takeOwnerName(String agentName, @Nullable String raw, List<Candidate> parsed) {
-        // Both names: "Tarun prefers to be called Ty" states the name the turn has just replaced.
+        // Both names: "Priya prefers to be called Pia" states the name the turn has just replaced.
         var before = WorkspaceFiles.ownerName(agentName);
         var stated = parseOwnerName(raw);
         if (stated != null && MemorySubject.isNameShaped(stated)) WorkspaceFiles.setOwnerName(agentName, stated);
