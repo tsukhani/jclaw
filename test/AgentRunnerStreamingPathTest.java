@@ -17,6 +17,7 @@ import services.EventLogger;
 import utils.CircuitBreakers;
 
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -48,18 +49,23 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
     private int port;
+    /** The thread of each turn the test streamed, recorded by its terminal callback. */
+    private final List<Thread> turnThreads = new CopyOnWriteArrayList<>();
 
     @BeforeEach
-    void setup() throws Exception {
-        // 200ms settle — same pattern as AgentRunnerCoreTest.
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
     }
 
     @AfterEach
-    void teardown() {
+    void teardown() throws InterruptedException {
+        // A turn's thread goes on past its terminal callback and flushes the turn's events in its finally, a write the
+        // next test's Fixtures.deleteDatabase must not race.
+        for (var thread : turnThreads) {
+            assertTrue(thread.join(Duration.ofSeconds(30)), "a streamed turn's thread ended: " + thread);
+        }
         if (llmServer != null) {
             llmServer.stop(0);
             llmServer = null;
@@ -180,9 +186,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             var h = new Harness();
             var cb = new AgentRunner.StreamingCallbacks(
                     h.initConvo::set, h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
-                    content -> { h.completed.set(content); h.terminated.countDown(); },
-                    error -> { h.error.set(error); h.terminated.countDown(); },
-                    () -> { h.cancelled.set(true); h.terminated.countDown(); });
+                    content -> { h.completed.set(content); h.end(); },
+                    error -> { h.error.set(error); h.end(); },
+                    () -> { h.cancelled.set(true); h.end(); });
             AgentRunner.runStreaming(agent, convo.id, "web", convo.peerId, "with a stale attachment",
                     new AtomicBoolean(false), cb, null, List.of(stale));
 
@@ -211,9 +217,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             var h = new Harness();
             var cb = new AgentRunner.StreamingCallbacks(
                     _ -> { throw new StackOverflowError(); }, h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
-                    content -> { h.completed.set(content); h.terminated.countDown(); },
-                    error -> { h.error.set(error); h.terminated.countDown(); },
-                    () -> { h.cancelled.set(true); h.terminated.countDown(); });
+                    content -> { h.completed.set(content); h.end(); },
+                    error -> { h.error.set(error); h.end(); },
+                    () -> { h.cancelled.set(true); h.end(); });
 
             var events = services.EventLogger.captureMatchingForTest(
                     e -> agent.name.equals(e.agentId()) && e.level().equals("ERROR"), _ -> {
@@ -378,8 +384,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     assertTrue(services.ConversationQueue.isBusy(convo.id),
                             "the stopped turn's late release leaves the new turn's ownership intact");
                     // The drop line is written in the stopped turn's finally, after its terminal callback and any capture.
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                    while (live.isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
+                    stopped.awaitThreadEnd();
                     var drops = List.copyOf(live);
                     assertEquals(1, drops.size(), "one drop line per stopped turn");
                     assertTrue(drops.getFirst().message().contains("Dropped 2 message rows")
@@ -391,11 +396,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     releaseSecond.countDown();
                     assertTrue(fresh.terminated.await(60, TimeUnit.SECONDS));
                     assertEquals("fresh", fresh.completed.get());
-                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                    while (services.ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
-                        Thread.sleep(50);
-                    }
-                    assertFalse(services.ConversationQueue.isBusy(convo.id), "the new turn released on completion");
+                    AwaitFixture.awaitIdle(convo.id);
 
                     var all = messages(convo.id);
                     var after = all.stream().filter(m -> m.id > maxIdAtStop).toList();
@@ -442,11 +443,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     var h = streamAndAwait(agent, convo.id, "web", convo.peerId, "run it", new AtomicBoolean(false));
                     assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
                     assertEquals("done", h.completed.get());
-                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                    while (services.ConversationQueue.isBusy(convo.id) && System.nanoTime() < deadline) {
-                        Thread.sleep(50);
-                    }
-                    assertFalse(services.ConversationQueue.isBusy(convo.id));
+                    AwaitFixture.awaitIdle(convo.id);
 
                     var rows = messages(convo.id);
                     assertTrue(rows.stream().anyMatch(m -> m.toolCalls != null && m.toolCalls.contains(HOLD_TOOL)),
@@ -454,11 +451,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     assertTrue(rows.stream().anyMatch(m -> MessageRole.TOOL.value.equals(m.role)),
                             "the tool-result row persists");
                     // The early release precedes onComplete, and capture follows finalize: wait for it too.
-                    while (!memory.MemoryAutoCapture.captureRequestedForTest(convo.id) && System.nanoTime() < deadline) {
-                        Thread.sleep(50);
-                    }
-                    assertTrue(memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
-                            "the test can see a capture request");
+                    AwaitFixture.await().untilAsserted(() -> assertTrue(
+                            memory.MemoryAutoCapture.captureRequestedForTest(convo.id),
+                            "the test can see a capture request"));
                 });
                 assertEquals(0, drops.size(), "an unstopped turn drops nothing");
             } finally {
@@ -507,9 +502,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 release.countDown();
                 assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
 
-                // The dropped-rows line follows the capture decision, so the turn has decided once it appears.
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-                while (live.isEmpty() && System.nanoTime() < deadline) Thread.sleep(50);
+                // The capture decision and the dropped-rows line follow the terminal callback on the turn's thread.
+                h.awaitThreadEnd();
             });
             assertFalse(dropped.isEmpty(), "the reply was dropped by the fence");
             assertTrue(messages(convo.id).stream().noneMatch(m -> "late reply".equals(m.content)));
@@ -535,10 +529,10 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                     services.Tx.run(() -> ConversationService.appendUserMessage(
                             ConversationService.findById(convo.id), queued));
                     h.completed.set(content);
-                    h.terminated.countDown();
+                    h.end();
                 },
-                error -> { h.error.set(error); h.terminated.countDown(); },
-                () -> { h.cancelled.set(true); h.terminated.countDown(); });
+                error -> { h.error.set(error); h.end(); },
+                () -> { h.cancelled.set(true); h.end(); });
         AgentRunner.runStreaming(agent, convo.id, convo.channelType, convo.peerId, request, new AtomicBoolean(false),
                 cb, null);
         return h;
@@ -549,11 +543,8 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             throws InterruptedException {
         assertTrue(h.terminated.await(60, TimeUnit.SECONDS), "the turn reaches its terminal callback");
         assertEquals("Noted.", h.completed.get());
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!memory.MemoryAutoCapture.captureRequestedForTest(convo.id) && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertTrue(memory.MemoryAutoCapture.captureRequestedForTest(convo.id), "the turn requested a capture");
+        AwaitFixture.await().untilAsserted(() -> assertTrue(
+                memory.MemoryAutoCapture.captureRequestedForTest(convo.id), "the turn requested a capture"));
         assertEquals(List.of(request, queued), messages(convo.id).stream()
                         .filter(m -> MessageRole.USER.value.equals(m.role)).map(m -> m.content).toList(),
                 "test precondition: the queued message is saved after the turn's own request");
@@ -692,14 +683,6 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         return messages(conversationId).stream().filter(m -> STOP_MARKER.equals(m.messageKind)).count();
     }
 
-    private static void awaitIdle(Long conversationId) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (services.ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(services.ConversationQueue.isBusy(conversationId), "the turn released the conversation");
-    }
-
     @Test
     void anOperatorStopMarksTheRequestBeforeTheFollowUpAndTheTurnAddsNoSecondMarker() throws Exception {
         var arrived = new CountDownLatch[]{new CountDownLatch(1), new CountDownLatch(1)};
@@ -742,7 +725,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             release[1].countDown();
             assertTrue(followUp.get().terminated.await(60, TimeUnit.SECONDS));
             assertEquals("fresh", followUp.get().completed.get());
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
 
             assertEquals(List.of("user:long task", "marker:" + ConversationService.STOP_MARKER_CONTENT,
                             "user:follow-up", "assistant:fresh"), transcript(convo.id),
@@ -789,7 +772,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             assertEquals(services.ConversationQueue.OperatorStop.STOPPED, slashStopOnTelegram(convo.id));
             release[0].countDown();
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
 
             assertEquals(List.of("user:long task", "marker:" + ConversationService.STOP_MARKER_CONTENT),
                     transcript(convo.id));
@@ -823,7 +806,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             agents.TurnCancellation.cancel(cancelled);
             release[0].countDown();
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
 
             assertEquals(1, markerCount(convo.id));
             assertEquals(List.of("user:long task", "marker:" + ConversationService.STOP_MARKER_CONTENT),
@@ -853,9 +836,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var cb = new AgentRunner.StreamingCallbacks(
                 c -> { turnThread.set(Thread.currentThread()); h.initConvo.set(c); },
                 h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
-                content -> { h.completed.set(content); h.terminated.countDown(); },
-                error -> { h.error.set(error); h.terminated.countDown(); },
-                () -> { h.cancelled.set(true); h.terminated.countDown(); });
+                content -> { h.completed.set(content); h.end(); },
+                error -> { h.error.set(error); h.end(); },
+                () -> { h.cancelled.set(true); h.end(); });
         var held = new CountDownLatch(1);
         var flipped = new java.util.concurrent.CompletableFuture<Boolean>();
         try {
@@ -882,7 +865,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
             assertTrue(h.terminated.await(60, TimeUnit.SECONDS));
             assertFalse(h.cancelled.get(), "the turn ended through onComplete, not onCancel");
             assertEquals("late reply", h.completed.get());
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
 
             assertEquals(List.of("user:long task", "marker:late reply\n\n" + ConversationService.STOPPED_REPLY_NOTE),
                     transcript(convo.id), "one marker, holding the refused reply the stream showed, cut off");
@@ -1010,7 +993,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         var terminal = new AtomicReference<String>();
         var seenAtComplete = new AtomicReference<String>();
         var insideATransaction = new AtomicBoolean(true);
-        var done = new CountDownLatch(1);
+        var done = new Harness();
         var cb = new AgentRunner.StreamingCallbacks(
                 _ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
                 _ -> {
@@ -1021,19 +1004,19 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                                 convo.id, MessageRole.ASSISTANT.value).fetch(1);
                         return rows.isEmpty() ? null : rows.getFirst().content;
                     }));
-                    done.countDown();
+                    done.end();
                 },
                 error -> {
                     terminal.set("error: " + error.getMessage());
-                    done.countDown();
+                    done.end();
                 },
                 () -> {
                     terminal.set("cancel");
-                    done.countDown();
+                    done.end();
                 });
         AgentRunner.runStreaming(agent, convo.id, "web", "u-commit-first", "say hi", new AtomicBoolean(false), cb, null);
 
-        assertTrue(done.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
+        assertTrue(done.terminated.await(60, TimeUnit.SECONDS), "the turn must reach a terminal callback");
         assertEquals("complete", terminal.get());
         assertFalse(insideATransaction.get(), "no transaction is open on the turn's thread when onComplete runs");
         assertEquals("Hello world!", seenAtComplete.get());
@@ -1052,10 +1035,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         try {
-            var retries = retryLogLines(agent, () -> {
-                var harness = streamAndAwait(agent, convo, "say hi");
-                assertTrue(harness.terminated.await(60, TimeUnit.SECONDS));
-            });
+            var retries = retryLogLines(agent, () -> streamAndAwait(agent, convo, "say hi").awaitThreadEnd());
             assertEquals(2, calls.get(), "one attempt and one retry reach the wire");
             assertEquals(1, retries, "and the retry is announced once");
         } finally {
@@ -1074,10 +1054,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
         try {
             LlmResilience.breakerFor("jclaw1188-open").trip();
-            var retries = retryLogLines(agent, () -> {
-                var harness = streamAndAwait(agent, convo, "say hi");
-                assertTrue(harness.terminated.await(60, TimeUnit.SECONDS));
-            });
+            var retries = retryLogLines(agent, () -> streamAndAwait(agent, convo, "say hi").awaitThreadEnd());
             assertEquals(0, calls.get(), "refused before the wire");
             assertEquals(0, retries,
                     "a refusal is not a transient error: no second refusal, no misleading log line");
@@ -1086,17 +1063,10 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         }
     }
 
-    /**
-     * Retry lines logged for {@code agent} while {@code turn} runs. The runner logs on its stream thread
-     * after the terminal callback, so the line can trail the harness returning; poll briefly.
-     */
+    /** Retry lines logged for {@code agent} while {@code turn} runs, which must wait for the turn's thread to end. */
     private static long retryLogLines(Agent agent, ToolRegistryFixture.ThrowingBody turn) throws Exception {
         return captureEvents(e -> agent.name.equals(e.agentId()) && e.message().startsWith("Retrying streaming"),
-                live -> {
-                    turn.run();
-                    var deadline = System.nanoTime() + 5_000_000_000L;
-                    while (live.isEmpty() && System.nanoTime() < deadline) Thread.sleep(100);
-                }).size();
+                _ -> turn.run()).size();
     }
 
     private static Predicate<EventLogger.Captured> droppedRows(Agent agent) {
@@ -1324,7 +1294,7 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
     // ─── Helpers ────────────────────────────────────────────────────────
 
     /** Container for the streaming-callback observations. */
-    private static class Harness {
+    private class Harness {
         final List<String> tokens = new CopyOnWriteArrayList<>();
         final List<String> reasoning = new CopyOnWriteArrayList<>();
         final AtomicReference<Conversation> initConvo = new AtomicReference<>();
@@ -1332,6 +1302,20 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
         final AtomicReference<Exception> error = new AtomicReference<>();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final CountDownLatch terminated = new CountDownLatch(1);
+        private volatile Thread thread;
+
+        /** Ends the harness from a terminal callback, which runs on the turn's thread. */
+        void end() {
+            thread = Thread.currentThread();
+            turnThreads.add(thread);
+            terminated.countDown();
+        }
+
+        /** Waits for the turn's thread to end, past the logging and capture that follow its terminal callback. */
+        void awaitThreadEnd() throws InterruptedException {
+            assertTrue(terminated.await(60, TimeUnit.SECONDS), "the turn reaches its terminal callback");
+            assertTrue(thread.join(Duration.ofSeconds(30)), "the turn's thread ended");
+        }
     }
 
     private Harness streamAndAwait(Agent agent, Conversation convo, String text) {
@@ -1355,9 +1339,9 @@ class AgentRunnerStreamingPathTest extends TransactionalUnitTest {
                 h.reasoning::add,
                 _ -> {},
                 _ -> {},
-                content -> { h.completed.set(content); h.terminated.countDown(); },
-                error -> { h.error.set(error); h.terminated.countDown(); },
-                () -> { h.cancelled.set(true); h.terminated.countDown(); }
+                content -> { h.completed.set(content); h.end(); },
+                error -> { h.error.set(error); h.end(); },
+                () -> { h.cancelled.set(true); h.end(); }
         );
         AgentRunner.runStreaming(agent, conversationId, channelType, peerId, text,
                 isCancelled, cb, null);
