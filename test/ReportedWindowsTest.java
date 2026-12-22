@@ -1,7 +1,11 @@
 import agents.ContextWindowManager;
 import agents.ModelResolver;
 import agents.SummaryModels;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
+import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import llm.LlmTypes.ProviderConfig;
@@ -16,11 +20,16 @@ import services.ConfigService;
 import services.EventLogger;
 import services.ProviderModelLists;
 import services.SessionCompactor;
+import utils.CircuitBreakers;
 import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The window a provider reported when it refused a request as longer than its context (JF-1275): kept per provider and
@@ -33,10 +42,13 @@ class ReportedWindowsTest extends TransactionalUnitTest {
     private static final int REPORTED = 32_089;
 
     private final List<String> providers = new ArrayList<>();
+    private final List<HttpServer> servers = new ArrayList<>();
 
     @AfterEach
     void forget() {
+        servers.forEach(s -> s.stop(0));
         providers.forEach(ReportedWindows::forget);
+        providers.forEach(name -> CircuitBreakers.remove(LlmResilience.breakerName(name)));
     }
 
     @Test
@@ -307,9 +319,10 @@ class ReportedWindowsTest extends TransactionalUnitTest {
             learn(provider, MODEL, REPORTED);
         });
 
-        assertEquals(List.of(provider + " / " + MODEL + " reported a context window of 32,089 tokens; until JClaw "
-                        + "restarts or the provider's models or base URL are saved, requests built for it are fitted "
-                        + "to that window when it is below the one in Settings → Providers"),
+        assertEquals(List.of(provider + " / " + MODEL + " reported a context window of 32,089 tokens. Requests built "
+                        + "for it are fitted to that window when Settings → Providers lists a larger one or none, until "
+                        + "JClaw restarts or the provider's base URL is saved or one of its models is added, edited or "
+                        + "deleted there"),
                 logged.stream().filter(e -> "llm".equals(e.category())).map(EventLogger.Captured::message).toList());
     }
 
@@ -386,6 +399,68 @@ class ReportedWindowsTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSummaryOnTheOwnModelIsCappedAtTheRoomItsReportedWindowLeavesLessTheMargin() throws Exception {
+        var provider = provider();
+        var request = summaryRequest();
+        int counted = countedTwice(provider, request);
+        var endpoint = summaryEndpoint();
+        var own = ownSummaryModel(provider, endpoint);
+
+        learn(provider, MODEL, counted + 512 + 1_000);
+        own.call(request, List.of());
+
+        assertEquals(1_000, endpoint.lastMaxTokens(),
+                "the window less the request in the provider's tokens, twice the estimate's, less the 512-token margin");
+    }
+
+    @Test
+    void aSummaryOnTheOwnModelIsCappedNoLowerThanTheSmallestReply() throws Exception {
+        var provider = provider();
+        var request = summaryRequest();
+        int counted = countedTwice(provider, request);
+        var endpoint = summaryEndpoint();
+        var own = ownSummaryModel(provider, endpoint);
+
+        learn(provider, MODEL, counted + 512 + 257);
+        own.call(request, List.of());
+        assertEquals(257, endpoint.lastMaxTokens());
+
+        learn(provider, MODEL, counted + 512 + 256);
+        own.call(request, List.of());
+        assertEquals(256, endpoint.lastMaxTokens());
+
+        learn(provider, MODEL, counted + 512 + 255);
+        own.call(request, List.of());
+        assertEquals(256, endpoint.lastMaxTokens(), "the margin's share below the floor is not taken from the reply");
+
+        learn(provider, MODEL, counted + 256);
+        assertFalse(own.refuses(request, List.of()), "precondition: the window still takes the smallest reply");
+        own.call(request, List.of());
+        assertEquals(256, endpoint.lastMaxTokens(), "with no room left for the margin, the floor");
+    }
+
+    @Test
+    void aSummaryOnTheOwnModelIsCappedNoHigherThanTheSummarysOwnCap() throws Exception {
+        int cap = SessionCompactor.summaryMaxTokens();
+        var provider = provider();
+        var request = summaryRequest();
+        var endpoint = summaryEndpoint();
+        var own = ownSummaryModel(provider, endpoint);
+
+        own.call(request, List.of());
+        assertEquals(cap, endpoint.lastMaxTokens(), "with no window reported, the summary's own cap");
+
+        int counted = countedTwice(provider, request);
+        learn(provider, MODEL, counted + 512 + cap);
+        own.call(request, List.of());
+        assertEquals(cap, endpoint.lastMaxTokens());
+
+        learn(provider, MODEL, counted + 512 + cap - 1);
+        own.call(request, List.of());
+        assertEquals(cap - 1, endpoint.lastMaxTokens(), "one token less room, one token less reply");
+    }
+
+    @Test
     void theOwnModelIsHeldToNoReportedWindowItNeverReported() {
         var request = List.of(ChatMessage.user("The ledger for the harbour survey. ".repeat(20_000)));
         var own = ownSummaryModel(provider());
@@ -399,6 +474,56 @@ class ReportedWindowsTest extends TransactionalUnitTest {
     /** The summary models of an agent with no compaction model, off the router: its own {@link #MODEL} alone. */
     private static SummaryModels ownSummaryModel(String provider) {
         return SummaryModels.resolve(agent(), null, () -> new SummaryModels.Choice(llm(provider), MODEL), null);
+    }
+
+    /** {@link #ownSummaryModel(String)} served by {@code endpoint}. */
+    private static SummaryModels ownSummaryModel(String provider, Endpoint endpoint) {
+        return SummaryModels.resolve(agent(), null,
+                () -> new SummaryModels.Choice(llm(provider, endpoint.baseUrl()), MODEL), null);
+    }
+
+    private static List<ChatMessage> summaryRequest() {
+        return List.of(ChatMessage.system("Summarize the conversation."),
+                ChatMessage.user("The ledger for the harbour survey shows the late payments. ".repeat(20)));
+    }
+
+    /**
+     * Has {@code provider} count twice the estimate's tokens, as a refusal of {@link #MODEL}'s did, and returns its count
+     * of {@code request}: twice what the estimate puts it at, with the safety multiplier it is made with.
+     */
+    private static int countedTwice(String provider, List<ChatMessage> request) {
+        var raw = TokenUsageEstimator.estimateChatRequest(MODEL, request, List.of());
+        double multiplier = raw.modelMatched() ? 1.0 : ContextWindowManager.resolveSafetyMultiplier(provider, MODEL);
+        learn(provider, MODEL, CATALOG - 1);
+        ReportedWindows.counted(provider, MODEL, 1_000, 2_000, multiplier);
+        return 2 * ContextWindowManager.adjustedPromptTokens(provider, MODEL, raw);
+    }
+
+    /** A chat endpoint answering every request with a summary, keeping each request's body. */
+    private record Endpoint(HttpServer server, List<String> bodies) {
+        String baseUrl() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        /** The {@code max_tokens} the latest request asked for. */
+        int lastMaxTokens() {
+            return JsonParser.parseString(bodies.getLast()).getAsJsonObject().get("max_tokens").getAsInt();
+        }
+    }
+
+    private Endpoint summaryEndpoint() throws IOException {
+        var bodies = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            LlmReplyFixture.send(exchange, """
+                    {"choices":[{"index":0,"message":{"role":"assistant","content":%s},"finish_reason":"stop"}],
+                     "usage":{"prompt_tokens":10,"completion_tokens":5}}"""
+                    .formatted(new JsonPrimitive(SummaryFixture.asSummary("The ledger balanced."))));
+        });
+        server.start();
+        servers.add(server);
+        return new Endpoint(server, bodies);
     }
 
     private String provider() {
@@ -417,8 +542,11 @@ class ReportedWindowsTest extends TransactionalUnitTest {
     }
 
     private static LlmProvider llm(String name) {
-        return new OpenAiProvider(new ProviderConfig(name, "http://127.0.0.1:1/v1", "sk-test",
-                List.of(listed(CATALOG))));
+        return llm(name, "http://127.0.0.1:1/v1");
+    }
+
+    private static LlmProvider llm(String name, String baseUrl) {
+        return new OpenAiProvider(new ProviderConfig(name, baseUrl, "sk-test", List.of(listed(CATALOG))));
     }
 
     private static Agent agent() {

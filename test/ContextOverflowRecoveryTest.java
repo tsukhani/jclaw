@@ -738,7 +738,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFallbackAskedAloneAfterThePrimaryReportedASmallerWindowIsSentTheReplyCapTheRefusedCallCarried()
+    void aFallbackAskedAloneAfterThePrimaryReportedASmallerWindowIsSentTheReplyCapOfTheWindowSettingsLists()
             throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW),
@@ -1403,6 +1403,64 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFallbackAnsweringALaterStreamedTurnWhoseNewestMessageIsOverTheLearnedWindowIsSentTheWholeReplyCap()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW));
+        var spare = serve("fallback", calls, text("First answer."), text("Second answer."));
+
+        var refused = aLaterTurnOverTheLearnedWindow(slot, spare, convo -> streamedTurn(convo, LONG_QUESTION));
+
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls);
+        assertEquals(4096, maxTokens(spare.bodies.get(1)),
+                "the cap the window Settings lists leaves the reply, as on a turn before the slot reported its own: "
+                        + "the learned one would leave the fallback 256");
+        assertEquals(4096, maxTokens(refused), "the slot refuses the prompt whatever the cap, so it is sent the same");
+    }
+
+    @Test
+    void aFallbackAnsweringALaterSyncTurnWhoseNewestMessageIsOverTheLearnedWindowIsSentTheWholeReplyCap()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var slot = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW));
+        var spare = serve("fallback", calls, text("First answer."), text("Second answer."));
+
+        var refused = aLaterTurnOverTheLearnedWindow(slot, spare, convo -> syncTurn(convo, LONG_QUESTION));
+
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls);
+        assertEquals(4096, maxTokens(spare.bodies.get(1)),
+                "the cap the window Settings lists leaves the reply, as on a turn before the slot reported its own: "
+                        + "the learned one would leave the fallback 256");
+        assertEquals(4096, maxTokens(refused), "the slot refuses the prompt whatever the cap, so it is sent the same");
+    }
+
+    private interface Turn {
+        String run(Conversation convo) throws Exception;
+    }
+
+    /**
+     * Runs a first turn {@code slot} refuses with a window of {@link #REPORTED_WINDOW} and {@code spare} answers, then
+     * {@code later}, whose newest message is over that window; returns the later turn's request to the slot, after
+     * checking the slot's window was learned and the later request trimmed to it as far as it goes.
+     */
+    private String aLaterTurnOverTheLearnedWindow(ScriptedLlm slot, ScriptedLlm spare, Turn later) throws Exception {
+        withoutSummaries();
+        var name = register("primary", slot);
+        var convo = seededConversation(persistAgent(name, register("fallback", spare)));
+
+        assertEquals("First answer.", streamedTurn(convo));
+        assertEquals(REPORTED_WINDOW, ReportedWindows.of(name, MODEL), "precondition: the refusal taught the window");
+        assertEquals("Second answer.", later.run(convo));
+
+        var refused = slot.bodies.get(1);
+        var sent = sent(refused);
+        assertFalse(sent.contains("user:" + OLDEST), "precondition: the later turn is trimmed to the learned window");
+        assertTrue(sent.contains("user:" + LONG_QUESTION),
+                "precondition: the newest message, over the window, stays: " + sent);
+        return refused;
+    }
+
+    @Test
     void aLaterTurnOnAProviderThatReportedNoWindowIsSentWholeAndRefusedOnceAsBefore() throws Exception {
         withoutSummaries();
         var calls = new CopyOnWriteArrayList<String>();
@@ -1461,6 +1519,52 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         } finally {
             ConfigService.delete(SessionCompactor.MAX_TOKENS_KEY);
         }
+    }
+
+    @Test
+    void aSummarysCheckOnASlotThatReportedItsWindowIsCappedAtTheRoomItLeavesLessTheMargin() throws Exception {
+        ConfigService.set(SessionCompactor.MAX_TOKENS_KEY, String.valueOf(CAPPED_SLOT));
+        ConfigService.set(SessionCompactor.CHECK_SUMMARY_KEY, "true");
+        try {
+            var kinds = new CopyOnWriteArrayList<String>();
+            var slot = serveSizedSlot(kinds, CAPPED_SLOT, text("First answer."), text("Second answer."));
+            var name = register("primary", slot, LARGE_WINDOW);
+            var convo = seededExchanges(persistAgent(name, null), 8, MEDIUM_EXCHANGE_TEXT);
+
+            assertEquals("First answer.", streamedTurn(convo));
+            assertEquals("Second answer.", streamedTurn(convo));
+
+            assertEquals(List.of("refused", "turn", "summary", "check", "turn"), kinds);
+            var checks = slot.bodies.stream().filter(b -> b.contains(SUMMARY_CHECK)).toList();
+            assertEquals(1, checks.size());
+            int counted = inTheSlotsTokens(name, checks.getFirst());
+            assertTrue(counted + 512 + 256 < CAPPED_SLOT,
+                    "precondition: the check leaves the reply more than the floor: " + counted);
+            assertEquals(CAPPED_SLOT - counted - 512, maxTokens(checks.getFirst()),
+                    "the window the slot reported less the check in its tokens, less the 512-token margin");
+        } finally {
+            ConfigService.delete(SessionCompactor.MAX_TOKENS_KEY);
+        }
+    }
+
+    /**
+     * A request of system and user text alone, as a check or merge call sends, counted as JClaw counts it in the tokens of
+     * {@code provider}'s {@link #MODEL}: the estimate converted by the count of the request the provider refused.
+     */
+    private static int inTheSlotsTokens(String provider, String body) {
+        var request = JsonParser.parseString(body).getAsJsonObject();
+        assertFalse(request.has("tools") && !request.getAsJsonArray("tools").isEmpty(), "precondition: no tools");
+        var messages = request.getAsJsonArray("messages").asList().stream().map(JsonElement::getAsJsonObject)
+                .map(m -> switch (m.get("role").getAsString()) {
+                    case "system" -> ChatMessage.system(m.get("content").getAsString());
+                    case "user" -> ChatMessage.user(m.get("content").getAsString());
+                    default -> throw new AssertionError("precondition: system and user text alone: " + body);
+                })
+                .toList();
+        var raw = TokenUsageEstimator.estimateChatRequest(MODEL, messages, List.of());
+        assertTrue(raw.modelMatched(), "precondition: " + MODEL + " is estimated on its own encoding");
+        return (int) Math.ceil(ContextWindowManager.adjustedPromptTokens(provider, MODEL, raw)
+                / ReportedWindows.estimatePerToken(provider, MODEL, 1.0));
     }
 
     @Test
@@ -1924,10 +2028,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 : answers[Math.min(next.getAndIncrement(), answers.length - 1)]);
     }
 
+    /** The opening of the instructions a summary's check call sends (JF-418). */
+    private static final String SUMMARY_CHECK = "A summary of part of a conversation is being checked";
+
     /**
      * A llama.cpp slot of {@code window} tokens that counts a request as a quarter of its body's characters, more than
-     * the estimate does: one over the window gets its refusal with that count, a summary call a summary, and a turn the
-     * next of {@code answers}. {@code kinds} records which each request got.
+     * the estimate does: one over the window gets its refusal with that count, a summary or check call a summary, and a
+     * turn the next of {@code answers}. {@code kinds} records which each request got.
      */
     private ScriptedLlm serveSizedSlot(List<String> kinds, int window, Reply... answers) throws IOException {
         var next = new AtomicInteger();
@@ -1941,6 +2048,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
             if (body.contains("The conversation so far is being compacted")) {
                 kinds.add("summary");
                 return textJson(SummaryFixture.asSummary("Summary " + summaries.incrementAndGet() + "."));
+            }
+            if (body.contains(SUMMARY_CHECK)) {
+                kinds.add("check");
+                return textJson(SummaryFixture.asSummary("Checked summary " + summaries.get() + "."));
             }
             kinds.add("turn");
             return answers[Math.min(next.getAndIncrement(), answers.length - 1)];
@@ -2326,12 +2437,16 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     private static Harness stream(Conversation convo) {
+        return stream(convo, CURRENT);
+    }
+
+    private static Harness stream(Conversation convo, String message) {
         var h = new Harness();
         var cb = new AgentRunner.StreamingCallbacks(_ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {},
                 content -> { h.completed.set(content); h.terminated.countDown(); },
                 error -> { h.error.set(error); h.terminated.countDown(); },
                 h.terminated::countDown);
-        AgentRunner.runStreaming(convo.agent, convo.id, convo.channelType, convo.peerId, CURRENT,
+        AgentRunner.runStreaming(convo.agent, convo.id, convo.channelType, convo.peerId, message,
                 new AtomicBoolean(false), cb, null);
         return h;
     }
@@ -2346,7 +2461,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** The reply of a streamed turn asking {@link #CURRENT} on {@code convo}, once the turn has ended. */
     private static String streamedTurn(Conversation convo) throws InterruptedException {
-        var harness = stream(convo);
+        return streamedTurn(convo, CURRENT);
+    }
+
+    /** The reply of a streamed turn sending {@code message} on {@code convo}, once the turn has ended. */
+    private static String streamedTurn(Conversation convo, String message) throws InterruptedException {
+        var harness = stream(convo, message);
         assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
         AwaitFixture.awaitTurnEnded(convo.id);
@@ -2355,7 +2475,12 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     /** The reply of a sync turn asking {@link #CURRENT} on {@code convo}, as a channel runs one. */
     private static String syncTurn(Conversation convo) throws Exception {
-        var reply = onVirtualThread(() -> AgentRunner.run(convo.agent, convo, CURRENT).response());
+        return syncTurn(convo, CURRENT);
+    }
+
+    /** The reply of a sync turn sending {@code message} on {@code convo}, as a channel runs one. */
+    private static String syncTurn(Conversation convo, String message) throws Exception {
+        var reply = onVirtualThread(() -> AgentRunner.run(convo.agent, convo, message).response());
         AwaitFixture.awaitTurnEnded(convo.id);
         return reply;
     }

@@ -17,8 +17,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * refused once each turn. A request built for another model and sent to this one as its fallback is not.
  *
  * <p>Kept in memory only, by the operator's decision of 2026-12-19: a restart forgets it, and the next refusal teaches
- * it again. Saving the provider's models or base URL forgets it too ({@link #forget}), since the server may have been
- * given another window: requests sized to a learned window are never refused, so no larger report would ever come.
+ * it again. Saving or clearing the provider's base URL, or adding, editing or deleting one of its models in Settings →
+ * Providers, forgets it too ({@link #forget}), since the server may have been given another window: requests sized to
+ * a learned window are never refused, so no larger report would ever come. Another write of the model list, such as
+ * the price refresh's, forgets nothing.
  * The catalog window is left as Settings → Providers lists it, which a refusal's message names beside the reported one
  * ({@link utils.LlmErrorTemplates#forFailure}).
  */
@@ -51,9 +53,10 @@ public final class ReportedWindows {
         WINDOWS.merge(key, new Report(window, Double.NaN, 1.0),
                 (old, report) -> new Report(report.window(), old.estimatePerToken(), old.multiplier()));
         if (previous != null && previous.window() == window) return;
-        EventLogger.info("llm", String.format(Locale.ROOT, "%s / %s reported a context window of %,d tokens; until "
-                + "JClaw restarts or the provider's models or base URL are saved, requests built for it are fitted to "
-                + "that window when it is below the one in Settings → Providers", failure.provider(), model, window));
+        EventLogger.info("llm", String.format(Locale.ROOT, "%s / %s reported a context window of %,d tokens. Requests "
+                + "built for it are fitted to that window when Settings → Providers lists a larger one or none, until "
+                + "JClaw restarts or the provider's base URL is saved or one of its models is added, edited or deleted "
+                + "there", failure.provider(), model, window));
     }
 
     /**

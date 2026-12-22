@@ -256,13 +256,30 @@ public final class ContextWindowManager {
      * <p>Returns {@code null} when the model has no configured cap, in
      * which case we omit {@code max_tokens} from the request and let
      * the provider apply its own default.
+     *
+     * <p>A window the provider reported ({@link ReportedWindows}) bounds the cap only while it leaves the request at
+     * least {@link #MIN_OUTPUT_TOKENS}. Past that, the trim could not fit the request, as when the newest message is
+     * larger than the window or a tool round in the turn outgrew it, and whatever the cap says the provider refuses it
+     * or has little room left to answer. The cap then matters mostly to the agent's fallback, which the call's failover
+     * sends the same one, so it is sized within the window Settings lists, as it was before the provider reported its
+     * own (JF-1275).
      */
     static @Nullable Integer effectiveMaxTokens(Agent agent, Conversation conv,
                                                 LlmProvider provider,
                                                 List<ChatMessage> messages,
                                                 @Nullable List<ToolDef> tools) {
-        return maxTokensWithin(ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null), agent, conv,
-                provider, messages, tools);
+        var modelInfo = ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null);
+        if (modelInfo == null || modelInfo.maxTokens() <= 0) return null;
+        if (modelInfo.contextWindow() <= 0) return modelInfo.maxTokens();
+
+        int promptTokens = promptTokensForCap(agent, conv, provider, messages, tools);
+        if (headroom(modelInfo, promptTokens) < MIN_OUTPUT_TOKENS) {
+            var listed = ModelResolver.listedModelInfo(agent, conv, provider).orElse(null);
+            if (listed != null && listed.contextWindow() != modelInfo.contextWindow()) {
+                return capWithin(listed, promptTokens);
+            }
+        }
+        return capWithin(modelInfo, promptTokens);
     }
 
     /**
@@ -271,26 +288,32 @@ public final class ContextWindowManager {
      */
     static @Nullable Integer listedMaxTokens(Agent agent, Conversation conv, LlmProvider provider,
                                              List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
-        return maxTokensWithin(ModelResolver.listedModelInfo(agent, conv, provider).orElse(null), agent, conv,
-                provider, messages, tools);
+        var listed = ModelResolver.listedModelInfo(agent, conv, provider).orElse(null);
+        if (listed == null || listed.maxTokens() <= 0) return null;
+        if (listed.contextWindow() <= 0) return listed.maxTokens();
+        return capWithin(listed, promptTokensForCap(agent, conv, provider, messages, tools));
     }
 
-    private static @Nullable Integer maxTokensWithin(LlmTypes.@Nullable ModelInfo modelInfo, Agent agent,
-                                                     Conversation conv, LlmProvider provider,
-                                                     List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
-        if (modelInfo == null || modelInfo.maxTokens() <= 0) return null;
-
-        int configured = modelInfo.maxTokens();
-        if (modelInfo.contextWindow() <= 0) return configured;
-
-        // The window is in the provider's tokens, and a request sized from a refusal's count can hold more of the
-        // estimate's than the window does (JF-1275), so that count converts the estimate into the provider's tokens.
-        int promptTokens = providerTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
+    /**
+     * The request in the provider's tokens: a window is in those, and a request sized from a refusal's count can hold
+     * more of the estimate's than the window does (JF-1275), so that count converts the estimate.
+     */
+    private static int promptTokensForCap(Agent agent, Conversation conv, LlmProvider provider,
+                                          List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
+        return providerTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
                 estimateProviderPromptTokens(agent, conv, provider, messages, tools));
-        int headroom = modelInfo.contextWindow() - promptTokens - OUTPUT_SAFETY_MARGIN_TOKENS;
+    }
+
+    private static int headroom(LlmTypes.ModelInfo modelInfo, int promptTokens) {
+        return modelInfo.contextWindow() - promptTokens - OUTPUT_SAFETY_MARGIN_TOKENS;
+    }
+
+    /** The model's reply cap, lowered to the {@link #headroom} its window leaves, never below the floor. */
+    private static int capWithin(LlmTypes.ModelInfo modelInfo, int promptTokens) {
+        if (modelInfo.contextWindow() <= 0) return modelInfo.maxTokens();
         // NB: not Math.clamp — when configured < MIN_OUTPUT_TOKENS (small / mis-configured model) we still want MIN_OUTPUT_TOKENS, which clamp would reject as min>max.
         @SuppressWarnings("java:S6885")
-        var result = Math.max(MIN_OUTPUT_TOKENS, Math.min(configured, headroom));
+        var result = Math.max(MIN_OUTPUT_TOKENS, Math.min(modelInfo.maxTokens(), headroom(modelInfo, promptTokens)));
         return result;
     }
 

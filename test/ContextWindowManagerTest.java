@@ -296,6 +296,20 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aReportedWindowLeavingTheRequestLessThanTheFloorLeavesTheCapToTheWindowSettingsLists() throws Exception {
+        int min = intConst("MIN_OUTPUT_TOKENS");
+        int margin = intConst("OUTPUT_SAFETY_MARGIN_TOKENS");
+        int estimate = 2000 - margin - effectiveMaxTokens(agentUsing("model-1"), providerThatReported(2000), SMALL_PROMPT);
+
+        assertEquals(min, effectiveMaxTokens(agentUsing("model-1"), providerThatReported(estimate + margin + min),
+                SMALL_PROMPT), "a reported window that leaves the request the floor bounds the cap");
+        assertEquals(100_000, effectiveMaxTokens(agentUsing("model-1"), providerThatReported(estimate + margin + min - 1),
+                SMALL_PROMPT), "one token less, the listed window's cap, which the fallback the call fails over to needs");
+        assertEquals(min, effectiveMaxTokens(agentUsing("model-1"), providerWith(estimate + margin + min - 1, 100_000),
+                SMALL_PROMPT), "a listed window that small still leaves the floor");
+    }
+
+    @Test
     void aSafetyMultiplierCalibratedAfterTheCountLeavesTheReplyCapAndTheTrimAsTheyWere() throws Exception {
         var messages = longHistory();
         var provider = providerThatReported(4000);
