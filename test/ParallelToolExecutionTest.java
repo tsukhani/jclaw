@@ -137,7 +137,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 // rather than infer it from wall-clock alone.
                 peakConcurrency.updateAndGet(p -> Math.max(p, nowRunning));
                 try {
-                    Thread.sleep(TOOL_SLEEP_MS);
+                    // The tool's work: the parallel and serial checks measure wall time against it, and it holds
+                    // each call open long enough for peakConcurrency to see the calls overlap.
+                    SimulatedDelay.of(TOOL_SLEEP_MS);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 } finally {
@@ -705,7 +707,9 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
                 int nowRunning = concurrentExecutions.incrementAndGet();
                 peakConcurrency.updateAndGet(p -> Math.max(p, nowRunning));
                 try {
-                    Thread.sleep(TOOL_SLEEP_MS);
+                    // The tool's work: the reads' wall-time check measures against it, and it holds each call open
+                    // long enough for peakConcurrency to see whether calls overlap.
+                    SimulatedDelay.of(TOOL_SLEEP_MS);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                 } finally {
@@ -1542,17 +1546,13 @@ class ParallelToolExecutionTest extends TransactionalUnitTest {
             assertTrue(waiting.await(5, java.util.concurrent.TimeUnit.SECONDS), "the child is waiting on the grandchild");
             assertTrue(SubagentRegistry.kill(child, "killed by the test").killed());
 
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-            while (!grandchildFuture.isCancelled() && System.nanoTime() < deadline) Thread.sleep(20);
-            assertTrue(grandchildFuture.isCancelled(), "killing the child kills the grandchild it waits on");
-            models.SubagentRun row = null;
-            while (System.nanoTime() < deadline) {
+            AwaitFixture.await().untilAsserted(() -> assertTrue(grandchildFuture.isCancelled(),
+                    "killing the child kills the grandchild it waits on"));
+            AwaitFixture.await().untilAsserted(() -> {
                 JPA.em().clear();
-                row = models.SubagentRun.findById(grandchild);
-                if (row.status == models.SubagentRun.Status.KILLED) break;
-                Thread.sleep(20);
-            }
-            assertEquals(models.SubagentRun.Status.KILLED, row.status);
+                models.SubagentRun row = models.SubagentRun.findById(grandchild);
+                assertEquals(models.SubagentRun.Status.KILLED, row.status);
+            });
         } finally {
             SubagentRegistry.unregister(child);
             SubagentRegistry.unregister(grandchild);
