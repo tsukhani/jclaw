@@ -274,7 +274,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
     // ── Run now ──
 
     @Test
-    void runNowNamingTheTurnThatRunsStopsItAndTheRequestRunsFirstWithTheRestBehind() throws InterruptedException {
+    void runNowNamingTheTurnThatRunsStopsItAndTheRequestRunsFirstWithTheRestBehind() {
         var convo = seed("jf228-run-now", "web");
         var running = busyWith(convo, "A", "B", "C", "D");
         var turn = ConversationQueue.ownerTurnOf(convo.id, running);
@@ -283,7 +283,7 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                 POST(itemPath(convo, "D", "run"), "application/json", "{\"turn\":" + turn + "}"));
 
         assertTrue(running.get(), "A was stopped as Stop stops it");
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("D", "B", "C"), userRows(convo.id), "D ran first, then the others in their order");
     }
 
@@ -819,11 +819,5 @@ class ApiConversationQueueControllerTest extends FunctionalTest {
                     MessageRole.USER.value).fetch();
             return rows.stream().map(m -> m.content).toList();
         });
-    }
-
-    /** The requests a stop handed on run on their own thread; their writes must end before the next test. */
-    private static void awaitIdle(Long convId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(convId), "the requests the stop handed on never finished");
     }
 }

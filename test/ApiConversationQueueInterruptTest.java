@@ -188,11 +188,6 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         });
     }
 
-    private static void awaitIdle(Long convId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(convId), "the requests the stop handed on never finished");
-    }
-
     /** Ends the running turn as one that saved its reply ends. */
     private static void answer(Conversation convo) {
         assertTrue(ConversationQueue.commitReplyIfOwner(convo.id, ConversationQueue.currentGeneration(convo.id), null,
@@ -308,7 +303,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void withAlwaysInterruptOnAChatSendStopsTheRunningReplyAndRunsNext() throws InterruptedException {
+    void withAlwaysInterruptOnAChatSendStopsTheRunningReplyAndRunsNext() {
         var convo = seed("jf689-ai-send", "web");
         var running = busyWith(convo, "A", "B");
         ConversationService.setAlwaysInterrupt(convo.id, true);
@@ -319,14 +314,14 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertBody("{\"status\":\"interrupting\",\"conversationId\":%d}".formatted(convo.id), response);
         assertTrue(running.get(), "A was stopped as Send now stops it");
         assertEquals(List.of("A, for C"), interrupted(convo));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("C", "B"), userRows(convo.id), "C ran first, then B in its place");
         assertEquals(List.of("B", "C"), answered(read(convo).getAsJsonArray("answered")),
                 "a drained turn saves the no-provider error as its reply (JF-679), so each was answered");
     }
 
     @Test
-    void withAlwaysInterruptOnASendThroughTheApiStopsTheRunningReplyToo() throws InterruptedException {
+    void withAlwaysInterruptOnASendThroughTheApiStopsTheRunningReplyToo() {
         var convo = seed("jf689-ai-send-api", "web");
         var running = busyWith(convo, "A", "B");
         ConversationService.setAlwaysInterrupt(convo.id, true);
@@ -336,7 +331,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
 
         assertTrue(running.get(), "A was stopped as Send now stops it");
         assertEquals(List.of("A, for C"), interrupted(convo));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("C", "B"), userRows(convo.id), "C ran first, then B in its place");
     }
 
@@ -355,7 +350,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void withAlwaysInterruptOnASendWithNothingRunningStartsAsAnyOther() throws InterruptedException {
+    void withAlwaysInterruptOnASendWithNothingRunningStartsAsAnyOther() {
         var convo = seed("jf689-ai-idle", "web");
         ConversationService.setAlwaysInterrupt(convo.id, true);
         var body = "{\"agentId\": %d, \"conversationId\": %d, \"message\": \"C\"}".formatted(convo.agent.id, convo.id);
@@ -363,13 +358,13 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertBody("{\"status\":\"started\",\"conversationId\":%d}".formatted(convo.id),
                 POST("/api/chat/turn", "application/json", body));
 
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("C"), userRows(convo.id));
         assertEquals(List.of(), interrupted(convo), "nothing ran, so nothing was stopped");
     }
 
     @Test
-    void withAlwaysInterruptOnASendWithTwentyWaitingIsNotRefusedSinceItNeverWaits() throws InterruptedException {
+    void withAlwaysInterruptOnASendWithTwentyWaitingIsNotRefusedSinceItNeverWaits() {
         var convo = seed("jf689-ai-limit", "web");
         var running = busyWith(convo, "A");
         for (int i = 1; i <= 20; i++) ConversationQueue.tryAcquire(convo.id, queued(convo, "Msg " + i));
@@ -382,13 +377,13 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
 
         assertTrue(running.get());
         assertEquals(List.of("A, for now"), interrupted(convo));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     // ── Interrupted (D1, D2, D3) ──
 
     @Test
-    void runNowListsTheStoppedRequestAsInterruptedForTheOneItRanWithItsStopMarker() throws InterruptedException {
+    void runNowListsTheStoppedRequestAsInterruptedForTheOneItRanWithItsStopMarker() {
         var convo = seed("jf689-run-now", "web");
         var running = busyWith(convo, "A", "B");
         writeRequestRow(convo, "A");
@@ -401,7 +396,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertEquals(JsonParser.parseString("""
                 [{"id":%d,"text":"A","attachmentNames":[],"interruptedFor":"B","interruptedAt":"%s","markerMessageId":%d}]
                 """.formatted(row.id, row.interruptedAt, stopMarkerId(convo.id))), read(convo).get("interrupted"));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
     }
 
     @Test
@@ -468,7 +463,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void queueAgainWithNothingRunningStartsItAtOnce() throws InterruptedException {
+    void queueAgainWithNothingRunningStartsItAtOnce() {
         var convo = seed("jf689-requeue-start", "web");
         busyWith(convo, "A");
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
@@ -476,7 +471,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertBody("{\"result\":\"started\"}",
                 POST(interruptedPath(convo, "A") + "/requeue", "application/json", "{}"));
 
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("A"), userRows(convo.id));
         assertEquals(List.of(), interrupted(convo));
     }
@@ -525,7 +520,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void queueAgainThatCannotTakeItOffTheListIs500AndNeitherQueuesNorRunsIt() throws InterruptedException {
+    void queueAgainThatCannotTakeItOffTheListIs500AndNeitherQueuesNorRunsIt() {
         var convo = seed("jf689-requeue-undeletable", "web");
         busyWith(convo, "A");
         ConversationQueue.stopOperatorTurn(convo.id, "web", true);
@@ -551,7 +546,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         }
 
         assertBody("{\"result\":\"started\"}", POST(path, "application/json", "{}"));
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("A"), userRows(convo.id), "once it can leave the list, it runs once");
         assertEquals(List.of(), interrupted(convo));
     }
@@ -662,8 +657,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
 
     @ParameterizedTest(name = "handsOnTheNextRequest[r1Drop={0}]")
     @EnumSource(R1Drop.class)
-    void aStopPastTwentyCancelsItsTurnAndRunsTheNextRequestHoweverDroppingTheOldestGoes(R1Drop drop)
-            throws InterruptedException {
+    void aStopPastTwentyCancelsItsTurnAndRunsTheNextRequestHoweverDroppingTheOldestGoes(R1Drop drop) {
         var convo = seed("jf1019-hand-on", "web");
         long r1 = fillToTheLimit(convo, drop);
         var running = busyWith(convo, "A", "B");
@@ -672,7 +666,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
 
         assertTrue(stop.cancelled(), "the stop ran the action that ends its turn's model call");
         assertEquals(warnings(convo, drop), stop.warnings());
-        awaitIdle(convo.id);
+        AwaitFixture.awaitIdle(convo.id);
         assertEquals(List.of("B"), userRows(convo.id), "B ran in A's place");
         assertEquals(listedAfter(drop), interrupted(convo));
     }
@@ -802,7 +796,7 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
     }
 
     @Test
-    void deletingTheConversationDeletesItsInterruptedRequestsAndTheFilesNoTurnTook() throws IOException, InterruptedException {
+    void deletingTheConversationDeletesItsInterruptedRequestsAndTheFilesNoTurnTook() throws IOException {
         var convo = seed("jf689-delete", "web");
         noUploads(convo.agent.name);
         var staged = stage(convo.agent.name, "aaaaaaaa-1111-2222-3333-444444444444", "notes.txt");
@@ -815,14 +809,9 @@ class ApiConversationQueueInterruptTest extends FunctionalTest {
         assertIsOk(DELETE("/api/conversations/" + convo.id));
 
         assertEquals(0L, (long) Tx.run(() -> InterruptedRequest.count("conversation.id = ?1", convo.id)));
-        assertFalse(existsAfterTenSeconds(staged.file()), "the upload its turn never took went with it");
-    }
-
-    /** Whether {@code file} still exists once it is gone or ten seconds have passed, for files deleted off this thread. */
-    private static boolean existsAfterTenSeconds(Path file) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (Files.exists(file) && System.nanoTime() < deadline) Thread.sleep(20);
-        return Files.exists(file);
+        // Deleted off this thread.
+        AwaitFixture.await().untilAsserted(() -> assertFalse(Files.exists(staged.file()),
+                "the upload its turn never took went with it"));
     }
 
     @Test

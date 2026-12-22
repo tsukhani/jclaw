@@ -834,7 +834,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void aDrainedTurnIsStoppableAndItsStopKeepsTheTwoQueuedBehindItWhichRunInOrder() throws InterruptedException {
+    void aDrainedTurnIsStoppableAndItsStopKeepsTheTwoQueuedBehindItWhichRunInOrder() {
         login();
         var convo = seedConversation("jf197-stoppable-drained", "web", "jf227-no-provider-" + UUID.randomUUID());
         var generation = ConversationQueue.tryAcquireOwnership(convo.id, queued(convo, "running"), new AtomicBoolean(false));
@@ -860,7 +860,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
 
             assertEquals(List.of(expected), seen.stream().filter(e -> "queue".equals(e.category()))
                     .map(services.EventLogger.Captured::message).filter(m -> m.startsWith("Stopped")).toList());
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             assertEquals(List.of("first behind the drained one", "second behind the drained one"), userRows(convo.id),
                     "the two queued behind the stopped turn ran, in the order they were sent");
             assertQueue(IDLE_WEB, convo.id);
@@ -1033,12 +1033,6 @@ class ApiConversationsControllerTest extends FunctionalTest {
         });
     }
 
-    /** A turn the stop handed the conversation to runs on its own thread; its writes must end before the next test. */
-    private static void awaitIdle(Long convId) throws InterruptedException {
-        for (int i = 0; i < 200 && ConversationQueue.isBusy(convId); i++) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(convId), "the messages the stop handed on never finished");
-    }
-
     private static long stopMarkers(Long convId) {
         return Tx.run(() -> Message.count("conversation.id = ?1 AND messageKind = ?2",
                 convId, services.ConversationService.MESSAGE_KIND_STOP_MARKER));
@@ -1102,7 +1096,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void stopTurnStopsATelegramTurnAndKeepsTheMessageQueuedBehindIt() throws InterruptedException {
+    void stopTurnStopsATelegramTurnAndKeepsTheMessageQueuedBehindIt() {
         login();
         var convo = seedConversation("jf197b-stop-telegram", "telegram", "jf197b-no-provider-" + UUID.randomUUID());
         var ownerFlag = new AtomicBoolean(false);
@@ -1122,8 +1116,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertEquals(List.of(expected), seen.stream().filter(e -> "queue".equals(e.category()))
                     .map(services.EventLogger.Captured::message).filter(m -> m.startsWith("Stopped")).toList());
             // The queued message ran on its own thread; its writes must end before the next test clears the tables.
-            for (int i = 0; i < 200 && ConversationQueue.isBusy(convo.id); i++) Thread.sleep(50);
-            assertFalse(ConversationQueue.isBusy(convo.id), "the message the stop handed on never finished");
+            AwaitFixture.awaitIdle(convo.id);
         } finally {
             ConversationQueue.forgetForTest(convo.id);
         }
@@ -1187,7 +1180,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void stopTurnNamingTheTurnThatRunsStopsItAndTheQueueBehindItRunsInOrder() throws InterruptedException {
+    void stopTurnNamingTheTurnThatRunsStopsItAndTheQueueBehindItRunsInOrder() {
         login();
         var convo = seedConversation("jf226-stop-current-web", "web", "jf227-no-provider-" + UUID.randomUUID());
         var flag = new AtomicBoolean(false);
@@ -1203,7 +1196,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
             assertIsOk(response);
             assertEquals(JsonParser.parseString("{\"stopped\":true}"), JsonParser.parseString(getContent(response)));
             assertTrue(flag.get(), "A was told to stop");
-            awaitIdle(convo.id);
+            AwaitFixture.awaitIdle(convo.id);
             assertEquals(List.of("A", "B", "C"), userRows(convo.id), "B, then C, ran after the stop");
             assertQueue(IDLE_WEB, convo.id);
             assertEquals(1L, stopMarkers(convo.id));
