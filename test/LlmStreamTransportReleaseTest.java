@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -115,9 +116,10 @@ class LlmStreamTransportReleaseTest extends UnitTest {
         CircuitBreakers.get(LlmResilience.breakerName(name),
                 CircuitBreaker.Config.of(10, 0.5, 5, 60_000L).withSlowCalls(500L, 0.5));
         // The abort budget is read from the config table at dispatch; one second is the
-        // smallest it goes, and the first five-second sweep is past it. The config table
-        // outlives the class, so the window is one call.
+        // smallest it goes, and the sweep runs every 100 ms here in place of five seconds.
+        // The config table outlives the class, so the window is one call.
         ConfigService.set("llm.breaker.stall-abort-seconds", "1");
+        LlmResilience.setSweepPeriodForTest(Duration.ofMillis(100));
         try {
             // One chunk arms the inter-chunk budget; everything after it is keepalive comments.
             var provider = new OpenAiProvider(
@@ -143,8 +145,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
                     null, null, null);
             ConfigService.delete("llm.breaker.stall-abort-seconds");
 
-            assertTrue(firstOutcome.await(30, TimeUnit.SECONDS),
-                    "the stall sweep runs every five seconds and ends the turn");
+            assertTrue(firstOutcome.await(30, TimeUnit.SECONDS), "the stall sweep ends the turn");
             assertTrue(server.awaitHangup(10),
                     "a turn that ended while the socket is still held is the leak this fixes");
             assertEquals(1, chunks.get(), "the chunk that armed the budget did reach the caller");
@@ -160,6 +161,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             assertEquals(1, stats.slowCalls(), "a stream that delivered content stalled, it did not fail");
             assertEquals(0, stats.failures());
         } finally {
+            LlmResilience.setSweepPeriodForTest(null);
             ConfigService.delete("llm.breaker.stall-abort-seconds");
             CircuitBreakers.remove(LlmResilience.breakerName(name));
         }

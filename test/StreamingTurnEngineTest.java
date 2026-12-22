@@ -1359,12 +1359,14 @@ class StreamingTurnEngineTest extends UnitTest {
         script.addAll(List.of(stalled, json(reply("From the next model."))));
         var convo = seedConversation("web", ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
         var tab = new Tab();
-        // Read at dispatch; the sweep that abandons a quiet stream runs every five seconds.
+        // Read at dispatch; the sweep that abandons a quiet stream runs every 100 ms here, in place of five seconds.
         ConfigService.set(STALL_ABORT_SECONDS, "1");
+        LlmResilience.setSweepPeriodForTest(Duration.ofMillis(100));
         Watched watched;
         try {
             watched = framesWhile(convo.id, () -> runOnCallerThread(convo, "Hi", acquire(), tab, true));
         } finally {
+            LlmResilience.setSweepPeriodForTest(null);
             ConfigService.delete(STALL_ABORT_SECONDS);
             stalled.release.countDown();
         }

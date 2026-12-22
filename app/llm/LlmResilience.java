@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongConsumer;
@@ -50,6 +51,7 @@ public final class LlmResilience {
     private static final Set<StreamGuard> LIVE = ConcurrentHashMap.newKeySet();
 
     private static final AtomicBoolean SWEEPING = new AtomicBoolean();
+    private static volatile @Nullable ScheduledFuture<?> sweepTask;
 
     // A stalled stream parks its own virtual thread inside an untimed await, so the sweep cannot
     // run there; a platform thread also keeps the timed wait off the VT scheduler (JDK-8373224).
@@ -294,9 +296,23 @@ public final class LlmResilience {
     private static void watch(StreamGuard guard) {
         LIVE.add(guard);
         if (SWEEPING.compareAndSet(false, true)) {
-            STALL_SWEEPER.scheduleWithFixedDelay(
+            sweepTask = STALL_SWEEPER.scheduleWithFixedDelay(
                     LlmResilience::sweep, SWEEP_MILLIS, SWEEP_MILLIS, TimeUnit.MILLISECONDS);
         }
+    }
+
+    /**
+     * Test seam: the sweep runs every {@code period} from now on, or every five seconds again given null, so a test of a
+     * stream abandoned under a one-second stall budget waits that budget, not up to a sweep more. Process-wide, since the
+     * sweep runs on a thread of its own: a test that sets it puts it back in a {@code finally}. {@code CapabilityRulesTest}
+     * fails the build if anything in {@code app/} calls it.
+     */
+    public static synchronized void setSweepPeriodForTest(@Nullable Duration period) {
+        var millis = period == null ? SWEEP_MILLIS : period.toMillis();
+        SWEEPING.set(true);
+        var previous = sweepTask;
+        if (previous != null) previous.cancel(false);
+        sweepTask = STALL_SWEEPER.scheduleWithFixedDelay(LlmResilience::sweep, millis, millis, TimeUnit.MILLISECONDS);
     }
 
     // scheduleWithFixedDelay drops the task for good on the first throw, so nothing may escape.
