@@ -469,11 +469,19 @@ const FORK_GIT_WRITES = new Set(["add", "am", "apply", "checkout", "cherry-pick"
 const TAG_READ_LONG = /^--(?:list|verify|contains|no-contains|points-at|merged|no-merged|sort|format|ignore-case|column|no-column|color|no-color|omit-empty)(?:=|$)/;
 const TAG_LIST_MODE = /^(?:--(?:list|verify|contains|no-contains|points-at|merged|no-merged)(?:=|$)|-[lvi]*[lvn])/;
 
+// Bare, these take the next word as their value: --format and --sort do not list (`tag --format -l v2` tags), and the
+// filters imply listing whatever they take.
+const TAG_VALUE_NO_LIST = /^--(?:format|sort)$/;
+const TAG_VALUE_LISTS = /^--(?:contains|no-contains|points-at|merged|no-merged)$/;
+
 function tagReads(rest) {
   let listMode = false;
   let names = false;
-  for (const a of rest) {
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
     if (a === "--") break;
+    if (TAG_VALUE_NO_LIST.test(a)) return false;
+    if (TAG_VALUE_LISTS.test(a)) { listMode = true; i++; continue; }
     if (a.startsWith("--") && !TAG_READ_LONG.test(a)) return false;
     if (a.startsWith("-") && !a.startsWith("--") && !/^-[lvi]*(?:n\d*)?$/.test(a)) return false;
     if (TAG_LIST_MODE.test(a)) listMode = true;
