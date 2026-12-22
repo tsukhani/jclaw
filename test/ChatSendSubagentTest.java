@@ -30,6 +30,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /** A turn sent through {@code POST /api/chat/send} that starts a subagent, in the foreground or the background, sees it run (JF-163). */
@@ -71,11 +72,10 @@ class ChatSendSubagentTest extends FunctionalTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
     }
 
     @AfterEach
@@ -133,7 +133,7 @@ class ChatSendSubagentTest extends FunctionalTest {
         assertFalse(raw.contains(AgentRunner.YIELDED_RESPONSE), raw);
         releaseChild.countDown();
 
-        var last = awaitLastMessage(conversationId, PARENT_FINAL, 30_000);
+        var last = awaitLastMessage(conversationId, PARENT_FINAL);
         assertEquals(MessageRole.ASSISTANT.value, last.role);
 
         SubagentRun run = Tx.run(() -> SubagentRun.find("parentConversation.id = ?1", conversationId).first());
@@ -263,18 +263,16 @@ class ChatSendSubagentTest extends FunctionalTest {
         return completion.toString();
     }
 
-    private static Message awaitLastMessage(long conversationId, String content, long timeoutMillis)
-            throws InterruptedException {
-        var deadline = System.currentTimeMillis() + timeoutMillis;
-        Message last = null;
-        while (System.currentTimeMillis() < deadline) {
-            last = Tx.run(() -> Message.find("conversation.id = ?1 ORDER BY id DESC", conversationId).first());
-            if (last != null && content.equals(last.content)) return last;
-            Thread.sleep(100);
-        }
-        fail("the conversation never ended on \"" + content + "\"; its last message was: "
-                + (last == null ? "none" : last.role + " \"" + last.content + "\""));
-        return last;
+    private static Message awaitLastMessage(long conversationId, String content) {
+        var last = new AtomicReference<Message>();
+        AwaitFixture.await().untilAsserted(() -> {
+            Message newest = Tx.run(() ->
+                    Message.find("conversation.id = ?1 ORDER BY id DESC", conversationId).first());
+            assertNotNull(newest, "the conversation has a message");
+            assertEquals(content, newest.content, () -> "the conversation's last message, the " + newest.role + "'s");
+            last.set(newest);
+        });
+        return last.get();
     }
 
     private void login() {
