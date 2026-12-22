@@ -99,7 +99,7 @@ The **config store is the live source for operator settings** — not `conf/appl
 | `init` | Stream opened; carries conversation/message identifiers |
 | `token` | Incremental assistant content |
 | `reasoning` | Incremental thinking-mode content, rendered separately from `token` |
-| `tool_call` | A tool invocation began |
+| `tool_call` | A tool call ended, with its result; a round's frames come once its last call ends |
 | `status` | Progress line (e.g. a long-running tool) |
 | `complete` | Terminal success |
 | `error` | Terminal failure |
