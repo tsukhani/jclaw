@@ -1154,7 +1154,7 @@ final class StreamingAgentRunner {
         }
 
         // After a routed turn's promotion, so the next-best model's window is tried before anything is trimmed.
-        if (ToolCallLoopRunner.refusedForLength(accumulator) != null) {
+        if (ToolCallLoopRunner.overflowed(primary, accumulator)) {
             var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools,
                     primary, roundOneFallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(),
                     channelType, sink, overflow);
@@ -1316,9 +1316,11 @@ final class StreamingAgentRunner {
         // (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches.
         // JCLAW-1188: a breaker's refusal is not transient — retrying re-enters the same open
         // breaker and can spend a HALF_OPEN permit the first refusal was waiting on.
-        // An unread call has retried already, as the sync engine's does.
+        // An unread call has retried already, as the sync engine's does. A fallback's 5xx after the primary refused for
+        // length is left to the turn's smaller resend to the primary: this retry would resend what the primary refused.
         if (!StreamedCall.unread() && accumulator.error() instanceof LlmProvider.LlmException.ServerError
-                && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)) {
+                && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)
+                && !ToolCallLoopRunner.overflowed(primary, accumulator)) {
             EventLogger.warn("llm", agent.name, null, "Retrying streaming after transient error");
             accumulator = StreamedCall.start(
                     primary, fallback, effectiveModelIdForCall, messages, tools,

@@ -313,6 +313,63 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSyncTurnWhoseFallbackFailsWithA5xxAfterThePrimaryRefusedIsResentToThePrimaryWithinItsReportedWindow()
+            throws Exception {
+        var history = history(MIDDLE);
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * estimate(history)),
+                text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError());
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web", history);
+
+        assertEquals("Answer after the fallback failed.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "fallback", "fallback", "fallback", "primary"), calls,
+                "the sync engine retries the fallback's 500 three times, then the primary is resent once");
+        assertEquals(List.of("system:" + SYSTEM + "\n\n" + leftOut(2), "user:" + CURRENT), sent(primary.bodies.get(1)),
+                "the primary's refusal, carried behind the fallback's failure, sizes the resend");
+    }
+
+    @Test
+    void aSyncTurnWhoseFallbackRejectsItsKeyAfterThePrimaryRefusedIsResentTrimmedToThePrimary() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, unauthorized(), text("never sent"));
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web");
+
+        assertEquals("Answer after the fallback failed.", outcome.content());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT),
+                sent(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aSyncFallbackFailureAfterThePrimaryFailedForAnotherReasonEndsTheTurnWithTheGenericReply() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, otherClientError(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError());
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web");
+
+        assertEquals(GENERIC_REPLY, outcome.content());
+        assertEquals(List.of("primary", "fallback", "fallback", "fallback", "fallback"), calls,
+                "no refusal for length rides on the fallback's failure, so nothing is resent");
+    }
+
+    @Test
+    void aSyncResendThePrimaryRefusesAgainWhileTheFallbackStillFailsEndsTheTurnWithTheGenericReply() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, unauthorized());
+
+        var outcome = runSyncLoop(provider("primary", primary), provider("fallback", secondary), "web");
+
+        assertEquals(GENERIC_REPLY, outcome.content(), "the fallback's failure ends the turn, as it did before the resend");
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls, "exactly one recovery retry");
+    }
+
+    @Test
     void aLaterRoundAfterARecoverySendsWithinTheBudgetAndIsNotRetriedAgain() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), toolCall("tc1"), refusal(), text("never sent"));
@@ -470,6 +527,65 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedContinuationWhoseFallbackFailsWithA5xxAfterThePrimaryRefusedIsResentTrimmedToThePrimary()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+
+        var result = runContinuation(provider("primary", primary), provider("fallback", secondary));
+
+        assertEquals("Answer after the fallback failed.", result);
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
+                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aStreamedContinuationWhoseFallbackFailsAfterThePrimaryFailedForAnotherReasonEndsTheTurnWithThatFailure()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, otherClientError(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+        var fallback = provider("fallback", secondary);
+
+        var thrown = assertThrows(LlmProvider.LlmException.ServerError.class,
+                () -> runContinuation(provider("primary", primary), fallback));
+
+        assertEquals("HTTP 500: " + serverError().body(), thrown.getMessage());
+        assertEquals(List.of("primary", "fallback"), calls, "neither a trimmed resend nor a synthesis retry");
+    }
+
+    @Test
+    void aStreamedResendThePrimaryRefusesAgainWhileTheFallbackStillFailsEndsTheTurnWithTheFallbacksFailure()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), serverError(), text("never sent"));
+
+        var thrown = assertThrows(LlmProvider.LlmException.ServerError.class,
+                () -> runContinuation(provider("primary", primary), provider("fallback", secondary)));
+
+        assertEquals("HTTP 500: " + serverError().body(), thrown.getMessage());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls, "exactly one recovery retry");
+    }
+
+    @Test
+    void aStreamedContinuationWhoseFallbackFailsAfterItsFirstDeltaIsNotResent() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, textThenServerError("Partial answer"), text("never sent"));
+
+        var thrown = assertThrows(LlmProvider.LlmException.class,
+                () -> runContinuation(provider("primary", primary), provider("fallback", secondary)));
+
+        assertEquals(List.of("primary", "fallback"), calls,
+                "a resend would answer again from the top, after the text the reader already saw");
+        assertEquals("Stream error: {\"error\":{\"code\":500,\"message\":\"The server had an error.\","
+                + "\"type\":\"server_error\"}}", thrown.getMessage());
+    }
+
+    @Test
     void aStreamedContinuationWhoseFallbackRequestFailsToBuildOnceStillAsksTheFallbackOnceUntrimmed() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text("never sent"));
@@ -595,6 +711,48 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "fallback", "primary"), calls);
         assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(1)),
                 "the fallback's refusal came last; only the primary's reported window leaves the middle answer out");
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseFallbackFailsWithA5xxAfterThePrimaryRefusedIsResentWithinThePrimarysReportedWindow()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls,
+                llamaCppUpFrontRefusal(STREAMED_REPORTED_WINDOW, 2 * STREAMED_REPORTED_WINDOW),
+                text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName), MIDDLE);
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the fallback failed.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(1)),
+                "the primary's refusal, carried behind the fallback's failure, sizes the resend");
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseFallbackFailsAfterThePrimaryFailedForAnotherReasonIsRetriedOnceUntrimmed()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, otherClientError(), otherClientError(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), serverError(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.completed.get());
+        assertEquals("HTTP 500: " + serverError().body(), harness.error.get().getMessage());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls,
+                "the first round's one retry after a 5xx, and no trimmed resend");
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
     }
 
     @Test
@@ -947,6 +1105,24 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 + "\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n"
                 + "data: {\"error\":{\"code\":500,\"message\":\"Context size has been exceeded.\","
                 + "\"type\":\"server_error\"}}\n\n");
+    }
+
+    /** A stream that sends {@code delta} and then fails with a server error frame. */
+    private static Reply textThenServerError(String delta) {
+        return new Reply(200, "data: {\"id\":\"c1\",\"model\":\"" + MODEL + "\",\"choices\":[{\"index\":0,"
+                + "\"delta\":{\"role\":\"assistant\",\"content\":\"" + delta + "\"}}]}\n\n"
+                + "data: {\"error\":{\"code\":500,\"message\":\"The server had an error.\","
+                + "\"type\":\"server_error\"}}\n\n");
+    }
+
+    private static Reply serverError() {
+        return new Reply(500, """
+                {"error":{"message":"The server had an error while processing your request.","type":"server_error"}}""");
+    }
+
+    private static Reply unauthorized() {
+        return new Reply(401, """
+                {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}""");
     }
 
     private static Reply otherClientError() {

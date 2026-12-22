@@ -457,9 +457,10 @@ public final class ToolCallLoopRunner {
 
     /**
      * One round's call on {@code view} with the turn's tool images woven in by {@code weave}, followed by {@code note},
-     * failover included. A context-length refusal that still surfaces after the failover is resent once per turn with
+     * failover included. A context-length refusal that still surfaces after the failover, or the primary's carried
+     * behind the fallback's failure ({@link #overflowed(LlmProvider, Throwable)}), is resent once per turn with
      * {@code view} fitted, its tool images counted, to the turn's overflow budget, which sends them as captions only
-     * when the pictures do not fit; a second refusal propagates.
+     * when the pictures do not fit; a second failure propagates.
      */
     @SuppressWarnings("java:S107") // the round's call surface plus the turn's overflow budget and tool images
     private static ChatResponse sendRound(Agent agent, Conversation conversation, LlmProvider primary,
@@ -474,10 +475,10 @@ public final class ToolCallLoopRunner {
             return LlmProvider.chatStreamedWithFailover(primary, fallback, modelId, sendMessages, tools,
                     maxTokens, thinkingMode, conversation.channelType);
         } catch (LlmProvider.LlmException e) {
-            if (ContextWindowManager.contextWindowRefusal(e) == null) throw e;
+            if (!overflowed(primary, e)) throw e;
             // Trimmed without the note or the images' messages, which the trim would keep as the turn's question in
             // place of the real one; the images are counted with the results they follow. The resend goes to the
-            // primary, so the primary's refusal sizes it, also when a fallback refused after it.
+            // primary, so the primary's refusal sizes it, also when a fallback refused or failed after it.
             var trimmed = overflow.trimForRetry(view, agent, conversation, primary, tools, weave,
                     ContextWindowManager.refusalBy(primary, e));
             if (trimmed == null) throw e;
@@ -1074,7 +1075,7 @@ public final class ToolCallLoopRunner {
         if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, ctx.isCancelled(), ctx.agent(), null, ctx.cb())) {
             return null;
         }
-        if (refusedForLength(accumulator) != null) {
+        if (overflowed(ctx.provider(), accumulator)) {
             var recovered = recoverOverflowedStream(ctx, view, note, accumulator);
             if (recovered == null) return null;
             var refusal = refusedForLength(recovered);
@@ -1113,11 +1114,30 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * Recovery for a stream {@link #refusedForLength}, whose call has already taken the primary's refusal to the
-     * fallback, when there is one. If that failover sent nothing, the untrimmed list goes to the fallback first; then,
-     * while still refused, the list trimmed to the turn's overflow budget, once per turn, goes to the primary and,
-     * when it refuses that too, to the fallback, as the sync path does. Returns the last attempt, which may be refused
-     * still, or null when the turn was canceled while waiting.
+     * Whether {@code acc} ended, before any output reached the reader, in a failure the turn's one smaller resend to
+     * {@code primary} answers ({@link #overflowed(LlmProvider, Throwable)}).
+     */
+    static boolean overflowed(LlmProvider primary, LlmProvider.StreamAccumulator acc) {
+        return !acc.deltaSent() && overflowed(primary, acc.error());
+    }
+
+    /**
+     * Whether {@code failure} is a refusal for length, or a fallback's failure for another reason that carries
+     * {@code primary}'s refusal for length: the fallback being down, out of credit or refusing the request leaves the
+     * primary's window the one to fit, and the smaller resend to it the likeliest answer.
+     */
+    private static boolean overflowed(LlmProvider primary, @Nullable Throwable failure) {
+        return ContextWindowManager.contextWindowRefusal(failure) != null
+                || ContextWindowManager.refusalBy(primary, failure) != null;
+    }
+
+    /**
+     * Recovery for a stream that {@link #overflowed(LlmProvider, LlmProvider.StreamAccumulator) overflowed}, whose call
+     * has already taken the primary's refusal to the fallback, when there is one. If that failover sent nothing, the
+     * untrimmed list goes to the fallback first; then, while still refused, or when the fallback failed for another
+     * reason, the list trimmed to the turn's overflow budget, once per turn, goes to the primary and, when it refuses
+     * that too, to the fallback, as the sync path does. Returns the last attempt, which may be refused or failed still,
+     * or null when the turn was canceled while waiting.
      */
     static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
                                                                          List<ChatMessage> sent,
@@ -1137,11 +1157,11 @@ public final class ToolCallLoopRunner {
                                                                                   @Nullable String note,
                                                                                   LlmProvider.StreamAccumulator refused)
             throws InterruptedException {
-        if (refusedForLength(refused) == null) return refused;
+        if (!overflowed(ctx.provider(), refused)) return refused;
         var images = images(ctx);
         var sent = withNote(images.apply(view), note);
         var attempt = onFallbackIfPrimaryRefused(ctx, sent, refused);
-        if (attempt == null || refusedForLength(attempt) == null) return attempt;
+        if (attempt == null || !overflowed(ctx.provider(), attempt)) return attempt;
         // The resend goes to the primary, so the primary's refusal sizes it. That refusal is on refused, behind the
         // fallback's failure when the call failed over itself; the attempt above ran on the fallback alone.
         var sizedBy = ContextWindowManager.refusalBy(ctx.provider(), refused.error());
