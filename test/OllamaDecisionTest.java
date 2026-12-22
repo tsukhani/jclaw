@@ -7,6 +7,8 @@ import llm.routing.RouterClassifier;
 import llm.routing.RouterPolicy;
 import llm.routing.RouterPolicy.Candidate;
 import llm.routing.TaskClass;
+import okhttp3.Call;
+import okhttp3.EventListener;
 import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -28,11 +30,14 @@ import utils.HttpFactories;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -50,6 +55,8 @@ class OllamaDecisionTest extends UnitTest {
 
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final List<String> bodies = new CopyOnWriteArrayList<>();
+    /** Each call's latch, opened once the client gives that call up, as the call's timeout does. */
+    private final Map<Call, CountDownLatch> callsGivenUp = new ConcurrentHashMap<>();
     private OkHttpClient client;
 
     @BeforeEach
@@ -80,8 +87,18 @@ class OllamaDecisionTest extends UnitTest {
             }
             return answer.reply(chain);
         };
-        client = new OkHttpClient.Builder().addInterceptor(ollama).build();
+        var gaveUp = new EventListener() {
+            @Override
+            public void canceled(Call call) {
+                givenUp(call).countDown();
+            }
+        };
+        client = new OkHttpClient.Builder().addInterceptor(ollama).eventListener(gaveUp).build();
         return HttpFactories.callWith(client, body);
+    }
+
+    private CountDownLatch givenUp(Call call) {
+        return callsGivenUp.computeIfAbsent(call, _ -> new CountDownLatch(1));
     }
 
     private long requestsTo(String path) {
@@ -152,7 +169,7 @@ class OllamaDecisionTest extends UnitTest {
     }
 
     /** Answers {@code /api/tags} with {@code tags} and holds every other request as {@link #hang} does. */
-    private static Answer listingThenHanging(String tags) {
+    private Answer listingThenHanging(String tags) {
         return chain -> chain.request().url().encodedPath().equals("/api/tags") ? reply(chain, 200, tags)
                 : hang().reply(chain);
     }
@@ -163,11 +180,13 @@ class OllamaDecisionTest extends UnitTest {
         };
     }
 
-    /** Holds the call past a 1 s classifier timeout; OkHttp's call timeout ends it. */
-    private static Answer hang() {
+    /** Holds the call until the client gives it up, as a 1 s classifier timeout does, then answers. */
+    private Answer hang() {
         return chain -> {
             try {
-                Thread.sleep(1_300);
+                if (!givenUp(chain.call()).await(30, TimeUnit.SECONDS)) {
+                    throw new AssertionError("the client never gave the call up");
+                }
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -618,26 +637,38 @@ class OllamaDecisionTest extends UnitTest {
     }
 
     @Test
-    void aFreshPinWaitsForTheOneInFlightAndSendsItsOwn() {
+    void aFreshPinWaitsForTheOneInFlightAndSendsItsOwn() throws InterruptedException {
         ConfigService.delete(OllamaDecision.KEEP_ALIVE_KEY);
         var release = new CountDownLatch(1);
         try {
             var server = loadingUntil(release, chain -> reply(chain, 404, "{}"));
             var first = withOllama(server, () -> OllamaDecision.pin(BASE, "nimble"));
-            Thread.ofVirtual().start(() -> {
+            var pinning = Thread.currentThread();
+            var releaserFailure = new AtomicReference<RuntimeException>();
+            var releaser = Thread.ofVirtual().start(() -> {
                 try {
-                    Thread.sleep(200);
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
+                    AwaitFixture.await().untilAsserted(() -> assertTrue(waitingInPinAfresh(pinning),
+                            "the fresh pin never waited on the one in flight"));
+                } catch (RuntimeException e) {
+                    releaserFailure.set(e);
+                } finally {
+                    release.countDown();
                 }
-                release.countDown();
             });
             assertTrue(withOllama(server, () -> OllamaDecision.pinAfresh(BASE, "nimble")));
             assertTrue(first.isDone(), "the fresh pin waited for the earlier one");
             assertEquals(2, requestsTo("/api/generate"), "and did not join it");
+            releaser.join(10_000);
+            assertNull(releaserFailure.get());
         } finally {
             release.countDown();
         }
+    }
+
+    private static boolean waitingInPinAfresh(Thread thread) {
+        return thread.getState() == Thread.State.TIMED_WAITING && Arrays.stream(thread.getStackTrace())
+                .anyMatch(f -> f.getClassName().equals(OllamaDecision.class.getName())
+                        && f.getMethodName().equals("pinAfresh"));
     }
 
     // --- the server's decision models --------------------------------------------------------
