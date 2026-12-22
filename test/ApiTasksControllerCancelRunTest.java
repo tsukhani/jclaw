@@ -9,6 +9,7 @@ import services.EventLogger;
 import services.NotificationBus;
 import services.TaskLifecycleEvents;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -110,10 +111,9 @@ class ApiTasksControllerCancelRunTest extends FunctionalTest {
         });
         try {
             assertIsOk(POST("/api/task-runs/" + runId + "/cancel", "application/json", ""));
-            var deadline = Instant.now().plusSeconds(10);
-            while (heard.isEmpty() && Instant.now().isBefore(deadline)) Thread.sleep(50);
 
-            assertEquals(List.of(TaskLifecycleEvents.BUS_RUN_CANCELLED + " task=" + taskId + " status=CANCELLED"), heard);
+            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
+                    List.of(TaskLifecycleEvents.BUS_RUN_CANCELLED + " task=" + taskId + " status=CANCELLED"), heard));
         } finally {
             unsubscribe.run();
         }
