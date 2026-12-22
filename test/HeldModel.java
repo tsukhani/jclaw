@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
  * A loopback chat-completions server, registered as a provider of its own (JF-202), that a functional test can hold:
  * a call waits wherever its responder calls {@link #awaitRelease} until the test calls {@link #release}. The request
@@ -122,9 +124,8 @@ public final class HeldModel implements AutoCloseable {
             return null;
         });
         try {
-            if (!refreshUntil(() -> ProviderRegistry.get(provider) != null)) {
-                throw new IllegalStateException("test precondition: the held provider never registered");
-            }
+            refreshUntil(() -> ProviderRegistry.get(provider) != null,
+                    "test precondition: the held provider never registered");
         } catch (RuntimeException | AssertionError e) {
             close();
             throw e;
@@ -146,12 +147,11 @@ public final class HeldModel implements AutoCloseable {
             ConfigService.set("provider." + provider + ".models", models(contextWindow, takes));
             return null;
         });
-        if (!refreshUntil(() -> ModelRouter.findModel(provider, MODEL).filter(m -> m.contextWindow() == contextWindow
+        refreshUntil(() -> ModelRouter.findModel(provider, MODEL).filter(m -> m.contextWindow() == contextWindow
                 && m.supportsVision() == takes.contains(Capability.VISION)
                 && m.supportsAudio() == takes.contains(Capability.AUDIO)
-                && m.supportsVideo() == takes.contains(Capability.VIDEO)).isPresent())) {
-            throw new AssertionError("test precondition: the provider lists " + MODEL + " with " + takes);
-        }
+                && m.supportsVideo() == takes.contains(Capability.VIDEO)).isPresent(),
+                "test precondition: the provider lists " + MODEL + " with " + takes);
     }
 
     private String models(int contextWindow, Set<Capability> capabilities) {
@@ -164,14 +164,13 @@ public final class HeldModel implements AutoCloseable {
                 + "\"maxTokens\":4096,\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]" + pricing + "}]";
     }
 
-    /** Whether {@code ready} held within 50 refreshes of the registry, 20 ms apart. */
-    private static boolean refreshUntil(BooleanSupplier ready) {
+    /** Refreshes the registry until {@code ready} holds, failing with {@code unmet} if it never does. */
+    private static void refreshUntil(BooleanSupplier ready, String unmet) {
         // refresh() returns at once while another thread's refresh runs, and that one may predate the write.
-        for (var i = 0; i < 50 && !ready.getAsBoolean(); i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (!ready.getAsBoolean()) sleep(20);
-        }
-        return ready.getAsBoolean();
+            assertTrue(ready.getAsBoolean(), unmet);
+        });
     }
 
     /** {@link #REPLY} as a completion. */
@@ -204,14 +203,5 @@ public final class HeldModel implements AutoCloseable {
         });
         ProviderRegistry.refresh();
         CircuitBreakers.remove(LlmResilience.breakerName(provider));
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            // Not re-interrupted: close() still runs a Tx after this failure, and an interrupt can close the H2 file.
-            throw new AssertionError("interrupted while waiting for the provider registry", e);
-        }
     }
 }
