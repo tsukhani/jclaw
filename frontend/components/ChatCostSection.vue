@@ -20,6 +20,7 @@ import {
 import type { Agent } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
+import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
   computeFleetCost,
@@ -35,12 +36,20 @@ import {
   type FleetCostRow,
   type MessageUsage,
 } from '~/utils/usage-cost'
+import {
+  formatRatePerMillion,
+  formatTokensCompact,
+  hasPublishedRates,
+  type SubscriptionValue,
+} from '~/utils/subscription-value'
 
 interface CostResponse {
   since: string
   /** When the operator last reset the panel (JF-1204); the server counts no usage before it. */
   resetAt?: string | null
   rows: FleetCostRow[]
+  /** Each subscription's fee and money's worth per window, fleet-wide (JF-1353). */
+  subscriptions?: SubscriptionValue[]
 }
 
 const props = defineProps<{
@@ -304,6 +313,19 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   'ollama-local': 'Ollama Local',
   'lm-studio': 'LM Studio',
 }
+// Who publishes a subscription's per-model rates, as the money's-worth card names them.
+const RATE_PUBLISHERS: Record<string, string> = {
+  'ollama-cloud': 'Ollama',
+}
+
+// The server accrues each subscription's fee from the later of its start date and the Chat Cost reset (JF-1353), and
+// sends it per window, so the fee shown here and the fee its verdicts weigh are one figure.
+const subscriptionValueByProvider = computed(() =>
+  new Map((costData.value?.subscriptions ?? []).map(s => [s.provider, s])))
+
+function serverFee(name: string): number | undefined {
+  return subscriptionValueByProvider.value.get(name)?.windows.find(w => w.key === selectedWindow.value)?.fee
+}
 // JCLAW-280: per-provider subscription breakdown rows. Each row appears
 // in the Subscription tfoot just above the Total row, with the
 // pro-rated monthly fee in the Cost cell. The Total fee is the literal
@@ -314,7 +336,7 @@ const subscriptionProviderBreakdown = computed(() =>
   configuredSubscriptionProviders.value.map(p => ({
     name: p.name,
     displayName: PROVIDER_DISPLAY_NAMES[p.name] ?? p.name,
-    proRatedFee: (Number(p.subscriptionMonthlyUsd) || 0) * (windowDays.value / 30),
+    proRatedFee: serverFee(p.name) ?? (Number(p.subscriptionMonthlyUsd) || 0) * (windowDays.value / 30),
   })),
 )
 
@@ -542,15 +564,9 @@ const windowDays = computed(() => {
 const subscriptionFee = computed(() => {
   if (isSliced.value) return subscriptionPerModelAllocated.value.reduce((t, m) => t + m.allocatedCost, 0)
   const sel = selectedSubscriptionProvider.value
-  if (sel !== null) {
-    const p = configuredSubscriptionProviders.value.find(p => p.name === sel)
-    return p ? (Number(p.subscriptionMonthlyUsd) || 0) * (windowDays.value / 30) : 0
-  }
-  let sumMonthly = 0
-  for (const p of configuredSubscriptionProviders.value) {
-    sumMonthly += Number(p.subscriptionMonthlyUsd) || 0
-  }
-  return sumMonthly * (windowDays.value / 30)
+  return subscriptionProviderBreakdown.value
+    .filter(p => sel === null || p.name === sel)
+    .reduce((t, p) => t + p.proRatedFee, 0)
 })
 
 /**
@@ -655,29 +671,6 @@ const perTokenTableModels = computed<FleetCostPerModel[]>(() =>
 )
 
 const hasPerTokenRows = computed(() => perTokenTableModels.value.length > 0)
-
-// Effective $/1M rate for a subscription card — fee re-expressed as a
-// per-token price so it lines up with how per-token providers quote. Two
-// decimals in the single-to-double-digit range where these rates usually
-// land, whole dollars above $100, three decimals below $1 so a genuinely
-// cheap effective rate doesn't collapse to "$0.00".
-function formatRatePerMillion(rate: number): string {
-  if (rate >= 100) return `$${rate.toFixed(0)}`
-  if (rate >= 1) return `$${rate.toFixed(2)}`
-  return `$${rate.toFixed(3)}`
-}
-
-// Compact token count for the break-even line — 8_900_000 → "8.9M",
-// 200_000_000 → "200M", 1_200_000_000 → "1.2B". Break-even volumes span
-// orders of magnitude (a $20 fee against a $0.50/1M rate breaks even near
-// 40M tokens; a cheaper rate pushes it into the billions), so a fixed unit
-// would be unreadable.
-function formatTokensCompact(tokens: number): string {
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(0)}K`
-  return `${Math.round(tokens)}`
-}
 
 const sortedPerModel = computed<FleetCostPerModel[]>(() => {
   const rows = [...perTokenTableModels.value]
@@ -857,13 +850,17 @@ const subscriptionBreakEvenByProvider = computed(() => {
 // View model for the subscription strip cards — each provider's pro-rated
 // fee plus the two derived figures. Bundled into one list so the template
 // iterates a single source instead of cross-referencing three maps by name
-// inside the v-for.
+// inside the v-for. A provider with published rates gets the money's-worth
+// card instead (JF-1353), whose figures replace the chip's two.
 const subscriptionCards = computed(() =>
   subscriptionProviderBreakdown.value.map((p) => {
+    const sub = subscriptionValueByProvider.value.get(p.name)
     const effectivePerMillion = subscriptionEffectiveByProvider.value.get(p.name) ?? null
     const breakEven = subscriptionBreakEvenByProvider.value.get(p.name) ?? null
     return {
       ...p,
+      value: hasPublishedRates(sub) ? sub : null,
+      publisher: RATE_PUBLISHERS[p.name] ?? p.displayName,
       effectivePerMillion,
       // Only surface break-even alongside an effective rate — a break-even
       // volume next to a fee with zero usage this window reads as noise.
@@ -1304,65 +1301,82 @@ defineExpose({ refresh })
               v-if="subscriptionCards.length > 0"
               class="mt-3 flex flex-wrap gap-2"
             >
-              <button
+              <template
                 v-for="p in subscriptionCards"
                 :key="p.name"
-                :data-testid="`subscription-provider-${p.name}`"
-                type="button"
-                :aria-pressed="selectedSubscriptionProvider === p.name"
-                :disabled="!subscriptionFilterable
-                  || (selectedSubscriptionProvider !== p.name
-                    && !subscriptionProvidersWithUsage.has(p.name))"
-                class="border min-w-[9rem] text-left transition-colors flex items-stretch"
-                :class="selectedSubscriptionProvider === p.name
-                  ? `${providerBorderColor(p.name)} bg-muted/40`
-                  : !subscriptionProvidersWithUsage.has(p.name)
-                    ? 'border-border bg-muted/10 opacity-50 cursor-not-allowed'
-                    : subscriptionFilterable
-                      ? 'border-border bg-muted/20 hover:bg-muted/30 cursor-pointer'
-                      : 'border-border bg-muted/20'"
-                @click="onSubscriptionChipClick(p.name)"
               >
-                <!-- Same per-provider swatch as the chart bar below — the
+                <SubscriptionValueCard
+                  v-if="p.value"
+                  :sub="p.value"
+                  :display-name="p.displayName"
+                  :publisher="p.publisher"
+                  :selected-window="selectedWindow"
+                  :swatch-class="providerSwatchColor(p.name)"
+                  :agent-filtered="selectedAgentId !== null"
+                  :channel-filtered="selectedChannel !== null"
+                  :filterable="subscriptionFilterable && (selectedSubscriptionProvider === p.name || subscriptionProvidersWithUsage.has(p.name))"
+                  :pressed="selectedSubscriptionProvider === p.name"
+                  @toggle="onSubscriptionChipClick(p.name)"
+                />
+                <button
+                  v-else
+                  :data-testid="`subscription-provider-${p.name}`"
+                  type="button"
+                  :aria-pressed="selectedSubscriptionProvider === p.name"
+                  :disabled="!subscriptionFilterable
+                    || (selectedSubscriptionProvider !== p.name
+                      && !subscriptionProvidersWithUsage.has(p.name))"
+                  class="border min-w-[9rem] text-left transition-colors flex items-stretch"
+                  :class="selectedSubscriptionProvider === p.name
+                    ? `${providerBorderColor(p.name)} bg-muted/40`
+                    : !subscriptionProvidersWithUsage.has(p.name)
+                      ? 'border-border bg-muted/10 opacity-50 cursor-not-allowed'
+                      : subscriptionFilterable
+                        ? 'border-border bg-muted/20 hover:bg-muted/30 cursor-pointer'
+                        : 'border-border bg-muted/20'"
+                  @click="onSubscriptionChipClick(p.name)"
+                >
+                  <!-- Same per-provider swatch as the chart bar below — the
                      chip and the bar share a single color per provider so
                      the operator can match chip ↔ bar at a glance. Sits
                      on the chip's leading edge as a 6px band, stretched
                      to the chip's full height via items-stretch. -->
-                <div
-                  data-testid="provider-swatch"
-                  class="w-1.5 shrink-0"
-                  :class="providerSwatchColor(p.name)"
-                />
-                <div class="px-3 py-2 flex-1">
-                  <div class="text-xs text-fg-muted uppercase tracking-wide">
-                    {{ p.displayName }}
-                  </div>
-                  <div class="mt-0.5 font-mono text-sm text-fg-primary">
-                    {{ formatStatCurrency(p.proRatedFee) }}
-                  </div>
-                  <!-- Scope-C derived figures: the flat fee re-expressed as a
+                  <div
+                    data-testid="provider-swatch"
+                    class="w-1.5 shrink-0"
+                    :class="providerSwatchColor(p.name)"
+                  />
+                  <div class="px-3 py-2 flex-1">
+                    <div class="text-xs text-fg-muted uppercase tracking-wide">
+                      {{ p.displayName }}
+                    </div>
+                    <div class="mt-0.5 font-mono text-sm text-fg-primary">
+                      {{ formatStatCurrency(p.proRatedFee) }}
+                    </div>
+                    <!-- Scope-C derived figures: the flat fee re-expressed as a
                        per-token rate, and the monthly volume at which the
                        subscription overtakes the operator's per-token rate.
                        Both omitted when the provider had no usage this window
                        (effective rate undefined) or there's no per-token
                        activity to compare against (break-even reference
                        undefined) — the card falls back to the bare fee. -->
-                  <div
-                    v-if="p.effectivePerMillion !== null"
-                    class="mt-1 font-mono text-xs text-fg-muted"
-                    :title="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
-                  >
-                    ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
+                    <div
+                      v-if="p.effectivePerMillion !== null"
+                      class="mt-1 font-mono text-xs text-fg-muted"
+                      :title="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
+                    >
+                      ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
+                    </div>
+                    <div
+                      v-if="p.breakEvenTokensPerMonth !== null"
+                      class="text-xs text-fg-muted"
+                      :title="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
+                    >
+                      break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
+                    </div>
                   </div>
-                  <div
-                    v-if="p.breakEvenTokensPerMonth !== null"
-                    class="text-xs text-fg-muted"
-                    :title="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
-                  >
-                    break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
-                  </div>
-                </div>
-              </button>
+                </button>
+              </template>
             </div>
           </div>
 
@@ -1376,6 +1390,7 @@ defineExpose({ refresh })
                Total carries the bill in a quiet window too. -->
           <div
             v-if="view === 'table' && hasSubscriptionRows"
+            data-testid="subscription-table"
             class="overflow-x-auto border-t border-border"
           >
             <table class="w-full min-w-[42rem] text-xs table-fixed">
@@ -1915,7 +1930,11 @@ defineExpose({ refresh })
           </div>
           <div
             v-if="view === 'table'"
-            class="overflow-x-auto border-t border-border"
+            data-testid="free-table"
+            tabindex="0"
+            role="region"
+            aria-label="Free models"
+            class="overflow-x-auto border-t border-border focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
           >
             <table class="w-full min-w-[42rem] text-xs table-fixed">
               <thead class="text-fg-muted bg-muted/20">
@@ -2037,10 +2056,14 @@ defineExpose({ refresh })
              the gap and the row.
              Shown whenever a section has a row to total,
              so a window with no usage still totals what is paid. -->
+        <!-- Focusable so a keyboard can scroll it sideways below 42rem, where it holds nothing else to focus (WCAG 2.1.1). -->
         <div
           v-if="hasCombinedTotal"
           data-testid="combined-total"
-          class="overflow-x-auto pt-6 bg-muted/50"
+          tabindex="0"
+          role="region"
+          aria-label="Combined total"
+          class="overflow-x-auto pt-6 bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
           <table class="w-full min-w-[42rem] text-xs table-fixed">
             <!-- Explicit colgroup so table-fixed has a column-width source

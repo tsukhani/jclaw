@@ -53,6 +53,7 @@ import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import tools.jev.JevSettings;
 import tools.scrape.WebScrapeSettings;
+import utils.AppClock;
 import utils.CredentialCipher;
 import utils.ErrorRendering;
 import utils.HttpFactories;
@@ -64,7 +65,9 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -569,6 +572,9 @@ public class ConfigService {
         if (reserved != null) {
             return reserved;
         }
+        if (key.endsWith(ProviderRegistry.SUBSCRIPTION_STARTED_AT_SUFFIX) && value != null && !value.isBlank()) {
+            return subscriptionStartRejection(key, value.trim());
+        }
         // JCLAW-1229: the chat path now dials through the provider-guarded client, so a base URL
         // in the metadata range fails at connect as an opaque DNS error on the operator's next
         // turn. Refused at the write, where the message can say which range and why.
@@ -580,6 +586,22 @@ public class ConfigService {
             }
         }
         return null;
+    }
+
+    // JF-1353: Chat Cost counts All time's fee from this day, and ProviderRegistry reads a value that is not a date as
+    // unset, so a typo would silently count from the first turn instead.
+    private static @Nullable String subscriptionStartRejection(String key, String value) {
+        LocalDate day;
+        try {
+            day = LocalDate.parse(value);
+        } catch (DateTimeParseException _) {
+            return key + " must be a date written YYYY-MM-DD, such as 2026-03-17.";
+        }
+        var today = LocalDate.ofInstant(AppClock.now(), TimezoneResolver.appZone());
+        return day.isAfter(today)
+                ? key + " cannot be a future date: " + day + " is after today, " + today
+                        + ". Enter the day the subscription began."
+                : null;
     }
 
     private static @Nullable String reservedProviderRejection(String key) {
