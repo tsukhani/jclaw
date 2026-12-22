@@ -401,10 +401,11 @@ const freePerModel = computed<FleetCostPerModel[]>(() =>
     b.turnCount - a.turnCount || modelLabel(a).localeCompare(modelLabel(b))),
 )
 
+const UNKNOWN_PROVIDER = '(unknown)'
 const freeProviderCards = computed(() => {
   const byProvider = new Map<string, { turns: number, tokens: number }>()
   for (const m of freeBreakdown.value.perModel) {
-    const name = m.modelProvider ?? '(unknown)'
+    const name = m.modelProvider ?? UNKNOWN_PROVIDER
     const entry = byProvider.get(name) ?? { turns: 0, tokens: 0 }
     entry.turns += m.turnCount
     entry.tokens += m.prompt + m.completion + m.reasoning
@@ -948,26 +949,23 @@ const PROVIDER_PALETTE = [
 ] as const
 
 /**
- * Map a subscription provider name to a stable palette slot.
+ * Map a provider name to a palette slot.
  * Indexed by alphabetical position among the providers below
  * rather than by name-hash — the user-facing guarantee is that any two
- * distinct providers in *the operator's actual setup* get different
- * colors (which a hash can't guarantee: real-world strings like
- * "ollama-cloud" and "openrouter" can collide on small palettes). Alphabetical
- * sort makes the assignment deterministic regardless of /api/providers
- * response order. Adding a new provider can shift colors of providers
- * alphabetically after it; acceptable for a setup that changes rarely.
+ * distinct providers shown get different colors, up to the palette's six
+ * (a hash can't guarantee that: real-world strings like "ollama-cloud" and
+ * "openrouter" can collide on small palettes); a seventh repeats the first's.
+ * The set follows the window's activity and any agent or channel filter, so
+ * a provider's color can change between views; within a view it has one.
  */
 const providerPaletteByName = computed<Map<string, typeof PROVIDER_PALETTE[number]>>(() => {
   const map = new Map<string, typeof PROVIDER_PALETTE[number]>()
-  // Union of subscription providers and per-token providers with paid
-  // activity — both kinds render colored chips/rows, so both need a stable
-  // slot. Alphabetical so the assignment is deterministic; adding a
-  // provider can shift the color of providers alphabetically after it
-  // (acceptable for a rarely-changing setup).
+  // One slot per name, so a provider in several sections keeps one color. A free row with no provider stays
+  // neutral, as the per-token cards skip one.
   const names = new Set<string>()
   for (const p of configuredSubscriptionProviders.value) names.add(p.name)
   for (const c of perTokenProviderBreakdown.value) names.add(c.name)
+  for (const f of freeProviderCards.value) if (f.name !== UNKNOWN_PROVIDER) names.add(f.name)
   const sorted = [...names].sort((a, b) => a.localeCompare(b))
   sorted.forEach((name, i) => {
     map.set(name, PROVIDER_PALETTE[i % PROVIDER_PALETTE.length]!)
@@ -1304,6 +1302,7 @@ defineExpose({ refresh })
               <button
                 v-for="p in subscriptionCards"
                 :key="p.name"
+                :data-testid="`subscription-provider-${p.name}`"
                 type="button"
                 :aria-pressed="selectedSubscriptionProvider === p.name"
                 :disabled="!subscriptionFilterable
@@ -1325,6 +1324,7 @@ defineExpose({ refresh })
                      on the chip's leading edge as a 6px band, stretched
                      to the chip's full height via items-stretch. -->
                 <div
+                  data-testid="provider-swatch"
                   class="w-1.5 shrink-0"
                   :class="providerSwatchColor(p.name)"
                 />
@@ -1644,6 +1644,7 @@ defineExpose({ refresh })
             <button
               v-for="p in perTokenProviderBreakdown"
               :key="p.name"
+              :data-testid="`per-token-provider-${p.name}`"
               type="button"
               :aria-pressed="selectedPerTokenProvider === p.name"
               :disabled="!perTokenFilterable"
@@ -1656,6 +1657,7 @@ defineExpose({ refresh })
               @click="onPerTokenChipClick(p.name)"
             >
               <div
+                data-testid="provider-swatch"
                 class="w-1.5 shrink-0"
                 :class="providerSwatchColor(p.name)"
               />
@@ -1881,6 +1883,7 @@ defineExpose({ refresh })
               :data-testid="`free-provider-${p.name}`"
             >
               <div
+                data-testid="provider-swatch"
                 class="w-1.5 shrink-0"
                 :class="providerSwatchColor(p.name)"
               />

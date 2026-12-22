@@ -1549,4 +1549,64 @@ describe('ChatCostSection (JCLAW-28)', () => {
       expect(strip(wrapper).classes()).toEqual(['mt-6', 'mb-6'])
     })
   })
+
+  describe('provider colors (JF-1290)', () => {
+    const use = (modelId: string, modelProvider: string, price: number) =>
+      ({ agentId: 2, channelType: 'web', usage: { modelId, modelProvider, promptPrice: price, completionPrice: price } })
+    const color = (w: Awaited<ReturnType<typeof mountSuspended>>, card: string) =>
+      w.find(`[data-testid="${card}"] [data-testid="provider-swatch"]`).classes().filter((c: string) => c.startsWith('bg-'))
+
+    it('gives two providers with only free use different colors', async () => {
+      stubSubscriptionFixture({ providers: [], rows: [use('qwen4-35b-a3b', 'llama-cpp', 0), use('google/gemma-4:free', 'openrouter', 0)] })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(color(wrapper, 'free-provider-llama-cpp')).toEqual(['bg-sky-500'])
+      expect(color(wrapper, 'free-provider-openrouter')).toEqual(['bg-amber-500'])
+    })
+
+    it('gives a provider in both the Free and Per-token sections one color in both', async () => {
+      stubSubscriptionFixture({
+        providers: [],
+        rows: [
+          use('qwen4-35b-a3b', 'llama-cpp', 0),
+          use('google/gemma-4:free', 'openrouter', 0),
+          use('deepseek/deepseek-v4.1-flash', 'openrouter', 0.5),
+        ],
+      })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(color(wrapper, 'free-provider-openrouter')).toEqual(['bg-amber-500'])
+      expect(color(wrapper, 'per-token-provider-openrouter')).toEqual(['bg-amber-500'])
+      expect(color(wrapper, 'free-provider-llama-cpp')).toEqual(['bg-sky-500'])
+    })
+
+    it('gives a subscription and a provider with only free use different colors', async () => {
+      stubSubscriptionFixture({
+        providers: [{ name: 'ollama-cloud', paymentModality: 'SUBSCRIPTION', subscriptionMonthlyUsd: 20 }],
+        rows: [use('qwen4-35b-a3b', 'llama-cpp', 0)],
+      })
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(color(wrapper, 'free-provider-llama-cpp')).toEqual(['bg-sky-500'])
+      expect(color(wrapper, 'subscription-provider-ollama-cloud')).toEqual(['bg-amber-500'])
+    })
+
+    it('leaves a free row with no provider neutral, and shifts no other provider\'s color', async () => {
+      registerEndpoint('/api/providers', () => [])
+      const free = (modelId: string, modelProvider?: string) => ({
+        timestamp: '2026-05-09T12:00:00Z', agentId: 2, channelType: 'web',
+        usageJson: JSON.stringify({ prompt: 100, completion: 10, total: 110, reasoning: 0, cached: 0, durationMs: 1,
+          promptPrice: 0, completionPrice: 0, modelId, ...(modelProvider ? { modelProvider } : {}) }),
+      })
+      registerEndpoint('/api/metrics/cost', () => ({ since: '2026-04-10T00:00:00Z', rows: [free('mystery-model'), free('qwen4-35b-a3b', 'llama-cpp')] }))
+      const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
+      await flushPromises()
+
+      expect(color(wrapper, 'free-provider-(unknown)')).toEqual(['bg-fg-muted'])
+      expect(color(wrapper, 'free-provider-llama-cpp')).toEqual(['bg-sky-500'])
+    })
+  })
 })
