@@ -1135,9 +1135,10 @@ public final class ToolCallLoopRunner {
      * Recovery for a stream that {@link #overflowed(LlmProvider, LlmProvider.StreamAccumulator) overflowed}, whose call
      * has already taken the primary's refusal to the fallback, when there is one. If that failover sent nothing, the
      * untrimmed list goes to the fallback first; then, while still refused, or when the fallback failed for another
-     * reason, the list trimmed to the turn's overflow budget, once per turn, goes to the primary and, when it refuses
-     * that too, to the fallback, as the sync path does. Returns the last attempt, which may be refused or failed still,
-     * or null when the turn was canceled while waiting.
+     * reason before any output, the list trimmed to the turn's overflow budget, once per turn, goes to the primary and,
+     * when it refuses that too, to the fallback, as the sync path does. Returns the last attempt, which may be refused
+     * or failed still, {@code refused} itself when no call was made, as when the trim found nothing to drop, or null
+     * when the turn was canceled while waiting.
      */
     static LlmProvider.@Nullable StreamAccumulator recoverOverflowedStream(StreamingTurnContext ctx,
                                                                          List<ChatMessage> sent,
@@ -1161,7 +1162,10 @@ public final class ToolCallLoopRunner {
         var images = images(ctx);
         var sent = withNote(images.apply(view), note);
         var attempt = onFallbackIfPrimaryRefused(ctx, sent, refused);
-        if (attempt == null || !overflowed(ctx.provider(), attempt)) return attempt;
+        if (attempt == null) return null;
+        // The fallback asked alone carries no refusal of the primary's, which refused holds, so its failure before any
+        // output leaves the resend to the primary as well.
+        if (attempt != refused && (attempt.error() == null || attempt.deltaSent())) return attempt;
         // The resend goes to the primary, so the primary's refusal sizes it. That refusal is on refused, behind the
         // fallback's failure when the call failed over itself; the attempt above ran on the fallback alone.
         var sizedBy = ContextWindowManager.refusalBy(ctx.provider(), refused.error());

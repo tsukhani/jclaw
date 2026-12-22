@@ -1158,8 +1158,19 @@ final class StreamingAgentRunner {
             var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools,
                     primary, roundOneFallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(),
                     channelType, sink, overflow);
-            accumulator = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, accumulator);
+            var refused = accumulator;
+            accumulator = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, refused);
             if (accumulator == null) return; // canceled mid-stream
+            // Round 1 left its 5xx retry to the smaller resend; when the trim found nothing to drop, no call was made,
+            // so the retry is made here.
+            if (accumulator == refused && retriesTransient(refused)) {
+                EventLogger.warn("llm", agent.name, null, "Retrying streaming after transient error");
+                accumulator = StreamedCall.start(primary, roundOneFallback, effectiveModelIdForCall, messages, tools,
+                        cb.onToken(), cb.onReasoning(), maxTokens, thinkingMode, channelType);
+                if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) {
+                    return;
+                }
+            }
         }
 
         // The AUDIO_PASSTHROUGH_OUTCOME log already fired inside the helper; here we only surface a
@@ -1312,15 +1323,10 @@ final class StreamingAgentRunner {
 
         if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) return null;
 
-        // Retry once on transient 5xx errors. Matched on the class the driver attaches
-        // (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches.
-        // JCLAW-1188: a breaker's refusal is not transient — retrying re-enters the same open
-        // breaker and can spend a HALF_OPEN permit the first refusal was waiting on.
-        // An unread call has retried already, as the sync engine's does. A fallback's 5xx after the primary refused for
-        // length is left to the turn's smaller resend to the primary: this retry would resend what the primary refused.
-        if (!StreamedCall.unread() && accumulator.error() instanceof LlmProvider.LlmException.ServerError
-                && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)
-                && !ToolCallLoopRunner.overflowed(primary, accumulator)) {
+        // A 5xx that is, or carries behind a fallback's failure, the primary's refusal for length is left to the turn's
+        // smaller resend to the primary, as this retry would resend what the primary refused; the caller makes the
+        // retry in its place when the trim finds nothing to drop.
+        if (retriesTransient(accumulator) && !ToolCallLoopRunner.overflowed(primary, accumulator)) {
             EventLogger.warn("llm", agent.name, null, "Retrying streaming after transient error");
             accumulator = StreamedCall.start(
                     primary, fallback, effectiveModelIdForCall, messages, tools,
@@ -1328,6 +1334,17 @@ final class StreamingAgentRunner {
             if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) return null;
         }
         return accumulator;
+    }
+
+    /**
+     * Whether round 1 retries {@code acc} once, unchanged: a transient 5xx on a read call. Matched on the class the
+     * driver attaches (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches. A breaker's
+     * refusal is not transient: retrying re-enters the same open breaker and can spend a HALF_OPEN permit the first
+     * refusal was waiting on (JCLAW-1188). An unread call has retried already, as the sync engine's does.
+     */
+    private static boolean retriesTransient(LlmProvider.StreamAccumulator acc) {
+        return !StreamedCall.unread() && acc.error() instanceof LlmProvider.LlmException.ServerError
+                && !(acc.error() instanceof LlmProvider.LlmException.BreakerOpen);
     }
 
     /**

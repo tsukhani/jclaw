@@ -6,6 +6,8 @@ import agents.CurrentTimeInjector;
 import agents.ToolCallLoopRunner;
 import agents.ToolResultPruner;
 import agents.TurnFrames;
+import agents.TurnOutcome;
+import agents.TurnOwnership;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
@@ -606,6 +608,46 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedContinuationWhoseFallbackAskedAloneFailsWithA5xxIsResentTrimmedToThePrimary() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+        var builds = new AtomicInteger();
+        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
+            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
+            return messages;
+        });
+
+        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+
+        assertEquals("Answer after the fallback failed.", result);
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(2, builds.get(), "the failover's build, then the recovery's");
+        assertEquals(List.of("system:" + TRIMMED_SYSTEM, "assistant:" + SHORT_ANSWER, "user:" + CURRENT,
+                "assistant->tc1", "tool<-tc1"), sent(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aStreamedContinuationWhoseFallbackAskedAloneFailsAfterItsFirstDeltaIsNotResent() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, textThenServerError("Partial answer"), text("never sent"));
+        var builds = new AtomicInteger();
+        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
+            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
+            return messages;
+        });
+
+        var thrown = assertThrows(LlmProvider.LlmException.class,
+                () -> runContinuation(provider("primary", primary), fallback, _ -> {}));
+
+        assertEquals(List.of("primary", "fallback"), calls,
+                "a resend would answer again from the top, after the text the reader already saw");
+        assertEquals("Stream error: {\"error\":{\"code\":500,\"message\":\"The server had an error.\","
+                + "\"type\":\"server_error\"}}", thrown.getMessage());
+    }
+
+    @Test
     void aStreamedContinuationWhoseFallbackRequestNeverBuildsIsResentTrimmedToThePrimary() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text("Answer after trimming."));
@@ -753,6 +795,84 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls,
                 "the first round's one retry after a 5xx, and no trimmed resend");
         assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+    }
+
+    @Test
+    void aFirstStreamedRoundWithNothingToTrimWhoseFallbackFailsWithA5xxAfterThePrimaryRefusedIsRetriedOnceUntrimmed()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), text("The fallback's larger window took it."));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = conversation(persistAgent(primaryName, fallbackName), "web");
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("The fallback's larger window took it.", harness.completed.get());
+        assertEquals(List.of("primary", "fallback", "primary", "fallback"), calls,
+                "the question alone leaves the trim nothing to drop, so the first round's one 5xx retry is made");
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(primary.bodies.get(0)));
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+        assertEquals(sent(secondary.bodies.get(0)), sent(secondary.bodies.get(1)), "the same request, sent again");
+    }
+
+    @Test
+    void aFirstStreamedRound5xxThatRefusesForLengthIsResentTrimmedWithoutTheRetry() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverErrorRefusingForLength(), text("Answer after trimming."));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after trimming.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(1)), "the trimmed resend, in place of the untrimmed 5xx retry");
+    }
+
+    @Test
+    void aFirstStreamedRound5xxThatRefusesForLengthWithNothingToTrimIsRetriedOnceUntrimmed() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverErrorRefusingForLength(), text("Answer after the retry."),
+                text("never sent"));
+        var name = register("primary", primary);
+        var convo = conversation(persistAgent(name, null), "web");
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the retry.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)), "the same request, sent again");
+    }
+
+    @Test
+    void anUnreadFirstStreamedRoundWhoseFallbackFailsWithA5xxAfterThePrimaryRefusedIsResentTrimmedToThePrimary()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError());
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+
+        var outcome = onVirtualThread(() -> AgentRunner.runStreamingOnCallerThread(convo.agent, convo, CURRENT, null,
+                new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks(), false, null));
+
+        assertEquals(new TurnOutcome(TurnOutcome.Status.REPLIED, convo.id, "Answer after the fallback failed.", false,
+                List.of(), null, false), outcome);
+        assertEquals(List.of("primary", "fallback", "fallback", "fallback", "fallback", "primary"), calls,
+                "an unread call retries the fallback's 500 three times, as the sync engine does, then the primary is "
+                        + "resent once");
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(1)));
     }
 
     @Test
@@ -1120,6 +1240,13 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 {"error":{"message":"The server had an error while processing your request.","type":"server_error"}}""");
     }
 
+    /** A 500 carrying a refusal-for-length code, which the classifier reads as a refusal for length whatever the status. */
+    private static Reply serverErrorRefusingForLength() {
+        return new Reply(500, """
+                {"error":{"message":"This model's maximum context length is 100000 tokens.","type":"server_error",\
+                "code":"context_length_exceeded"}}""");
+    }
+
     private static Reply unauthorized() {
         return new Reply(401, """
                 {"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}}""");
@@ -1418,6 +1545,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         final AtomicReference<String> completed = new AtomicReference<>();
         final AtomicReference<Exception> error = new AtomicReference<>();
         final CountDownLatch terminated = new CountDownLatch(1);
+    }
+
+    private static AgentRunner.StreamingCallbacks callbacks() {
+        return new AgentRunner.StreamingCallbacks(_ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
     }
 
     private static Harness stream(Conversation convo) {
