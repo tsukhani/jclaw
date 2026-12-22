@@ -31,6 +31,7 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -48,6 +49,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
     private static final String PEER = "4343";
     /** What a streamed turn logs as it ends on its stop's flag ({@code CancellationManager}). */
     private static final String STREAM_CANCELED = "Stream canceled by client disconnect";
+    /** How long a send the drain thread had coming gets to arrive: it sends just after {@link #STREAM_CANCELED}. */
+    private static final Duration AFTER_THE_DRAIN = Duration.ofMillis(500);
 
     private HttpServer llmServer;
     private String provider;
@@ -79,11 +82,10 @@ class YieldedTurnDeliveryTest extends UnitTest {
             return null;
         });
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
-        for (var i = 0; i < 50 && ProviderRegistry.get(provider) == null; i++) {
+        AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            if (ProviderRegistry.get(provider) == null) Thread.sleep(20);
-        }
-        assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+        });
         agentId = Tx.run(() -> {
             var agent = AgentService.create(provider, provider, MODEL);
             agent.enabled = true;
@@ -260,7 +262,7 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
                 stopAQueuedTurnWhileTheModelIsCalled(conversationId, ConversationQueue::stop);
 
-                assertEquals(0, telegram.countRequests("sendMessage"), "the stopped turn's reply is not sent");
+                awaitOnlySent(telegram, List.of(), AFTER_THE_DRAIN);
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -321,10 +323,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
 
                 stopWhileTheModelIsCalled(conversationId, () -> AgentRunner.resumeAndDeliver(agent(), chat),
                         id -> stopFromChat(id, "telegram"));
-                awaitRequest(telegram, "sendMessage");
-                Thread.sleep(300);
 
-                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
+                awaitOnlySent(telegram, List.of(AgentRunner.STOP_NOTICE), Duration.ofMillis(300));
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -339,9 +339,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
                 var conversationId = conversation("telegram", PEER);
 
                 stopAQueuedTurnWhileTheModelIsCalled(conversationId, id -> stopFromChat(id, "telegram"));
-                awaitRequest(telegram, "sendMessage");
 
-                assertEquals(List.of(AgentRunner.STOP_NOTICE), sentTexts(telegram));
+                awaitOnlySent(telegram, List.of(AgentRunner.STOP_NOTICE), AFTER_THE_DRAIN);
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -359,7 +358,8 @@ class YieldedTurnDeliveryTest extends UnitTest {
                 stopAQueuedTurnWhileTheModelIsCalled(conversationId, id -> ConversationQueue.stopOperatorTurn(id,
                         "telegram", false) == ConversationQueue.OperatorStop.STOPPED);
 
-                assertEquals(List.of(), sentTexts(telegram), "neither the reply nor a notice");
+                // Neither the reply nor a notice.
+                awaitOnlySent(telegram, List.of(), AFTER_THE_DRAIN);
             } finally {
                 TelegramChannel.clearForTest(token);
             }
@@ -411,11 +411,26 @@ class YieldedTurnDeliveryTest extends UnitTest {
         assertEquals(List.of(PEER + ": " + AgentRunner.STOP_NOTICE), sent);
     }
 
-    /** The stop sends its notice off its own thread: waits, up to 10 s, for it. */
-    private static void awaitSent(List<String> sent) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (sent.isEmpty() && System.nanoTime() < deadline) Thread.sleep(20);
-        Thread.sleep(300);
+    /** The stop sends its notice off its own thread: waits for it, then 300 ms more, in which nothing else is sent. */
+    private static void awaitSent(List<String> sent) {
+        AwaitFixture.await().untilAsserted(() -> assertFalse(sent.isEmpty(), "the stop sent nothing"));
+        var window = Duration.ofMillis(300);
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFastWithReason(() -> "a second message followed the first: " + sent, () -> sent.size() > 1)
+                .untilAsserted(() -> assertEquals(1, sent.size(), "one message: " + sent));
+    }
+
+    /**
+     * Waits until the mock has been sent {@code expected}, then for {@code window} more, in which nothing else may be
+     * sent: a notice comes off the stop's thread, and a send the drained turn had coming arrives just after its end.
+     */
+    private static void awaitOnlySent(MockTelegramServer telegram, List<String> expected, Duration window) {
+        AwaitFixture.await().untilAsserted(() -> assertTrue(sentTexts(telegram).size() >= expected.size(),
+                "messages sent: " + sentTexts(telegram)));
+        AwaitFixture.await().during(window).atMost(window.plusSeconds(5))
+                .failFastWithReason(() -> "sent " + sentTexts(telegram) + ", not " + expected,
+                        () -> !sentTexts(telegram).equals(expected))
+                .untilAsserted(() -> assertEquals(expected, sentTexts(telegram)));
     }
 
     private static List<String> sentTexts(MockTelegramServer telegram) {
@@ -457,23 +472,21 @@ class YieldedTurnDeliveryTest extends UnitTest {
      * Runs {@code ASK} the way a queue drain does, on a conversation this test owns, and waits for the conversation to
      * be free: a drained turn that is not stopped sends its reply before it frees it (JF-263).
      */
-    private void runQueued(Long conversationId) throws InterruptedException {
+    private void runQueued(Long conversationId) {
         var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
         long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
         assertNotEquals(ConversationQueue.NOT_ACQUIRED, generation, "test precondition: the conversation is free");
         QueueDrainOrchestrator.runOwned(conversationId, generation, List.of(message));
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (ConversationQueue.isBusy(conversationId) && System.nanoTime() < deadline) Thread.sleep(50);
-        assertFalse(ConversationQueue.isBusy(conversationId), "the queued turn ended");
+        AwaitFixture.awaitIdle(conversationId);
     }
 
     /**
      * Runs {@code ASK} the way a queue drain does, stops it with {@code stop} once it calls the model, and returns once
-     * the drained turn has itself ended, plus a send's window. The stop frees the conversation before then, so its
-     * being free says nothing: what the stopped turn sends, it sends after its stop handed the conversation on.
+     * the drained turn has itself ended. The stop frees the conversation before then, so its being free says nothing:
+     * what the stopped turn sends, it sends after its stop handed the conversation on, which the caller's
+     * {@link #AFTER_THE_DRAIN} window covers.
      */
-    private void stopAQueuedTurnWhileTheModelIsCalled(Long conversationId, Predicate<Long> stop)
-            throws InterruptedException {
+    private void stopAQueuedTurnWhileTheModelIsCalled(Long conversationId, Predicate<Long> stop) {
         hold = new Hold();
         var message = new ConversationQueue.QueuedMessage(ASK, "telegram", PEER, agent(), false, List.of());
         long generation = ConversationQueue.tryAcquireOwnership(conversationId, message, null);
@@ -491,27 +504,11 @@ class YieldedTurnDeliveryTest extends UnitTest {
             }
             awaitLogged(seen, STREAM_CANCELED);
         });
-        // The drain thread sends what the turn ended on just after that line: 500 ms lets a send that was coming
-        // arrive.
-        Thread.sleep(500);
     }
 
     private static void awaitLogged(List<EventLogger.Captured> seen, String message) {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (seen.stream().noneMatch(e -> e.message().equals(message)) && System.nanoTime() < deadline) {
-            try {
-                Thread.sleep(20);
-            } catch (InterruptedException e) {
-                throw new AssertionError(e);
-            }
-        }
-        assertTrue(seen.stream().anyMatch(e -> e.message().equals(message)), "never logged: " + message);
-    }
-
-    /** Waits, up to 10 s, for {@code method} to reach the mock: a stop's notice is sent off the stop's thread. */
-    private static void awaitRequest(MockTelegramServer telegram, String method) throws InterruptedException {
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (telegram.countRequests(method) == 0 && System.nanoTime() < deadline) Thread.sleep(20);
+        AwaitFixture.await().untilAsserted(() -> assertTrue(seen.stream().anyMatch(e -> e.message().equals(message)),
+                "never logged: " + message));
     }
 
     private String bindTelegram(MockTelegramServer telegram) {
