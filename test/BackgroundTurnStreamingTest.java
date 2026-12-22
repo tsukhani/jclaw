@@ -67,7 +67,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 
 /**
  * JF-678: a subagent's yield resume, a task run's report and a scrape job's follow-up run on the streaming engine with
@@ -395,7 +394,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
         var sink = new ConversationTurnStreamTest.RecordingSink();
         Runnable unsubscribe = () -> { };
         try {
-            await(() -> bodies.size() == 2, "asked the model again");
+            AwaitFixture.await().untilAsserted(() -> assertEquals(2, bodies.size(), "asked the model again"));
             unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
             sink.awaitUntil(events -> tokens(events).equals(List.of("Recovered")), "heard the retry's first token");
             heard.countDown();
@@ -614,7 +613,10 @@ class BackgroundTurnStreamingTest extends UnitTest {
         assertEquals(0, bodies.size(), "the wake waits for the turn holding the conversation");
         assertEquals(1, ConversationQueue.getQueueSize(convo.id));
         QueueDrainOrchestrator.runOwned(convo.id, held, ConversationQueue.drain(convo.id, held));
-        await(() -> !ConversationQueue.isBusy(convo.id) && rows(convo.id).size() == 2, "the drained wake replied");
+        AwaitFixture.await().untilAsserted(() -> {
+            assertFalse(ConversationQueue.isBusy(convo.id), "the drained wake's turn ended");
+            assertEquals(2, rows(convo.id).size(), "the drained wake replied");
+        });
         assertEquals(JOB_DONE, newestUserLine(bodies.getFirst()), "the drained turn took its notice");
         assertEquals(List.of("user: " + JOB_DONE, "assistant: Read it."), rows(convo.id));
         assertEquals(Set.of(), BackgroundCompletion.untaken(convo.id));
@@ -757,7 +759,8 @@ class BackgroundTurnStreamingTest extends UnitTest {
                                     deleteConversation(chat);
                                     BackgroundCompletion.wake(agent, chat, notice, ownerInitiated);
                                 }).id);
-                        awaitUnchecked(() -> !seen.isEmpty(), "logged the completion turn's failure");
+                        AwaitFixture.await().untilAsserted(() ->
+                                assertFalse(seen.isEmpty(), "logged the completion turn's failure"));
                     });
 
             assertEquals(List.of("Scrape job %d: %s".formatted(job.get(), failed)),
@@ -977,26 +980,10 @@ class BackgroundTurnStreamingTest extends UnitTest {
         return JsonParser.parseString(body).getAsJsonObject().get("model").getAsString();
     }
 
-    /** {@link #await}, for a lambda that cannot throw. */
-    private static void awaitUnchecked(BooleanSupplier done, String what) {
-        try {
-            await(done, what);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError(e);
-        }
-    }
-
     /** Deleted as the Conversations page deletes it. */
     private static void deleteConversation(Conversation convo) {
         assertEquals(1, Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id))),
                 "test precondition: the conversation was deleted");
-    }
-
-    private static void await(BooleanSupplier done, String what) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (!done.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(20);
-        assertTrue(done.getAsBoolean(), "never " + what);
     }
 
     private void register(String name, String model) {
@@ -1187,6 +1174,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
         return exchange -> {
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
+            // Real time, not a latch: the test reads the wall-clock ttft and stream-body times this pause splits.
             Thread.sleep(millis);
             var out = exchange.getResponseBody();
             out.write(contentChunk(content));
