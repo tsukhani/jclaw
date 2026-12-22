@@ -12,8 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-779 regression: an MCP stdio child must be spawned with the
@@ -64,20 +64,14 @@ class McpStdioEnvIsolationTest extends UnitTest {
         try (var transport = new McpStdioTransport("envdump",
                 List.of("node", fixturePath.toString()),
                 Map.of("MCP_CONFIG_VAR", "cfg-value"))) {
-            var dump = new AtomicReference<JsonRpc.Response>();
+            var dump = new CompletableFuture<JsonRpc.Response>();
             transport.start(msg -> {
-                if (msg instanceof JsonRpc.Response r && r.id().equals(1L)) dump.set(r);
+                if (msg instanceof JsonRpc.Response r && r.id().equals(1L)) dump.complete(r);
             }, err -> { });
 
             transport.send(new JsonRpc.Request(1L, "env/dump", null));
 
-            var deadline = System.currentTimeMillis() + 5000;
-            while (dump.get() == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
-            assertNotNull(dump.get(), "env/dump response should arrive");
-
-            var childEnv = dump.get().result().getAsJsonObject().getAsJsonObject("env");
+            var childEnv = dump.get(5, TimeUnit.SECONDS).result().getAsJsonObject().getAsJsonObject("env");
 
             // (1) No sensitive host var leaked into the child.
             for (var key : childEnv.keySet()) {

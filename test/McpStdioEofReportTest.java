@@ -263,9 +263,6 @@ class McpStdioEofReportTest extends UnitTest {
                     awaitTheWaitForTheExit(started.thread());
                     transport.close();
                     handled.complete(t.getMessage());
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    handled.completeExceptionally(e);
                 } catch (RuntimeException | AssertionError e) {
                     handled.completeExceptionally(e);
                 }
@@ -297,13 +294,13 @@ class McpStdioEofReportTest extends UnitTest {
     }
 
     /** Until {@code sender}, its write failed, is parked in the transport's wait for the server's exit. */
-    private static void awaitTheWaitForTheExit(Thread sender) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (sender.getState() != Thread.State.WAITING || Arrays.stream(sender.getStackTrace()).noneMatch(
-                f -> f.getClassName().equals(McpStdioTransport.class.getName()) && f.getMethodName().equals("settle"))) {
-            assertTrue(System.nanoTime() < deadline, "the failed send never waited for the server's exit");
-            Thread.sleep(10);
-        }
+    private static void awaitTheWaitForTheExit(Thread sender) {
+        // Inside the callers' 10 s waits, so a wait run in the read loop's callback reports its own failure.
+        AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertTrue(
+                sender.getState() == Thread.State.WAITING && Arrays.stream(sender.getStackTrace()).anyMatch(
+                        f -> f.getClassName().equals(McpStdioTransport.class.getName())
+                                && f.getMethodName().equals("settle")),
+                "the failed send never waited for the server's exit"));
     }
 
     @Test

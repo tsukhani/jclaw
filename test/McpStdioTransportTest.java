@@ -1,6 +1,7 @@
 import com.google.errorprone.annotations.MustBeClosed;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.management.HotSpotDiagnosticMXBean;
 import mcp.McpClient;
 import mcp.McpException;
 import mcp.jsonrpc.JsonRpc;
@@ -13,11 +14,15 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -107,14 +112,14 @@ class McpStdioTransportTest extends UnitTest {
         try (var transport = newTransport()) {
             var initLatch = new CountDownLatch(1);
             var callLatch = new CountDownLatch(1);
-            var tools = new AtomicReference<JsonRpc.Response>();
+            var tools = new CompletableFuture<JsonRpc.Response>();
             var call = new AtomicReference<JsonRpc.Response>();
 
             transport.start(msg -> {
                 received.add(msg);
                 if (msg instanceof JsonRpc.Response r) {
                     if (r.id().equals(1L)) initLatch.countDown();
-                    else if (r.id().equals(2L)) tools.set(r);
+                    else if (r.id().equals(2L)) tools.complete(r);
                     else if (r.id().equals(3L)) { call.set(r); callLatch.countDown(); }
                 }
             }, error::set);
@@ -125,12 +130,7 @@ class McpStdioTransportTest extends UnitTest {
             transport.send(new JsonRpc.Notification("notifications/initialized", null));
             transport.send(new JsonRpc.Request(2L, "tools/list", new JsonObject()));
 
-            var deadline = System.currentTimeMillis() + 3000;
-            while (tools.get() == null && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
-            assertNotNull(tools.get(), "tools/list response");
-            var toolArr = tools.get().result().getAsJsonObject().getAsJsonArray("tools");
+            var toolArr = tools.get(5, TimeUnit.SECONDS).result().getAsJsonObject().getAsJsonArray("tools");
             assertEquals(1, toolArr.size());
             assertEquals("echo", toolArr.get(0).getAsJsonObject().get("name").getAsString());
 
@@ -150,17 +150,17 @@ class McpStdioTransportTest extends UnitTest {
     @Test
     void closeTerminatesProcessAndStopsReader() throws Exception {
         try (var transport = newTransport()) {
-            transport.start(received::add, error::set);
+            // onMessage runs on the reader thread, so the ping's answer names it and shows the process alive.
+            var reader = new CompletableFuture<Thread>();
+            transport.start(msg -> {
+                received.add(msg);
+                reader.complete(Thread.currentThread());
+            }, error::set);
             transport.send(new JsonRpc.Request(1L, "ping", null));
-            // Wait for the response to come back so we know the process is alive.
-            var deadline = System.currentTimeMillis() + 3000;
-            while (received.isEmpty() && System.currentTimeMillis() < deadline) {
-                Thread.sleep(20);
-            }
-            assertFalse(received.isEmpty(), "ping response should arrive");
+            var readerThread = reader.get(5, TimeUnit.SECONDS);
             transport.close();
-            // close() must not throw and must not surface a spurious onError for the EOF.
-            Thread.sleep(100);
+            // close() must not throw and must not surface a spurious onError for the EOF, which only the reader reports.
+            AwaitFixture.await().untilAsserted(() -> assertFalse(readerThread.isAlive(), "the reader never stopped"));
             assertNull(error.get(), "EOF after explicit close must not surface as error");
         }
     }
@@ -174,24 +174,30 @@ class McpStdioTransportTest extends UnitTest {
             // onMessage handler mid-DB-write takes that as an NIO channel close.
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
+            var returned = new CountDownLatch(1);
             var interrupted = new AtomicBoolean(false);
             transport.start(msg -> {
                 received.add(msg);
                 entered.countDown();
                 try {
                     release.await(5, TimeUnit.SECONDS);
+                    // An interrupt that lands as the release wakes the thread leaves the flag set instead of throwing.
+                    if (Thread.currentThread().isInterrupted()) interrupted.set(true);
                 } catch (InterruptedException _) {
                     interrupted.set(true);
                     Thread.currentThread().interrupt();
+                } finally {
+                    returned.countDown();
                 }
             }, error::set);
 
             transport.send(new JsonRpc.Request(1L, "ping", null));
             assertTrue(entered.await(5, TimeUnit.SECONDS), "ping response must reach the handler");
 
+            // close() runs on this thread, so any interrupt it fires reaches the reader before the release does.
             transport.close();
-            Thread.sleep(200);  // an interrupt fired by close() would have landed by now
             release.countDown();
+            assertTrue(returned.await(5, TimeUnit.SECONDS), "the released handler must return");
             assertFalse(interrupted.get(), "close() must not interrupt the reader mid-dispatch");
         }
     }
@@ -206,9 +212,14 @@ class McpStdioTransportTest extends UnitTest {
         // on stdin EOF, so the old close()-stdout-first order would hang here.
         Assumptions.assumeFalse(System.getProperty("os.name", "").toLowerCase().startsWith("windows"),
                 "no POSIX 'sleep'; skipping");
-        try (var idle = new McpStdioTransport("idle", List.of("sleep", "30"), Map.of())) {
+        var name = "idle-" + UUID.randomUUID();
+        try (var idle = new McpStdioTransport(name, List.of("sleep", "30"), Map.of())) {
             idle.start(received::add, error::set);
-            Thread.sleep(150); // let the reader loop enter the blocking read
+            AwaitFixture.await().untilAsserted(() -> {
+                var stack = readerStack(name);
+                assertTrue(stack.stream().anyMatch(frame -> frame.startsWith("java.base/java.io.FileInputStream.readBytes(")),
+                        "the reader never entered its blocking read of stdout: " + stack);
+            });
             // close() is the assertion here; the resource block only covers the paths
             // that never reach it. McpStdioTransport.close() is idempotent.
             assertTimeoutPreemptively(Duration.ofSeconds(5), idle::close,
@@ -297,6 +308,35 @@ class McpStdioTransportTest extends UnitTest {
         info.addProperty("version", "0.0.1");
         params.add("clientInfo", info);
         return params;
+    }
+
+    /**
+     * The stack of transport {@code name}'s reader, empty when no such thread runs. The reader is a virtual thread, which
+     * {@code Thread.getAllStackTraces} leaves out and a thread dump lists.
+     */
+    private static List<String> readerStack(String name) throws IOException {
+        var dir = Files.createTempDirectory("mcp-threads-");
+        var dump = dir.resolve("threads.json");
+        try {
+            ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
+                    .dumpThreads(dump.toString(), HotSpotDiagnosticMXBean.ThreadDumpFormat.JSON);
+            var containers = JsonParser.parseString(Files.readString(dump)).getAsJsonObject()
+                    .getAsJsonObject("threadDump").getAsJsonArray("threadContainers");
+            for (var container : containers) {
+                for (var thread : container.getAsJsonObject().getAsJsonArray("threads")) {
+                    var t = thread.getAsJsonObject();
+                    if (t.get("name").getAsString().equals("mcp-stdio-" + name)) {
+                        var stack = new ArrayList<String>();
+                        for (var frame : t.getAsJsonArray("stack")) stack.add(frame.getAsString());
+                        return stack;
+                    }
+                }
+            }
+            return List.of();
+        } finally {
+            Files.deleteIfExists(dump);
+            Files.delete(dir);
+        }
     }
 
     private static boolean nodeAvailable() {
