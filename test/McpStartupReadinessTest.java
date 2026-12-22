@@ -6,6 +6,7 @@ import services.RestartService;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * JCLAW-496: boot must wait (bounded) for MCP first-connect attempts to resolve
@@ -16,21 +17,16 @@ import java.util.concurrent.CompletableFuture;
 class McpStartupReadinessTest extends UnitTest {
 
     @Test
-    void returnsTrueWhenEveryFutureResolvesWithinBudget() {
+    void returnsTrueWhenEveryFutureResolvesWithinBudget() throws Exception {
         var fast = CompletableFuture.<Void>completedFuture(null);
         var slightlyDelayed = new CompletableFuture<Void>();
-        Thread.ofVirtual().start(() -> {
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            }
-            slightlyDelayed.complete(null);
-        });
+        var all = CompletableFuture.supplyAsync(() -> McpConnectionManager.awaitFirstConnects(
+                List.of(fast, slightlyDelayed), Duration.ofSeconds(5)), Thread.ofVirtual()::start);
+        // Resolved only once the join waits on it, so the join must wait for a future it found pending.
+        AwaitFixture.await().until(() -> slightlyDelayed.getNumberOfDependents() > 0);
+        slightlyDelayed.complete(null);
 
-        boolean all = McpConnectionManager.awaitFirstConnects(
-                List.of(fast, slightlyDelayed), Duration.ofSeconds(5));
-        assertTrue(all, "must report all-connected once every first-connect future resolves");
+        assertTrue(all.get(10, TimeUnit.SECONDS), "must report all-connected once every first-connect future resolves");
     }
 
     @Test
