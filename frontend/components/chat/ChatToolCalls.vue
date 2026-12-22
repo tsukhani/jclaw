@@ -18,6 +18,20 @@ const emit = defineEmits<{
   (e: 'toggle-call', tc: ToolCall): void
 }>()
 
+// A turn's call ids need not be unique, as an inline child's call can share its parent's and a provider can send a
+// blank one, so a row and its view are keyed by the call itself: Vue leaves stale rows behind duplicate keys.
+const callKeys = new WeakMap<ToolCall, number>()
+let nextCallKey = 0
+function callKey(tc: ToolCall): number {
+  const call = toRaw(tc)
+  let key = callKeys.get(call)
+  if (key === undefined) {
+    key = nextCallKey++
+    callKeys.set(call, key)
+  }
+  return key
+}
+
 const MAX_VISIBLE_RESULT_CHIPS = 6
 const MAX_RESULT_TEXT_PREVIEW = 600
 
@@ -86,7 +100,7 @@ function mcpAppOf(tc: ToolCall): McpAppCall | null {
 const appCalls = computed(() => props.mcpApps
   ? props.toolCalls.flatMap((tc) => {
       const call = mcpAppOf(tc)
-      return call ? [{ id: tc.id, call }] : []
+      return call ? [{ key: callKey(tc), call }] : []
     })
   : [])
 
@@ -138,7 +152,7 @@ function onFaviconError(ev: Event) {
     >
       <div
         v-for="tc in toolCalls"
-        :key="tc.id"
+        :key="callKey(tc)"
         class="border-b border-neutral-100 dark:border-neutral-800 last:border-b-0"
       >
         <p
@@ -215,7 +229,7 @@ function onFaviconError(ev: Event) {
     </div>
     <McpAppFrame
       v-for="app in appCalls"
-      :key="app.id"
+      :key="app.key"
       :call="app.call"
     />
   </div>

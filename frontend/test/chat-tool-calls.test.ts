@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mountSuspended } from '@nuxt/test-utils/runtime'
+import type { VueWrapper } from '@vue/test-utils'
 import ChatToolCalls from '~/components/chat/ChatToolCalls.vue'
 import type { ToolCall } from '~/types/api'
 
@@ -118,5 +119,48 @@ describe('ChatToolCalls (JCLAW-170)', () => {
     const resultText = '{not json}\nexit code 0 \\n stays escaped'
     const c = await mountSuspended(ChatToolCalls, { props: { toolCalls: [tc({ resultText, _expanded: true })], collapsed: false } })
     expect(c.find('pre').element.textContent).toBe(resultText)
+  })
+})
+
+describe('ChatToolCalls with calls that share an id (JF-1351)', () => {
+  // An inline child's call can share its parent's id, and a provider can send a blank one.
+  const search = (id: string, query: string, o: Partial<ToolCall> = {}) => tc({ id, arguments: JSON.stringify({ query }), ...o })
+  const view = (id: string, page: string) => tc({ id, resultStructured: { mcpApp: { ...APP, resourceUri: `ui://prefab/${page}.html` } } as ToolCall['resultStructured'] })
+  type Mounted = VueWrapper
+  const rowButtons = (c: Mounted) => c.findAll('button').filter(b => b.text().startsWith('Used tool:'))
+
+  it('keeps one row per call, with its own expansion, when calls that share an id change places', async () => {
+    const e = search('', 'e')
+    const b = search('x', 'b', { resultText: 'B result', _expanded: true })
+    const f = search('', 'f')
+    const d = search('x', 'd')
+    const c = await mountSuspended(ChatToolCalls, { props: { toolCalls: [e, b, f, d], collapsed: false } })
+    await c.setProps({ toolCalls: [d, f, b, e] })
+    expect(rowButtons(c).map(r => r.text()))
+      .toEqual(['Used tool: Searched "d"', 'Used tool: Searched "f"', 'Used tool: Searched "b"', 'Used tool: Searched "e"'])
+    expect(c.findAll('pre').map(p => p.text())).toEqual(['B result'])
+    const card = c.element.innerHTML
+    expect(card.indexOf('Searched "b"')).toBeLessThan(card.indexOf('B result'))
+    expect(card.indexOf('B result')).toBeLessThan(card.indexOf('Searched "e"'))
+  })
+
+  it('keeps a call in the same row as another call with its id leaves and a third arrives', async () => {
+    const a = search('x', 'a')
+    const b = search('x', 'b')
+    const c = await mountSuspended(ChatToolCalls, { props: { toolCalls: [a, b], collapsed: false } })
+    const rowOf = (query: string) => rowButtons(c).find(r => r.text() === `Used tool: Searched "${query}"`)!.element
+    const bRow = rowOf('b')
+    await c.setProps({ toolCalls: [b, search('x', 'd')] })
+    expect(rowButtons(c).map(r => r.text())).toEqual(['Used tool: Searched "b"', 'Used tool: Searched "d"'])
+    expect(rowOf('b')).toBe(bRow)
+  })
+
+  it('keeps one view per call when views of calls that share an id change places', async () => {
+    const pages = (c: Mounted) => c.findAll('[data-testid="mcp-app-frame"] iframe').map(i => i.attributes('src')!.split('%2F').at(-1))
+    const calls = [view('', 'e'), view('x', 'b'), view('', 'f'), view('x', 'd')]
+    const c = await mountSuspended(ChatToolCalls, { props: { toolCalls: calls, collapsed: true, mcpApps: true } })
+    expect(pages(c)).toEqual(['e.html', 'b.html', 'f.html', 'd.html'])
+    await c.setProps({ toolCalls: [calls[3]!, calls[2]!, calls[1]!, calls[0]!] })
+    expect(pages(c)).toEqual(['d.html', 'f.html', 'b.html', 'e.html'])
   })
 })
