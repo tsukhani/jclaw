@@ -372,7 +372,8 @@ class McpProtocolFallbackTest extends UnitTest {
 
     private void assertUnsavedSwitch(String name, boolean inCallersTransaction) throws Exception {
         var server = seed(name, "", McpServer.Protocol.AUTOMATIC);
-        McpConnectionManager.connect(server);
+        // The status reads CONNECTED before the connected line is logged, and the capture below must not catch that line.
+        McpConnectionManager.connectAndAwait(server).get(20, TimeUnit.SECONDS);
         awaitState(name, McpServer.Status.CONNECTED);
         await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
                 "precondition: the connect stored its version");
@@ -443,7 +444,8 @@ class McpProtocolFallbackTest extends UnitTest {
     void aFallbackWhoseConnectionAnEditStoppedClosesItsHandshakeAndClaimsNoSwitch() throws Exception {
         var name = "stopped";
         var server = seed(name, "handshake-held", McpServer.Protocol.AUTOMATIC);
-        McpConnectionManager.connect(server);
+        // The status reads CONNECTED before the connected line is logged, and the capture below must not catch that line.
+        McpConnectionManager.connectAndAwait(server).get(20, TimeUnit.SECONDS);
         awaitState(name, McpServer.Status.CONNECTED);
         await(() -> "2026-07-28".equals(column(server.id, "protocolVersion")),
                 "precondition: the connect stored its version");
