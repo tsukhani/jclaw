@@ -819,9 +819,10 @@ public class ShellExecTool implements ToolRegistry.Tool {
         // Append mode lets the JVM empty the file mid-write. The pipe, kept on fd 3 and written by no
         // one after a redirect failure, reaches EOF only once every process the command started is gone.
         // fd 4 holds the output file itself, which is how BackgroundProcesses finds those processes later,
-        // whatever they did with their own output.
-        var script = "exec 3>&1 " + BackgroundProcesses.HELD_FD + "<\"$" + OUTPUT_ENV + "\" >>\"$" + OUTPUT_ENV
-                + "\" 2>&1\n" + command;
+        // whatever they did with their own output. The read waits for the go-ahead the Sentinel writes to stdin, on
+        // the same line so the command's errors keep the line numbers they always had.
+        var script = "read -r _; exec 3>&1 " + BackgroundProcesses.HELD_FD + "<\"$" + OUTPUT_ENV + "\" >>\"$"
+                + OUTPUT_ENV + "\" 2>&1\n" + command;
         var shell = List.of("/bin/sh", "-c", script);
         var environment = new LinkedHashMap<>(env);
         var programs = LoosenedServerPrograms.current();
@@ -901,22 +902,29 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * none writes to it, so a process still holding it never meets a closed pipe. The text it does carry
      * is the shell's own, from before its redirect: nothing, unless that redirect failed.
      *
-     * <p>The read holds the stream's monitor, so the JDK reaper thread that would drain and close the pipe once
+     * <p>The watch holds the stream's monitor, so the JDK reaper thread that would drain and close the pipe once
      * the shell exits blocks in {@code processExited} until EOF: one platform thread per process left running,
-     * which is what keeps the pipe alive.
+     * which is what keeps the pipe alive. The shell waits on stdin until the monitor is held: a shell that exited
+     * before this thread first ran had its pipe closed, read as EOF, though its background job still held it (JF-1376).
      */
     private static final class Sentinel {
         private final CompletableFuture<Boolean> released = new CompletableFuture<>();
         private final StringBuilder text = new StringBuilder();
 
+        /** Starts the watch, then lets the shell run the command. */
         Sentinel(Process process) {
+            var watching = new CompletableFuture<Void>();
             Thread.ofVirtual().name("shell-exec-sentinel").start(() -> {
                 var buf = new byte[4096];
                 int n;
                 try (var in = process.getInputStream()) {
-                    while ((n = in.read(buf)) != -1) {
-                        synchronized (text) {
-                            if (text.length() < 4096) text.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                    // The same monitor processExited takes, held from before the shell may run to EOF.
+                    synchronized (in) {
+                        watching.complete(null);
+                        while ((n = in.read(buf)) != -1) {
+                            synchronized (text) {
+                                if (text.length() < 4096) text.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                            }
                         }
                     }
                 } catch (IOException _) {
@@ -924,6 +932,14 @@ public class ShellExecTool implements ToolRegistry.Tool {
                 }
                 released.complete(true);
             });
+            watching.join();
+            try {
+                var go = process.getOutputStream();
+                go.write('\n');
+                go.flush();
+            } catch (IOException _) {
+                // The shell has already exited, as when its sandbox refused to start; the exit is reported as usual.
+            }
         }
 
         /** After the shell has exited: whether something it started still holds fd 3, waiting at most {@code graceMs}. */

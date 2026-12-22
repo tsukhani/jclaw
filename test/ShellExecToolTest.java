@@ -479,6 +479,39 @@ class ShellExecToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aBackgroundCommandIsSeenLeftRunningWhileEveryVirtualThreadCarrierIsBusy() throws Exception {
+        occupyEveryCarrier(Duration.ofMillis(300));
+        var text = tool.execute("""
+                {"command": "sleep 4724", "background": true}
+                """, agent);
+        try {
+            assertTrue(text.contains("keeps writing its output to"), "it is reported as left running: " + text);
+            assertTrue(Files.exists(backgroundOutput(text)), "its output file is kept: " + text);
+            overProcesses(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertEquals(1, sleepers("sleep 4724").size(), "the command keeps running"));
+        } finally {
+            sleepers("sleep 4724").forEach(ProcessHandle::destroy);
+            if (text.contains("keeps writing its output to")) Files.deleteIfExists(backgroundOutput(text));
+        }
+    }
+
+    /**
+     * Keeps every carrier of the virtual-thread scheduler spinning for {@code busy}, so a virtual thread started
+     * meanwhile runs only once it ends; a parked thread would hand its carrier back. Twice as many spinners as
+     * carriers, so a carrier the scheduler adds while a thread blocks on I/O is taken too.
+     */
+    private static void occupyEveryCarrier(Duration busy) {
+        long until = System.nanoTime() + busy.toNanos();
+        int carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism",
+                Runtime.getRuntime().availableProcessors());
+        for (int i = 0; i < 2 * carriers; i++) {
+            Thread.ofVirtual().start(() -> {
+                while (System.nanoTime() < until) Thread.onSpinWait();
+            });
+        }
+    }
+
+    @Test
     void aBackgroundCommandThatEndsAtOnceShowsItsOutput() throws IOException {
         var before = outputFiles();
         var text = tool.execute("""
