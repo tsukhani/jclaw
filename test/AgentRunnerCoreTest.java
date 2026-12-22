@@ -27,8 +27,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
     private int port;
 
     @BeforeEach
-    void setup() throws Exception {
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
@@ -322,8 +321,10 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
     @Test
     void runQueuesWhenConversationBusy() throws Exception {
+        var llmCalled = new CountDownLatch(1);
         var llmGate = new CountDownLatch(1);
         startLlmServer(exchange -> {
+            llmCalled.countDown();
             try { llmGate.await(10, TimeUnit.SECONDS); } catch (InterruptedException _) {}
             var body = simpleResponse("First response");
             LlmReplyFixture.send(exchange, body);
@@ -347,7 +348,8 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
             firstResult.set(agents.AgentRunner.run(a, c, "First message"));
         });
 
-        Thread.sleep(300); // Let first run acquire the queue
+        // The first run acquires the queue before it calls the model.
+        assertTrue(llmCalled.await(10, TimeUnit.SECONDS), "the first run reached the model");
 
         // Second run on a new virtual thread should be queued
         var a2 = Tx.run(() -> (Agent) Agent.findById(agentId));
@@ -361,12 +363,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         t1.join(10_000);
 
         // The queued message drains and both turns release with the generations they held.
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (services.ConversationQueue.isBusy(convoId) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(services.ConversationQueue.isBusy(convoId),
-                "the queue must be released once the first and drained turns finish");
+        AwaitFixture.awaitIdle(convoId);
     }
 
     @Test

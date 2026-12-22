@@ -34,11 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 class AgentRunnerWebhookDispatchTest extends TransactionalUnitTest {
 
     @BeforeEach
-    void setup() throws Exception {
-        // Same 200ms settle as AgentRunnerCoreTest — lets prior tests' VT
-        // tails flush before we wipe the DB. Without it Fixtures.deleteDatabase
-        // can race in-flight writes.
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();

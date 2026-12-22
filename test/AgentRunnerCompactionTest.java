@@ -43,13 +43,7 @@ class AgentRunnerCompactionTest extends TransactionalUnitTest {
     private int port;
 
     @BeforeEach
-    void setup() throws Exception {
-        // Mirror AgentRunnerCoreTest's setup: a 200ms gap lets any prior
-        // test's lingering VT activity (queue drain, EventLogger flush)
-        // settle before this test resets the DB. Without it the
-        // Fixtures.deleteDatabase() can race in-flight writes from the
-        // previous test's tail.
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();

@@ -52,13 +52,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
     private int port;
 
     @BeforeEach
-    void setup() throws Exception {
-        // Mirror AgentRunnerCoreTest's setup: a 200ms gap lets any prior
-        // test's lingering VT activity (queue drain, EventLogger flush)
-        // settle before this test resets the DB. Without it the
-        // Fixtures.deleteDatabase() can race in-flight writes from the
-        // previous test's tail.
-        Thread.sleep(200);
+    void setup() {
         Fixtures.deleteDatabase();
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
@@ -379,12 +373,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         assertEquals("Resumed reply after child finished.", result.response(),
                 "runYieldResume must surface the post-resume assistant reply");
         // The resume acquired the queue itself and must release it with that generation.
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (services.ConversationQueue.isBusy(parentConv.id) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(services.ConversationQueue.isBusy(parentConv.id),
-                "runYieldResume must release the queue it acquired");
+        AwaitFixture.awaitIdle(parentConv.id);
 
         // The announce row must not have been duplicated — only ONE extra
         // row exists after the resume (the new assistant reply), bringing
@@ -574,13 +563,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
 
         // The drain runs on its own VT and only releases ownership once the
         // resume's own run has finished and re-drained empty.
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (services.ConversationQueue.isBusy(parentConv.id)
-                && System.currentTimeMillis() < deadline) {
-            Thread.sleep(50);
-        }
-        assertFalse(services.ConversationQueue.isBusy(parentConv.id),
-                "queue must be released once the drained resume completes");
+        AwaitFixture.awaitIdle(parentConv.id);
 
         JPA.em().clear();
         java.util.List<Message> all = Tx.run(() -> Message.<Message>find(
