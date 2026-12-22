@@ -649,7 +649,7 @@ class PlaywrightToolTest extends TransactionalUnitTest {
             var page = PlaywrightBrowserTool.openScreenedPage(browser, sinkLog(lines));
             page.navigate(opener("http://127.0.0.1:" + server.getAddress().getPort() + "/metadata"));
             var popup = page.context().waitForPage(() -> page.click("button"));
-            for (int i = 0; i < 40 && !popup.isClosed(); i++) page.waitForTimeout(50);
+            page.waitForCondition(popup::isClosed);
 
             assertTrue(popup.isClosed(), "the popup was closed");
             assertFalse(page.isClosed(), "the session's own page stays open");
