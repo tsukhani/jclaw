@@ -46,7 +46,7 @@ public interface ChannelStreamingSink {
 
     /** Optional (JCLAW-346): surface a completed tool call (by name) as live
      *  progress before the assistant's text turn begins. Default no-op —
-     *  Slack's off-thread draft preview overrides it; Telegram ignores it. */
+     *  Slack's off-thread draft preview and Telegram's reply placeholder (JF-1398) override it. */
     default void toolProgress(@Nullable String toolName) {
         // no-op by default
     }

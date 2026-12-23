@@ -838,6 +838,121 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         sink.seal("");
     }
 
+    // ==================== JF-1398: tool progress in the placeholder ====================
+
+    private List<String> texts(String method) {
+        return server.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase(method))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString())
+                .toList();
+    }
+
+    private TelegramStreamingSink sinkShowingWebSearch(long conversationId) {
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, conversationId, "private", 4321, null);
+        sink.toolProgress("web_search");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("Working…\n• web_search"), texts("sendMessage")));
+        return sink;
+    }
+
+    @Test
+    void theToolsShowInThePlaceholderUntilTheReplyReplacesIt() {
+        var sink = sinkShowingWebSearch(40L);
+        sink.toolProgress("web_fetch");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("Working…\n• web_search\n• web_fetch"),
+                texts("editMessageText")));
+
+        sink.seal("The answer.");
+
+        assertEquals(1, server.countRequests("sendMessage"), "the placeholder is the reply: " + server.requests());
+        assertEquals(List.of("Working…\n• web_search\n• web_fetch", "The answer."), texts("editMessageText"));
+        assertEquals(0, server.countRequests("deleteMessage"));
+    }
+
+    @Test
+    void theReplysFirstWordsReplaceTheToolsAndLaterToolsStayOut() {
+        var sink = sinkShowingWebSearch(41L);
+        sink.update("Here is");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("Here is"), texts("editMessageText")));
+
+        sink.toolProgress("read_file");
+        sink.seal("Here is the answer.");
+
+        assertEquals(List.of("Here is", "Here is the answer."), texts("editMessageText"));
+        assertEquals(1, server.countRequests("sendMessage"));
+    }
+
+    @Test
+    void aTurnThatRanToolsAndWroteNothingDeletesTheWorkingMessage() {
+        var sink = sinkShowingWebSearch(42L);
+
+        sink.seal("");
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+        assertEquals(0, server.countRequests("editMessageText"), "no edit to an empty text");
+        assertEquals(1, server.countRequests("sendMessage"), "nothing sent in its place");
+    }
+
+    @Test
+    void aStopAfterOnlyToolsDeletesTheWorkingMessageAndSendsTheNotice() {
+        var sink = sinkShowingWebSearch(43L);
+
+        sink.stop(NOTICE);
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+        assertEquals(List.of("Working…\n• web_search", NOTICE), texts("sendMessage"));
+    }
+
+    @Test
+    void aCancelAfterOnlyToolsDeletesTheWorkingMessage() {
+        var sink = sinkShowingWebSearch(44L);
+
+        sink.cancel();
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+        assertEquals(1, server.countRequests("sendMessage"));
+    }
+
+    @Test
+    void aFailedTurnAfterOnlyToolsLeavesNoWorkingMessage() {
+        var sink = sinkShowingWebSearch(45L);
+
+        sink.errorFallback(new IllegalStateException("upstream down"));
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+        var sent = texts("sendMessage");
+        assertEquals(2, sent.size(), "the placeholder, then the error notice: " + sent);
+        assertTrue(sent.get(1).contains("What broke"), sent.get(1));
+    }
+
+    @Test
+    void aCancelAfterOnlyTheCompactionNoticeDeletesIt() {
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 46L, "private");
+        sink.compacting("Compacting this conversation (~182k tokens)…");
+        assertEquals(1, server.countRequests("sendMessage"), "test precondition: the notice is on screen");
+
+        sink.cancel();
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+    }
+
+    @Test
+    void aWorkingMessageThatLandsAfterTheTurnEndedIsDeleted() {
+        var release = new CountDownLatch(1);
+        server.holdNext("sendMessage", release);
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 47L, "private");
+        sink.toolProgress("web_search");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.countRequests("sendMessage")));
+        try {
+            // The send is held past the 2 s a cancel waits for it, so the cancel finds no message to delete.
+            sink.cancel();
+            assertEquals(0, server.countRequests("deleteMessage"), "test precondition: the send was still held");
+        } finally {
+            release.countDown();
+        }
+
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.countRequests("deleteMessage")));
+    }
+
     // ==================== JCLAW-384: streamed reply lands in the bot-sent-id cache ====================
 
     @Test

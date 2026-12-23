@@ -63,6 +63,10 @@ import java.util.stream.Stream;
  *   <li>On cancellation {@link #cancel} quiesces the sink and the partial
  *       draft stays on Telegram as the user saw it
  *       (intentional; matches the ACs on JCLAW-94).
+ *   <li>Until the first token, {@link #toolProgress} lists the completed tool
+ *       calls in the placeholder (JF-1398). A placeholder that never showed
+ *       reply text, that list or {@link #compacting}'s notice, is deleted when
+ *       the turn ends with no reply: on a cancel, a stop or a blank seal.
  * </ol>
  *
  * <p><b>Design decisions carried over from OpenClaw</b>
@@ -243,6 +247,14 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
 
     private final StringBuilder pending = new StringBuilder();
     private @Nullable Integer messageId = null;
+    /** The turn's completed tool calls (JF-1398), which the placeholder lists until the reply's first words. */
+    private final ToolProgressLines toolLines = new ToolProgressLines();
+    private @Nullable String progressText;
+    /**
+     * Whether the placeholder has shown reply text. Until it has, it carries only a notice, tool progress or the
+     * compaction's, which a turn that ends with no reply deletes: left, "Working…" would stay in the chat for good.
+     */
+    private boolean placeholderShowsReply;
     private long lastSentAt = 0;
     private String lastSentText = "";
     private boolean streamCapReached = false;
@@ -506,6 +518,11 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * which branch here returned.
      */
     private void sealTextDelivery(String finalResponse) {
+        // A turn that ran tools and wrote nothing, as one that yields to a subagent does: an edit to no text fails.
+        if (finalResponse.isBlank()) {
+            deleteNoticeOnlyPlaceholder();
+            return;
+        }
         // If we never got to send a placeholder (no tokens, or instant cap
         // overflow) OR the final response requires the planner (images,
         // workspace files, oversize), fall through to the planner's
@@ -625,9 +642,9 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * clears the ack reaction.
      *
      * <p>Distinct from {@link #errorFallback}: no error message is sent and
-     * any partial placeholder is left in place. The partial placeholder (when
+     * any partial reply is left in place. The partial reply (when
      * one exists) is informative — it shows the user what was generated up to
-     * the cancel point.
+     * the cancel point. A placeholder that showed only a notice is deleted.
      *
      * <p>Idempotent: a second call after seal/error/cancel is a no-op.
      */
@@ -659,9 +676,22 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         // could land an edit after we return; awaiting it keeps lifecycle
         // assertions in tests deterministic.
         awaitInFlightFlush();
+        deleteNoticeOnlyPlaceholder();
         clearStreamCheckpoint();
         ackCleared();
         return true;
+    }
+
+    /** Deletes the placeholder when it never showed reply text, the turn having ended with none to give it. */
+    private void deleteNoticeOnlyPlaceholder() {
+        boolean noticeOnly;
+        stateLock.lock();
+        try {
+            noticeOnly = messageId != null && !placeholderShowsReply;
+        } finally {
+            stateLock.unlock();
+        }
+        if (noticeOnly) deletePlaceholderSafely();
     }
 
     /**
@@ -894,9 +924,16 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         }
     }
 
+    /** What the placeholder should show now: the reply once its first words arrived, else the tool progress, if any. */
+    private String placeholderTextLocked() {
+        if (!pending.isEmpty() || progressText == null) return stripImageRefs(pending.toString());
+        return progressText;
+    }
+
     private void flush() {
         String toShow;
         boolean wasFirstSend;
+        boolean sendingReply;
         stateLock.lock();
         try {
             if (sealed.get() || streamCapReached) return;
@@ -905,7 +942,8 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
             // mid-HTTP for this same sink. Skip and rely on the in-flight
             // flush's post-network reschedule to pick up the pending.
             if (flushInFlight != null) return;
-            toShow = stripImageRefs(pending.toString());
+            sendingReply = !pending.isEmpty();
+            toShow = placeholderTextLocked();
             if (toShow.length() < MIN_FLUSH_CHARS) return;
             if (toShow.equals(lastSentText)) return;
             wasFirstSend = (messageId == null);
@@ -926,13 +964,18 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
             } else {
                 editMessage(toShow, false);
             }
+            boolean orphaned;
             stateLock.lock();
             try {
                 lastSentText = toShow;
                 lastSentAt = System.currentTimeMillis();
-                // If more tokens arrived during the call, schedule the next flush
+                if (sendingReply) placeholderShowsReply = true;
+                // The turn ended while this first send of a notice was on the wire, past the wait that ending gives
+                // it, so nothing else will remove the message it just made.
+                orphaned = wasFirstSend && !sendingReply && sealed.get();
+                // If more arrived during the call, tokens or a tool, schedule the next flush
                 // on a fresh virtual thread (same pattern as scheduleFlushLocked).
-                if (pending.length() > lastSentText.length() && !sealed.get() && !streamCapReached) {
+                if (!orphaned && !placeholderTextLocked().equals(lastSentText) && !sealed.get() && !streamCapReached) {
                     scheduledFlush = scheduler().schedule(
                             () -> Thread.ofVirtual().name("telegram-stream-flush").start(this::flush),
                             currentThrottleMs, TimeUnit.MILLISECONDS);
@@ -940,6 +983,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
             } finally {
                 stateLock.unlock();
             }
+            if (orphaned) deletePlaceholderSafely();
         } catch (Exception e) {
             // Non-fatal: retry on next flush window. See recordFlushFailure
             // for the 429 adaptive-throttle ratchet (JCLAW-100).
@@ -1038,6 +1082,24 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         return LinkPreviewOptions.builder()
                 .isDisabled(true)
                 .build();
+    }
+
+    /**
+     * Lists the turn's completed tool calls in the reply's placeholder until its first words edit it into the reply,
+     * as Slack's draft does (JF-1398). The flush sends it, so the turn's thread, which calls this once per tool after
+     * the round, never waits on Telegram before the next model call.
+     */
+    @Override
+    public void toolProgress(@Nullable String toolName) {
+        if (toolName == null || toolName.isBlank()) return;
+        stateLock.lock();
+        try {
+            if (sealed.get() || streamCapReached || !pending.isEmpty()) return;
+            progressText = toolLines.add(toolName);
+            scheduleFlushLocked();
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     /**

@@ -1,5 +1,6 @@
 package channels;
 
+import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardRow;
@@ -9,6 +10,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Generic Telegram approve/deny button workflow (JCLAW-373).
@@ -56,6 +58,14 @@ public final class TelegramApprovalService {
 
     /** Bot API sendMessage text: "1-4096 characters after entities parsing". From the docs, not measured by a send. */
     public static final int MESSAGE_MAX_CHARS = 4096;
+
+    private static final String CONFIRMED = "\n\n✓ Confirmed.";
+    private static final String DECLINED = "\n\n✕ Declined.";
+    private static final String UNANSWERED = "\n\n⏲ No answer in time.";
+
+    /** The most a {@link #confirm} question's HTML may be, so the answer line added on resolve or expiry still fits. */
+    public static final int CONFIRMATION_MAX_CHARS = MESSAGE_MAX_CHARS
+            - Math.max(CONFIRMED.length(), Math.max(DECLINED.length(), UNANSWERED.length()));
 
     /**
      * Request an interactive approval. Sends {@code parts} to the given chat in order, with the approve/deny
@@ -128,6 +138,68 @@ public final class TelegramApprovalService {
     }
 
     /**
+     * Ask {@code askerId} a yes/no question in {@code chatId} and its forum topic {@code threadId} (JF-1398): one
+     * message, {@code html}, with Yes and No buttons that only the asker's tap resolves, through the same registry and
+     * callbacks as an approval. The tapped message keeps the question and adds the answer; one that expires says no
+     * one answered. Resolves as {@link Outcome#EXPIRED} at once when {@code html} is over
+     * {@link #CONFIRMATION_MAX_CHARS} or the message did not send.
+     *
+     * @param threadId the forum topic to ask in, or null outside one
+     */
+    public static CompletableFuture<Outcome> confirm(String botToken, String chatId, @Nullable Integer threadId,
+                                                     String askerId, String html) {
+        return REGISTRY.sending(botToken + "\n" + chatId,
+                () -> sendConfirmation(botToken, chatId, threadId, askerId, html));
+    }
+
+    private static CompletableFuture<Outcome> sendConfirmation(String botToken, String chatId,
+                                                               @Nullable Integer threadId, String askerId,
+                                                               String html) {
+        var future = new CompletableFuture<Outcome>();
+        if (html.isBlank() || html.length() > CONFIRMATION_MAX_CHARS) {
+            EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
+                    "Confirmation for chat %s is blank or over %d characters; nothing sent, resolving as EXPIRED"
+                            .formatted(chatId, CONFIRMATION_MAX_CHARS));
+            future.complete(Outcome.EXPIRED);
+            return future;
+        }
+        var approvalId = ApprovalRegistry.newId();
+        var sentId = new AtomicReference<@Nullable Integer>();
+        // Pending before the send: the asker can tap as soon as Telegram delivers it, before the send returns here.
+        REGISTRY.register(approvalId, askerId, future, new ApprovalRegistry.LivePrompt() {
+            @Override public void onResolved(boolean denied) {
+                // The callback dispatcher edits the tapped message to the answer's messageText.
+            }
+            @Override public void onExpired() {
+                var messageId = sentId.get();
+                if (messageId != null) {
+                    TelegramChannel.editMessageText(botToken, chatId, messageId, html + UNANSWERED, null);
+                }
+            }
+        }, new ApprovalRegistry.Answers("Confirmed.", html + CONFIRMED, "Declined.", html + DECLINED));
+        var messageId = TelegramChannel.forToken(botToken)
+                .sendMessageWithKeyboard(chatId, html, confirmationKeyboard(approvalId), null, threadId);
+        if (messageId == null) {
+            EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
+                    "Confirmation failed to send to chat %s; resolving as EXPIRED".formatted(chatId));
+            REGISTRY.expire(approvalId, Outcome.EXPIRED);
+            return future;
+        }
+        sentId.set(messageId);
+        EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
+                "Confirmation %s asked of user %s in chat %s".formatted(approvalId, askerId, chatId));
+        return future;
+    }
+
+    /**
+     * Withdraw the prompt {@code future} answers, as a stopped turn does: it reads as unanswered, a later tap finds it
+     * no longer pending, and {@code future} completes as {@link Outcome#EXPIRED}. Nothing once it was answered.
+     */
+    public static void withdraw(CompletableFuture<Outcome> future) {
+        REGISTRY.expire(future, Outcome.EXPIRED);
+    }
+
+    /**
      * Block the calling (virtual) thread until the approval resolves or the
      * timeout elapses. On timeout the pending entry is dropped and the
      * keyboard is cleared so the stale prompt can't be tapped afterwards.
@@ -152,7 +224,7 @@ public final class TelegramApprovalService {
      */
     public static Resolution resolve(String approvalId, TelegramApprovalCallback.Decision decision, String fromId) {
         var r = REGISTRY.resolve(approvalId, decision, fromId);
-        return new Resolution(r.resolved(), r.outcome(), r.userMessage());
+        return new Resolution(r.resolved(), r.outcome(), r.userMessage(), r.messageText());
     }
 
     /**
@@ -192,6 +264,20 @@ public final class TelegramApprovalService {
             case APPROVE_ALWAYS -> Outcome.APPROVED_ALWAYS;
             case DENY -> Outcome.DENIED;
         };
+    }
+
+    /** A confirmation's Yes and No, on the approval callbacks' once and deny ({@link TelegramApprovalCallback}). */
+    static InlineKeyboardMarkup confirmationKeyboard(String approvalId) {
+        var row = new InlineKeyboardRow(List.of(
+                InlineKeyboardButton.builder()
+                        .text("✓ Yes")
+                        .callbackData(TelegramApprovalCallback.encodeApproveOnce(approvalId))
+                        .build(),
+                InlineKeyboardButton.builder()
+                        .text("✕ No")
+                        .callbackData(TelegramApprovalCallback.encodeDeny(approvalId))
+                        .build()));
+        return InlineKeyboardMarkup.builder().keyboardRow(row).build();
     }
 
     /**
@@ -240,6 +326,7 @@ public final class TelegramApprovalService {
      * @param outcome    the resolved outcome when {@code resolved}; empty
      *                   otherwise
      * @param userMessage short message for {@code answerCallbackQuery}
+     * @param messageText what the tapped message becomes when {@code resolved}
      */
-    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage) {}
+    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage, String messageText) {}
 }

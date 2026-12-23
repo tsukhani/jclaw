@@ -314,7 +314,7 @@ class TelegramSender {
     /** JCLAW-369: reply-targeting + topic-aware keyboard send. */
     public @Nullable Integer sendMessageWithKeyboard(String chatId,
                                                      String htmlText, InlineKeyboardMarkup keyboard,
-                                                     Integer replyToMessageId, @Nullable Integer messageThreadId) {
+                                                     @Nullable Integer replyToMessageId, @Nullable Integer messageThreadId) {
         return keyboardSender.sendMessageWithKeyboard(chatId, htmlText, keyboard, replyToMessageId, messageThreadId);
     }
 

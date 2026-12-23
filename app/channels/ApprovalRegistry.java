@@ -68,8 +68,17 @@ final class ApprovalRegistry<D, O> {
         };
     }
 
+    /**
+     * What a decisive tap's ack says, and what the tapped message becomes, for an approve and for a deny. An
+     * approval's message is its ack; a confirmation's keeps its question and adds the answer (JF-1398).
+     */
+    record Answers(String approvedAck, String approvedMessage, String deniedAck, String deniedMessage) {
+        static final Answers APPROVAL = new Answers("Approved.", "Approved.", "Denied.", "Denied.");
+    }
+
     /** A pending approval awaiting a decisive tap. */
-    private record Pending<T>(String authorizedUserId, CompletableFuture<T> future, LivePrompt prompt) {}
+    private record Pending<T>(String authorizedUserId, CompletableFuture<T> future, LivePrompt prompt,
+                              Answers answers) {}
 
     /**
      * Outcome of a {@link #resolve} attempt.
@@ -77,8 +86,13 @@ final class ApprovalRegistry<D, O> {
      * @param resolved    whether this tap completed the pending future
      * @param outcome     the resolved outcome when {@code resolved}; empty otherwise
      * @param userMessage short status for the channel's callback ack
+     * @param messageText what the tapped message becomes when {@code resolved}; {@code userMessage} otherwise
      */
-    record Resolution<T>(boolean resolved, Optional<T> outcome, String userMessage) {}
+    record Resolution<T>(boolean resolved, Optional<T> outcome, String userMessage, String messageText) {
+        Resolution(boolean resolved, Optional<T> outcome, String userMessage) {
+            this(resolved, outcome, userMessage, userMessage);
+        }
+    }
 
     /** How many locks {@link #sending} spreads chats over. The array is fixed, so the chats it sees cannot grow it. */
     private static final int SEND_STRIPES = 64;
@@ -129,7 +143,13 @@ final class ApprovalRegistry<D, O> {
      */
     CompletableFuture<O> register(String approvalId, String authorizedUserId,
                                   CompletableFuture<O> future, LivePrompt prompt) {
-        pending.put(approvalId, new Pending<>(authorizedUserId, future, prompt));
+        return register(approvalId, authorizedUserId, future, prompt, Answers.APPROVAL);
+    }
+
+    /** {@link #register(String, String, CompletableFuture, LivePrompt)} whose taps answer with {@code answers}. */
+    CompletableFuture<O> register(String approvalId, String authorizedUserId,
+                                  CompletableFuture<O> future, LivePrompt prompt, Answers answers) {
+        pending.put(approvalId, new Pending<>(authorizedUserId, future, prompt, answers));
         return future;
     }
 
@@ -144,13 +164,7 @@ final class ApprovalRegistry<D, O> {
         try {
             return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException _) {
-            // Find and expire the entry this future belongs to.
-            pending.entrySet().stream()
-                    .filter(en -> en.getValue().future() == future)
-                    .map(Map.Entry::getKey)
-                    .findFirst()
-                    .ifPresent(id -> expire(id, timedOut));
-            future.complete(timedOut);
+            expire(future, timedOut);
             return timedOut;
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
@@ -188,7 +202,10 @@ final class ApprovalRegistry<D, O> {
             p.prompt().onResolved(denied);
             EventLogger.info(LOG_CATEGORY, null, channelName,
                     "Approval %s resolved as %s by user %s".formatted(approvalId, outcome, fromId));
-            return new Resolution<>(true, Optional.of(outcome), denied ? "Denied." : "Approved.");
+            var answers = p.answers();
+            return denied
+                    ? new Resolution<>(true, Optional.of(outcome), answers.deniedAck(), answers.deniedMessage())
+                    : new Resolution<>(true, Optional.of(outcome), answers.approvedAck(), answers.approvedMessage());
         }
         return new Resolution<>(false, Optional.empty(), NOT_PENDING);
     }
@@ -203,6 +220,16 @@ final class ApprovalRegistry<D, O> {
         if (p == null) return;
         p.future().complete(outcome);
         p.prompt().onExpired();
+    }
+
+    /** {@link #expire(String, Object)} for the prompt {@code future} is the answer of; completes {@code future} too. */
+    void expire(CompletableFuture<O> future, O outcome) {
+        pending.entrySet().stream()
+                .filter(en -> en.getValue().future() == future)
+                .map(Map.Entry::getKey)
+                .findFirst()
+                .ifPresent(id -> expire(id, outcome));
+        future.complete(outcome);
     }
 
     /** Visible only for testing: whether an approval id is still pending. */
@@ -222,7 +249,7 @@ final class ApprovalRegistry<D, O> {
      */
     CompletableFuture<O> registerForTest(String approvalId, String authorizedUserId) {
         var future = new CompletableFuture<O>();
-        pending.put(approvalId, new Pending<>(authorizedUserId, future, LivePrompt.NONE));
+        pending.put(approvalId, new Pending<>(authorizedUserId, future, LivePrompt.NONE, Answers.APPROVAL));
         return future;
     }
 

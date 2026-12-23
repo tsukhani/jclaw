@@ -675,7 +675,7 @@ public class TelegramChannel implements Channel {
      */
     public @Nullable Integer sendMessageWithKeyboard(String chatId,
                                                      String htmlText, InlineKeyboardMarkup keyboard,
-                                                     Integer replyToMessageId, @Nullable Integer messageThreadId) {
+                                                     @Nullable Integer replyToMessageId, @Nullable Integer messageThreadId) {
         return sender.sendMessageWithKeyboard(chatId, htmlText, keyboard, replyToMessageId, messageThreadId);
     }
 

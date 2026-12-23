@@ -49,7 +49,6 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     /** Stop live draft edits past this length; the final seal edit still delivers
      *  the full text (avoids spamming huge chat.update calls). */
     private static final int DRAFT_PREVIEW_MAX = 3500;
-    private static final int MAX_TOOL_LINES = 8;
     private static final String STATUS_TYPING = "is typing...";
     /** What a stop the person's own {@code /stop} answered leaves in a draft that showed only tool progress. */
     private static final String STOPPED_TEXT = "Stopped.";
@@ -127,7 +126,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     private boolean turnStopped;   // JF-197b: a stop ended the turn, so every later call is a no-op
     private boolean finished;      // the reply or the error notice went out, so a later stop owes nothing
     private @Nullable String toolDraftText;  // the last tool-progress text the draft showed
-    private final List<String> toolLines = new ArrayList<>();
+    private final ToolProgressLines toolLines = new ToolProgressLines();
     // Uuids of this turn's tool-produced generated attachments (generate_image's image,
     // diarize voice clips, a finished generate_video clip), fed by the runner's
     // per-tool-call callback and uploaded at seal. A plain list: the lock guards it, as
@@ -412,15 +411,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         try {
             if (turnStopped || canStream || draftStopped || toolName == null || toolName.isBlank()) return;
             if (!pending.isEmpty()) return; // the real reply has started → it owns the draft
-            toolLines.add(toolName);
-            while (toolLines.size() > MAX_TOOL_LINES) {
-                toolLines.removeFirst();
-            }
-            var sb = new StringBuilder("Working…");
-            for (var line : toolLines) {
-                sb.append("\n• ").append(line);
-            }
-            var text = sb.toString();
+            var text = toolLines.add(toolName);
             // Not rethrown, as a token's is: no caller isolates this callback, so a throw would skip the tool round's
             // later frames, their media and watchers included, and fail a turn whose tools all ran.
             attempt("draft postMessage or editMessage", () -> sendOrEditDraft(text));

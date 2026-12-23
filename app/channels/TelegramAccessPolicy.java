@@ -23,8 +23,8 @@ import org.jspecify.annotations.Nullable;
  * isn't {@code "private"} is treated as a group — the more restrictive default,
  * since a non-DM context requires the bot to be explicitly addressed.
  *
- * <p>The callback ({@code callback_query}) gate is unaffected by this policy and
- * stays owner-only in both call sites.
+ * <p>The callback ({@code callback_query}) gate is {@link #callbackAllowed}, shared by
+ * the same two call sites.
  */
 public final class TelegramAccessPolicy {
 
@@ -45,5 +45,18 @@ public final class TelegramAccessPolicy {
             return ownerMatches;
         }
         return botMentioned && !mainAgent;
+    }
+
+    /**
+     * Whether a button tap goes on to {@link TelegramCallbackDispatcher}: any of the owner's, and of anyone else's
+     * only an approve/deny tap, which {@link TelegramApprovalService#resolve} accepts only from the user its prompt
+     * was issued for, such as the member a {@code confirmation_request} asks (JF-1398). The {@code /model}
+     * selector's taps stay the owner's.
+     *
+     * @param ownerMatches whether the tapper's id equals the binding owner's id
+     * @param data         the tap's {@code callback_data}
+     */
+    public static boolean callbackAllowed(boolean ownerMatches, @Nullable String data) {
+        return ownerMatches || (data != null && TelegramApprovalCallback.parse(data).isPresent());
     }
 }

@@ -252,6 +252,18 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
     }
 
     @Test
+    void theDraftListsTheLastEightToolsAndDropsTheOldest() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
+        sink.begin();
+        for (int i = 1; i <= 9; i++) sink.toolProgress("tool_" + i);
+        assertEquals("Working…\n• tool_1\n• tool_2\n• tool_3\n• tool_4\n• tool_5\n• tool_6\n• tool_7\n• tool_8",
+                f.edited.get(6), "eight tools: all eight listed");
+        assertEquals("Working…\n• tool_2\n• tool_3\n• tool_4\n• tool_5\n• tool_6\n• tool_7\n• tool_8\n• tool_9",
+                f.edited.getLast(), "the ninth drops the first");
+    }
+
+    @Test
     void theCompactionNoticeShowsInTheDraftUntilTheReplyReplacesIt() {
         var f = new FakeSlacker();
         var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);

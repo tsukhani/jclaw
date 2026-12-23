@@ -878,7 +878,7 @@ public final class DangerousActionGate {
 
         var future = TelegramApprovalService.request(
                 binding.botToken, chatId, binding.telegramUserId, prompt.parts(), true);
-        var outcome = TelegramApprovalService.await(future, timeout());
+        var outcome = TelegramApprovalService.await(future, approvalTimeout());
 
         return switch (outcome) {
             case APPROVED_ONCE -> Ruling.PROCEED;
@@ -902,7 +902,7 @@ public final class DangerousActionGate {
      * Slack analog of {@link #promptAndAwait} (JCLAW-350): post an approve/deny
      * Block Kit prompt to the conversation's channel, gated on the binding's owner
      * user id, and block until the owner taps a button (or it times out). Shares the
-     * standing-grant recording and {@link #timeout()} with the Telegram path.
+     * standing-grant recording and {@link #approvalTimeout()} with the Telegram path.
      */
     private static Ruling promptAndAwaitSlack(Agent agent, @Nullable String toolName, @Nullable String argsJson,
                                               SlackBinding binding, String channelId) {
@@ -918,7 +918,7 @@ public final class DangerousActionGate {
 
         var future = SlackApprovalService.request(
                 binding.botToken, channelId, null, binding.ownerUserId, prompt.parts(), true);
-        var outcome = SlackApprovalService.await(future, timeout());
+        var outcome = SlackApprovalService.await(future, approvalTimeout());
 
         return switch (outcome) {
             case APPROVED_ONCE -> Ruling.PROCEED;
@@ -1263,7 +1263,8 @@ public final class DangerousActionGate {
         return agentId + ":" + toolName;
     }
 
-    private static Duration timeout() {
+    /** How long a prompt waits for its tap ({@value #APPROVAL_TIMEOUT_KEY}), a confirmation's too (JF-1398). */
+    public static Duration approvalTimeout() {
         return Duration.ofSeconds(
                 ConfigService.getInt(APPROVAL_TIMEOUT_KEY, DEFAULT_TIMEOUT_SECONDS));
     }

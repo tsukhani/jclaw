@@ -1,4 +1,5 @@
 import channels.ChannelTransport;
+import channels.TelegramApprovalService;
 import channels.TelegramBotIdentityTestHooks;
 import channels.TelegramChannel;
 import channels.TelegramOffsetStore;
@@ -27,6 +28,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -374,6 +376,39 @@ class TelegramPollingRunnerDispatchTest extends FunctionalTest {
                 "callbacks stay owner-only: a non-owner tap must be rejected and logged");
         assertEquals(0L, channelEvents(logged, "Polling update processing error"),
                 "the rejection is a clean gate, not an exception");
+    }
+
+    @Test
+    void aMembersApproveTapReachesTheQuestionAskedOfThemAndAnotherMembersDoesNot() throws Exception {
+        String token = "708:tokConfirm";
+        seedPollingBinding("confirm-agent", token, "1", true);
+        TelegramPollingRunner.reconcile();
+        var consumer = consumerFor(token);
+        // The dispatcher answers the tap and edits the prompt: point those calls at the mock.
+        TelegramChannel.installForTest(token, mock.telegramUrl());
+        var answer = TelegramApprovalService.registerForTest("1a2b3c4d", "999");
+        try {
+            consumer.consume(updateFromJson(groupTap(21, 998, "a:o:1a2b3c4d")));
+            assertTrue(TelegramApprovalService.isPending("1a2b3c4d"),
+                    "a tap from a member the question was not asked of answers nothing");
+
+            consumer.consume(updateFromJson(groupTap(22, 999, "a:o:1a2b3c4d")));
+
+            assertEquals(TelegramApprovalService.Outcome.APPROVED_ONCE,
+                    answer.get(5, TimeUnit.SECONDS),
+                    "the asked member's tap passes the poller's owner gate and resolves the question (JF-1398)");
+        } finally {
+            TelegramChannel.clearForTest(token);
+            TelegramApprovalService.clearAll();
+        }
+    }
+
+    private static String groupTap(int updateId, int fromId, String data) {
+        return "{\"update_id\":" + updateId + ",\"callback_query\":{"
+                + "\"id\":\"cb-" + updateId + "\",\"chat_instance\":\"ci\","
+                + "\"from\":{\"id\":" + fromId + ",\"is_bot\":false,\"first_name\":\"M\"},"
+                + "\"message\":{\"message_id\":5,\"date\":1,\"chat\":{\"id\":-100,\"type\":\"supergroup\"}},"
+                + "\"data\":\"" + data + "\"}}";
     }
 
     @Test

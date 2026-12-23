@@ -272,7 +272,7 @@ public class WebhookTelegramController extends Controller {
     }
 
     private static void handleCallback(BindingCtx ctx, InboundCallback callback, Long bindingId) {
-        if (!ctx.telegramUserId().equals(callback.fromId())) {
+        if (!TelegramAccessPolicy.callbackAllowed(ctx.telegramUserId().equals(callback.fromId()), callback.data())) {
             EventLogger.warn(CATEGORY_CHANNEL,
                     ctx.agent() != null ? ctx.agent().name : null, CHANNEL_TELEGRAM,
                     "Rejected callback from user %s: binding %d is bound to user %s".formatted(

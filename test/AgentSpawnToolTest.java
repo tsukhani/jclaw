@@ -30,6 +30,7 @@ import services.LoadTestRunner;
 import services.PersonaFileApprovals;
 import services.Tx;
 import tools.AgentSpawnTool;
+import tools.ConfirmationRequestTool;
 import tools.ConversationSendTool;
 import tools.SubagentSpawnTool;
 import utils.CircuitBreakers;
@@ -634,8 +635,12 @@ class AgentSpawnToolTest extends TransactionalUnitTest {
         var fromWeb = requests.get(0).tools();
         // The callee is one of the operator's own agents, so it works with the jclaw_api it was granted (JF-293).
         assertTrue(fromWeb.contains("jclaw_api") && fromWeb.contains("agent_spawn"), "from web chat: " + fromWeb);
-        assertEquals(fromWeb, requests.get(1).tools(), "from the owner's own Telegram DM");
-        var expected = new TreeSet<>(fromWeb);
+        // Only a Telegram chat carries the Yes/No question confirmation_request asks (JF-1398).
+        assertFalse(fromWeb.contains(ConfirmationRequestTool.TOOL_NAME), "from web chat: " + fromWeb);
+        var fromTelegram = new TreeSet<>(fromWeb);
+        fromTelegram.add(ConfirmationRequestTool.TOOL_NAME);
+        assertEquals(fromTelegram, requests.get(1).tools(), "from the owner's own Telegram DM");
+        var expected = new TreeSet<>(fromTelegram);
         expected.remove("jclaw_api");
         expected.remove("agent_spawn");
         assertEquals(expected, requests.get(2).tools(), "from the owner's message in a Telegram group");

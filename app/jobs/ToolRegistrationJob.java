@@ -13,6 +13,7 @@ import tools.CheckListTool;
 import tools.ChromeControlTool;
 import tools.ChromeScriptTool;
 import tools.ChromeUploadTool;
+import tools.ConfirmationRequestTool;
 import tools.ConversationHistoryTool;
 import tools.ConversationLinkTool;
 import tools.ConversationListTool;
@@ -78,6 +79,8 @@ public class ToolRegistrationJob extends Job<Void> {
         toolList.add(new UserGuideTool());
         toolList.add(new SkillReadTool());
         toolList.add(new CheckListTool());
+        // JF-1398: a Yes/No the person this turn answers taps; offered only on a Telegram turn.
+        toolList.add(new ConfirmationRequestTool());
         // JCLAW-919: recall is why this exists — prompt assembly queries memory once per
         // turn, so a fact the opening message missed is otherwise unreachable. Its store
         // and forget actions are for explicit operator instructions only; capture remains

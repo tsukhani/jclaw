@@ -99,4 +99,27 @@ class TelegramAccessPolicyTest extends UnitTest {
         assertFalse(TelegramAccessPolicy.isAllowed(false, "group", addressed, false),
                 "an unaddressed group message stays ignored");
     }
+
+    // JF-1398: an approve/deny tap reaches the registry from anyone, which accepts it only from the user it asked.
+
+    @Test
+    void everyTapOfTheOwnersGoesOn() {
+        assertTrue(TelegramAccessPolicy.callbackAllowed(true, "m:b:12"));
+        assertTrue(TelegramAccessPolicy.callbackAllowed(true, "a:o:1a2b3c4d"));
+        assertTrue(TelegramAccessPolicy.callbackAllowed(true, null));
+    }
+
+    @Test
+    void anotherMembersApproveOrDenyTapGoesOnToTheRegistry() {
+        assertTrue(TelegramAccessPolicy.callbackAllowed(false, "a:o:1a2b3c4d"));
+        assertTrue(TelegramAccessPolicy.callbackAllowed(false, "a:d:1a2b3c4d"));
+    }
+
+    @Test
+    void anotherMembersModelSelectorOrUnknownTapIsDropped() {
+        assertFalse(TelegramAccessPolicy.callbackAllowed(false, "m:b:12"));
+        assertFalse(TelegramAccessPolicy.callbackAllowed(false, "a:"));
+        assertFalse(TelegramAccessPolicy.callbackAllowed(false, "x:o:1a2b3c4d"));
+        assertFalse(TelegramAccessPolicy.callbackAllowed(false, null));
+    }
 }

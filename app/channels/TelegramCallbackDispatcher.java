@@ -18,10 +18,11 @@ import java.util.Locale;
  * within Telegram's three-second SLA, and edits the originating
  * message in place with the new keyboard state.
  *
- * <p>Caller (webhook controller or polling runner) is responsible for
- * verifying the {@code fromId} matches the binding's authorized user
- * before invoking this dispatcher — same pattern as inbound message
- * handling.
+ * <p>Caller (webhook controller or polling runner) gates the tap with
+ * {@link TelegramAccessPolicy#callbackAllowed} first: the owner's, or an
+ * approve/deny tap from anyone, which {@link TelegramApprovalService#resolve}
+ * then accepts only from the user its prompt was issued for. The
+ * {@code /model} handlers below therefore see only the owner's taps.
  */
 public final class TelegramCallbackDispatcher {
 
@@ -144,7 +145,7 @@ public final class TelegramCallbackDispatcher {
         TelegramChannel.answerCallbackQuery(botToken, cb.callbackId(),
                 resolution.userMessage(), false);
         TelegramChannel.editMessageText(botToken, cb.chatId(), cb.messageId(),
-                resolution.userMessage(), null);
+                resolution.messageText(), null);
     }
 
     // ── Handlers ───────────────────────────────────────────────────────

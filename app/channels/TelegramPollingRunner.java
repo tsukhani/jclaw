@@ -558,7 +558,7 @@ public final class TelegramPollingRunner {
     }
 
     private static void handleCallback(Long bindingId, Ctx ctx, InboundCallback callback) {
-        if (!ctx.telegramUserId().equals(callback.fromId())) {
+        if (!TelegramAccessPolicy.callbackAllowed(ctx.telegramUserId().equals(callback.fromId()), callback.data())) {
             EventLogger.warn(LOG_CATEGORY, ctx.agent().name, LOG_SOURCE,
                     "Rejected callback from user %s: binding %d is bound to user %s".formatted(
                             callback.fromId(), bindingId, ctx.telegramUserId()));

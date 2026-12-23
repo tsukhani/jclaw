@@ -299,10 +299,12 @@ final class AgentPromptPreparer {
 
     // ─── What every turn on a conversation shares, and /compact with it (JF-154) ───
 
-    /** The disabled set a turn on {@code conv} assembles its prompt with: the conversation's tool fence, widened for a guest. */
+    /** The disabled set a turn on {@code conv} assembles its prompt with: the conversation's tool fence, widened for a guest
+     *  and by the tools only another channel carries. */
     static @Nullable Set<String> turnDisabled(Agent agent, Conversation conv, boolean ownerReadsAlone) {
-        return ToolRegistry.turnDisabled(agent, TaskToolPolicy.allowListOf(conv.enabledToolNames), ownerReadsAlone,
-                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id));
+        return ToolRegistry.withChannelTools(agent, ToolRegistry.turnDisabled(agent,
+                TaskToolPolicy.allowListOf(conv.enabledToolNames), ownerReadsAlone,
+                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id)), conv.channelType);
     }
 
     /**
@@ -346,12 +348,13 @@ final class AgentPromptPreparer {
 
     /**
      * The tool definitions a turn on {@code conv} sends: native tools and each MCP server's handle, inside the
-     * conversation's fence, the operator-only ones withheld unless {@code ownerReadsAlone}.
+     * conversation's fence, the operator-only ones withheld unless {@code ownerReadsAlone}, and those only another
+     * channel carries withheld.
      */
     static List<ToolDef> turnTools(Agent agent, Conversation conv, boolean ownerReadsAlone) {
-        return ToolRegistry.forTurn(TaskToolPolicy.restrictSubagent(
+        return ToolRegistry.forChannel(ToolRegistry.forTurn(TaskToolPolicy.restrictSubagent(
                 ToolRegistry.getToolDefsForAgent(agent, conv), conv.enabledToolNames, agent.name), ownerReadsAlone,
-                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id));
+                DangerousActionGate.guestTurnInMainsWorkspace(agent, conv.id)), conv.channelType);
     }
 
     /**

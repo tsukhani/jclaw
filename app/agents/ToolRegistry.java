@@ -776,6 +776,34 @@ public class ToolRegistry {
         return disabled;
     }
 
+    /**
+     * {@code disabled}, the set a turn in a conversation on {@code channelType} assembles its prompt with (null for the
+     * agent's own), widened by the {@link #CHANNEL_ONLY_TOOLS} another channel carries. Pair it with
+     * {@link #forChannel} on the turn's tool definitions.
+     */
+    public static @Nullable Set<String> withChannelTools(Agent agent, @Nullable Set<String> disabled,
+                                                         @Nullable String channelType) {
+        var elsewhere = carriedElsewhere(channelType);
+        if (elsewhere.isEmpty()) return disabled;
+        var widened = new HashSet<>(disabled != null ? disabled : loadDisabledTools(agent));
+        widened.addAll(elsewhere);
+        return widened;
+    }
+
+    /** {@code defs} less the {@link #CHANNEL_ONLY_TOOLS} a conversation on {@code channelType} does not carry. */
+    public static List<ToolDef> forChannel(List<ToolDef> defs, @Nullable String channelType) {
+        var elsewhere = carriedElsewhere(channelType);
+        return elsewhere.isEmpty() ? defs : defs.stream().filter(d -> !elsewhere.contains(d.function().name())).toList();
+    }
+
+    private static Set<String> carriedElsewhere(@Nullable String channelType) {
+        var elsewhere = new HashSet<String>();
+        CHANNEL_ONLY_TOOLS.forEach((tool, channels) -> {
+            if (channelType == null || !channels.contains(channelType)) elsewhere.add(tool);
+        });
+        return elsewhere;
+    }
+
     /** {@code defs} less the tools {@link #turnDisabled} withholds from the same turn. */
     public static List<ToolDef> forTurn(List<ToolDef> defs, boolean ownerReadsAlone, boolean guestOfMain) {
         if (ownerReadsAlone && !guestOfMain) return defs;
@@ -964,6 +992,13 @@ public class ToolRegistry {
 
     /** The shell. Off for every agent but main until the operator switches it on (JF-288). */
     public static final String EXEC_TOOL = "exec";
+
+    /** JF-1398: asks the person with Yes and No buttons, which only a Telegram chat carries for it. */
+    public static final String CONFIRMATION_REQUEST_TOOL = "confirmation_request";
+
+    /** Tools a turn is offered only in a conversation on one of these channels, the ones that can carry their call. */
+    private static final Map<String, Set<String>> CHANNEL_ONLY_TOOLS =
+            Map.of(CONFIRMATION_REQUEST_TOOL, Set.of("telegram"));
 
     /**
      * JF-148: tools a turn is offered only where the owner reads the reply alone, whatever the agent was

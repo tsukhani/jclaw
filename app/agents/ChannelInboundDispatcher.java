@@ -281,7 +281,7 @@ final class ChannelInboundDispatcher {
                     var notice = CompactionProgress.startNotice(status);
                     if (notice != null && !stopped(isCancelled)) sink.compacting(notice);
                 },
-                tc -> {                  // onToolCall — Slack off-thread draft preview (JCLAW-346); Telegram out-of-band media
+                tc -> {                  // onToolCall — tool progress in the live reply (JCLAW-346, JF-1398); out-of-band media
                     if (stopped(isCancelled)) return;
                     sink.toolProgress(tc.name());
                     if (!tc.generatedAttachmentUuids().isEmpty()) {
