@@ -38,4 +38,9 @@ public final class ShippedDbUrl {
     public static String withoutCacheSize(String url) {
         return url.replaceAll(";CACHE_SIZE=\\d+", "");
     }
+
+    /** {@code url} without its {@code WRITE_DELAY}, as the maintenance tools' own URLs open the file. */
+    public static String withoutWriteDelay(String url) {
+        return url.replaceAll(";WRITE_DELAY=\\d+", "");
+    }
 }
