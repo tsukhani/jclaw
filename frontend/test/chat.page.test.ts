@@ -938,6 +938,48 @@ describe('Chat page — composer focus on entry', () => {
     const textarea = component.find('textarea').element as HTMLTextAreaElement
     expect(document.activeElement).toBe(textarea)
   })
+
+  // The picked agent's model is already shown, so a pointer pick lands the reader where they type next; a keyboard
+  // change keeps focus on the select, where the next arrow press goes on to the next agent.
+  async function mountWithTwoAgents() {
+    setupBaseChatApi()
+    registerEndpoint('/api/agents', () => [
+      { id: 1, name: 'streaming-agent', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+        enabled: true, isMain: true, thinkingMode: null, providerConfigured: true },
+      { id: 2, name: 'second-agent', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
+        enabled: true, isMain: false, thinkingMode: null, providerConfigured: true },
+    ])
+    const component = await mountSuspended(Chat, { attachTo: document.body })
+    await flushPromises()
+    const select = component.find('[data-testid="chat-header"] select')
+    ;(select.element as HTMLSelectElement).focus()
+    return { component, select }
+  }
+
+  it('moves focus to the message box after an agent is picked with the pointer', async () => {
+    const { component, select } = await mountWithTwoAgents()
+
+    await select.trigger('pointerdown')
+    await select.setValue('2')
+    await flushPromises()
+    await new Promise(r => setTimeout(r, 0))
+
+    expect((select.element as HTMLSelectElement).value).toBe('2')
+    expect(document.activeElement).toBe(component.find('#chat-message-input').element)
+  })
+
+  it('keeps focus on the agent select after a keyboard change', async () => {
+    const { select } = await mountWithTwoAgents()
+
+    await select.trigger('pointerdown')
+    await select.trigger('keydown', { key: 'ArrowDown' })
+    await select.setValue('2')
+    await flushPromises()
+    await new Promise(r => setTimeout(r, 0))
+
+    expect((select.element as HTMLSelectElement).value).toBe('2')
+    expect(document.activeElement).toBe(select.element)
+  })
 })
 
 /**

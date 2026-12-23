@@ -6,12 +6,17 @@ import type { Agent } from '~/types/api'
  * from pages/chat.vue). A `<select>` when more than one agent exists, static
  * text in the single-agent case (nothing to pick). v-models the selected agent
  * id back to the page; owns its own a11y label id.
+ *
+ * Emits `picked` after a choice made with a pointer, so the page can move the
+ * caret on to the message box. A keyboard change emits nothing: arrow keys on a
+ * closed select change the agent at every press on Windows and Linux, and
+ * moving focus there would end the reader's browse at the next agent.
  */
 const props = defineProps<{
   agents: Agent[] | null | undefined
   modelValue: number | null
 }>()
-const emit = defineEmits<{ 'update:modelValue': [value: number | null] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: number | null], 'picked': [] }>()
 
 // A11y: generated id for label/control association.
 const agentSelectId = useId()
@@ -20,6 +25,14 @@ const selected = computed({
   get: () => props.modelValue,
   set: value => emit('update:modelValue', value),
 })
+
+let pointerPick = false
+function notePress(byPointer: boolean) {
+  pointerPick = byPointer
+}
+function onChange() {
+  if (pointerPick) emit('picked')
+}
 
 // Single-agent display name — the same lookup useAgentModel's selectedAgent does.
 const selectedName = computed(() => props.agents?.find(a => a.id === props.modelValue)?.name)
@@ -38,6 +51,9 @@ const selectedName = computed(() => props.agents?.find(a => a.id === props.model
       v-model="selected"
       class="min-w-0 bg-transparent border-0 text-base text-fg-strong px-1 py-1
              focus:outline-hidden cursor-pointer hover:bg-muted rounded"
+      @pointerdown="notePress(true)"
+      @keydown="notePress(false)"
+      @change="onChange"
     >
       <option
         v-for="agent in agents"

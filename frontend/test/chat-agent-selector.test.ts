@@ -24,6 +24,23 @@ describe('ChatAgentSelector', () => {
     expect(w.emitted('update:modelValue')?.[0]).toEqual([2])
   })
 
+  it('emits picked after a pointer choice, for the page to move the caret to the message box', async () => {
+    const w = await mountSuspended(ChatAgentSelector, { props: { agents: AGENTS, modelValue: 1 } })
+    await w.find('select').trigger('pointerdown')
+    await w.find('select').setValue('2')
+    expect(w.emitted('update:modelValue')).toEqual([[2]])
+    expect(w.emitted('picked')).toEqual([[]])
+  })
+
+  it('emits no picked after a keyboard change, even one following a pointer press', async () => {
+    const w = await mountSuspended(ChatAgentSelector, { props: { agents: AGENTS, modelValue: 1 } })
+    await w.find('select').trigger('pointerdown')
+    await w.find('select').trigger('keydown', { key: 'ArrowDown' })
+    await w.find('select').setValue('2')
+    expect(w.emitted('update:modelValue')).toEqual([[2]])
+    expect(w.emitted('picked')).toBeUndefined()
+  })
+
   it('renders static text (no select) in the single-agent case', async () => {
     const w = await mountSuspended(ChatAgentSelector, {
       props: { agents: [{ id: 1, name: 'Solo' }] as unknown as Agent[], modelValue: 1 },

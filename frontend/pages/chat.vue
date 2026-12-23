@@ -1531,6 +1531,7 @@ function exportConversation() {
                 v-model="selectedAgentId"
                 :agents="agents"
                 class="flex-1"
+                @picked="focusInput"
               />
             </div>
             <!-- -my: the combobox is 6px taller than the row the selector sets; the header keeps the height it had when the combobox sat out of flow. -->
@@ -2009,13 +2010,17 @@ function exportConversation() {
             v-if="queueFull"
             :limit="queueLimit"
           />
+          <!--
+            No focus border: the caret is a text field's focus cue (WCAG 2.4.7), and the page keeps focus here, so a border
+            would be the box's resting look. In dark, a shadow barely darkens the near-black page: the sidebar's edge lifts it.
+          -->
           <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
           <form
             ref="composerForm"
             data-tour="chat-composer"
-            class="@container/composer bg-surface-elevated border border-neutral-200 dark:border-neutral-700/50 focus-within:border-ring rounded-[22px]
-                 shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_14px_rgba(0,0,0,0.05),0_18px_40px_rgba(0,0,0,0.05)]
-                 dark:shadow-[0_4px_16px_#0000004d]
+            class="@container/composer bg-surface-elevated border border-neutral-200 dark:border-fg-muted/40 rounded-[22px]
+                 shadow-[0_4px_16px_#0000001a]
+                 dark:shadow-[0_8px_24px_#00000080]
                  overflow-hidden"
             @submit.prevent="sendMessage"
             @drop.prevent="handleDrop"
