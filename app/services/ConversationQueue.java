@@ -595,6 +595,25 @@ public class ConversationQueue {
     public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
                                            @Nullable AtomicBoolean ownerCancel,
                                            @Nullable Consumer<String> ownerNotice, boolean alwaysInterrupt) {
+        return tryAcquireOwnership(conversationId, conversationChannel, message, ownerCancel, ownerNotice,
+                alwaysInterrupt, false);
+    }
+
+    /**
+     * {@link #tryAcquireOwnership(Long, String, QueuedMessage, AtomicBoolean, Consumer, boolean)} that, given
+     * {@code ownTurnInterrupts}, also lets a message stop a running turn that answers its own sender (JF-1399): it goes
+     * to the front of the line and stops that turn as its sender's {@code /stop} would, the reply left as it stood and
+     * the stop's notice sent, so it runs next. A message from anyone else, or one with no sender, waits as before, so
+     * in a group no member cuts off another's reply.
+     *
+     * @param ownTurnInterrupts {@code ConversationService.newMessageInterrupts} for the conversation
+     * @return as the overload returns, {@link #INTERRUPTING} for a message put at the front
+     */
+    @SuppressWarnings("java:S107") // the overload's surface plus the one switch this adds
+    public static long tryAcquireOwnership(Long conversationId, String conversationChannel, QueuedMessage message,
+                                           @Nullable AtomicBoolean ownerCancel,
+                                           @Nullable Consumer<String> ownerNotice, boolean alwaysInterrupt,
+                                           boolean ownTurnInterrupts) {
         boolean refusedWhenFull = refusedWhenFull(conversationChannel, message);
         boolean interrupts = alwaysInterrupt && refusedWhenFull;
 
@@ -618,14 +637,17 @@ public class ConversationQueue {
                 return new Acquisition(NOT_ACQUIRED, storeFailure, new Handed(generation, handOver(state)), null);
             }
             if (!state.processing) return takeIdle(state, message, ownerCancel, ownerNotice);
-            if (interrupts) {
+            // Under the lock: the turn the sender is matched against cannot hand the conversation on meanwhile.
+            boolean ownTurn = !interrupts && ownTurnInterrupts && message.senderId() != null
+                    && message.senderId().equals(state.ownerSender);
+            if (interrupts || ownTurn) {
                 markQueued(message);
                 var storeFailure = addWaiting(state, conversationId, message);
                 state.pending.addFirst(state.pending.removeLast());
                 // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
                 @Nullable Long stopped = state.ownerCancel != null ? Long.valueOf(state.ownerTurn) : null;
                 return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
-                        new Interrupt(state, takeLine(state), stopped));
+                        new Interrupt(state, takeLine(state), stopped, ownTurn));
             }
             if (refusedWhenFull && state.listedCount() >= MAX_QUEUE_SIZE) {
                 return new Acquisition(QUEUE_FULL, null, Handed.NONE, null);
@@ -649,7 +671,11 @@ public class ConversationQueue {
         if (interrupt != null) {
             storeLine(conversationId, interrupt.state(), interrupt.line());
             var stopped = interrupt.stopped();
-            if (stopped != null) {
+            if (stopped != null && interrupt.ownTurn()) {
+                // As the sender's own /stop of that turn, which they are told of, unless it no longer answers them.
+                stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
+                        ownedStop(conversationChannel, true), stopped, new OwnMessageOnly(message.senderId()), message);
+            } else if (stopped != null) {
                 stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
                         stopped, null, message);
             }
@@ -677,7 +703,7 @@ public class ConversationQueue {
                 "Message queued for conversation %d (position: %d)"
                         .formatted(conversationId, getQueueSize(conversationId)));
 
-        return interrupts ? INTERRUPTING : NOT_ACQUIRED;
+        return interrupt != null ? INTERRUPTING : NOT_ACQUIRED;
     }
 
     /** {@link #tryAcquireOwnership}'s send takes the idle conversation; called under the state's lock. */
@@ -705,8 +731,11 @@ public class ConversationQueue {
     private record Acquisition(long outcome, @Nullable RuntimeException storeFailure, Handed handed,
                                @Nullable Interrupt interrupt) {}
 
-    /** A send Always interrupt put at the front: the line to store, and the turn to stop, null when none runs. */
-    private record Interrupt(QueueState state, @Nullable LineStore line, @Nullable Long stopped) {}
+    /**
+     * A message put at the front: the line to store, the turn to stop, null when none runs, and whether it stops that
+     * turn as its own sender's ({@code ownTurnInterrupts}) rather than as Always interrupt.
+     */
+    private record Interrupt(QueueState state, @Nullable LineStore line, @Nullable Long stopped, boolean ownTurn) {}
 
     /**
      * Under the state lock, as a message joins the line. A web conversation never drops a waiting request (D6): a Chat

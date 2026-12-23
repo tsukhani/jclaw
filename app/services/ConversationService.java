@@ -265,6 +265,28 @@ public class ConversationService {
     }
 
     /**
+     * Sets Telegram's {@code /interrupt} for {@code conversationId} (JF-1399), with an update of that column alone, as
+     * {@link #setAlwaysInterrupt} does.
+     *
+     * @return whether the conversation exists
+     */
+    public static boolean setNewMessageInterrupts(Long conversationId, boolean on) {
+        return Tx.run(() -> JPA.em()
+                .createQuery("UPDATE Conversation c SET c.newMessageInterrupts = :on WHERE c.id = :id")
+                .setParameter("on", on).setParameter("id", conversationId).executeUpdate() > 0);
+    }
+
+    /**
+     * Whether a new message on {@code conversation} stops a running turn that answers its own sender (JF-1399): a
+     * Telegram conversation's {@code /interrupt}, on unless turned off. Every other channel's messages wait in line,
+     * web chat's Always interrupt aside, which stops whatever runs.
+     */
+    public static boolean newMessageInterrupts(Conversation conversation) {
+        return ChannelType.TELEGRAM.value.equals(conversation.channelType)
+                && !Boolean.FALSE.equals(conversation.newMessageInterrupts);
+    }
+
+    /**
      * Writes a mark {@link #noteReadOutsideContent} recorded; call it on the turn's own thread. Repeated on purpose,
      * so a mark whose transaction rolled back is written again by the next batch.
      */

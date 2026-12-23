@@ -109,6 +109,15 @@ public class Conversation extends TimestampedModel {
     public boolean alwaysInterrupt = false;
 
     /**
+     * JF-1399: on Telegram, whether a message that finds running a turn answering its own sender stops that turn and
+     * runs next; {@code /interrupt} sets it. Null takes the default, on, so a conversation stored before the column
+     * interrupts too. Web chat's counterpart is {@link #alwaysInterrupt}. Not updatable, as that one: only
+     * {@code ConversationService.setNewMessageInterrupts} sets it.
+     */
+    @Column(name = "new_message_interrupts", updatable = false)
+    public @Nullable Boolean newMessageInterrupts;
+
+    /**
      * Streaming checkpoint (JCLAW-95). Set when the Telegram streaming sink
      * sends a placeholder message for this conversation; cleared when the
      * stream seals or errors. Non-null on startup means the prior JVM crashed

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConversationService;
@@ -454,6 +455,112 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertTrue(Commands.HELP_TEXT.contains("/usage"));
         assertTrue(Commands.HELP_TEXT.contains("/stop"));
         assertTrue(Commands.HELP_TEXT.contains("• /queue — show the waiting messages (/queue clear drops them; in a group, only your own)"));
+        assertTrue(Commands.HELP_TEXT.contains("• /interrupt — on Telegram and in web chat, whether a new message of yours "
+                + "stops the reply and runs next (/interrupt on, /interrupt off)"));
+        assertFalse(Commands.helpTextFor("slack").contains("!interrupt"), "Slack has no interrupt to set");
+    }
+
+    // ── /interrupt (JF-1399) ─────────────────────────────────────────
+
+    private Commands.Result interrupt(String channelType, String peerId, models.Conversation convo, String args,
+                                      boolean ownerInitiated) {
+        var result = Commands.execute(Commands.Command.INTERRUPT, agent, channelType, peerId, convo, args,
+                ownerInitiated);
+        forgetLoaded();
+        return result;
+    }
+
+    /** Each command runs in a transaction of its own, and the update it made bypasses this test's persistence context. */
+    private static void forgetLoaded() {
+        JPA.em().flush();
+        JPA.em().clear();
+    }
+
+    private static models.Conversation reread(models.Conversation convo) {
+        return ConversationService.findById(convo.id);
+    }
+
+    @Test
+    void aTelegramChatsInterruptIsOnUntilTurnedOffAndKeepsWhatWasChosen() {
+        var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
+
+        assertEquals(Commands.INTERRUPT_ON_TELEGRAM, interrupt("telegram", "4242", convo, null, true).responseText());
+        assertEquals(Commands.INTERRUPT_OFF_TELEGRAM, interrupt("telegram", "4242", convo, "off", true).responseText());
+        assertEquals(Boolean.FALSE, reread(convo).newMessageInterrupts);
+        assertEquals(Commands.INTERRUPT_OFF_TELEGRAM, interrupt("telegram", "4242", convo, null, true).responseText());
+        assertEquals(Commands.INTERRUPT_ON_TELEGRAM, interrupt("telegram", "4242", convo, " ON ", true).responseText());
+        assertEquals(Boolean.TRUE, reread(convo).newMessageInterrupts);
+    }
+
+    @Test
+    void aGroupMemberReadsTheGroupsInterruptButOnlyTheOwnerChangesIt() {
+        var group = ConversationService.findOrCreate(agent, "telegram", "-100500");
+
+        assertEquals("Only the operator can use this command.",
+                interrupt("telegram", "-100500", group, "off", false).responseText());
+        assertNull(reread(group).newMessageInterrupts, "the member's off changed nothing");
+        assertEquals(Commands.INTERRUPT_ON_TELEGRAM, interrupt("telegram", "-100500", group, null, false).responseText());
+        assertEquals(Commands.INTERRUPT_OFF_TELEGRAM, interrupt("telegram", "-100500", group, "off", true).responseText());
+        assertEquals(Boolean.FALSE, reread(group).newMessageInterrupts);
+    }
+
+    @Test
+    void inWebChatInterruptIsTheQueuePanelsAlwaysInterrupt() {
+        var convo = ConversationService.findOrCreate(agent, "web", "admin");
+
+        assertEquals(Commands.INTERRUPT_OFF_WEB, interrupt("web", "admin", convo, null, true).responseText());
+        assertEquals(Commands.INTERRUPT_ON_WEB, interrupt("web", "admin", convo, "on", true).responseText());
+        assertTrue(reread(convo).alwaysInterrupt);
+        assertNull(reread(convo).newMessageInterrupts, "web chat keeps to its own setting");
+        assertEquals(Commands.INTERRUPT_ON_WEB, interrupt("web", "admin", convo, null, true).responseText());
+    }
+
+    @Test
+    void interruptOnAnotherChannelSaysWhereItWorksAndChangesNothing() {
+        var slack = ConversationService.findOrCreate(agent, "slack", "C42");
+        var whatsapp = ConversationService.findOrCreate(agent, "whatsapp", "6012");
+
+        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("slack", "C42", slack, "on", true).responseText());
+        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("whatsapp", "6012", whatsapp, null, true).responseText());
+        assertNull(reread(slack).newMessageInterrupts);
+        assertFalse(reread(slack).alwaysInterrupt);
+    }
+
+    @Test
+    void interruptWithAnotherArgumentSaysHowToUseItAndChangesNothing() {
+        var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
+
+        assertEquals("Use /interrupt to see the setting, or /interrupt on or /interrupt off to change it.",
+                interrupt("telegram", "4242", convo, "maybe", true).responseText());
+        assertNull(reread(convo).newMessageInterrupts);
+    }
+
+    @Test
+    void slashNewKeepsTheChatsInterruptChoice() {
+        var convo = ConversationService.findOrCreate(agent, "telegram", "4242");
+        interrupt("telegram", "4242", convo, "off", true);
+
+        var fresh = Commands.execute(Commands.Command.NEW, agent, "telegram", "4242", reread(convo), null, true)
+                .conversation();
+        forgetLoaded();
+
+        assertNotNull(fresh);
+        assertNotEquals(convo.id, fresh.id);
+        assertEquals(Boolean.FALSE, reread(fresh).newMessageInterrupts);
+    }
+
+    @Test
+    void onlyATelegramConversationInterruptsAndOnlyUntilTurnedOff() {
+        var telegram = ConversationService.findOrCreate(agent, "telegram", "4242");
+        var web = ConversationService.findOrCreate(agent, "web", "admin");
+        web.alwaysInterrupt = true;
+
+        assertTrue(ConversationService.newMessageInterrupts(telegram), "a chat that never chose interrupts");
+        telegram.newMessageInterrupts = false;
+        assertFalse(ConversationService.newMessageInterrupts(telegram));
+        telegram.newMessageInterrupts = true;
+        assertTrue(ConversationService.newMessageInterrupts(telegram));
+        assertFalse(ConversationService.newMessageInterrupts(web), "web chat's Always interrupt is a setting of its own");
     }
 
     // ── /model ─────────────────────────────────────────────────────────
@@ -1190,8 +1297,8 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void theTelegramMenuListsEveryCommandInOrderQueueAmongThem() {
-        assertEquals(List.of("new", "reset", "compact", "help", "model", "think", "usage", "stop", "queue", "btw",
-                        "side", "subagent", "prompt"),
+        assertEquals(List.of("new", "reset", "compact", "help", "model", "think", "usage", "stop", "queue",
+                        "interrupt", "btw", "side", "subagent", "prompt"),
                 jobs.TelegramCommandsRegistrationJob.toBotCommands().stream()
                         .map(org.telegram.telegrambots.meta.api.objects.commands.BotCommand::getCommand).toList());
     }

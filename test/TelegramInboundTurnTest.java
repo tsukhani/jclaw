@@ -1062,6 +1062,9 @@ class TelegramInboundTurnTest extends UnitTest {
      * as 7002 and, once the queue drains, the second DM's answer as 7003. Returns the conversation both ran in.
      */
     private long dmThatWaitedBehindATurn(HeldModel model, Agent agent, long bindingId) throws Exception {
+        // The second DM must wait behind the first's turn, which a Telegram message stops by default (JF-1399).
+        var waiting = Tx.run(() -> ConversationService.findOrCreate(agent, "telegram", "42", "private").id);
+        ConversationService.setNewMessageInterrupts(waiting, false);
         mock.enqueueResponse("sendMessage", 200, sentMessage(7001));
         mock.enqueueResponse("sendMessage", 200, sentMessage(7002));
         mock.enqueueResponse("sendMessage", 200, sentMessage(7003));

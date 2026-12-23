@@ -167,6 +167,7 @@ class ChannelInboundOrderTest extends UnitTest {
 
     @Test
     void aTelegramFollowUpWaitsForTheTaskSentBeforeItAndIsAnsweredAfterIt() throws Exception {
+        ownersChatWaits();
         var chat = "jf1024-" + System.nanoTime();
         var task = telegramMessage(chat, "private", TASK, 1);
         InboundOrder.shared().submit("telegram", TelegramInboundTurn.chatKey(bindingId, task), "test-task", () -> {
@@ -243,6 +244,7 @@ class ChannelInboundOrderTest extends UnitTest {
 
     @Test
     void aShortTextSentRightAfterALongPasteGoesIntoThePastesTurnAndHoldsUpNoLaterMessage() throws Exception {
+        ownersChatWaits();
         telegram.respondWith("getMe", 200, GET_ME);
         pollerDispatch(update(1, PASTE, false));
         var tail = EventLogger.captureForTest(() -> pollerDispatch(update(2, PASTE_FOLLOW_UP, false)));
@@ -268,6 +270,7 @@ class ChannelInboundOrderTest extends UnitTest {
      * bound, so a forward that joined the burst but kept its own place fails it.
      */
     private void assertAQuestionSentRightAfterIsAnsweredAfter(String... forwards) throws Exception {
+        ownersChatWaits();
         telegram.respondWith("getMe", 200, GET_ME);
         for (var i = 0; i < forwards.length; i++) pollerDispatch(update(i + 1, forwards[i], true));
         var events = EventLogger.captureForTest(() -> pollerDispatch(update(forwards.length + 1, QUESTION, false)));
@@ -363,6 +366,15 @@ class ChannelInboundOrderTest extends UnitTest {
 
     private Agent agent() {
         return Tx.run(() -> Agent.findById(agentId));
+    }
+
+    /**
+     * These pin the order the owner's messages reach their conversation in, so the second must wait behind the first's
+     * turn: a Telegram message from the same sender would stop that turn instead (JF-1399).
+     */
+    private void ownersChatWaits() {
+        var conversationId = Tx.run(() -> ConversationService.findOrCreate(agent(), "telegram", OWNER, "private").id);
+        ConversationService.setNewMessageInterrupts(conversationId, false);
     }
 
     private static InboundMessage telegramMessage(String chatId, String chatType, String text, int messageId) {

@@ -2225,6 +2225,111 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 })));
     }
 
+    // --- Telegram interrupt (JF-1399) ---
+
+    @Test
+    void aSecondTelegramMessageFromTheSameSenderStopsTheReplyAndIsAnsweredNext() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, next, "4242", true);
+            next.awaitEnd();
+            turn.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events(), "left as it stood, then the notice");
+        assertEquals(List.of("seal "), next.events(), "it runs next, so it is never told it was queued");
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+                "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void withInterruptTurnedOffASecondTelegramMessageWaitsForTheReply() throws Exception {
+        var convo = seedConversation("telegram");
+        // Committed apart from this class's open transaction, which would hold the row the turn then writes.
+        assertTrue(SeparateTx.run(() -> ConversationService.setNewMessageInterrupts(convo.id, false)));
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", true);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, next, "4242", true);
+            next.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "the reply goes on");
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal " + QUEUED), next.events());
+        assertEquals(List.of("user " + ASK, "assistant Hello", "user " + NEXT, "assistant " + REPLY), rows(convo.id),
+                "the first reply finished whole, the held stream's");
+    }
+
+    @Test
+    void inATelegramGroupAnotherMembersMessageWaitsAndTheAskersOwnStopsTheReply() throws Exception {
+        var convo = seedConversation("telegram", provider, "-100500");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var other = new RecordingSink();
+        var own = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "4242", false);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, other, "5151", false);
+            other.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "another member's message stops nothing");
+
+            streamInGroup(convo, THIRD, own, "4242", false);
+            own.awaitEnd();
+            turn.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
+        assertEquals(List.of("seal " + QUEUED), other.events());
+        assertEquals(List.of("seal "), own.events());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+                "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id),
+                "the asker's message ran first, and the other member's kept its place behind it");
+    }
+
+    @Test
+    void aSecondSlackMessageFromTheSameSenderWaits() throws Exception {
+        var convo = seedConversation("slack");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "U42", true);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, next, "U42", true);
+            next.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "only a Telegram message interrupts");
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal " + QUEUED), next.events());
+    }
+
     // --- /queue (JF-227) ---
 
     @Test

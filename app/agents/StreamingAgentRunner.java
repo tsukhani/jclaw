@@ -701,7 +701,7 @@ final class StreamingAgentRunner {
         long generation = switch (turn.ownership()) {
             case TurnOwnership.Acquire acquire -> ConversationQueue.tryAcquireOwnership(conversation.id,
                     conversation.channelType, queuedMessage(turn, acquire, conversation), isCancelled, turn.stopNotice(),
-                    conversation.alwaysInterrupt);
+                    conversation.alwaysInterrupt, ConversationService.newMessageInterrupts(conversation));
             case TurnOwnership.Owned owned -> owned.generation();
             case TurnOwnership.Inline _ -> ConversationQueue.currentGeneration(conversation.id);
         };
@@ -717,7 +717,10 @@ final class StreamingAgentRunner {
             if (admission != null) admission.complete(waitingStart(conversation.id, generation));
             terminal.queuing();
             cb.onInit().accept(conversation);
-            cb.onComplete().accept(AgentRunner.QUEUED_MESSAGE_RESPONSE);
+            // A channel message that stopped its sender's turn runs next, so it was never left waiting (JF-1399).
+            boolean runsNext = generation == ConversationQueue.INTERRUPTING
+                    && !ChannelType.WEB.value.equals(conversation.channelType);
+            cb.onComplete().accept(runsNext ? "" : AgentRunner.QUEUED_MESSAGE_RESPONSE);
             return Optional.empty();
         }
         if (!(turn.ownership() instanceof TurnOwnership.Inline)) {
