@@ -109,8 +109,8 @@ public class Conversation extends TimestampedModel {
     public boolean alwaysInterrupt = false;
 
     /**
-     * JF-1399: on Telegram, whether a message that finds running a turn answering its own sender stops that turn and
-     * runs next; {@code /interrupt} sets it. Null takes the default, on, so a conversation stored before the column
+     * JF-1399: on Telegram and Slack (JF-1403), whether a message that finds running a turn answering its own sender
+     * stops that turn and runs next; {@code /interrupt} sets it. Null takes the default, on, so a conversation stored before the column
      * interrupts too. Web chat's counterpart is {@link #alwaysInterrupt}. Not updatable, as that one: only
      * {@code ConversationService.setNewMessageInterrupts} sets it.
      */

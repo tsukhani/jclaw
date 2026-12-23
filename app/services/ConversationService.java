@@ -277,12 +277,13 @@ public class ConversationService {
     }
 
     /**
-     * Whether a new message on {@code conversation} stops a running turn that answers its own sender (JF-1399): a
-     * Telegram conversation's {@code /interrupt}, on unless turned off. Every other channel's messages wait in line,
-     * web chat's Always interrupt aside, which stops whatever runs.
+     * Whether a new message on {@code conversation} stops a running turn that answers its own sender: a Telegram
+     * conversation's {@code /interrupt} (JF-1399) or a Slack one's {@code !interrupt} (JF-1403), on unless turned off.
+     * Every other channel's messages wait in line, web chat's Always interrupt aside, which stops whatever runs.
      */
     public static boolean newMessageInterrupts(Conversation conversation) {
-        return ChannelType.TELEGRAM.value.equals(conversation.channelType)
+        return (ChannelType.TELEGRAM.value.equals(conversation.channelType)
+                || ChannelType.SLACK.value.equals(conversation.channelType))
                 && !Boolean.FALSE.equals(conversation.newMessageInterrupts);
     }
 

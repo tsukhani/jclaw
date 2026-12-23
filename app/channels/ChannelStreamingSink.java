@@ -47,7 +47,7 @@ public interface ChannelStreamingSink {
     /**
      * A newer message of the same person's stopped the turn (JF-1399): quiesce as {@link #stop} does, take back the
      * reply it showed, and send nothing, since that message is answered in its place. The default leaves the reply as
-     * it stood; Telegram, whose messages alone interrupt, deletes it.
+     * it stood; Telegram's and Slack's (JF-1403), whose messages alone interrupt, delete it.
      */
     default void retract() {
         stop(null);

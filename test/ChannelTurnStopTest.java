@@ -2310,7 +2310,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSecondSlackMessageFromTheSameSenderWaits() throws Exception {
+    void aSecondSlackMessageFromTheSameSenderStopsTheReplyAndIsAnsweredNext() throws Exception {
         var convo = seedConversation("slack");
         var release = new CountDownLatch(1);
         first = heldAfterFirstToken(release);
@@ -2321,7 +2321,83 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             turn.awaitEvent("update Hel");
             streamInGroup(convo, NEXT, next, "U42", true);
             next.awaitEnd();
-            assertEquals(List.of("update Hel"), turn.events(), "only a Telegram message interrupts");
+            turn.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), turn.events(), "JF-1403: Slack interrupts as Telegram does");
+        assertEquals(List.of("seal "), next.events());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
+                "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void aSlackMessageInAnotherThreadWaitsAndOneInTheSameThreadStopsTheReply() throws Exception {
+        var convo = seedConversation("slack");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var elsewhere = new RecordingSink();
+        var same = new RecordingSink();
+        try {
+            streamInThread(convo, ASK, turn, "U42", "1700.0001");
+            turn.awaitEvent("update Hel");
+            streamInThread(convo, NEXT, elsewhere, "U42", "1700.0002");
+            elsewhere.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "a message in another thread stops nothing (JF-1403)");
+
+            streamInThread(convo, THIRD, same, "U42", "1700.0001");
+            same.awaitEnd();
+            turn.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), turn.events());
+        assertEquals(List.of("seal " + QUEUED), elsewhere.events());
+        assertEquals(List.of("seal "), same.events());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+                "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void inASlackChannelAnotherMembersMessageWaits() throws Exception {
+        var convo = seedConversation("slack");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var other = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "U42", false);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, other, "U51", false);
+            other.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "another member's message stops nothing");
+        } finally {
+            release.countDown();
+        }
+        turn.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal " + QUEUED), other.events());
+    }
+
+    @Test
+    void aSecondWhatsAppMessageFromTheSameSenderWaits() throws Exception {
+        var convo = seedConversation("whatsapp");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        try {
+            streamInGroup(convo, ASK, turn, "15550001111", true);
+            turn.awaitEvent("update Hel");
+            streamInGroup(convo, NEXT, next, "15550001111", true);
+            next.awaitEnd();
+            assertEquals(List.of("update Hel"), turn.events(), "only a Telegram or Slack message interrupts");
         } finally {
             release.countDown();
         }
@@ -2329,6 +2405,16 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal " + QUEUED), next.events());
+    }
+
+    private static void streamInThread(Conversation convo, String text, ChannelStreamingSink sink, String senderId,
+                                       String thread) throws InterruptedException {
+        onFreshThread(() -> DangerousActionGate.withOwnerInitiated(true, convo.channelType, convo.peerId,
+                () -> DangerousActionGate.withSender(senderId, null, thread, () -> {
+                    AgentRunner.processInboundForAgentStreaming(convo.agent, convo.channelType, convo.peerId, text,
+                            _ -> sink);
+                    return null;
+                })));
     }
 
     // --- /queue (JF-227) ---

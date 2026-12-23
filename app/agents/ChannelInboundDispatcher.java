@@ -3,11 +3,13 @@ package agents;
 import channels.ChannelRegistry;
 import channels.ChannelStreamingSink;
 import channels.InboundOrder;
+import channels.SlackChannel;
 import channels.TelegramAnswers;
 import channels.TelegramChannel;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
+import models.SlackBinding;
 import org.jspecify.annotations.Nullable;
 import services.AttachmentService;
 import services.CompactionProgress;
@@ -363,6 +365,31 @@ final class ChannelInboundDispatcher {
         } catch (Exception e) {
             failedToDispatch(channelType, peerId, e);
         }
+    }
+
+    /**
+     * {@link #dispatchToChannel} into {@code thread} of a Slack channel (JF-1403): a waiting message's reply, or its
+     * stop's notice, goes to the thread it was sent in, since one conversation holds every thread of its channel. The
+     * channel's own flow ({@code ""}), or any other channel, goes as {@link #dispatchToChannel}.
+     */
+    static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId, @Nullable String thread,
+                                  String text) {
+        if (!inSlackThread(channelType, thread) || peerId == null || text == null) {
+            dispatchToChannel(agent, channelType, peerId, text);
+            return;
+        }
+        try {
+            var binding = Tx.run(() -> SlackBinding.findByAgentOrAncestor(agent));
+            if (binding == null || !binding.enabled || binding.botToken == null) return;
+            SlackChannel.sendMessage(peerId, text, thread, binding.botToken);
+        } catch (Exception e) {
+            failedToDispatch(channelType, peerId, e);
+        }
+    }
+
+    /** Whether {@code thread} names a Slack thread, which a reply goes to rather than the channel's own flow. */
+    static boolean inSlackThread(String channelType, @Nullable String thread) {
+        return thread != null && !thread.isBlank() && ChannelType.SLACK == ChannelType.fromValue(channelType);
     }
 
     /**

@@ -109,14 +109,26 @@ public class ConversationQueue {
      *                       message
      * @param kind           JF-692: the kind its USER row is saved with, which its stored row keeps for a restart;
      *                       null for a plain request
+     * @param senderThread   JF-1403: the thread it was sent in, {@link DangerousActionGate#senderThread} where it was
+     *                       enqueued, in a conversation that holds several (Slack); null elsewhere, and for a stored
+     *                       row a restart restores, which never interrupts a Slack reply
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
                                 @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
                                 @Nullable String senderName, @Nullable Waiter waiter, @Nullable Long notice,
-                                Message.@Nullable Kind kind) {
+                                Message.@Nullable Kind kind, @Nullable String senderThread) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
+        }
+
+        @SuppressWarnings("java:S107") // the record's components, less the thread
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId, @Nullable String senderName,
+                             @Nullable Waiter waiter, @Nullable Long notice, Message.@Nullable Kind kind) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    senderName, waiter, notice, kind, null);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
@@ -153,7 +165,7 @@ public class ConversationQueue {
         public static QueuedMessage wake(Conversation chat, Agent agent, Long notice) {
             return new QueuedMessage("", chat.channelType, chat.peerId, agent, true, List.of(), null,
                     DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(),
-                    DangerousActionGate.senderName(), null, notice, null);
+                    DangerousActionGate.senderName(), null, notice, null, DangerousActionGate.senderThread());
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
@@ -173,7 +185,7 @@ public class ConversationQueue {
                              @Nullable Waiter waiter, @Nullable Conversation chat) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, null,
                     chat != null && DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(),
-                    DangerousActionGate.senderName(), waiter, null, null);
+                    DangerousActionGate.senderName(), waiter, null, null, DangerousActionGate.senderThread());
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent) {
@@ -191,7 +203,7 @@ public class ConversationQueue {
 
         private QueuedMessage withPendingId(@Nullable Long id) {
             return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
-                    senderId, senderName, waiter, notice, kind);
+                    senderId, senderName, waiter, notice, kind, senderThread);
         }
 
         public List<String> attachmentNames() {
@@ -334,6 +346,11 @@ public class ConversationQueue {
          * on a channel holds more than one member's.
          */
         @Nullable String ownerSender;
+        /**
+         * The thread that member wrote in, where the conversation holds several (JF-1403); null elsewhere, and when the
+         * batch's messages came from more than one thread or from a restart, which no Slack message's matches.
+         */
+        @Nullable String ownerThread;
         /** Whether the owner's message has yet to be saved as its USER row, so its reply cannot have been saved. */
         boolean ownerRequestPending;
         /**
@@ -417,6 +434,7 @@ public class ConversationQueue {
             ownerTurn = 0;
             ownerNotice = null;
             ownerSender = null;
+            ownerThread = null;
             ownerRequestPending = false;
             ownerRequestWriting = false;
             ownerReplySaved = false;
@@ -638,8 +656,10 @@ public class ConversationQueue {
             }
             if (!state.processing) return takeIdle(state, message, ownerCancel, ownerNotice);
             // Under the lock: the turn the sender is matched against cannot hand the conversation on meanwhile.
+            // Its own sender's turn, in its own thread (JF-1403): a Slack conversation holds every thread of its channel.
             boolean ownTurn = !interrupts && ownTurnInterrupts && message.senderId() != null
-                    && message.senderId().equals(state.ownerSender);
+                    && message.senderId().equals(state.ownerSender)
+                    && Objects.equals(message.senderThread(), state.ownerThread);
             if (interrupts || ownTurn) {
                 markQueued(message);
                 var storeFailure = addWaiting(state, conversationId, message);
@@ -716,6 +736,7 @@ public class ConversationQueue {
         state.ownerTurn = TURNS.incrementAndGet();
         state.ownerNotice = ownerNotice;
         state.ownerSender = message.senderId();
+        state.ownerThread = message.senderThread();
         state.ownerRequestPending = !message.skipUserAppend();
         state.ownerRequestWriting = false;
         state.ownerReplySaved = false;
@@ -812,6 +833,7 @@ public class ConversationQueue {
                     state.ownerTurn = TURNS.incrementAndGet();
                     state.ownerNotice = replyTarget(message);
                     state.ownerSender = message.senderId();
+                    state.ownerThread = message.senderThread();
                     state.ownerRequestPending = true;
                     state.ownerRequestWriting = false;
                     state.ownerReplySaved = false;
@@ -1240,6 +1262,7 @@ public class ConversationQueue {
             state.ownerTurn = 0;
             state.ownerNotice = null;
             state.ownerSender = null;
+            state.ownerThread = null;
             state.ownerRequestPending = false;
             state.ownerRequestWriting = false;
             state.ownerReplySaved = false;
@@ -1310,6 +1333,7 @@ public class ConversationQueue {
         state.ownerTurn = 0;
         state.ownerNotice = null;
         state.ownerSender = null;
+        state.ownerThread = null;
         state.ownerRequestPending = false;
         state.ownerRequestWriting = false;
         state.ownerReplySaved = false;
@@ -1415,7 +1439,12 @@ public class ConversationQueue {
     public static @Nullable Consumer<String> replyTarget(QueuedMessage message) {
         var waiter = message.waiter();
         if (waiter != null) return waiter.onReply;
-        return replyTarget(message.agent(), message.channelType(), message.peerId());
+        var channelType = message.channelType();
+        var peerId = message.peerId();
+        if (channelType == null || peerId == null || !EXTERNAL_CHANNELS.contains(channelType)) return null;
+        // In the thread it was sent in, where its conversation holds several (JF-1403).
+        var thread = message.senderThread();
+        return text -> AgentRunner.dispatchToChannel(message.agent(), channelType, peerId, thread, text);
     }
 
     /**
@@ -1437,7 +1466,9 @@ public class ConversationQueue {
                 || !EXTERNAL_CHANNELS.contains(channelType)) {
             return replyTarget(message);
         }
-        return text -> AgentRunner.dispatchReplyToChannel(message.agent(), channelType, peerId, text, conversationId);
+        var thread = message.senderThread();
+        return text -> AgentRunner.dispatchReplyToChannel(message.agent(), channelType, peerId, thread, text,
+                conversationId);
     }
 
     /**
@@ -1744,6 +1775,8 @@ public class ConversationQueue {
         state.ownerNotice = replyTarget(handed.getFirst());
         var sender = handed.getFirst().senderId();
         state.ownerSender = handed.stream().allMatch(m -> Objects.equals(sender, m.senderId())) ? sender : null;
+        var thread = handed.getFirst().senderThread();
+        state.ownerThread = handed.stream().allMatch(m -> Objects.equals(thread, m.senderThread())) ? thread : null;
         state.ownerRequestPending = handed.stream().anyMatch(m -> !m.skipUserAppend());
         state.ownerRequestWriting = false;
         state.ownerReplySaved = false;
@@ -1772,12 +1805,14 @@ public class ConversationQueue {
 
     /**
      * Whether {@code next} joins the batch {@code first} starts: the same sender, trust and reply target, so a batch
-     * keeps the owner's trust only when every message is the owner's and its reply goes where each was sent from.
+     * keeps the owner's trust only when every message is the owner's and its reply goes where each was sent from. A
+     * Slack conversation holds every thread of its channel, so the thread is part of that target (JF-1403).
      */
     private static boolean sameSendersRun(QueuedMessage first, QueuedMessage next) {
         return batchesBySender(next)
                 && first.ownerInitiated() == next.ownerInitiated()
                 && Objects.equals(first.senderId(), next.senderId())
+                && Objects.equals(first.senderThread(), next.senderThread())
                 && Objects.equals(first.channelType(), next.channelType())
                 && Objects.equals(first.peerId(), next.peerId());
     }

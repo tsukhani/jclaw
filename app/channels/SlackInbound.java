@@ -90,8 +90,18 @@ public final class SlackInbound {
                 && binding.ownerUserId.equals(message.userId());
         InboundOrder.shared().submit(CHANNEL_SLACK, chatKey(bindingId, message), "slack-inbound",
                 () -> DangerousActionGate.withOwnerInitiated(ownerInitiated, CHANNEL_SLACK, message.channelId(),
-                        () -> DangerousActionGate.withSender(message.userId(), senderName,
+                        () -> DangerousActionGate.withSender(message.userId(), senderName, thread(message),
                                 () -> processMessage(bindingId, botToken, teamId, message, parent))));
+    }
+
+    /**
+     * The thread {@code message} was written in, which a new message must share to interrupt a reply (JF-1403): one
+     * conversation holds every thread of its channel. A message outside any thread is in the channel's own flow, where
+     * its reply goes too.
+     */
+    public static String thread(SlackChannel.InboundMessage message) {
+        var threadTs = message.threadTs();
+        return threadTs == null || threadTs.isBlank() ? "" : threadTs;
     }
 
     /**

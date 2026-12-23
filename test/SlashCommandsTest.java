@@ -455,9 +455,10 @@ class SlashCommandsTest extends TransactionalUnitTest {
         assertTrue(Commands.HELP_TEXT.contains("/usage"));
         assertTrue(Commands.HELP_TEXT.contains("/stop"));
         assertTrue(Commands.HELP_TEXT.contains("• /queue — show the waiting messages (/queue clear drops them; in a group, only your own)"));
-        assertTrue(Commands.HELP_TEXT.contains("• /interrupt — on Telegram and in web chat, whether a new message of yours "
-                + "stops the reply and runs next (/interrupt on, /interrupt off)"));
-        assertFalse(Commands.helpTextFor("slack").contains("!interrupt"), "Slack has no interrupt to set");
+        assertTrue(Commands.HELP_TEXT.contains("• /interrupt — on Telegram and Slack, and in web chat, whether a new message "
+                + "of yours stops the reply and runs next (/interrupt on, /interrupt off)"));
+        assertTrue(Commands.helpTextFor("slack").contains(
+                "• !interrupt — Show or set whether a new message stops the reply"), "JF-1403: Slack interrupts too");
     }
 
     // ── /interrupt (JF-1399) ─────────────────────────────────────────
@@ -516,14 +517,40 @@ class SlashCommandsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void interruptOnAnotherChannelSaysWhereItWorksAndChangesNothing() {
-        var slack = ConversationService.findOrCreate(agent, "slack", "C42");
+    void interruptOnWhatsAppSaysWhereItWorksAndChangesNothing() {
         var whatsapp = ConversationService.findOrCreate(agent, "whatsapp", "6012");
 
-        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("slack", "C42", slack, "on", true).responseText());
-        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("whatsapp", "6012", whatsapp, null, true).responseText());
-        assertNull(reread(slack).newMessageInterrupts);
-        assertFalse(reread(slack).alwaysInterrupt);
+        assertEquals(Commands.INTERRUPT_NOT_HERE, interrupt("whatsapp", "6012", whatsapp, "on", true).responseText());
+        assertNull(reread(whatsapp).newMessageInterrupts);
+        assertFalse(reread(whatsapp).alwaysInterrupt);
+    }
+
+    @Test
+    void aSlackChatsInterruptIsOnUntilTurnedOffAndItsRepliesNameTheBangForm() {
+        var convo = ConversationService.findOrCreate(agent, "slack", "C42");
+
+        assertEquals(Commands.INTERRUPT_ON_SLACK, interrupt("slack", "C42", convo, null, true).responseText());
+        assertTrue(Commands.INTERRUPT_ON_SLACK.contains("!interrupt off"), Commands.INTERRUPT_ON_SLACK);
+        assertEquals(Commands.INTERRUPT_OFF_SLACK, interrupt("slack", "C42", convo, "off", true).responseText());
+        assertEquals(Boolean.FALSE, reread(convo).newMessageInterrupts);
+        assertEquals("Use !interrupt to see the setting, or !interrupt on or !interrupt off to change it.",
+                interrupt("slack", "C42", convo, "maybe", true).responseText());
+    }
+
+    @Test
+    void aSlackMemberWhoIsNotTheOwnerCannotChangeInterrupt() {
+        var convo = ConversationService.findOrCreate(agent, "slack", "C42");
+
+        assertEquals("Only the operator can use this command.",
+                interrupt("slack", "C42", convo, "off", false).responseText());
+        assertNull(reread(convo).newMessageInterrupts);
+        assertEquals(Commands.INTERRUPT_ON_SLACK, interrupt("slack", "C42", convo, null, false).responseText());
+    }
+
+    @Test
+    void slackTypesInterruptWithItsBangPrefix() {
+        assertEquals("/interrupt off", Commands.rewriteBangCommand("!interrupt off"));
+        assertEquals(Commands.Command.INTERRUPT, Commands.parse("/interrupt off").orElseThrow());
     }
 
     @Test
@@ -556,6 +583,10 @@ class SlashCommandsTest extends TransactionalUnitTest {
         web.alwaysInterrupt = true;
 
         assertTrue(ConversationService.newMessageInterrupts(telegram), "a chat that never chose interrupts");
+        assertTrue(ConversationService.newMessageInterrupts(ConversationService.findOrCreate(agent, "slack", "C42")),
+                "JF-1403: a Slack chat too");
+        assertFalse(ConversationService.newMessageInterrupts(
+                ConversationService.findOrCreate(agent, "whatsapp", "6012")), "WhatsApp has no interrupt");
         telegram.newMessageInterrupts = false;
         assertFalse(ConversationService.newMessageInterrupts(telegram));
         telegram.newMessageInterrupts = true;
@@ -1325,6 +1356,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
                 • !usage — Show context usage for this conversation
                 • !stop — Stop the current reply
                 • !queue — Show or clear your waiting messages
+                • !interrupt — Show or set whether a new message stops the reply
                 • !btw — Ask a side question without interrupting the reply
                 • !side — Start a side conversation in web chat
                 • !subagent — Inspect, kill, or read transcripts of subagent runs

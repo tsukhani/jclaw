@@ -340,10 +340,11 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 // Replace the raw live preview with clean mrkdwn-formatted text.
                 var formatted = SlackMarkdownFormatter.format(fullText);
                 attempt("editMessage", () -> slacker.editMessage(channelId, draft, formatted));
-            } else {
+            } else if (!fullText.isBlank()) {
                 // No native stream and no draft posted (no tokens / draft post failed):
                 // post the full formatted reply once. Not attempted: a reply that never went out ends the turn through
-                // its error path, which tells the reader.
+                // its error path, which tells the reader. A blank one has nothing to post, as for a message that stopped
+                // its sender's earlier turn and runs next (JF-1403).
                 slacker.postFallback(channelId, fullText, threadTs);
             }
             // In line, not on a thread of their own (JF-263): a channel turn keeps its conversation only until seal
@@ -384,6 +385,30 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 attempt("postFallback", () -> slacker.postFallback(channelId, msg, threadTs));
             }
             clearStatus();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * JF-1403: a newer message of the same person's stopped the turn. Ends it as a stop does and deletes its reply, the
+     * native stream's message once it is closed or the draft, since the newer message is answered in its place and no
+     * notice is owed. A reply whose delete fails is left as it stood.
+     */
+    @Override
+    public void retract() {
+        lock.lock();
+        try {
+            if (turnStopped || finished) return;
+            turnStopped = true;
+            clearStatus();
+            var stream = streamTs;
+            if (nativeMode && stream != null) {
+                attempt("stopStream", () -> slacker.stopStream(channelId, stream));
+                delete(stream);
+            } else if (draftTs != null) {
+                delete(draftTs);
+            }
         } finally {
             lock.unlock();
         }
@@ -489,18 +514,22 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
      */
     private void retireToolProgressDraft(@Nullable String fallback) {
         var ts = Objects.requireNonNull(draftTs, "retired only while the draft shows tool progress");
-        var deleted = false;
-        try {
-            deleted = slacker.deleteMessage(channelId, ts);
-        } catch (RuntimeException e) {
-            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack deleteMessage failed: %s".formatted(e));
-        }
-        if (deleted) {
+        if (delete(ts)) {
             draftTs = null;
             lastDraftText = null;
             toolDraftText = null;
         } else if (fallback != null) {
             attempt("editMessage", () -> slacker.editMessage(channelId, ts, fallback));
+        }
+    }
+
+    /** Deletes the bot's message {@code ts} (chat.delete); false when Slack refused it or the call threw, logged. */
+    private boolean delete(String ts) {
+        try {
+            return slacker.deleteMessage(channelId, ts);
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack deleteMessage failed: %s".formatted(e));
+            return false;
         }
     }
 

@@ -263,6 +263,13 @@ public final class DangerousActionGate {
     /** That member's display name as the channel sent it, bound with {@link #SENDER_ID}; the Queue panel shows it. */
     private static final InheritableThreadLocal<String> SENDER_NAME = new InheritableThreadLocal<>();
 
+    /**
+     * The thread of the conversation the member wrote in, bound with {@link #SENDER_ID} where one conversation holds
+     * several threads (Slack: a thread's ts, or {@code ""} for the channel's own flow), so a new message stops only a
+     * reply in its own thread (JF-1403). Unbound elsewhere.
+     */
+    private static final InheritableThreadLocal<String> SENDER_THREAD = new InheritableThreadLocal<>();
+
     /** The gate's verdict for a single dispatch. */
     public enum Decision { PROCEED, ABORT }
 
@@ -353,15 +360,27 @@ public final class DangerousActionGate {
      * a trust input.
      */
     public static <T> T withSender(@Nullable String senderId, @Nullable String senderName, Supplier<T> body) {
+        return withSender(senderId, senderName, null, body);
+    }
+
+    /**
+     * {@link #withSender(String, String, Supplier)} in {@code thread} of a conversation that holds several (JF-1403):
+     * the queue records it beside the sender, so a new message interrupts only a reply in its own thread.
+     */
+    public static <T> T withSender(@Nullable String senderId, @Nullable String senderName, @Nullable String thread,
+                                   Supplier<T> body) {
         var previousId = SENDER_ID.get();
         var previousName = SENDER_NAME.get();
+        var previousThread = SENDER_THREAD.get();
         bind(SENDER_ID, senderId);
         bind(SENDER_NAME, senderName == null || senderName.isBlank() ? null : senderName);
+        bind(SENDER_THREAD, thread);
         try {
             return body.get();
         } finally {
             bind(SENDER_ID, previousId);
             bind(SENDER_NAME, previousName);
+            bind(SENDER_THREAD, previousThread);
         }
     }
 
@@ -376,6 +395,11 @@ public final class DangerousActionGate {
     /** The member this turn answers, or null when none is bound (Chat, a task, a restored message). */
     public static @Nullable String senderId() {
         return SENDER_ID.get();
+    }
+
+    /** The thread {@link #senderId} wrote in, where a conversation holds several; null elsewhere. */
+    public static @Nullable String senderThread() {
+        return SENDER_THREAD.get();
     }
 
     /** {@link #senderId}'s display name, or null when the channel sent none or no sender is bound. */

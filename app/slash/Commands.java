@@ -96,16 +96,27 @@ public final class Commands {
     // Reply to an owner-only command invoked by a turn the channel could not attribute to the owner.
     private static final String NOT_OWNER_MSG = "Only the operator can use this command.";
 
-    public static final String INTERRUPT_ON_TELEGRAM = "Interrupt is on: a new message of yours stops the reply to your last "
-            + "one, which is deleted, and is answered next. /interrupt off makes new messages wait instead.";
-    public static final String INTERRUPT_OFF_TELEGRAM = "Interrupt is off: a new message waits until the reply is done. "
-            + "/interrupt on lets it stop the reply instead.";
+    public static final String INTERRUPT_ON_TELEGRAM = interruptOn("/");
+    public static final String INTERRUPT_OFF_TELEGRAM = interruptOff("/");
+    /** Slack takes the commands with a {@code !} prefix (JCLAW-349), so its replies name them so. */
+    public static final String INTERRUPT_ON_SLACK = interruptOn("!");
+    public static final String INTERRUPT_OFF_SLACK = interruptOff("!");
     public static final String INTERRUPT_ON_WEB = "Always interrupt is on for this conversation: each message you send stops "
             + "the running reply and runs next. /interrupt off turns it off.";
     public static final String INTERRUPT_OFF_WEB = "Always interrupt is off for this conversation: a message you send waits "
             + "for the running reply. /interrupt on turns it on.";
-    public static final String INTERRUPT_NOT_HERE = "/interrupt is for Telegram and web chat. Here a new message waits for "
-            + "the reply; /stop (!stop on Slack) cuts in.";
+    public static final String INTERRUPT_NOT_HERE = "/interrupt is for Telegram, Slack and web chat. Here a new message "
+            + "waits for the reply; /stop cuts in.";
+
+    private static String interruptOn(String prefix) {
+        return "Interrupt is on: a new message of yours stops the reply to your last one, which is deleted, and is "
+                + "answered next. " + prefix + "interrupt off makes new messages wait instead.";
+    }
+
+    private static String interruptOff(String prefix) {
+        return "Interrupt is off: a new message waits until the reply is done. " + prefix
+                + "interrupt on lets it stop the reply instead.";
+    }
 
     private Commands() {}
 
@@ -159,7 +170,7 @@ public final class Commands {
             • /usage — show context usage for this conversation
             • /stop — interrupt the current generation (in a group, only a reply to your own message)
             • /queue — show the waiting messages (/queue clear drops them; in a group, only your own)
-            • /interrupt — on Telegram and in web chat, whether a new message of yours stops the reply and runs next (/interrupt on, /interrupt off)
+            • /interrupt — on Telegram and Slack, and in web chat, whether a new message of yours stops the reply and runs next (/interrupt on, /interrupt off)
             • /btw — ask a side question; the answer is not saved to the conversation (/btw your-question)
             • /side — start a side conversation beside this one, in web chat (/side your-prompt)
             • /subagent — inspect, kill, or read transcripts (list, info ID, log ID, kill ID, history ID)
@@ -812,38 +823,44 @@ public final class Commands {
     }
 
     /**
-     * {@code /interrupt} (JF-1399): on Telegram, whether a new message stops the running reply to its sender's message
-     * and runs next ({@code Conversation.newMessageInterrupts}, on by default); in web chat, the Queue panel's Always
-     * interrupt. {@code on} and {@code off} set it for this conversation, which {@code /new} carries over on Telegram.
+     * {@code /interrupt}: on Telegram (JF-1399) and Slack, as {@code !interrupt} (JF-1403), whether a new message stops
+     * the running reply to its sender's message and runs next ({@code Conversation.newMessageInterrupts}, on by
+     * default); in web chat, the Queue panel's Always interrupt. {@code on} and {@code off} set it for this
+     * conversation, which {@code /new} carries over.
      */
     private static Result executeInterrupt(Agent agent, String channelType, @Nullable Conversation current,
                                            @Nullable String args) {
         var form = args == null ? "" : args.strip().toLowerCase(Locale.ROOT);
-        boolean telegram = ChannelType.TELEGRAM.value.equals(channelType);
+        boolean web = ChannelType.WEB.value.equals(channelType);
+        boolean slack = ChannelType.SLACK.value.equals(channelType);
+        boolean channel = slack || ChannelType.TELEGRAM.value.equals(channelType);
+        var prefix = slack ? "!" : "/";
         String reply;
-        if (!telegram && !ChannelType.WEB.value.equals(channelType)) {
+        if (!channel && !web) {
             reply = INTERRUPT_NOT_HERE;
         } else if (!form.isEmpty() && !form.equals("on") && !form.equals("off")) {
-            reply = "Use /interrupt to see the setting, or /interrupt on or /interrupt off to change it.";
+            reply = "Use %sinterrupt to see the setting, or %sinterrupt on or %sinterrupt off to change it."
+                    .formatted(prefix, prefix, prefix);
         } else if (current == null) {
-            reply = "Send a message first: /interrupt applies to a conversation once it has started.";
+            reply = "Send a message first: %sinterrupt applies to a conversation once it has started.".formatted(prefix);
         } else {
             boolean on;
             if (form.isEmpty()) {
                 var stored = Tx.run(() -> ConversationService.findById(current.id));
-                on = stored != null && (telegram ? ConversationService.newMessageInterrupts(stored)
+                on = stored != null && (channel ? ConversationService.newMessageInterrupts(stored)
                         : stored.alwaysInterrupt);
             } else {
                 on = form.equals("on");
-                if (telegram) {
+                if (channel) {
                     ConversationService.setNewMessageInterrupts(current.id, on);
                 } else {
                     ConversationService.setAlwaysInterrupt(current.id, on);
                     ConversationQueue.cueReread(current.id);
                 }
             }
-            reply = telegram ? (on ? INTERRUPT_ON_TELEGRAM : INTERRUPT_OFF_TELEGRAM)
-                    : (on ? INTERRUPT_ON_WEB : INTERRUPT_OFF_WEB);
+            if (web) reply = on ? INTERRUPT_ON_WEB : INTERRUPT_OFF_WEB;
+            else if (slack) reply = on ? INTERRUPT_ON_SLACK : INTERRUPT_OFF_SLACK;
+            else reply = on ? INTERRUPT_ON_TELEGRAM : INTERRUPT_OFF_TELEGRAM;
         }
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                 "/interrupt" + (form.isEmpty() ? "" : " " + form)
@@ -1144,8 +1161,6 @@ public final class Commands {
                 "Available commands — Slack reserves / for slash commands (which don't work in "
                 + "threads), so use a ! prefix:\n");
         for (var c : Command.values()) {
-            // Slack has no interrupt: a new message waits, and !stop cuts in (JF-1399).
-            if (c == Command.INTERRUPT) continue;
             sb.append("• !").append(c.bareName()).append(" — ").append(c.shortDescription).append('\n');
         }
         return sb.toString();

@@ -502,6 +502,86 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
                 "postFallback " + NOTICE + " in 1700.0"), f.calls);
     }
 
+    // JF-1403: a newer message of the same person's takes the reply back, with no notice.
+
+    @Test
+    void aRetractOfADraftReplyDeletesItAndSendsNothingMore() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.update("Hel");
+
+        sink.retract();
+        sink.retract();
+        sink.update("lo");
+        sink.seal("Hello");
+
+        assertEquals(List.of("postMessage Hel", "deleteMessage " + f.postResult), f.calls);
+    }
+
+    @Test
+    void aRetractOfANativeStreamClosesItDeletesItAndClearsTheStatus() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
+        sink.begin();
+        sink.update("Hel");
+
+        sink.retract();
+
+        assertEquals(List.of("startStream Hel", "stopStream " + f.startResult, "deleteMessage " + f.startResult),
+                f.calls);
+        assertEquals("", f.statuses.getLast(), "the typing status is cleared");
+    }
+
+    @Test
+    void aRetractWhoseDeleteFailsLeavesTheReplyAsItStood() {
+        var f = new FakeSlacker();
+        f.deleteResult = false;
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.update("Hel");
+
+        sink.retract();
+
+        assertEquals(List.of("postMessage Hel", "deleteMessage " + f.postResult), f.calls);
+    }
+
+    @Test
+    void aRetractBeforeAnythingWasPostedSendsNothingAndClearsTheStatus() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
+        sink.begin();
+
+        sink.retract();
+
+        assertEquals(List.of(), f.calls);
+        assertEquals(List.of("is typing...", ""), f.statuses);
+    }
+
+    @Test
+    void aRetractAfterTheReplyWasDeliveredTakesNothingBack() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.update("Hel");
+        sink.seal("Hello");
+
+        sink.retract();
+
+        assertEquals(List.of("postMessage Hel", "editMessage Hello"), f.calls);
+    }
+
+    @Test
+    void aBlankSealWithNothingPostedPostsNothing() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+
+        sink.seal("");
+
+        assertEquals(List.of(), f.calls, "a message that interrupted runs next, so it has no reply of its own here");
+    }
+
     // JF-1401: a draft that shows only tool progress never outlives a turn that ends with no reply.
 
     @Test

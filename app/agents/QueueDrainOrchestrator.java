@@ -134,8 +134,9 @@ public final class QueueDrainOrchestrator {
     public static void runOwned(Long conversationId, long generation, List<ConversationQueue.QueuedMessage> messages) {
         var drained = List.copyOf(messages);
         var sender = singleSender(drained);
+        // A batch never spans threads, so the first message's thread is every one's (JF-1403).
         startDrainThread(() -> DangerousActionGate.withSender(sender == null ? null : sender.senderId(),
-                sender == null ? null : sender.senderName(), () -> {
+                sender == null ? null : sender.senderName(), sender == null ? null : sender.senderThread(), () -> {
             runDrained(conversationId, generation, drained);
             return null;
         }));

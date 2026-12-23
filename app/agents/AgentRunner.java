@@ -1565,5 +1565,24 @@ public class AgentRunner {
         ChannelInboundDispatcher.dispatchReplyToChannel(agent, channelType, peerId, text, conversationId);
     }
 
+    /**
+     * {@link #dispatchToChannel} into {@code thread}, the one a waiting Slack message was sent in (JF-1403); the channel's
+     * own flow, or any other channel, as {@link #dispatchToChannel}.
+     */
+    public static void dispatchToChannel(Agent agent, String channelType, @Nullable String peerId,
+                                         @Nullable String thread, String text) {
+        ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
+    }
+
+    /** {@link #dispatchReplyToChannel} into {@code thread}, as {@link #dispatchToChannel(Agent, String, String, String, String)}. */
+    public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId,
+                                              @Nullable String thread, String text, Long conversationId) {
+        if (ChannelInboundDispatcher.inSlackThread(channelType, thread)) {
+            ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
+        } else {
+            ChannelInboundDispatcher.dispatchReplyToChannel(agent, channelType, peerId, text, conversationId);
+        }
+    }
+
 
 }
