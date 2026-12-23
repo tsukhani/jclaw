@@ -260,7 +260,12 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
 
         var expected = new Turn(withoutOperatorOnly(web.offered()), withoutOperatorOnly(web.catalog()),
                 withoutOperatorSkills(web.skills()));
-        others.forEach((who, turn) -> assertEquals(expected, turn, who));
+        // Only a Telegram chat carries the Yes/No question confirmation_request asks (JF-1398).
+        var confirm = tools.ConfirmationRequestTool.TOOL_NAME;
+        assertFalse(web.offered().contains(confirm), "control: web chat is not offered it: " + web.offered());
+        var onTelegram = new Turn(with(expected.offered(), confirm), with(expected.catalog(), confirm),
+                expected.skills());
+        others.forEach((who, turn) -> assertEquals(who.contains("Telegram") ? onTelegram : expected, turn, who));
     }
 
     @Test
@@ -481,6 +486,12 @@ class FencedPromptCatalogTest extends TransactionalUnitTest {
 
     /** What one turn put in front of the model: the request's tools, the prompt's Tool Catalog and its skills. */
     private record Turn(Set<String> offered, Set<String> catalog, Set<String> skills) {}
+
+    private static Set<String> with(Set<String> names, String name) {
+        var more = new TreeSet<>(names);
+        more.add(name);
+        return more;
+    }
 
     /** {@code names} less the tools a turn the owner does not read alone is never offered. */
     private static Set<String> withoutOperatorOnly(Set<String> names) {
