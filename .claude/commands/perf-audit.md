@@ -45,19 +45,21 @@ These bands are calibrated for real-world networks and mid-range devices. Measur
 
 3. **Authenticate by asking the user, not by handling credentials.** Every page except `/login` and `/setup-password` is session-gated. Open `http://localhost:9000/` in Chrome DevTools MCP; if it lands on `/login`, ask the user to sign in in that window and confirm when done. Never read the admin password out of H2 or ask them to paste it.
 
-4. **Warm the JVM before the first measurement.** A freshly restarted backend has no JIT warmup, and a cold endpoint measured 1642 ms against 619 ms warm — a 2.6× false-bad that looks exactly like a regression:
+4. **Keep the audit's own input out of the field metrics.** `plugins/web-vitals.client.ts` reports every interaction to the browser channel's field data unless `navigator.webdriver` is true, so an audit's scripted clicks would count as the operator's. Read `navigator.webdriver` in the measuring browser with `evaluate_script`. The DevTools MCP's Chrome sets it, but the Playwright MCP's browser did not on 2026-12-22, and that audit's first runs wrote 7 INP rows and 2 warnings in `/logs`, among them its own 300 ms test button on `/channels`. Where it is false, put `Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => true, configurable: true })` first in every navigation's `initScript`: the plugin reads it once, as the app starts. Note the time before the first scripted interaction. At the end, `GET /api/metrics/latency/rows?since=<that time>&channel=browser` must have no `inp` segment, or one whose `count` is 0, and `GET /api/logs?category=browser&limit=50` must list nothing since then; otherwise say which rows the audit wrote, since only the operator decides whether they go.
+
+5. **Warm the JVM before the first measurement.** A freshly restarted backend has no JIT warmup, and a cold endpoint measured 1642 ms against 619 ms warm — a 2.6× false-bad that looks exactly like a regression:
    ```bash
    for i in 1 2 3 4 5; do curl -s -o /dev/null http://localhost:9000/api/status; done
    ```
    Then load the page once and discard that load before recording.
 
-5. **Validate the measuring harness against a case whose answer you already know, before trusting any number it produces.** This is not optional ceremony — every harness in this area has a silent-zero failure mode:
+6. **Validate the measuring harness against a case whose answer you already know, before trusting any number it produces.** This is not optional ceremony — every harness in this area has a silent-zero failure mode:
    - A layout-shift probe that appends a tall element *below the fold* reports **0**, because CLS only counts elements in the viewport. Insert above visible content and confirm you get a non-zero score before believing a zero elsewhere.
    - A green from a quality gate that prints nothing (`pnpm typecheck`) proves nothing until you have seen it fail. Inject a deliberate error once, watch it report, revert.
    - A trace whose "exit code 0" came from the last command in a pipe (`… | tail`) is not the tool's exit code.
    - The INP observer below reports nothing for an interaction it never saw. Append a button whose click handler busy-waits 300 ms, click it with the MCP `click` tool, and confirm an entry of at least 300 ms before believing a fast page.
    - The console read in Phase 1 step 8 returns an empty list for a page that logged nothing and for one it never captured alike. Plant `console.error`, `console.warn`, a `setTimeout` throw and a `Promise.reject` with `evaluate_script` and confirm `list_console_messages` returns all four, the last two as `error` (`Uncaught …`), before believing a clean page.
-   - The data-arrival timing in Phase 1 step 4 reports early for data that never came. Add `setTimeout(() => document.querySelector('main').append('x'.repeat(1000)), 1000)` and `setTimeout(() => fetch('/api/status'), 1500)` to a page's `initScript`, and confirm content complete reads about 1,000 ms and last API about 1,500 ms (1,015 and 1,514 on 2026-12-04).
+   - The data-arrival timing in Phase 1 step 4 reports early for data that never came. Add `setTimeout(() => document.querySelector('main').append('x'.repeat(1000)), 1000)` and `setTimeout(() => fetch('/api/logs?limit=1'), 1500)` to a page's `initScript`, and confirm content complete reads about 1,000 ms and last API about 1,500 ms (1,015 and 1,514 on 2026-12-04). Fetch a URL the page does not call itself, so `/api/logs?limit=1` on any page but `/logs`: the timing keeps only each URL's first call, and the layout calls `/api/status` at about 50 ms, so a probe on that read 131 ms instead of 1,500 on 2026-12-22.
 
 ---
 
@@ -85,16 +87,18 @@ For each page in scope (see the route list at the bottom):
      await new Promise(r => setTimeout(r, Math.max(0, 5000 - performance.now())));
      const fin = document.querySelector('main')?.textContent.length ?? 0;
      const content = window.__cr.find(([, n]) => n >= 0.9 * fin)?.[0];
-     const firsts = new Map();  // first call per path; the 5 s polls repeat
+     const firsts = new Map();  // first call per URL; the 5 s polls repeat
      for (const r of performance.getEntriesByType('resource')) {
-       const k = new URL(r.name).pathname;
+       const u = new URL(r.name), k = u.pathname + u.search;
        if (k.startsWith('/api/') && ['fetch', 'xmlhttprequest'].includes(r.initiatorType)
            && r.startTime < 3000 && !firsts.has(k)) firsts.set(k, r);
      }
      const last = [...firsts.values()].sort((a, b) => b.responseEnd - a.responseEnd)[0];
-     return { content, api: last && Math.round(last.responseEnd), lastPath: last && new URL(last.name).pathname };
+     const url = last && new URL(last.name);
+     return { content, api: last && Math.round(last.responseEnd), lastPath: url && url.pathname + url.search };
    }
    ```
+   The calls are told apart by path and query, so a page that reads one path twice for different data has both reads timed: `/agents/main` reads its workspace tree's rows (`?sizes=false`) and its folder sizes as two calls to the same path.
    **Resource Timing has no entry for a request still in flight.** If the page still shows a loading state at 5 s, poll until the entry appears. Missing that is how the first pass reported `/agents/main` at 205 ms while its workspace tree was still in flight; it landed at about 4.7 s. For a slow call, split `requestStart − startTime` (queued for a connection) from `responseStart − requestStart` (server time). Queueing is Chrome's six-connections-per-host limit on :9000, which the operator ruled a browser limit; server time is the app's.
 5. **Measure INP by driving the page's scripted interactions** (table below) — every page that has one, not only the obvious ones. INP is the slowest interaction, so a page nobody interacted with has no INP at all. Install an Event Timing observer as `initScript` on the navigation:
    ```js
@@ -117,7 +121,7 @@ For each page in scope (see the route list at the bottom):
    | `/` | Chat Performance: switch Table → Chart, change the window 7d → 30d |
    | `/chat` | Type 20 characters into the composer (do not send); open the agent picker |
    | `/conversations` | Type into the filter bar; sort by a column header |
-   | `/agents/main` | Wait for `GET /api/agents/{id}/workspace-tree` to land: 4–7 s on 2026-12-04, and the filter box and folder rows exist only after it. Then type `md` into "Filter files and folders" and expand a folder row by its name button, never the **Delete folder** button beside it |
+   | `/agents/main` | The folder rows and the filter box come with `GET /api/agents/{id}/workspace-tree?sizes=false`, and each folder's size and date with the same path's counted read, whose server time grows with the whole workspace: 2.5 s at 247k entries on 2026-12-22. Wait for both, until the header no longer says "Counting sizes…". Then type `md` into "Filter files and folders" and expand a folder row by its name button, never the **Delete folder** button beside it |
    | `/settings` | Switch section: LLM Providers, then Model Router (scroll it into view first: it sits below the viewport inside the sticky section nav) |
    | `/tasks` | Toggle Table ↔ Calendar; step the calendar to next month |
    | `/logs` | Change the level filter with the keyboard: focus the select (Shift+Tab from the search box) and type `w`, since a native `<select>` on macOS ignores ArrowDown and Enter sent by `press_key`. Then type into the search box |
@@ -231,7 +235,7 @@ Only the rows the user named.
 - **INP comes from real input on the scripted interactions**, never from `dispatchEvent`, and never from an interaction that writes.
 - **Validate the harness against a known-answer case before trusting a zero.**
 - **Time the data, not only the paint.** An LCP on a static subtitle says nothing about a list that arrives five seconds later.
-- **Wait for a page's data before driving its interactions**, and read a missing control as "not loaded yet" until the page's calls have all landed. `/agents/main` shows no filter box for 4–7 s.
+- **Wait for a page's data before driving its interactions**, and read a missing control as "not loaded yet" until the page's calls have all landed. `/agents/main` showed no filter box for 4–7 s on 2026-12-04, before its rows came apart from its folder sizes.
 - **Read the console after every sample.** A reload empties it, and a sample that logged an error may have timed an error path rather than the page.
 - **Establish the cause before proposing a fix.** A culprit-list entry may be a victim; a near-zero improvement after a "fix" means you fixed the wrong element.
 - **Never restart or stop :9000 without explicit approval** — it may be serving live work, and approval for one restart is not approval for the next.
