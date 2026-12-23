@@ -5,7 +5,7 @@
  * out only the billing period's fee so far itself ({@link billingPeriod}).
  */
 import { CheckCircleIcon, QuestionMarkCircleIcon, XCircleIcon } from '@heroicons/vue/16/solid'
-import type { RouterProviderUsage } from '~/types/api'
+import type { RouterProviderUsage, RouterStatus } from '~/types/api'
 
 export type SubscriptionWindowKey = '7d' | '30d' | 'all'
 
@@ -136,6 +136,37 @@ export const VERDICT_LOOK = {
 /** The windows the verdicts weigh: measured from the start date when the operator chose it and one is set. */
 export function verdictWindows(sub: SubscriptionValue): SubscriptionWindow[] {
   return sub.measureFrom === 'start-date' && sub.verdictWindows ? sub.verdictWindows : sub.windows
+}
+
+/** A verdict's ratio, "1.40×", a floor while some of the window's tokens have no price. */
+export function verdictRatio(w: SubscriptionWindow): string {
+  return `${bound(w)}${ratio(w.value ?? 0, w.fee)}`
+}
+
+/** A verdict's ratio and net, "1.40× · +$39.73", each a floor while some of the window's tokens have no price. */
+export function verdictFigures(w: SubscriptionWindow): string {
+  return `${verdictRatio(w)} · ${bound(w)}${signedMoney((w.value ?? 0) - w.fee)}`
+}
+
+export type SubscriptionPlan = 'credit' | 'session'
+
+/** The provider's last usage reading, or null before one was read. */
+export function providerReading(status: RouterStatus | null | undefined, provider: string): RouterProviderUsage | null {
+  const entry = status?.providers?.find(p => p.provider === provider)
+  return entry?.fetchedAt ? entry : null
+}
+
+/** An allowance is a credit plan; session or weekly windows the older plan, which is not billed at these rates. */
+export function subscriptionPlan(reading: RouterProviderUsage | null): SubscriptionPlan | null {
+  if (!reading) return null
+  if (reading.credit?.allowanceUsd != null) return 'credit'
+  return Object.keys(reading.windows ?? {}).some(w => w === 'session' || w === 'weekly') ? 'session' : null
+}
+
+/** "Credit plan · $100.00/mo"; the fee alone while the plan is not known. */
+export function planLine(plan: SubscriptionPlan | null, monthlyUsd: number): string {
+  const label = plan === 'credit' ? 'Credit plan · ' : plan === 'session' ? 'Session and weekly plan · ' : ''
+  return `${label}${monthlyUsd > 0 ? `${money(monthlyUsd)}/mo` : 'no monthly fee set'}`
 }
 
 /** JClaw's own value over the billing period, measured from where the verdicts are. */

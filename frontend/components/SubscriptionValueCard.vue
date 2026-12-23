@@ -10,8 +10,9 @@ import SubscriptionVerdict from '~/components/SubscriptionVerdict.vue'
 import type { RouterStatus } from '~/types/api'
 import {
   billingPeriod, bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
-  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, periodEstimate, verdictWindows, WINDOW_ORDER,
-  windowPeriod, windowTitle, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindowKey,
+  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, periodEstimate, planLine, providerReading,
+  subscriptionPlan, verdictWindows, WINDOW_ORDER, windowPeriod, windowTitle, type MeasureFrom, type SubscriptionModel,
+  type SubscriptionValue, type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
 const props = defineProps<{
@@ -23,37 +24,15 @@ const props = defineProps<{
   swatchClass: string
   agentFiltered: boolean
   channelFiltered: boolean
-  /** Two subscriptions have usage, so the tables below can be narrowed to this one. */
-  filterable: boolean
-  pressed: boolean
+  /** The router's last status, which Chat Cost reads with each cost refresh; null before the first read. */
+  status: RouterStatus | null
 }>()
-const emit = defineEmits<{ toggle: [], measureFromSaved: [] }>()
+const emit = defineEmits<{ measureFromSaved: [] }>()
 
 const TIP = 'w-80 max-w-[calc(100vw-16px)]'
 
-// Lazy, so the status call, which reads ollama.com when its reading is stale, never holds the panel; re-read with each
-// cost refresh (every 60 s on the Dashboard), which hands this card a new `sub`, so the credits stay as current as it.
-const { data: status, refresh: refreshStatus } = useLazyFetch<RouterStatus>('/api/router/status')
-watch(() => props.sub, () => {
-  void refreshStatus()
-})
-
-const reading = computed(() => {
-  const entry = status.value?.providers?.find(p => p.provider === props.sub.provider)
-  return entry?.fetchedAt ? entry : null
-})
-// An allowance is a credit plan; session or weekly windows the older plan, which is not billed at these rates.
-const plan = computed<'credit' | 'session' | null>(() => {
-  const r = reading.value
-  if (!r) return null
-  if (r.credit?.allowanceUsd != null) return 'credit'
-  return Object.keys(r.windows ?? {}).some(w => w === 'session' || w === 'weekly') ? 'session' : null
-})
-const planLabel = computed(() => {
-  if (plan.value === 'credit') return 'Credit plan · '
-  if (plan.value === 'session') return 'Session and weekly plan · '
-  return ''
-})
+const reading = computed(() => providerReading(props.status, props.sub.provider))
+const plan = computed(() => subscriptionPlan(reading.value))
 const credits = computed(() => {
   const c = reading.value?.credit
   if (plan.value !== 'credit' || c?.allowanceUsd == null || c.includedUsd == null) return null
@@ -78,7 +57,7 @@ const win = computed(() =>
 const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ?? null)
 // The reading Credits used shows, so the two never disagree.
 const billing = computed(() => billingPeriod(props.sub, reading.value))
-const zone = computed(() => status.value?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+const zone = computed(() => props.status?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
 // Credits used and the billing-period row weigh one estimate of JClaw's own turns, measured as the verdicts are.
 const estimate = computed(() => periodEstimate(props.sub))
 // Measured from the start date, the figures and tables below still bill the windows the reset cuts.
@@ -187,23 +166,10 @@ const filterNote = computed(() => {
         >
           {{ displayName }}
         </h3>
-        <span class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-          <button
-            v-if="filterable"
-            type="button"
-            class="px-2 py-0.5 text-xs border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="pressed ? 'border-fg-muted bg-muted text-fg-strong' : 'border-border text-fg-muted hover:text-fg-strong'"
-            :aria-pressed="pressed"
-            :data-testid="`subscription-filter-${sub.provider}`"
-            @click="emit('toggle')"
-          >
-            Show only {{ displayName }}
-          </button>
-          <span
-            class="text-xs text-fg-muted"
-            data-testid="subscription-plan"
-          >{{ planLabel }}{{ hasFee ? `${money(sub.monthlyUsd)}/mo` : 'no monthly fee set' }}</span>
-        </span>
+        <span
+          class="text-xs text-fg-muted"
+          data-testid="subscription-plan"
+        >{{ planLine(plan, sub.monthlyUsd) }}</span>
       </div>
 
       <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">

@@ -17,7 +17,7 @@ import {
   ArrowDownTrayIcon, ChartBarIcon, ChevronDownIcon, ChevronUpIcon,
   InformationCircleIcon, TableCellsIcon, TrashIcon,
 } from '@heroicons/vue/24/outline'
-import type { Agent } from '~/types/api'
+import type { Agent, RouterStatus } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
@@ -42,7 +42,16 @@ import {
   formatRatePerMillion,
   formatTokensCompact,
   hasPublishedRates,
+  planLine,
+  providerReading,
+  subscriptionPlan,
+  VERDICT_LOOK,
+  verdictKind,
+  verdictRatio,
+  verdictWindows,
+  WINDOW_ORDER,
   type SubscriptionValue,
+  type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
 // A provider chip's filter. Its ::after stretches its click area and focus ring over the chip's `relative` box, and
@@ -130,6 +139,9 @@ onBeforeUnmount(hideCostTooltip)
 // to that provider's models and prorated bill. Click the same chip again
 // to clear. Persisted alongside the other filter dropdowns.
 const selectedSubscriptionProvider = ref<string | null>(null)
+// The subscription whose money's-worth card is open under the tiles (JF-1400): one at a time, and none until the
+// operator opens one. Persisted with the filters.
+const openSubscription = ref<string | null>(null)
 
 // Per-token chip filter — same toggle semantics as the subscription chip,
 // scoping the per-token table / chart / totals to one provider. Persisted
@@ -148,6 +160,7 @@ onMounted(() => {
       channel: string | null
       view: CostView
       subscriptionProvider: string | null
+      openSubscription: string | null
       perTokenProvider: string | null
     }>
     if (parsed.window && (parsed.window in WINDOW_LABELS)) selectedWindow.value = parsed.window
@@ -155,6 +168,7 @@ onMounted(() => {
     if (parsed.channel !== undefined) selectedChannel.value = parsed.channel
     if (parsed.view === 'chart' || parsed.view === 'table') view.value = parsed.view
     if (parsed.subscriptionProvider !== undefined) selectedSubscriptionProvider.value = parsed.subscriptionProvider
+    if (parsed.openSubscription !== undefined) openSubscription.value = parsed.openSubscription
     if (parsed.perTokenProvider !== undefined) selectedPerTokenProvider.value = parsed.perTokenProvider
   }
   catch { /* ignore */ }
@@ -168,6 +182,7 @@ function persistSettings() {
       channel: selectedChannel.value,
       view: view.value,
       subscriptionProvider: selectedSubscriptionProvider.value,
+      openSubscription: openSubscription.value,
       perTokenProvider: selectedPerTokenProvider.value,
     }))
   }
@@ -175,7 +190,8 @@ function persistSettings() {
 }
 
 watch(
-  [selectedWindow, selectedAgentId, selectedChannel, view, selectedSubscriptionProvider, selectedPerTokenProvider],
+  [selectedWindow, selectedAgentId, selectedChannel, view, selectedSubscriptionProvider, openSubscription,
+    selectedPerTokenProvider],
   persistSettings,
 )
 
@@ -332,6 +348,16 @@ const RATE_PUBLISHERS: Record<string, string> = {
 const subscriptionValueByProvider = computed(() =>
   new Map((costData.value?.subscriptions ?? []).map(s => [s.provider, s])))
 
+// The plan a tile names and the credits its card weighs. Lazy, so the status call, which reads ollama.com when its
+// reading is stale, never holds the panel; read only while a subscription has published rates, and again with each
+// cost refresh, so the credits stay as current as the figures.
+const { data: routerStatus, execute: readRouterStatus } = useLazyFetch<RouterStatus>('/api/router/status', {
+  immediate: false,
+})
+watch(() => ((costData.value?.subscriptions ?? []).some(s => hasPublishedRates(s)) ? costData.value : null), (data) => {
+  if (data) void readRouterStatus()
+}, { immediate: true })
+
 function serverFee(name: string): number | undefined {
   return subscriptionValueByProvider.value.get(name)?.windows.find(w => w.key === selectedWindow.value)?.fee
 }
@@ -369,6 +395,12 @@ watchEffect(() => {
   if (dataSettled.value && selectedSubscriptionProvider.value !== null
     && !configuredSubscriptionProviders.value.some(p => p.name === selectedSubscriptionProvider.value)) {
     selectedSubscriptionProvider.value = null
+  }
+})
+watchEffect(() => {
+  if (dataSettled.value && openSubscription.value !== null
+    && !configuredSubscriptionProviders.value.some(p => p.name === openSubscription.value)) {
+    openSubscription.value = null
   }
 })
 
@@ -581,6 +613,14 @@ const subscriptionFee = computed(() => {
  * disabled-chip case (non-selected + no-usage) can short-circuit
  * without trying to set state.
  */
+// A tile with no usage this window is muted; one with a card keeps its toggle at full strength and mutes only the
+// filter it cannot use.
+function subscriptionTileClass(name: string, hasCard: boolean): string {
+  if (selectedSubscriptionProvider.value === name) return `${providerBorderColor(name)} bg-muted/40`
+  if (!subscriptionProvidersWithUsage.value.has(name)) return hasCard ? 'border-border bg-muted/10' : 'border-border bg-muted/10 opacity-50'
+  return subscriptionFilterable.value ? 'border-border bg-muted/20 hover:bg-muted/30' : 'border-border bg-muted/20'
+}
+
 function onSubscriptionChipClick(name: string) {
   if (selectedSubscriptionProvider.value === name) {
     selectedSubscriptionProvider.value = null
@@ -852,19 +892,35 @@ const subscriptionBreakEvenByProvider = computed(() => {
   return out
 })
 
-// View model for the subscription strip cards — each provider's pro-rated
+const TILE_WINDOW: Record<SubscriptionWindowKey, string> = { '7d': '7d', '30d': '30d', 'all': 'All' }
+
+// A tile's verdicts are its card's, every window at once whatever window is selected, as JF-1353 shows them (operator,
+// 2026-12-23), so a week not worth it shows while the card is closed; the net is left to the card.
+function tileVerdicts(sub: SubscriptionValue) {
+  if (sub.monthlyUsd <= 0) return []
+  const windows = verdictWindows(sub)
+  return WINDOW_ORDER.flatMap((key) => {
+    const w = windows.find(v => v.key === key)
+    return w ? [{ key, window: TILE_WINDOW[key], look: VERDICT_LOOK[verdictKind(w)], ratio: verdictRatio(w) }] : []
+  })
+}
+
+// View model for the subscription tiles — each provider's pro-rated
 // fee plus the two derived figures. Bundled into one list so the template
 // iterates a single source instead of cross-referencing three maps by name
-// inside the v-for. A provider with published rates gets the money's-worth
-// card instead (JF-1353), whose figures replace the chip's two.
+// inside the v-for. A provider with published rates has a money's-worth
+// card (JF-1353) its tile opens, whose figures replace the tile's two.
 const subscriptionCards = computed(() =>
   subscriptionProviderBreakdown.value.map((p) => {
     const sub = subscriptionValueByProvider.value.get(p.name)
+    const value = hasPublishedRates(sub) ? sub : null
     const effectivePerMillion = subscriptionEffectiveByProvider.value.get(p.name) ?? null
     const breakEven = subscriptionBreakEvenByProvider.value.get(p.name) ?? null
     return {
       ...p,
-      value: hasPublishedRates(sub) ? sub : null,
+      value,
+      plan: value ? planLine(subscriptionPlan(providerReading(routerStatus.value, p.name)), value.monthlyUsd) : null,
+      verdicts: value ? tileVerdicts(value) : [],
       publisher: RATE_PUBLISHERS[p.name] ?? p.displayName,
       effectivePerMillion,
       // Only surface break-even alongside an effective rate — a break-even
@@ -874,6 +930,15 @@ const subscriptionCards = computed(() =>
     }
   }),
 )
+
+const openCard = computed(() => {
+  const tile = subscriptionCards.value.find(p => p.name === openSubscription.value)
+  return tile?.value ? { ...tile, value: tile.value } : null
+})
+
+function toggleSubscriptionCard(name: string) {
+  openSubscription.value = openSubscription.value === name ? null : name
+}
 
 // Chart geometry. Horizontal bars: one per agent (or per model in chart
 // view). Width is proportional to cost share. Inline SVG, no library.
@@ -1292,62 +1357,42 @@ defineExpose({ refresh })
               Subscription
             </div>
             <!-- Per-provider bill breakdown for the active window. Rendered
-                 as a flex-wrap grid of clickable chips: clicking a chip
+                 as a flex-wrap grid of clickable tiles: clicking a tile
                  scopes the table below to that provider's models with the
                  tfoot Total summing to that provider's bill; clicking the
-                 same chip again clears the filter. The aggregate of all
-                 chips already shows up in the table's tfoot Total row, so
-                 we deliberately omit a "Total" chip — it would duplicate
-                 information that the table footer already carries. Chips
+                 same tile again clears the filter. The aggregate of all
+                 tiles already shows up in the table's tfoot Total row, so
+                 we deliberately omit a "Total" tile — it would duplicate
+                 information that the table footer already carries. Tiles
                  for providers with zero usage this window are visually
                  muted and not clickable (selecting one would render an
-                 empty table), and no chip is clickable unless two
-                 providers have usage (see subscriptionFilterable). -->
+                 empty table), and no tile is clickable unless two
+                 providers have usage (see subscriptionFilterable). A tile
+                 with published rates also has a toggle that opens its
+                 money's-worth card under the row (JF-1400). -->
             <div
               v-if="subscriptionCards.length > 0"
               class="mt-3 flex flex-wrap gap-2"
             >
-              <template
+              <div
                 v-for="p in subscriptionCards"
                 :key="p.name"
+                :data-testid="`subscription-provider-${p.name}`"
+                class="relative border min-w-[9rem] max-w-full text-left transition-colors flex items-stretch"
+                :class="subscriptionTileClass(p.name, p.value !== null)"
               >
-                <SubscriptionValueCard
-                  v-if="p.value"
-                  :sub="p.value"
-                  :display-name="p.displayName"
-                  :publisher="p.publisher"
-                  :selected-window="selectedWindow"
-                  :swatch-class="providerSwatchColor(p.name)"
-                  :agent-filtered="selectedAgentId !== null"
-                  :channel-filtered="selectedChannel !== null"
-                  :filterable="subscriptionFilterable && (selectedSubscriptionProvider === p.name || subscriptionProvidersWithUsage.has(p.name))"
-                  :pressed="selectedSubscriptionProvider === p.name"
-                  @toggle="onSubscriptionChipClick(p.name)"
-                  @measure-from-saved="refresh()"
-                />
+                <!-- Same per-provider swatch as the chart bar below — the
+                     tile and the bar share a single color per provider so
+                     the operator can match tile ↔ bar at a glance. Sits
+                     on the tile's leading edge as a 6px band, stretched
+                     to the tile's full height via items-stretch. -->
                 <div
-                  v-else
-                  :data-testid="`subscription-provider-${p.name}`"
-                  class="relative border min-w-[9rem] text-left transition-colors flex items-stretch"
-                  :class="selectedSubscriptionProvider === p.name
-                    ? `${providerBorderColor(p.name)} bg-muted/40`
-                    : !subscriptionProvidersWithUsage.has(p.name)
-                      ? 'border-border bg-muted/10 opacity-50'
-                      : subscriptionFilterable
-                        ? 'border-border bg-muted/20 hover:bg-muted/30'
-                        : 'border-border bg-muted/20'"
-                >
-                  <!-- Same per-provider swatch as the chart bar below — the
-                     chip and the bar share a single color per provider so
-                     the operator can match chip ↔ bar at a glance. Sits
-                     on the chip's leading edge as a 6px band, stretched
-                     to the chip's full height via items-stretch. -->
-                  <div
-                    data-testid="provider-swatch"
-                    class="w-1.5 shrink-0"
-                    :class="providerSwatchColor(p.name)"
-                  />
-                  <div class="px-3 py-2 flex-1">
+                  data-testid="provider-swatch"
+                  class="w-1.5 shrink-0"
+                  :class="providerSwatchColor(p.name)"
+                />
+                <div class="px-3 py-2 flex-1 min-w-0">
+                  <div class="flex items-start justify-between gap-2">
                     <button
                       :data-testid="`subscription-filter-${p.name}`"
                       type="button"
@@ -1355,50 +1400,114 @@ defineExpose({ refresh })
                       :disabled="!subscriptionFilterable
                         || (selectedSubscriptionProvider !== p.name
                           && !subscriptionProvidersWithUsage.has(p.name))"
+                      class="min-w-0"
                       :class="[STRETCHED_FILTER, selectedSubscriptionProvider !== p.name && !subscriptionProvidersWithUsage.has(p.name)
-                        ? 'cursor-not-allowed'
+                        ? `cursor-not-allowed ${p.value ? 'opacity-50' : ''}`
                         : subscriptionFilterable ? 'cursor-pointer' : '']"
                       @click="onSubscriptionChipClick(p.name)"
                     >
                       <span class="block text-xs text-fg-muted uppercase tracking-wide">{{ p.displayName }}</span>
-                      <span class="mt-0.5 block font-mono text-sm text-fg-primary">{{ formatStatCurrency(p.proRatedFee) }}</span>
+                      <template v-if="p.value">
+                        <span
+                          class="mt-0.5 block text-xs text-fg-muted"
+                          :data-testid="`subscription-tile-plan-${p.name}`"
+                        >{{ p.plan }}</span>
+                        <span
+                          v-if="p.verdicts.length > 0"
+                          class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs"
+                        >
+                          <span
+                            v-for="v in p.verdicts"
+                            :key="v.key"
+                            class="inline-flex items-center gap-1 font-semibold"
+                            :class="v.look.text"
+                            :data-testid="`subscription-tile-verdict-${p.name}-${v.key}`"
+                          >
+                            <component
+                              :is="v.look.icon"
+                              class="size-4 shrink-0"
+                              aria-hidden="true"
+                            />{{ v.window }}<span class="sr-only">{{ `: ${v.look.label}, ` }}</span><span class="font-mono font-normal">{{ v.ratio }}</span>
+                          </span>
+                        </span>
+                      </template>
+                      <span
+                        v-else
+                        class="mt-0.5 block font-mono text-sm text-fg-primary"
+                      >{{ formatStatCurrency(p.proRatedFee) }}</span>
                     </button>
-                    <!-- Scope-C derived figures: the flat fee re-expressed as a
-                       per-token rate, and the monthly volume at which the
-                       subscription overtakes the operator's per-token rate.
-                       Both omitted when the provider had no usage this window
-                       (effective rate undefined) or there's no per-token
-                       activity to compare against (break-even reference
-                       undefined) — the card falls back to the bare fee. -->
-                    <div
-                      v-if="p.effectivePerMillion !== null"
-                      class="relative z-10 mt-1 font-mono text-xs text-fg-muted"
+                    <!-- Opens the tile's money's-worth card under the tiles, apart from the filter the tile's body works. -->
+                    <button
+                      v-if="p.value"
+                      type="button"
+                      class="relative z-10 -mr-1.5 -mt-0.5 inline-flex size-6 shrink-0 items-center justify-center border border-border text-fg-muted transition-colors hover:bg-muted hover:text-fg-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :aria-expanded="openSubscription === p.name"
+                      :aria-controls="`subscription-detail-${p.name}`"
+                      :aria-label="`Show ${p.displayName} details`"
+                      :data-testid="`subscription-details-toggle-${p.name}`"
+                      @click="toggleSubscriptionCard(p.name)"
                     >
-                      <TextTip
-                        :text="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
-                        :testid="`subscription-effective-rate-${p.name}`"
-                        align="start"
-                        :trigger-class="FIGURE_TRIGGER"
-                      >
-                        ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
-                      </TextTip>
-                    </div>
-                    <div
-                      v-if="p.breakEvenTokensPerMonth !== null"
-                      class="relative z-10 text-xs text-fg-muted"
+                      <ChevronDownIcon
+                        class="size-4 transition-transform"
+                        :class="openSubscription === p.name ? 'rotate-180' : ''"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </div>
+                  <!-- Scope-C derived figures: the flat fee re-expressed as a
+                     per-token rate, and the monthly volume at which the
+                     subscription overtakes the operator's per-token rate.
+                     Both omitted when the provider had no usage this window
+                     (effective rate undefined) or there's no per-token
+                     activity to compare against (break-even reference
+                     undefined) — the tile falls back to the bare fee. A tile
+                     with a card leaves them to the card's own figures. -->
+                  <div
+                    v-if="!p.value && p.effectivePerMillion !== null"
+                    class="relative z-10 mt-1 font-mono text-xs text-fg-muted"
+                  >
+                    <TextTip
+                      :text="`Effective rate — ${p.displayName}'s window fee ÷ all ${formatTokensCompact(p.fleetTokens)} tokens it served this window. Compare against a per-token provider's published $/1M.`"
+                      :testid="`subscription-effective-rate-${p.name}`"
+                      align="start"
+                      :trigger-class="FIGURE_TRIGGER"
                     >
-                      <TextTip
-                        :text="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
-                        :testid="`subscription-break-even-${p.name}`"
-                        align="start"
-                        :trigger-class="FIGURE_TRIGGER"
-                      >
-                        break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
-                      </TextTip>
-                    </div>
+                      ≈ {{ formatRatePerMillion(p.effectivePerMillion) }}/1M
+                    </TextTip>
+                  </div>
+                  <div
+                    v-if="!p.value && p.breakEvenTokensPerMonth !== null"
+                    class="relative z-10 text-xs text-fg-muted"
+                  >
+                    <TextTip
+                      :text="`Break-even — at your ${formatRatePerMillion(fleetPerTokenRatePerMillion ?? 0)}/1M per-token rate, this subscription is the cheaper option above ~${formatTokensCompact(p.breakEvenTokensPerMonth)} tokens/month.`"
+                      :testid="`subscription-break-even-${p.name}`"
+                      align="start"
+                      :trigger-class="FIGURE_TRIGGER"
+                    >
+                      break-even {{ formatTokensCompact(p.breakEvenTokensPerMonth) }}/mo
+                    </TextTip>
                   </div>
                 </div>
-              </template>
+              </div>
+            </div>
+            <div
+              v-if="openCard"
+              :id="`subscription-detail-${openCard.name}`"
+              class="mt-2"
+              data-testid="subscription-detail"
+            >
+              <SubscriptionValueCard
+                :sub="openCard.value"
+                :display-name="openCard.displayName"
+                :publisher="openCard.publisher"
+                :selected-window="selectedWindow"
+                :swatch-class="providerSwatchColor(openCard.name)"
+                :agent-filtered="selectedAgentId !== null"
+                :channel-filtered="selectedChannel !== null"
+                :status="routerStatus ?? null"
+                @measure-from-saved="refresh()"
+              />
             </div>
           </div>
 

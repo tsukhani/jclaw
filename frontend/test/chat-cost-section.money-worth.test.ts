@@ -147,9 +147,16 @@ function stub(opts: {
   })
 }
 
-async function mountPanel() {
+/**
+ * Mounts the panel and, unless told not to, opens Ollama Cloud's card with its tile's toggle (JF-1400), unless the
+ * settings an earlier mount in the same test saved have it open already.
+ */
+async function mountPanel(opts: { open?: boolean } = {}) {
   const wrapper = await mountSuspended(ChatCostSection, { props: { agents: AGENTS }, attachTo: document.body })
-  await until(() => wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists())
+  const toggle = () => wrapper.find('[data-testid="subscription-details-toggle-ollama-cloud"]')
+  await until(() => toggle().exists())
+  if ((opts.open ?? true) && toggle().attributes('aria-expanded') === 'false') await toggle().trigger('click')
+  if (opts.open ?? true) await until(() => wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists())
   return wrapper
 }
 
@@ -202,7 +209,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       expect(card.element.tagName).toBe('FIELDSET')
       expect(card.find('h3').text()).toBe('Ollama Cloud')
-      expect(wrapper.find('[data-testid="subscription-provider-ollama-cloud"]').exists()).toBe(false)
+      expect(wrapper.find('#subscription-detail-ollama-cloud [data-testid="subscription-card-ollama-cloud"]').exists()).toBe(true)
 
       expect(verdict(wrapper, '7d')).toEqual({ label: 'Last 7 days', state: 'Worth it', figures: '1.52× · +$12.07', amounts: '$35.40 vs $23.33' })
       expect(verdict(wrapper, '30d')).toEqual({ label: 'Last 30 days', state: 'Worth it', figures: '1.40× · +$39.73', amounts: '$139.73 vs $100.00' })
@@ -434,7 +441,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
   })
 
-  it('narrows the subscription table to Ollama Cloud with its toggle once two subscriptions have usage', async () => {
+  it('narrows the subscription table to Ollama Cloud with its tile once two subscriptions have usage, the card staying open', async () => {
     const custom: SubscriptionValue = {
       provider: 'custom-compat', monthlyUsd: 20, startedAt: null, firstTurnAt: null, ratesFetchedAt: null,
       windows: (['7d', '30d', 'all'] as const).map(k => win(k, { value: null, fee: 20 * (k === '7d' ? 7 : 30) / 30 })),
@@ -453,26 +460,29 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     })
     const wrapper = await mountPanel()
     try {
-      const toggle = wrapper.find('[data-testid="subscription-filter-ollama-cloud"]')
-      expect(toggle.text()).toBe('Show only Ollama Cloud')
-      expect(toggle.attributes('aria-pressed')).toBe('false')
+      const filter = wrapper.find('[data-testid="subscription-provider-ollama-cloud"] [data-testid="subscription-filter-ollama-cloud"]')
+      expect([filter.attributes('aria-pressed'), filter.attributes('disabled')]).toEqual(['false', undefined])
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').text()).not.toContain('Show only')
       expect(wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()).toBe('$120')
 
-      await toggle.trigger('click')
+      await filter.trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').attributes('aria-pressed')).toBe('true')
       expect(wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()).toBe('$100')
+      expect(wrapper.find('[data-testid="subscription-details-toggle-ollama-cloud"]').attributes('aria-expanded')).toBe('true')
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists()).toBe(true)
     }
     finally {
       wrapper.unmount()
     }
   })
 
-  it('offers no toggle with only one subscription in use', async () => {
+  it('offers no filter with only one subscription in use', async () => {
     stub({ subscriptions: [worthIt()] })
     const wrapper = await mountPanel()
     try {
-      expect(wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').attributes('disabled')).toBe('')
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').text()).not.toContain('Show only')
     }
     finally {
       wrapper.unmount()
@@ -1038,6 +1048,208 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       finally {
         wrapper.unmount()
       }
+    }
+  })
+})
+
+/**
+ * JF-1400: every subscription is a tile. Clicking a tile filters the tables as before; a tile with published rates shows
+ * its card's three verdicts and has a toggle that opens the card under the tiles, one card at a time, none at first.
+ */
+describe('Chat Cost — subscription tiles and their cards (JF-1400)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+    localStorage.clear()
+  })
+
+  const fee20 = (key: '7d' | '30d' | 'all') => 20 * (key === '7d' ? 7 : key === '30d' ? 30 : 280) / 30
+  function secondPlan(): SubscriptionValue {
+    const planModel = (tokens: number, value: number) => model({ modelId: 'plan-model', tokens, cached: 0, value })
+    return {
+      provider: 'second-plan', monthlyUsd: 20, startedAt: '2026-03-17', firstTurnAt: '2026-04-02T12:00:00Z',
+      ratesFetchedAt: '2026-12-22T12:00:00Z',
+      windows: [
+        win('7d', { fee: fee20('7d'), turns: 5, tokens: M, value: 2, models: [planModel(M, 2)] }),
+        win('30d', { fee: fee20('30d'), turns: 40, tokens: 9 * M, value: 25, models: [planModel(9 * M, 25)] }),
+        win('all', { fee: fee20('all'), turns: 90, tokens: 30 * M, value: 30, unpricedTokens: 4 * M, unpricedModels: ['odd-model'],
+          models: [planModel(26 * M, 30)] }),
+      ],
+      creditPeriod: null, measureFrom: 'reset', verdictWindows: null, verdictCreditPeriod: null,
+    }
+  }
+  function unrated(): SubscriptionValue {
+    return {
+      provider: 'custom-compat', monthlyUsd: 20, startedAt: null, firstTurnAt: null, ratesFetchedAt: null,
+      windows: (['7d', '30d', 'all'] as const).map(k => win(k, { value: null, fee: fee20(k) })),
+      creditPeriod: null, measureFrom: 'reset', verdictWindows: null, verdictCreditPeriod: null,
+    }
+  }
+  function stubThree() {
+    stub({
+      subscriptions: [worthIt(), secondPlan(), unrated()],
+      providers: [{ name: 'ollama-cloud', monthly: 100 }, { name: 'second-plan', monthly: 20 }, { name: 'custom-compat', monthly: 20 }],
+      rows: [
+        { agentId: 1, channelType: 'web', modelId: 'kimi-k3.1-pro' },
+        { agentId: 2, channelType: 'web', modelId: 'plan-model', provider: 'second-plan' },
+      ],
+    })
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const tile = (wrapper: any, name: string) => wrapper.find(`[data-testid="subscription-provider-${name}"]`)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const badges = (wrapper: any, name: string) => tile(wrapper, name).findAll(`[data-testid^="subscription-tile-verdict-${name}-"]`)
+    .map((b: { text: () => string }) => squash(b.text()))
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const toggleOf = (wrapper: any, name: string) => wrapper.find(`[data-testid="subscription-details-toggle-${name}"]`)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const total = (wrapper: any) => wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()
+
+  it('shows each tile\'s plan and its card\'s three verdicts whatever window is selected, and today\'s figures without rates', async () => {
+    stubThree()
+    const wrapper = await mountPanel({ open: false })
+    try {
+      await until(() => tile(wrapper, 'ollama-cloud').find('[data-testid="subscription-tile-plan-ollama-cloud"]').text().startsWith('Credit'))
+      expect(tile(wrapper, 'ollama-cloud').find('[data-testid="subscription-tile-plan-ollama-cloud"]').text()).toBe('Credit plan · $100.00/mo')
+      expect(badges(wrapper, 'ollama-cloud')).toEqual(['7d: Worth it, 1.52×', '30d: Worth it, 1.40×', 'All: Worth it, 1.30×'])
+      expect(tile(wrapper, 'second-plan').find('[data-testid="subscription-tile-plan-second-plan"]').text()).toBe('$20.00/mo')
+      expect(badges(wrapper, 'second-plan')).toEqual(['7d: Not worth it, 0.43×', '30d: Worth it, 1.25×', 'All: Can\'t tell, ≥ 0.16×'])
+      expect(tile(wrapper, 'custom-compat').find('[data-testid="subscription-filter-custom-compat"]').findAll('span')
+        .map((s: { text: () => string }) => s.text())).toEqual(['custom-compat', '$20'])
+
+      await wrapper.findAll('button').find((b: { text: () => string }) => b.text() === '7d')!.trigger('click')
+      await flushPromises()
+      expect(total(wrapper)).toBe('$32.67')
+      expect(badges(wrapper, 'ollama-cloud')).toEqual(['7d: Worth it, 1.52×', '30d: Worth it, 1.40×', 'All: Worth it, 1.30×'])
+      expect(badges(wrapper, 'second-plan')).toEqual(['7d: Not worth it, 0.43×', '30d: Worth it, 1.25×', 'All: Can\'t tell, ≥ 0.16×'])
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('starts with every tile closed and no card, with one subscription as with three', async () => {
+    stub({ subscriptions: [worthIt()] })
+    const one = await mountPanel({ open: false })
+    try {
+      await flushPromises()
+      expect(toggleOf(one, 'ollama-cloud').attributes('aria-expanded')).toBe('false')
+      expect(one.find('[data-testid="subscription-detail"]').exists()).toBe(false)
+      expect(one.find('[data-testid="subscription-card-ollama-cloud"]').exists()).toBe(false)
+    }
+    finally {
+      one.unmount()
+    }
+
+    clearNuxtData()
+    stubThree()
+    const three = await mountPanel({ open: false })
+    try {
+      await flushPromises()
+      expect(['ollama-cloud', 'second-plan'].map(n => toggleOf(three, n).attributes('aria-expanded'))).toEqual(['false', 'false'])
+      expect(three.find('[data-testid="subscription-detail"]').exists()).toBe(false)
+    }
+    finally {
+      three.unmount()
+    }
+  })
+
+  it('opens a card with its tile\'s toggle under the tiles, one at a time, and closes it again; a tile without rates has none', async () => {
+    stubThree()
+    const wrapper = await mountPanel({ open: false })
+    try {
+      const ollama = toggleOf(wrapper, 'ollama-cloud')
+      expect([ollama.element.tagName, ollama.attributes('aria-label'), ollama.attributes('aria-controls')])
+        .toEqual(['BUTTON', 'Show Ollama Cloud details', 'subscription-detail-ollama-cloud'])
+      expect(toggleOf(wrapper, 'custom-compat').exists()).toBe(false)
+
+      await ollama.trigger('click')
+      await until(() => wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists())
+      expect(toggleOf(wrapper, 'ollama-cloud').attributes('aria-expanded')).toBe('true')
+      expect(document.getElementById('subscription-detail-ollama-cloud')!
+        .querySelector('[data-testid="subscription-card-ollama-cloud"]')).not.toBeNull()
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').text()).not.toContain('Show only')
+
+      await toggleOf(wrapper, 'second-plan').trigger('click')
+      await until(() => wrapper.find('[data-testid="subscription-card-second-plan"]').exists())
+      expect(['ollama-cloud', 'second-plan'].map(n => toggleOf(wrapper, n).attributes('aria-expanded'))).toEqual(['false', 'true'])
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists()).toBe(false)
+      expect(document.getElementById('subscription-detail-second-plan')!
+        .querySelector('[data-testid="subscription-card-second-plan"]')).not.toBeNull()
+
+      await toggleOf(wrapper, 'second-plan').trigger('click')
+      await flushPromises()
+      expect(toggleOf(wrapper, 'second-plan').attributes('aria-expanded')).toBe('false')
+      expect(wrapper.find('[data-testid="subscription-detail"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('filters by the tile\'s body without opening or closing a card, and opens a card without filtering', async () => {
+    stubThree()
+    const wrapper = await mountPanel({ open: false })
+    try {
+      const filter = (name: string) => wrapper.find(`[data-testid="subscription-filter-${name}"]`)
+      expect(total(wrapper)).toBe('$140')
+
+      await toggleOf(wrapper, 'ollama-cloud').trigger('click')
+      await until(() => wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists())
+      expect(['ollama-cloud', 'second-plan'].map(n => filter(n).attributes('aria-pressed'))).toEqual(['false', 'false'])
+      expect(total(wrapper)).toBe('$140')
+
+      await filter('second-plan').trigger('click')
+      await flushPromises()
+      expect(filter('second-plan').attributes('aria-pressed')).toBe('true')
+      expect(total(wrapper)).toBe('$20')
+      expect(['ollama-cloud', 'second-plan'].map(n => toggleOf(wrapper, n).attributes('aria-expanded'))).toEqual(['true', 'false'])
+      expect(wrapper.find('[data-testid="subscription-card-ollama-cloud"]').exists()).toBe(true)
+
+      await filter('second-plan').trigger('click')
+      await flushPromises()
+      expect(filter('second-plan').attributes('aria-pressed')).toBe('false')
+      expect(total(wrapper)).toBe('$140')
+      expect(toggleOf(wrapper, 'ollama-cloud').attributes('aria-expanded')).toBe('true')
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('opens the saved card again after a remount, and nothing for a provider no longer configured', async () => {
+    stubThree()
+    const first = await mountPanel({ open: false })
+    try {
+      await toggleOf(first, 'second-plan').trigger('click')
+      await until(() => first.find('[data-testid="subscription-card-second-plan"]').exists())
+    }
+    finally {
+      first.unmount()
+    }
+
+    clearNuxtData()
+    stubThree()
+    const again = await mountPanel({ open: false })
+    try {
+      await until(() => again.find('[data-testid="subscription-card-second-plan"]').exists())
+      expect(toggleOf(again, 'second-plan').attributes('aria-expanded')).toBe('true')
+    }
+    finally {
+      again.unmount()
+    }
+
+    clearNuxtData()
+    stub({ subscriptions: [worthIt()] })
+    const gone = await mountPanel({ open: false })
+    try {
+      const saved = () => JSON.parse(localStorage.getItem('jclaw:chat-cost:settings') ?? '{}') as { openSubscription?: string | null }
+      await until(() => saved().openSubscription === null)
+      expect(gone.find('[data-testid="subscription-detail"]').exists()).toBe(false)
+      expect(toggleOf(gone, 'ollama-cloud').attributes('aria-expanded')).toBe('false')
+    }
+    finally {
+      gone.unmount()
     }
   })
 })

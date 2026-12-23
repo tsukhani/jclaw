@@ -2,7 +2,7 @@
 // One window's money's-worth verdict and its tip (M6-02, M6-03), in VERDICT_LOOK's state looks.
 import TextTip from '~/components/TextTip.vue'
 import {
-  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, ratio, signedMoney, VERDICT_LOOK, verdictKind,
+  bound, formatDay, formatDays, formatSpan, formatTokensCompact, money, VERDICT_LOOK, verdictFigures, verdictKind,
   windowTitle, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 import { formatDateTime } from '~/utils/schedule'
@@ -20,9 +20,7 @@ const props = defineProps<{
 
 const look = computed(() => VERDICT_LOOK[verdictKind(props.window)])
 const value = computed(() => props.window.value ?? 0)
-const net = computed(() => value.value - props.window.fee)
-const figures = computed(() =>
-  `${bound(props.window)}${ratio(value.value, props.window.fee)} · ${bound(props.window)}${signedMoney(net.value)}`)
+const figures = computed(() => verdictFigures(props.window))
 
 const windowLabel = computed(() => windowTitle(props.window, props.startedAt))
 
