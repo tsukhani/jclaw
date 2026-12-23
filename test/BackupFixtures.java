@@ -18,9 +18,10 @@ public final class BackupFixtures {
      * A model of what BACKUP TO's copy holds when writes land inside the file while it streams: H2 reads the file
      * front to back, header first, so the copy's first blocks come from before the writes and the rest from after.
      * Freed space is reused at once and the background writer is off, so the writes land inside the file at the
-     * same blocks on every run. H2 opens the result at a newer version than its header names, takes a session's
-     * writes, and at the next open falls back to the header's version, dropping those writes and the rows between.
-     * The zip is {@code work/torn.zip}; {@code work} must not hold one already.
+     * same blocks on every run. H2 2.5.252 opened the result at a newer version than its header named, took a
+     * session's writes, and at the next open fell back to the header's version, dropping those writes and the rows
+     * between; 2.6.260 keeps them, which {@code H2MaintenanceTest} pins. The zip is {@code work/torn.zip}; {@code work}
+     * must not hold one already.
      */
     public static Path aCopyTakenWhileWritesLanded(Path work) throws Exception {
         var live = Files.createDirectories(work.resolve("live"));

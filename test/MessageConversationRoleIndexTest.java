@@ -18,13 +18,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
  * The queries that pick a conversation's rows by role read {@code idx_message_conversation_role_created}, not every
- * row of the conversation through the foreign key's index (JF-903). Each test runs the real code path with H2's query
- * statistics on, takes the SQL it sent to the {@code message} table, and reads H2's plan for it.
+ * row of the conversation through the foreign key's index (JF-903), and the counts that read every row of a listed
+ * conversation read them through an index on {@code conversation_id}, not a scan. Each test runs the real code path with
+ * H2's query statistics on, takes the SQL it sent to the {@code message} table, and reads H2's plan for it.
  *
  * <p>The plan depends on the column statistics, so each test analyzes a table shaped like a used install, a few
  * conversations of many rows each. Under the defaults a table H2 never analyzed keeps, H2 reads the newest user message
@@ -33,6 +35,10 @@ import java.util.regex.Pattern;
 class MessageConversationRoleIndexTest extends FunctionalTest {
 
     private static final String ROLE_INDEX = "IDX_MESSAGE_CONVERSATION_ROLE_CREATED";
+    // The grouped counts read all of a conversation's rows, so any of these serves them. On H2 2.6.260 the planner
+    // picks the narrowest, which measured no slower than the role index, cold or warm.
+    private static final Set<String> CONVERSATION_INDEXES =
+            Set.of("IDX_MESSAGE_CONVERSATION", "IDX_MESSAGE_CONVERSATION_CREATED", ROLE_INDEX);
     private static final int EXCHANGES_PER_CONVERSATION = 10;
     private static final int ROWS_PER_EXCHANGE = 4;
     private static final Pattern FROM_MESSAGE = Pattern.compile("(?i)\\bfrom message\\b");
@@ -45,7 +51,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
     }
 
     @Test
-    void theSidebarCountsReadTheConversationRoleIndex() throws SQLException {
+    void theSidebarCountsReadTheListedConversationsThroughAConversationIndex() throws SQLException {
         var ids = seedUsedConversations();
         login();
 
@@ -55,11 +61,12 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
             assertEquals(ROWS_PER_EXCHANGE * EXCHANGES_PER_CONVERSATION, row.get("messageRowCount").getAsInt());
         });
 
-        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("sum(")), plans.toString());
+        var plan = planOf(plans, sql -> sql.contains("sum("));
+        assertTrue(CONVERSATION_INDEXES.contains(plan), () -> plan + " is no index on conversation_id: " + plans);
     }
 
     @Test
-    void aSingleConversationsPromptCountReadsTheConversationRoleIndex() throws SQLException {
+    void aSingleConversationsPromptCountReadsItThroughAConversationIndex() throws SQLException {
         var ids = seedUsedConversations();
         login();
 
@@ -69,7 +76,8 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
         });
 
         // The details page builds its row as the list does, so its prompt count is the list's grouped count.
-        assertEquals(ROLE_INDEX, planOf(plans, sql -> sql.contains("sum(")), plans.toString());
+        var plan = planOf(plans, sql -> sql.contains("sum("));
+        assertTrue(CONVERSATION_INDEXES.contains(plan), () -> plan + " is no index on conversation_id: " + plans);
     }
 
     @Test

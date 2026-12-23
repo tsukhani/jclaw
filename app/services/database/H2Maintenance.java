@@ -118,6 +118,10 @@ public final class H2Maintenance {
     /** @param detail what the check saw, in words */
     public record WriteCheck(Outcome outcome, String detail) {}
 
+    /** The write check's answer for a copy that reopens at an older version, without the write: JF-311's fault. */
+    public static final WriteCheck REOPENED_WITHOUT_THE_WRITE =
+            new WriteCheck(Outcome.FAILED, "a copy of it reopened at an older version, without the write made to it");
+
     /**
      * @param restoredBytes  the rewritten data file now in place
      * @param backupBytes    the database file as the archive held it
@@ -313,12 +317,36 @@ public final class H2Maintenance {
     // ---- the write check (JF-311) ----
 
     /**
+     * Test seam: answers {@link #checkKeepsWrites} while set. H2 2.6.260 keeps the write on every torn copy JF-311
+     * modeled, so a test of what follows a failed check has no real file that fails it.
+     */
+    @SuppressWarnings("java:S3077") // a test seam swapped whole, never changed in place
+    private static volatile @Nullable WriteCheckForTest writeCheckOverride;
+
+    /** Replaces the write check with {@code seam}, or restores the real one when it is null. */
+    public static void setWriteCheckForTest(@Nullable WriteCheckForTest seam) {
+        writeCheckOverride = seam;
+    }
+
+    @FunctionalInterface
+    public interface WriteCheckForTest {
+        /** The answer for {@code zip}, or null to run the real check on it. */
+        @Nullable WriteCheck check(Path zip);
+    }
+
+    /**
      * Unpack the archive's database to a throwaway copy under {@code dataDir}, write to it, close it, open it again and
-     * read the write back. A copy that {@code BACKUP TO} took while writes landed can open, take a session's writes, and
-     * at the next open fall back to an older version that drops them, and rows the first open showed with them, with no
-     * error anywhere; this is how that copy shows itself. The zip is never changed, and the copy goes whatever the outcome.
+     * read the write back. Under H2 2.5.252 a copy that {@code BACKUP TO} took while writes landed could open, take a
+     * session's writes, and at the next open fall back to an older version that dropped them, and rows the first open
+     * showed with them, with no error anywhere; this is how such a copy shows itself. The zip is never changed, and the
+     * copy goes whatever the outcome.
      */
     public static WriteCheck checkKeepsWrites(Path zip, Path dataDir) {
+        var seam = writeCheckOverride;
+        var answer = seam == null ? null : seam.check(zip);
+        if (answer != null) {
+            return answer;
+        }
         var work = dataDir.resolve(WRITE_CHECK_DIR);
         try {
             deleteTree(work);
@@ -374,7 +402,7 @@ public final class H2Maintenance {
         } catch (SQLException e) {
             return new WriteCheck(Outcome.FAILED, "a copy of it would not take a write: " + firstLine(e.getMessage()));
         }
-        var lost = new WriteCheck(Outcome.FAILED, "a copy of it reopened at an older version, without the write made to it");
+        var lost = REOPENED_WITHOUT_THE_WRITE;
         try (var c = DriverManager.getConnection(url, "", ""); var s = c.createStatement()) {
             try (var rs = s.executeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'PUBLIC' "
                     + "AND TABLE_NAME = '" + WRITE_CHECK_TABLE + "'")) {
@@ -564,7 +592,7 @@ public final class H2Maintenance {
     /**
      * The 2026-09-09 recovery, made deterministic: Recover the damaged file to a script,
      * move the damaged file and its trace aside, rebuild a fresh file from the script in the
-     * app's mode, replay each ENUM table's copy with the ordinal cast Recover needs, verify
+     * app's mode, retry with an ordinal cast any ENUM table's copy that refuses Recover's ordinals, verify
      * every table's count against what was staged, compact, and write the manifest.
      *
      * <p>Nothing is moved until Recover has produced a script, so a file Recover cannot
@@ -682,9 +710,10 @@ public final class H2Maintenance {
         }
 
         /**
-         * Recover stores an ENUM value as its 1-based ordinal in the VARCHAR staging column, and
-         * the final copy refuses it (22030). The same select with each ENUM column cast through
-         * INT is what the incident procedure ran by hand.
+         * H2 2.5.252's Recover staged an ENUM value as its 1-based ordinal in a VARCHAR column,
+         * which the final copy refused (22030); the same select with each ENUM column cast through
+         * INT is what the incident procedure ran by hand. 2.6.260 stages the ordinal in an INTEGER
+         * column that the copy converts itself, so this runs only when a copy still refuses one.
          */
         private boolean retryWithEnumCast(Connection connection, String schema, String table, String staging) {
             var columns = columnsByTable.get(schema + "." + table);

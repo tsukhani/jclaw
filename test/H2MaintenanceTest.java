@@ -198,10 +198,10 @@ class H2MaintenanceTest extends UnitTest {
     // ---- a copy taken while writes landed (JF-311) ----
 
     @Test
-    void theModeledCopyDropsAWriteAndRowsItShowedWhenOpenedAsItIs() throws Exception {
+    void theModeledCopyKeepsAWriteAndEveryRowItShowedAcrossAReopen() throws Exception {
         var extract = BackupFixtures.extractDatabase(BackupFixtures.aCopyTakenWhileWritesLanded(tmp), tmp.resolve("as-is"));
         long shown;
-        // One session: the first read-write open is the one whose writes the next open drops.
+        // One session: under H2 2.5.252 the first read-write open was the one whose writes the next open dropped.
         try (var c = open(extract); var s = c.createStatement()) {
             try (var rs = s.executeQuery("SELECT COUNT(*) FROM t")) {
                 rs.next();
@@ -213,10 +213,9 @@ class H2MaintenanceTest extends UnitTest {
                 assertEquals(shown + 1, rs.getLong(1), "the session sees its own write");
             }
         }
-        var reopened = count(extract, "t");
-        assertTrue(reopened < shown, "the fixture must be the fault this suite guards against: " + shown
-                + " rows at the first open, " + reopened + " at the next, without the write. If both match, H2 no longer"
-                + " falls back on this file; measure JF-311 again before trusting the rest of this section");
+        assertEquals(shown + 1, count(extract, "t"), "H2 drops this copy's write at the next open again, as 2.5.252 did"
+                + " (JF-311): the write-check tests stand in for that fault through setWriteCheckForTest, so make this"
+                + " copy their fixture again");
     }
 
     @Test
@@ -254,7 +253,7 @@ class H2MaintenanceTest extends UnitTest {
     }
 
     @Test
-    void theWriteCheckFailsTheModeledCopyPassesAGoodBackupAndChangesNeither() throws Exception {
+    void theWriteCheckPassesTheModeledCopyAndAGoodBackupAndChangesNeither() throws Exception {
         var data = Files.createDirectories(tmp.resolve("data"));
         var torn = BackupFixtures.aCopyTakenWhileWritesLanded(tmp);
         var tornSha = H2Maintenance.sha256(torn);
@@ -266,11 +265,9 @@ class H2MaintenanceTest extends UnitTest {
         }
         var goodSha = H2Maintenance.sha256(good);
 
-        assertEquals(new H2Maintenance.WriteCheck(H2Maintenance.Outcome.FAILED,
-                "a copy of it reopened at an older version, without the write made to it"),
-                H2Maintenance.checkKeepsWrites(torn, data));
-        assertEquals(new H2Maintenance.WriteCheck(H2Maintenance.Outcome.PASSED, "a copy of it kept a test write across a reopen"),
-                H2Maintenance.checkKeepsWrites(good, data));
+        var passed = new H2Maintenance.WriteCheck(H2Maintenance.Outcome.PASSED, "a copy of it kept a test write across a reopen");
+        assertEquals(passed, H2Maintenance.checkKeepsWrites(torn, data));
+        assertEquals(passed, H2Maintenance.checkKeepsWrites(good, data));
 
         assertEquals(tornSha, H2Maintenance.sha256(torn));
         assertEquals(goodSha, H2Maintenance.sha256(good));
@@ -333,11 +330,17 @@ class H2MaintenanceTest extends UnitTest {
         assertEquals(0, H2Maintenance.run(new String[]{"backup", good.toString(), goodZip.toString()}, print));
         assertEquals("checked: a copy of it kept a test write across a reopen", lastLine(out));
 
-        // A closed file that is itself the modeled copy: its offline backup copies it as it is.
+        // A closed file that is itself the modeled copy: its offline backup copies it as it is, and the check H2 2.6.260
+        // passes on it answers as it did under 2.5.252.
         var torn = BackupFixtures.extractDatabase(BackupFixtures.aCopyTakenWhileWritesLanded(tmp), tmp.resolve("torn"));
         var tornZip = tmp.resolve("torn-backup.zip");
         out.reset();
-        assertEquals(1, H2Maintenance.run(new String[]{"backup", torn.toString(), tornZip.toString()}, print));
+        H2Maintenance.setWriteCheckForTest(zip -> zip.equals(tornZip) ? H2Maintenance.REOPENED_WITHOUT_THE_WRITE : null);
+        try {
+            assertEquals(1, H2Maintenance.run(new String[]{"backup", torn.toString(), tornZip.toString()}, print));
+        } finally {
+            H2Maintenance.setWriteCheckForTest(null);
+        }
         assertFalse(Files.exists(tornZip));
         assertTrue(Files.exists(tmp.resolve("torn-backup" + H2Maintenance.CHECK_FAILED_SUFFIX)));
         assertEquals("check failed: a copy of it reopened at an older version, without the write made to it. Restoring it"
@@ -548,9 +551,10 @@ class H2MaintenanceTest extends UnitTest {
         assertEquals(40, note.staged());
         assertEquals(40, note.restored());
 
-        // Recover stages ENUM values as ordinals even from an intact file; the rebuilt table holds labels.
+        // Recover stages ENUM values as ordinals even from an intact file. Under H2 2.6.260 they sit in an INTEGER
+        // column that the copy turns back into labels itself, so no table needed the cast.
         assertEquals(List.of("WRITING", "OTHER", "CODING"), categories(dir));
-        assertEquals(List.of("PUBLIC.PROMPT"), m.enumCastTables());
+        assertEquals(List.of(), m.enumCastTables());
         assertEquals(40, count(dir, "note"));
 
         // What the repair created is listed with a checksum that matches the file on disk.
