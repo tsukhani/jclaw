@@ -2103,6 +2103,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasAudio"
                 v-model="discoveryFilterAudio"
+                name="discovery-audio-filter"
                 aria-label="Filter by audio support"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2119,6 +2120,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasVideo"
                 v-model="discoveryFilterVideo"
+                name="discovery-video-filter"
                 aria-label="Filter by video support"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2135,6 +2137,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasToolIncapable"
                 v-model="discoveryFilterTools"
+                name="discovery-tools-filter"
                 aria-label="Filter by tool-calling support"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2151,6 +2154,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasFreeModels"
                 v-model="discoveryFilterCost"
+                name="discovery-cost-filter"
                 aria-label="Filter by cost"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2167,6 +2171,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasRankings"
                 v-model="discoveryFilterPopular"
+                name="discovery-rank-filter"
                 aria-label="Filter by leaderboard rank"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >

@@ -346,7 +346,7 @@ onUnmounted(() => stopVideoCapPolling())
             >
             <span
               class="flex-1 text-sm"
-              :class="bflApiKeyConfigured ? 'text-fg-primary' : 'text-amber-800 dark:text-amber-300 opacity-80'"
+              :class="bflApiKeyConfigured ? 'text-fg-primary' : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Black Forest Labs (Flux)</span>
             <span
               v-if="!bflApiKeyConfigured"
@@ -404,7 +404,7 @@ onUnmounted(() => stopVideoCapPolling())
             >
             <span
               class="flex-1 text-sm"
-              :class="replicateApiKeyConfigured ? 'text-fg-primary' : 'text-amber-800 dark:text-amber-300 opacity-80'"
+              :class="replicateApiKeyConfigured ? 'text-fg-primary' : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Replicate (WAN 2, LTX, …)</span>
             <span
               v-if="!replicateApiKeyConfigured"

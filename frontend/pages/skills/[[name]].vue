@@ -1605,7 +1605,7 @@ function totalSkillCount(agentId: number) {
                 {{ filteredAgents.length }}{{ agentFilter ? ` / ${agents?.length ?? 0}` : '' }}
               </span>
             </div>
-            <div class="flex items-center gap-2 px-2 py-1 bg-muted border border-input">
+            <div class="flex items-center gap-2 px-2 py-1 bg-muted border border-input focus-within:border-ring">
               <MagnifyingGlassIcon
                 class="w-3.5 h-3.5 text-fg-muted shrink-0"
                 aria-hidden="true"

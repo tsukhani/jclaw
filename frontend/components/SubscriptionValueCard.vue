@@ -227,7 +227,7 @@ const filterNote = computed(() => {
               :key="c.value"
               type="button"
               class="px-2 py-0.5 text-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :class="measureFrom === c.value ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :class="measureFrom === c.value ? 'bg-muted text-fg-strong ring-1 ring-inset ring-input' : 'text-fg-muted hover:text-fg-strong'"
               :aria-pressed="measureFrom === c.value"
               :disabled="measureSaving"
               :data-testid="`measure-from-${c.value}`"
