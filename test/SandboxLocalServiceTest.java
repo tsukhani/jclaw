@@ -216,6 +216,17 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     }
 
     /**
+     * The path a test binds and connects to a socket in {@code folder} through. On macOS it is a link to the folder
+     * from a short scratch folder, so a worktree's long path keeps no socket test from running (JF-1396): the socket
+     * is still made in the folder, and the profile judges a socket by the path it resolves to. Linux keeps the folder
+     * itself, since {@code bwrap} mounts a {@code /tmp} of its own where the link would not exist.
+     */
+    private Path shortPathTo(Path folder) throws IOException {
+        if (!OS.MAC.isCurrentOs()) return folder;
+        return Files.createSymbolicLink(scratchDir(Path.of("/tmp"), "jf1396-").resolve("w"), folder);
+    }
+
+    /**
      * Where a container runtime keeps its control socket, each in a throwaway folder: on macOS the shared temp
      * folder (a Podman machine's) and the home folder outside the workspace (Docker Desktop's and Colima's); on
      * Linux a runtime folder under {@code /run} (Docker's and Podman's) and the home folder.
@@ -265,9 +276,11 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     void aCustomAgentConnectsToASocketInItsWorkspace() throws Exception {
         assumeWorkingSandbox();
         assumeCurlInsideTheSandbox();
-        var socket = AgentService.workspacePath(AGENT).toAbsolutePath().resolve("own.sock");
+        var workspace = AgentService.workspacePath(AGENT).toAbsolutePath();
+        var socket = shortPathTo(workspace).resolve("own.sock");
         assumeTrue(socket.toString().length() <= LONGEST_SOCKET_PATH, "this checkout's workspace path is too long for a socket: " + socket);
         try (var server = Server.atSocket(socket)) {
+            assertTrue(Files.exists(workspace.resolve("own.sock"), LinkOption.NOFOLLOW_LINKS), "the socket is made in the workspace");
             var confined = run(agent, connectTo(socket));
             assertEquals(answeredBy(socket), lines(confined), confined.toString());
             assertEquals(1, server.accepted());
@@ -342,7 +355,8 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         assumeWorkingSandbox();
         var workspace = AgentService.workspacePath(AGENT).toAbsolutePath();
         var ownTemp = HarnessSandbox.customAgentTempDir(workspace.toFile());
-        assumeTrue(workspace.resolve("m/podman.sock").toString().length() <= LONGEST_SOCKET_PATH,
+        var reached = shortPathTo(workspace);
+        assumeTrue(reached.resolve("m/podman.sock").toString().length() <= LONGEST_SOCKET_PATH,
                 "this checkout's workspace path is too long for a socket: " + workspace);
         var folder = Files.createDirectory(scratchDir(Path.of(System.getProperty("java.io.tmpdir")), "jf302-").resolve("podman"));
         var socket = folder.resolve("podman.sock");
@@ -350,13 +364,13 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             var moves = new LinkedHashMap<String, Path>();
             moves.put("mv '%s' '%s'".formatted(socket, ownTemp.resolve("m.sock")), ownTemp.resolve("m.sock"));
             moves.put("mv '%s' '%s'".formatted(folder, ownTemp.resolve("m")), ownTemp.resolve("m/podman.sock"));
-            moves.put("mv '%s' '%s'".formatted(folder, workspace.resolve("m")), workspace.resolve("m/podman.sock"));
-            moves.put("ln '%s' '%s'".formatted(socket, workspace.resolve("l.sock")), workspace.resolve("l.sock"));
+            moves.put("mv '%s' '%s'".formatted(folder, workspace.resolve("m")), reached.resolve("m/podman.sock"));
+            moves.put("ln '%s' '%s'".formatted(socket, workspace.resolve("l.sock")), reached.resolve("l.sock"));
             for (var move : moves.entrySet()) {
                 var confined = run(agent, attemptThenConnect(move.getKey(), move.getValue()));
                 assertEquals(List.of("attempt=1", "exit=7"), lines(confined), move.getKey() + ": " + confined);
             }
-            var linked = run(agent, attemptThenConnect("ln -s '%s' s.sock".formatted(socket), workspace.resolve("s.sock")));
+            var linked = run(agent, attemptThenConnect("ln -s '%s' s.sock".formatted(socket), reached.resolve("s.sock")));
             assertEquals(List.of("attempt=0", "exit=7"), lines(linked), linked.toString());
             assertEquals(0, server.accepted(), "no connection may reach the server");
             assertTrue(Files.exists(socket), "the socket stays where its program put it");
@@ -470,7 +484,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     @EnabledOnOs(OS.MAC)
     void onMacNetworkDenyStillRefusesASocketInTheWorkspace() throws Exception {
         assumeWorkingSandbox();
-        var socket = AgentService.workspacePath(AGENT).toAbsolutePath().resolve("own.sock");
+        var socket = shortPathTo(AgentService.workspacePath(AGENT).toAbsolutePath()).resolve("own.sock");
         assumeTrue(socket.toString().length() <= LONGEST_SOCKET_PATH, "this checkout's workspace path is too long for a socket: " + socket);
         try (var server = Server.atSocket(socket)) {
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
@@ -517,7 +531,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
     void onMacMainConfinedUnderTheKeyReachesNoSocketInItsOwnWorkspace() throws Exception {
         assumeWorkingSandbox();
         var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME).toAbsolutePath());
-        var socket = workspace.resolve("j.sock");
+        var socket = shortPathTo(workspace).resolve("j.sock");
         assumeTrue(socket.toString().length() <= LONGEST_SOCKET_PATH, "this checkout's workspace path is too long for a socket: " + socket);
         try (var server = Server.atSocket(socket)) {
             ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
