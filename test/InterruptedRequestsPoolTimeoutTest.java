@@ -50,13 +50,16 @@ public class InterruptedRequestsPoolTimeoutTest extends UnitTest {
 
         var pool = (HikariDataSource) DB.getDataSource();
         var running = pool.getHikariPoolMXBean();
-        // The running pool copies its timeout when it starts, so the config's setter changes nothing it reads; without
-        // this the drop would wait the test pool's whole 10 s.
+        var config = pool.getHikariConfigMXBean();
+        // The running pool reads its own copy of the timeout, which its housekeeper refreshes from the config every
+        // 30 s. Set both, or a refresh landing inside the test makes the drop wait the test pool's whole 10 s.
         var timeoutField = Class.forName("com.zaxxer.hikari.pool.PoolBase").getDeclaredField("connectionTimeout");
         timeoutField.setAccessible(true);
         long timeout = timeoutField.getLong(running);
+        long configured = config.getConnectionTimeout();
         List<Connection> held = new ArrayList<>();
         Throwable thrown;
+        config.setConnectionTimeout(250);
         timeoutField.setLong(running, 250);
         try {
             // Every connection the pool can make is the test's, so none comes back to the drop while it waits.
@@ -71,6 +74,7 @@ public class InterruptedRequestsPoolTimeoutTest extends UnitTest {
             thrown = assertThrows(InvocationTargetException.class, () -> drop.invoke(null, convo.id)).getCause();
         } finally {
             for (var connection : held) connection.close();
+            config.setConnectionTimeout(configured);
             timeoutField.setLong(running, timeout);
         }
 
