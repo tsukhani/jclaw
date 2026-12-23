@@ -310,6 +310,20 @@ describe('useChatStream', () => {
     expect(clearStoppable).toHaveBeenCalledTimes(1)
   })
 
+  it('ends a turn whose round 1 was retried after it streamed with the complete frame\'s reply alone (JF-1389)', async () => {
+    const deps = onConversation(42)
+    await mountStream(deps)
+    const stream = streamOn(42)
+    // A round 1 that streamed its start and failed with a 5xx is asked again, and the retry's tokens follow the first.
+    await turn(stream, 42, { type: 'token', content: 'Partial answer' },
+      { type: 'token', content: 'Partial answer, and the rest of it.' })
+
+    stream.send({ type: 'complete', content: 'Partial answer, and the rest of it.' })
+    await flushPromises()
+
+    expect(contents(deps)).toEqual([['assistant', 'Partial answer, and the rest of it.']])
+  })
+
   it('renders a turn it did not send — a drained message, another tab\'s, a channel\'s — the same way', async () => {
     const deps = onConversation(42)
     await mountStream(deps)

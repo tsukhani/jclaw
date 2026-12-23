@@ -1146,10 +1146,50 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaGetsNeitherASmallerResendNorTheRetry()
-            throws Exception {
+    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaGetsNoSmallerResendOnlyTheRetry() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, textThenServerErrorRefusingForLength("Partial answer"),
+                text("Answer after the retry."), text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals(List.of("Partial answer", "Answer after the retry."), harness.tokens);
+        assertEquals("Answer after the retry.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
+        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
+                "no smaller resend follows output the reader saw: the second call is round 1's untrimmed 5xx retry");
+    }
+
+    // --- JF-1389: round 1's 5xx retry is made after a delta too, and the reply ends with the retry's answer alone ---
+
+    @Test
+    void aFirstStreamedRound5xxAfterItsFirstDeltaIsRetriedOnceAndTheReplyEndsWithTheRetrysAnswerAlone()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, textThenServerError("Partial answer"),
+                text("Partial answer, and the rest of it."), text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals(List.of("Partial answer", "Partial answer, and the rest of it."), harness.tokens,
+                "the retry's tokens follow the partial text while the reply streams");
+        assertEquals("Partial answer, and the rest of it.", harness.completed.get(),
+                "the reply's end carries the retry's answer alone, which the chat and the drafts show in its place");
+        assertEquals(List.of("primary", "primary"), calls);
+    }
+
+    @Test
+    void aFirstStreamedRound5xxAfterOnlyThinkingIsRetriedOnceToo() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, reasoningThenServerError("Weighing it up"), text("The answer."),
                 text("never sent"));
         var name = register("primary", primary);
         var convo = seededConversation(persistAgent(name, null));
@@ -1157,51 +1197,11 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var harness = stream(convo);
 
         assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
-        assertEquals(List.of("Partial answer"), harness.tokens);
-        assertEquals(List.of("primary"), calls, "either would answer again from the top, after text the reader saw");
-        assertEquals(STREAM_REFUSAL, harness.error.get().getMessage());
-        assertNull(harness.completed.get());
-    }
-
-    // --- JF-1389: round 1's 5xx retry, like the failover, is made only while the reader has been shown nothing ---
-
-    private static final String STREAM_SERVER_ERROR = "Stream error: {\"error\":{\"code\":500,"
-            + "\"message\":\"The server had an error.\",\"type\":\"server_error\"}}";
-    private static final String STREAM_REFUSAL = "Stream error: {\"error\":{\"message\":\"This model's maximum "
-            + "context length is 100000 tokens.\",\"type\":\"server_error\",\"code\":\"context_length_exceeded\"}}";
-
-    @Test
-    void aFirstStreamedRound5xxAfterItsFirstDeltaIsNotRetriedSoTheReaderIsShownThatTextOnce() throws Exception {
-        var calls = new CopyOnWriteArrayList<String>();
-        var primary = serve("primary", calls, textThenServerError("Partial answer"),
-                text("Partial answer, and the rest of it."));
-        var name = register("primary", primary);
-        var convo = seededConversation(persistAgent(name, null));
-
-        var harness = stream(convo);
-
-        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
-        assertEquals(List.of("Partial answer"), harness.tokens,
-                "a retry answers again from the top, and its text would follow the partial text on the reader's screen");
-        assertEquals(List.of("primary"), calls);
-        assertEquals(STREAM_SERVER_ERROR, harness.error.get().getMessage());
-        assertNull(harness.completed.get());
-    }
-
-    @Test
-    void aFirstStreamedRound5xxAfterOnlyThinkingIsNotRetriedEither() throws Exception {
-        var calls = new CopyOnWriteArrayList<String>();
-        var primary = serve("primary", calls, reasoningThenServerError("Weighing it up"), text("never sent"));
-        var name = register("primary", primary);
-        var convo = seededConversation(persistAgent(name, null));
-
-        var harness = stream(convo);
-
-        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
-        assertEquals(List.of("Weighing it up"), harness.reasoning, "the reader was shown the thinking");
-        assertEquals(List.of(), harness.tokens);
-        assertEquals(List.of("primary"), calls);
-        assertEquals(STREAM_SERVER_ERROR, harness.error.get().getMessage());
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals(List.of("Weighing it up"), harness.reasoning);
+        assertEquals(List.of("The answer."), harness.tokens);
+        assertEquals("The answer.", harness.completed.get());
+        assertEquals(List.of("primary", "primary"), calls);
     }
 
     @Test
