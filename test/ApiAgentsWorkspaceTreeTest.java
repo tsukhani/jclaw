@@ -170,6 +170,40 @@ class ApiAgentsWorkspaceTreeTest extends FunctionalTest {
     }
 
     @Test
+    void sizesFalseListsTheRowsAndLeavesWhatNeedsAWalkUncounted() {
+        login();
+        var agent = createAgent(uniqueName("rows"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/deep/plan.txt", "plan!");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?open=notes&sizes=false");
+
+        assertIsOk(response);
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertTrue(body.get("total").isJsonNull(), "the total needs the whole workspace walked");
+        var notes = entryNamed(body.getAsJsonArray("entries"), "notes");
+        assertTrue(notes.get("size").isJsonNull(), "a folder's size needs its subtree walked");
+        assertTrue(notes.get("modified").isJsonNull(), "so does its newest change");
+        var children = notes.getAsJsonArray("children");
+        assertEquals(4, entryNamed(children, "todo.txt").get("size").getAsLong(), "a file carries its own size");
+        assertTrue(entryNamed(children, "deep").get("children").isJsonNull(),
+                "a folder that is not open comes without its entries");
+    }
+
+    @Test
+    void sizesTrueCountsAsTheDefaultDoes() {
+        login();
+        var agent = createAgent(uniqueName("sized"));
+        WorkspaceFiles.writeWorkspaceFile(agent.name, "notes/todo.txt", "todo");
+
+        var response = GET("/api/agents/" + agent.id + "/workspace-tree?sizes=true");
+
+        assertIsOk(response);
+        var notes = entryNamed(JsonParser.parseString(getContent(response)).getAsJsonObject().getAsJsonArray("entries"), "notes");
+        assertEquals(4, notes.get("size").getAsLong());
+    }
+
+    @Test
     void aPathListsThatFolderAndEachOpenFolderUnderIt() {
         login();
         var agent = createAgent(uniqueName("path"));

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
-import { setResponseStatus, type H3Event } from 'h3'
+import { getQuery, setResponseStatus, type H3Event } from 'h3'
 import { clearNuxtData } from '#app'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceListing } from '~/types/api'
@@ -44,12 +44,16 @@ afterEach(() => {
   unregister = []
 })
 
-/** Serves each listing in turn, so the component's own re-read is what swaps the tree. */
+/**
+ * Serves each listing in turn, the rows reads and the counts each in a turn of their own, so the
+ * component's own re-read is what swaps the tree.
+ */
 function stubTree(agentId: number, listings: WorkspaceListing[]) {
-  let call = 0
-  unregister.push(registerEndpoint(`/api/agents/${agentId}/workspace-tree`, () => {
-    const listing = listings[Math.min(call, listings.length - 1)]!
-    call += 1
+  const calls = { rows: 0, counted: 0 }
+  unregister.push(registerEndpoint(`/api/agents/${agentId}/workspace-tree`, (event) => {
+    const kind = getQuery(event).sizes === 'false' ? 'rows' : 'counted'
+    const listing = listings[Math.min(calls[kind], listings.length - 1)]!
+    calls[kind] += 1
     return listing
   }))
 }

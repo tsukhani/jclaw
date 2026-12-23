@@ -949,9 +949,10 @@ public class ApiAgentsController extends Controller {
      * GET /api/agents/{id}/workspace-tree — one folder of the agent's workspace, attribute-only,
      * with whole-subtree folder sizes and the folder's total (JCLAW-1247, JF-658). {@code path}
      * names the folder (the root when absent), and each repeated {@code open} a folder under it
-     * whose entries are listed too. With {@code q}, the entries whose names contain it anywhere
-     * in the workspace instead, nested under the folders leading to them. A sub-agent lists its
-     * root agent's shared workspace.
+     * whose entries are listed too. {@code sizes=false} leaves each folder's size and time, and the
+     * total, null, so the rows come without a walk of the whole workspace. With {@code q}, the
+     * entries whose names contain it anywhere in the workspace instead, nested under the folders
+     * leading to them. A sub-agent lists its root agent's shared workspace.
      */
     @Operation(summary = "List a folder of an agent's workspace with sizes and protected markers, or search it by name")
     @AgentAccess(value = OPERATOR_ONLY,
@@ -963,11 +964,16 @@ public class ApiAgentsController extends Controller {
         var folder = Objects.requireNonNullElse(params.get("path"), "");
         var open = params.getAll("open");
         Set<String> opened = open == null ? Set.of() : Set.copyOf(Arrays.asList(open));
+        var counted = !"false".equals(params.get("sizes"));
         Object listing;
         try {
-            listing = query != null && !query.isBlank()
-                    ? WorkspaceFiles.searchWorkspace(agent.name, query, WORKSPACE_SEARCH_LIMIT)
-                    : WorkspaceFiles.listWorkspace(agent.name, folder, opened);
+            if (query != null && !query.isBlank()) {
+                listing = WorkspaceFiles.searchWorkspace(agent.name, query, WORKSPACE_SEARCH_LIMIT);
+            } else if (counted) {
+                listing = WorkspaceFiles.listWorkspace(agent.name, folder, opened);
+            } else {
+                listing = WorkspaceFiles.listWorkspaceRows(agent.name, folder, opened);
+            }
         } catch (SecurityException _) {
             forbidden();
             throw ApiResponses.unreachable();

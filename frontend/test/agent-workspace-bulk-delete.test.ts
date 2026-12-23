@@ -17,7 +17,7 @@ function file(path: string, size = 512, isProtected = false): WorkspaceEntry {
 }
 
 function dir(path: string, children: WorkspaceEntry[]): WorkspaceEntry {
-  return { path, name: path.split('/').pop()!, kind: 'dir', size: children.reduce((n, c) => n + c.size, 0), modified: 1_763_380_800_000, protected: false, children }
+  return { path, name: path.split('/').pop()!, kind: 'dir', size: children.reduce((n, c) => n + (c.size ?? 0), 0), modified: 1_763_380_800_000, protected: false, children }
 }
 
 const LISTING: WorkspaceListing = {
@@ -53,19 +53,22 @@ function matches(count: number, ...entries: WorkspaceEntry[]): WorkspaceMatches 
 }
 
 /**
- * Serves each listing in turn, so the component's own re-read is what swaps the tree, and
- * answers a search from `searches`; the spy counts the listings only.
+ * Serves each listing in turn, the rows reads and the counts each in a turn of their own, so the
+ * component's own re-read is what swaps the tree, and answers a search from `searches`; the spy
+ * counts the rows reads only.
  */
 function stubTree(agentId: number, listings: WorkspaceListing[], searches: Record<string, WorkspaceMatches> = {}) {
-  let call = 0
-  const spy = vi.fn(() => {
-    const listing = listings[Math.min(call, listings.length - 1)]!
-    call += 1
+  const calls = { rows: 0, counted: 0 }
+  const nth = (kind: keyof typeof calls) => {
+    const listing = listings[Math.min(calls[kind], listings.length - 1)]!
+    calls[kind] += 1
     return listing
-  })
+  }
+  const spy = vi.fn(() => nth('rows'))
   unregister.push(registerEndpoint(`/api/agents/${agentId}/workspace-tree`, (event: H3Event) => {
-    const q = getQuery(event).q
-    return typeof q === 'string' ? searches[q] : spy()
+    const query = getQuery(event)
+    if (typeof query.q === 'string') return searches[query.q]
+    return query.sizes === 'false' ? spy() : nth('counted')
   }))
   return spy
 }
@@ -161,10 +164,11 @@ describe('AgentWorkspaceManager — select and delete several', () => {
 
   it('leaves selection mode as soon as the last DELETE lands, not when the slow re-read answers', async () => {
     const reread = gate()
-    let reads = 0
-    unregister.push(registerEndpoint('/api/agents/55/workspace-tree', async () => {
-      reads += 1
-      if (reads === 1) return LISTING
+    const reads = { rows: 0, counted: 0 }
+    unregister.push(registerEndpoint('/api/agents/55/workspace-tree', async (event: H3Event) => {
+      const kind = getQuery(event).sizes === 'false' ? 'rows' : 'counted'
+      reads[kind] += 1
+      if (reads[kind] === 1) return LISTING
       await reread.handler()
       return without(LISTING, 'notes.txt')
     }))
@@ -176,7 +180,7 @@ describe('AgentWorkspaceManager — select and delete several', () => {
     await deleteButton(component).trigger('click')
     await answerConfirm(true)
 
-    await vi.waitFor(() => expect(reads).toBe(2))
+    await vi.waitFor(() => expect(reads).toEqual({ rows: 2, counted: 2 }))
     expect(deleteButton(component).exists()).toBe(false)
     expect(component.find('[data-testid="workspace-select"]').exists()).toBe(true)
     expect(statusText(component)).toBe('Deleted notes.txt.')

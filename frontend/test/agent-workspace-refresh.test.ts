@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
-import { createError } from 'h3'
+import { createError, getQuery } from 'h3'
 import AgentWorkspaceManager from '~/components/agents/AgentWorkspaceManager.vue'
 import type { WorkspaceListing } from '~/types/api'
 import { until } from './until'
@@ -37,6 +37,20 @@ function deferred() {
     settle = resolve
   })
   return { promise, resolve: (value: WorkspaceListing) => settle(value) }
+}
+
+/**
+ * Answers the tree's rows reads, numbered from 1 and counted, and every count with `counted`: the
+ * 10-second tick sends a rows read, and counts wait a minute (agent-workspace-counts.test.ts).
+ */
+function serveRows(agentId: number, rows: (n: number) => unknown, counted: WorkspaceListing = listingOf('notes.md')) {
+  const reads = { rows: 0 }
+  registerEndpoint(`/api/agents/${agentId}/workspace-tree`, (event) => {
+    if (getQuery(event).sizes !== 'false') return counted
+    reads.rows += 1
+    return rows(reads.rows)
+  })
+  return reads
 }
 
 // A poll's round trip needs a macrotask turn of its own beyond the one that dispatched it.
@@ -75,11 +89,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
   })
 
   it('shows a file the agent wrote, without a click or a reload', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/21/workspace-tree', () => {
-      calls += 1
-      return calls === 1 ? listingOf('notes.md') : listingOf('notes.md', 'report.pdf')
-    })
+    serveRows(21, n => (n === 1 ? listingOf('notes.md') : listingOf('notes.md', 'report.pdf')))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 21 } })
     await until(() => totalText(component) === 'Total 1.0 KB')
@@ -95,62 +105,50 @@ describe('AgentWorkspaceManager auto-refresh', () => {
   })
 
   it('makes no request while the tab is hidden, and catches up when it returns', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/22/workspace-tree', () => {
-      calls += 1
-      return listingOf('notes.md')
-    })
+    const reads = serveRows(22, () => listingOf('notes.md'))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 22 } })
     await until(() => hasRow(component, 'notes.md'))
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
 
     setVisibility('hidden')
     vi.advanceTimersByTime(REFRESH_MS * 3)
     await settle()
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
 
     setVisibility('visible')
-    await until(() => calls >= 2)
-    expect(calls).toBe(2)
+    await until(() => reads.rows >= 2)
+    expect(reads.rows).toBe(2)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => calls >= 3)
-    expect(calls).toBe(3)
+    await until(() => reads.rows >= 3)
+    expect(reads.rows).toBe(3)
     component.unmount()
   })
 
   it('stops polling once the section is unmounted', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/23/workspace-tree', () => {
-      calls += 1
-      return listingOf('notes.md')
-    })
+    const reads = serveRows(23, () => listingOf('notes.md'))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 23 } })
     await until(() => hasRow(component, 'notes.md'))
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
 
     component.unmount()
     vi.advanceTimersByTime(REFRESH_MS * 3)
     await settle()
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
   })
 
   it('discards a refresh that arrives after a newer one', async () => {
     const older = deferred()
     const newer = deferred()
-    let seen = 0
-    registerEndpoint('/api/agents/24/workspace-tree', () => {
-      seen += 1
-      return seen === 1 ? older.promise : newer.promise
-    })
+    const reads = serveRows(24, n => (n === 1 ? older.promise : newer.promise))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 24 } })
-    await until(() => seen >= 1)
+    await until(() => reads.rows >= 1)
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => seen >= 2)
-    expect(seen).toBe(2)
+    await until(() => reads.rows >= 2)
+    expect(reads.rows).toBe(2)
 
     newer.resolve(listingOf('notes.md', 'report.pdf'))
     await until(() => totalText(component) === 'Total 2.0 KB')
@@ -164,10 +162,8 @@ describe('AgentWorkspaceManager auto-refresh', () => {
   })
 
   it('keeps the last good tree when a background refresh fails', async () => {
-    let seen = 0
-    registerEndpoint('/api/agents/26/workspace-tree', () => {
-      seen += 1
-      if (seen > 1) throw createError({ statusCode: 500, statusMessage: 'walk failed' })
+    const reads = serveRows(26, (n) => {
+      if (n > 1) throw createError({ statusCode: 500, statusMessage: 'walk failed' })
       return listingOf('notes.md')
     })
 
@@ -176,10 +172,10 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     expect(component.find('[data-testid="ws-row-notes.md"]').exists()).toBe(true)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => seen >= 2)
+    await until(() => reads.rows >= 2)
     await settle()
     // ofetch retries a GET once on a 500, so the poll costs two requests here, not one.
-    expect(seen).toBeGreaterThanOrEqual(2)
+    expect(reads.rows).toBeGreaterThanOrEqual(2)
     expect(component.find('[data-testid="ws-row-notes.md"]').exists()).toBe(true)
     expect(component.find('[data-testid="workspace-total"]').text()).toBe('Total 1.0 KB')
     expect(component.text()).not.toContain('walk failed')
@@ -187,7 +183,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
   })
 
   it('does not flash the loading marker on a background refresh', async () => {
-    registerEndpoint('/api/agents/25/workspace-tree', () => listingOf('notes.md'))
+    serveRows(25, () => listingOf('notes.md'))
 
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 25 } })
     await until(() => hasRow(component, 'notes.md'))
@@ -200,11 +196,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
   })
 
   it('makes no refresh while the pointer is over the list, and catches up when it leaves', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/62/workspace-tree', () => {
-      calls += 1
-      return calls === 1 ? listingOf('notes.md') : listingOf('notes.md', 'report.pdf')
-    })
+    const reads = serveRows(62, n => (n === 1 ? listingOf('notes.md') : listingOf('notes.md', 'report.pdf')))
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 62 } })
     await until(() => hasRow(component, 'notes.md'))
     const list = component.find('[data-testid="workspace-scroll"]')
@@ -212,22 +204,18 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     await list.trigger('pointerenter')
     vi.advanceTimersByTime(REFRESH_MS * 3)
     await settle()
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(false)
 
     await list.trigger('pointerleave')
     await until(() => hasRow(component, 'report.pdf'))
-    expect(calls).toBe(2)
+    expect(reads.rows).toBe(2)
     expect(component.find('[data-testid="ws-row-report.pdf"]').exists()).toBe(true)
     component.unmount()
   })
 
   it('pauses while keyboard focus is in the list, also as focus moves between its rows, and resumes when it leaves', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/63/workspace-tree', () => {
-      calls += 1
-      return listingOf('notes.md', 'report.pdf')
-    })
+    const reads = serveRows(63, () => listingOf('notes.md', 'report.pdf'))
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 63 }, attachTo: document.body })
     await until(() => hasRow(component, 'report.pdf'))
     const notesLink = component.find('[data-testid="ws-download-notes.md"]').element as HTMLElement
@@ -237,20 +225,16 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     reportLink.focus()
     vi.advanceTimersByTime(REFRESH_MS * 2)
     await settle()
-    expect(calls).toBe(1)
+    expect(reads.rows).toBe(1)
 
     reportLink.blur()
-    await until(() => calls >= 2)
-    expect(calls).toBe(2)
+    await until(() => reads.rows >= 2)
+    expect(reads.rows).toBe(2)
     component.unmount()
   })
 
   it('keeps refreshing once the pointer leaves, though a click left focus on a row\'s button', async () => {
-    let calls = 0
-    registerEndpoint('/api/agents/65/workspace-tree', () => {
-      calls += 1
-      return listingOf('notes.md', 'report.pdf')
-    })
+    const reads = serveRows(65, () => listingOf('notes.md', 'report.pdf'))
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 65 }, attachTo: document.body })
     await until(() => hasRow(component, 'notes.md'))
     const list = component.find('[data-testid="workspace-scroll"]')
@@ -262,28 +246,26 @@ describe('AgentWorkspaceManager auto-refresh', () => {
     await list.trigger('pointerenter')
     link.focus()
     await list.trigger('pointerleave')
-    await until(() => calls >= 2)
-    expect(calls).toBe(2)
+    await until(() => reads.rows >= 2)
+    expect(reads.rows).toBe(2)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => calls >= 3)
-    expect(calls).toBe(3)
+    await until(() => reads.rows >= 3)
+    expect(reads.rows).toBe(3)
     component.unmount()
   })
 
   it('drops a refresh that was already on its way when the pointer arrived', async () => {
     const inFlight = deferred()
-    let seen = 0
-    registerEndpoint('/api/agents/64/workspace-tree', () => {
-      seen += 1
-      if (seen === 1) return listingOf('notes.md')
-      return seen === 2 ? inFlight.promise : listingOf('notes.md', 'report.pdf', 'later.txt')
+    const reads = serveRows(64, (n) => {
+      if (n === 1) return listingOf('notes.md')
+      return n === 2 ? inFlight.promise : listingOf('notes.md', 'report.pdf', 'later.txt')
     })
     const component = await mountSuspended(AgentWorkspaceManager, { props: { agentId: 64 } })
     await until(() => hasRow(component, 'notes.md'))
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => seen >= 2)
-    expect(seen).toBe(2)
+    await until(() => reads.rows >= 2)
+    expect(reads.rows).toBe(2)
 
     const list = component.find('[data-testid="workspace-scroll"]')
     await list.trigger('pointerenter')
@@ -293,7 +275,7 @@ describe('AgentWorkspaceManager auto-refresh', () => {
 
     await list.trigger('pointerleave')
     await until(() => hasRow(component, 'later.txt'))
-    expect(seen).toBe(3)
+    expect(reads.rows).toBe(3)
     expect(component.find('[data-testid="ws-row-later.txt"]').exists()).toBe(true)
     component.unmount()
   })

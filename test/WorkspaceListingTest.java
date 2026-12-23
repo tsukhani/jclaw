@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+
 /**
  * JCLAW-1247: the attribute-only workspace listing. Runs against its own uniquely named
  * agent directory under {@code workspace-test}, which earlier classes in the JVM fill too.
@@ -284,6 +286,79 @@ class WorkspaceListingTest extends UnitTest {
         assertEquals("file", inner.kind());
         assertEquals(Files.readAttributes(root.resolve("data/inner"), BasicFileAttributes.class,
                 LinkOption.NOFOLLOW_LINKS).size(), inner.size(), "a link counts its own bytes, not its target's");
+    }
+
+    @Test
+    void aRowsListingLeavesFolderSizesTimesAndTheTotalUncounted() throws IOException {
+        Files.writeString(root.resolve("AGENT.md"), "12345");
+        Files.createDirectories(root.resolve("data/nested"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.writeString(root.resolve("data/nested/a.bin"), "abc");
+        touch("data/b.txt", T1);
+
+        var listing = WorkspaceFiles.listWorkspaceRows(agentName, "", Set.of("data"));
+
+        assertNull(listing.total(), "the total needs every folder walked");
+        var agentMd = find(listing.entries(), "AGENT.md");
+        assertEquals(5L, agentMd.size());
+        assertTrue(agentMd.isProtected());
+        var data = find(listing.entries(), "data");
+        assertNull(data.size(), "a folder's size needs its subtree walked");
+        assertNull(data.modified(), "so does its newest change");
+        assertNotNull(data.children());
+        assertEquals(List.of("nested", "b.txt"), data.children().stream().map(WorkspaceEntry::name).toList(),
+                "an open folder lists its entries, folders first");
+        var bTxt = find(data.children(), "b.txt");
+        assertEquals("data/b.txt", bTxt.path());
+        assertEquals(5L, bTxt.size(), "a file carries its own size");
+        assertEquals(T1, bTxt.modified(), "and its own time");
+        var nested = find(data.children(), "nested");
+        assertNull(nested.size());
+        assertNull(nested.children(), "a folder that is not open comes without its entries");
+    }
+
+    @Test
+    void aRowsListingNeverReadsAFolderThatIsNotOpen() throws IOException {
+        Files.createDirectories(root.resolve("data/locked"));
+        Files.writeString(root.resolve("data/locked/secret.txt"), "x");
+        var locked = root.resolve("data/locked");
+        var mode = Files.getPosixFilePermissions(locked);
+        Files.setPosixFilePermissions(locked, Set.of());
+        try {
+            assumeFalse(Files.isReadable(locked), "this user reads a folder whatever its mode, as root does");
+            assertThrows(IOException.class, () -> WorkspaceFiles.listWorkspace(agentName, "", Set.of()),
+                    "the counted listing walks into the unreadable folder");
+
+            var data = find(WorkspaceFiles.listWorkspaceRows(agentName, "", Set.of("data")).entries(), "data");
+
+            assertNotNull(data.children());
+            assertEquals(List.of("locked"), data.children().stream().map(WorkspaceEntry::name).toList());
+            assertNull(find(data.children(), "locked").children());
+        } finally {
+            Files.setPosixFilePermissions(locked, mode);
+        }
+    }
+
+    @Test
+    void aRowsListingOfAFolderListsThatFolderAndRefusesWhatTheCountedOneRefuses() throws IOException {
+        Files.createDirectories(root.resolve("data/nested"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+
+        var listing = WorkspaceFiles.listWorkspaceRows(agentName, "data", Set.of());
+
+        assertEquals(List.of("data/nested", "data/b.txt"), listing.entries().stream().map(WorkspaceEntry::path).toList());
+        assertThrows(NoSuchFileException.class, () -> WorkspaceFiles.listWorkspaceRows(agentName, "missing", Set.of()));
+        assertThrows(NoSuchFileException.class, () -> WorkspaceFiles.listWorkspaceRows(agentName, "data/b.txt", Set.of()),
+                "a file is not a folder to list");
+        assertThrows(SecurityException.class, () -> WorkspaceFiles.listWorkspaceRows(agentName, "../x", Set.of()));
+    }
+
+    @Test
+    void aRowsListingOfAWorkspaceNeverMaterializedIsEmpty() throws IOException {
+        var listing = WorkspaceFiles.listWorkspaceRows("jclaw1247-missing-" + System.nanoTime(), "", Set.of());
+
+        assertEquals(0L, listing.total(), "an empty workspace's total is known without a walk");
+        assertEquals(List.of(), listing.entries());
     }
 
     @Test

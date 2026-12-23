@@ -20,7 +20,7 @@ function file(path: string, size = 10, isProtected = false): WorkspaceEntry {
 }
 
 function dir(path: string, children: WorkspaceEntry[]): WorkspaceEntry {
-  return { path, name: path.split('/').pop()!, kind: 'dir', size: children.reduce((n, c) => n + c.size, 0), modified: 1_763_380_800_000, protected: false, children }
+  return { path, name: path.split('/').pop()!, kind: 'dir', size: children.reduce((n, c) => n + (c.size ?? 0), 0), modified: 1_763_380_800_000, protected: false, children }
 }
 
 const LISTING: WorkspaceListing = {

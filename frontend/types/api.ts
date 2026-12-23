@@ -1217,16 +1217,20 @@ export interface WorkspaceEntry {
   path: string
   name: string
   kind: 'file' | 'dir'
-  size: number
-  /** Epoch ms: a file's last change; a folder's newest change, its own or anything's under it. */
-  modified: number
+  /** A folder's is everything under it, null in a `sizes=false` read, which counts no folder. */
+  size: number | null
+  /** Epoch ms: a file's last change; a folder's newest change, its own or anything's under it, or null as `size` is. */
+  modified: number | null
   protected: boolean
   children: WorkspaceEntry[] | null
 }
 
-/** GET /api/agents/:id/workspace-tree, one folder: `total` is the byte sum under that folder. */
+/**
+ * GET /api/agents/:id/workspace-tree, one folder: `total` is the byte sum under that folder, null in a
+ * `sizes=false` read of a workspace that holds anything.
+ */
 export interface WorkspaceListing {
-  total: number
+  total: number | null
   entries: WorkspaceEntry[]
 }
 

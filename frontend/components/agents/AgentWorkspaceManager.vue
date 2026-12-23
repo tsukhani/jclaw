@@ -18,12 +18,20 @@ const props = defineProps<{ agentId: number | null }>()
 // (1) Data layer: the root folder and every open folder under it, re-read whenever the agent
 // changes. A folder's entries arrive when it is opened (JF-658): the whole tree of a large
 // workspace was 30 MB and took seconds to walk. A folder whose `children` is null is not loaded.
+// A folder's size and newest change, and the total, need a walk of the whole workspace, 2.5 s on
+// 247k entries (2026-12-22), so the rows are read with `sizes=false` and counted apart.
 // Shallow: the tree is replaced along the changed path on each load, never mutated.
 const listing = shallowRef<WorkspaceListing | null>(null)
+// So a rows read carries no agent's counts onto another agent's rows.
+const listedFor = ref<number | null>(null)
 const loading = ref(false)
+const counting = ref(false)
 const error = ref<ApiErrorDetails | null>(null)
 const expandError = ref<ApiErrorDetails | null>(null)
+const countError = ref<ApiErrorDetails | null>(null)
 const latest = useLatestRequest()
+// Apart from the rows' token, so a rows read the pointer or a tick starts never drops a count on its way.
+const latestCount = useLatestRequest()
 // Declared here because the immediate watcher below resets it on an agent switch.
 const openDirs = ref<Record<string, boolean>>({})
 
@@ -44,14 +52,29 @@ function openPaths(under = ''): string[] {
 }
 
 // An open folder the new listing left unloaded, because it was opened while the read was on its
-// way, keeps the entries already shown until the next read brings them.
+// way, keeps the entries already shown until the next read brings them, and a folder the read did
+// not count keeps its last count.
 function carryOver(next: WorkspaceEntry[], prev: WorkspaceEntry[]): WorkspaceEntry[] {
   const before = new Map(prev.map(entry => [entry.path, entry]))
   return next.map((entry) => {
     const old = before.get(entry.path)
-    if (entry.kind !== 'dir' || !old?.children) return entry
-    if (entry.children) return { ...entry, children: carryOver(entry.children, old.children) }
-    return isOpen(entry.path) ? { ...entry, children: old.children } : entry
+    if (entry.kind !== 'dir' || old?.kind !== 'dir') return entry
+    const kept = { ...entry, size: entry.size ?? old.size, modified: entry.modified ?? old.modified }
+    if (!old.children) return kept
+    if (entry.children) return { ...kept, children: carryOver(entry.children, old.children) }
+    return isOpen(entry.path) ? { ...kept, children: old.children } : kept
+  })
+}
+
+// A count's folder sizes and times onto the rows on screen, which a later rows read may have
+// replaced while the count walked: a folder the count did not see keeps what it had.
+function withCounts(rows: WorkspaceEntry[], counted: WorkspaceEntry[]): WorkspaceEntry[] {
+  const byPath = new Map(counted.map(entry => [entry.path, entry]))
+  return rows.map((entry) => {
+    const count = byPath.get(entry.path)
+    if (entry.kind !== 'dir' || count?.kind !== 'dir') return entry
+    const children = entry.children && count.children ? withCounts(entry.children, count.children) : entry.children
+    return { ...entry, size: count.size, modified: count.modified, children }
   })
 }
 
@@ -63,25 +86,32 @@ function graft(entries: WorkspaceEntry[], path: string, children: WorkspaceEntry
   })
 }
 
-async function load(options?: { silent?: boolean }) {
+// The rows, and the counts too unless `count` is false.
+async function load(options?: { silent?: boolean, count?: boolean }) {
   const id = props.agentId
   const token = latest.begin()
   if (!id) {
+    latestCount.begin()
     listing.value = null
+    listedFor.value = null
     return
   }
-  // A background poll must not flash the header spinner or blank a visible error mid-flight.
+  // A background poll must not flash the header status or blank a visible error mid-flight.
   const silent = options?.silent === true
   if (!silent) {
     loading.value = true
     error.value = null
   }
+  const rows = $fetch<WorkspaceListing>(treeUrl(id), { query: { open: openPaths(), sizes: false } })
+  if (options?.count !== false) void count(id, silent)
   try {
-    const data = await $fetch<WorkspaceListing>(treeUrl(id), { query: { open: openPaths() } })
+    const data = await rows
     if (!latest.isCurrent(token)) return
     // A poll already in flight when the pointer or focus arrived is dropped, as poll() skips one.
     if (silent && inList.value) return
-    listing.value = listing.value ? { ...data, entries: carryOver(data.entries, listing.value.entries) } : data
+    const prev = listedFor.value === id ? listing.value : null
+    listing.value = prev ? { total: data.total ?? prev.total, entries: carryOver(data.entries, prev.entries) } : data
+    listedFor.value = id
     error.value = null
     loadMissing()
   }
@@ -94,6 +124,46 @@ async function load(options?: { silent?: boolean }) {
   }
   finally {
     if (latest.isCurrent(token)) loading.value = false
+  }
+}
+
+// Folder sizes and times, and the total, refresh once a minute rather than every tick, as the
+// Dashboard's workspace-size card does; a typed filter's search is such a walk too.
+const COUNT_MS = 60_000
+let countedAt = Number.NEGATIVE_INFINITY
+let searchedAt = Number.NEGATIVE_INFINITY
+
+function due(at: number) {
+  return performance.now() - at >= COUNT_MS
+}
+
+async function count(id: number, silent: boolean) {
+  const token = latestCount.begin()
+  // From the start, so a count that keeps failing still walks the workspace once a minute at most.
+  countedAt = performance.now()
+  if (!silent) counting.value = true
+  try {
+    const data = await $fetch<WorkspaceListing>(treeUrl(id), { query: { open: openPaths() } })
+    if (!latestCount.isCurrent(token)) return
+    // A count can move rows under a sort by Size or Modified, so it waits as a rows poll does.
+    if (silent && inList.value) return
+    const prev = listedFor.value === id ? listing.value : null
+    countError.value = null
+    if (prev) {
+      listing.value = { total: data.total, entries: withCounts(prev.entries, data.entries) }
+      return
+    }
+    listing.value = data
+    listedFor.value = id
+    error.value = null
+    loadMissing()
+  }
+  catch (e) {
+    if (!latestCount.isCurrent(token) || silent) return
+    countError.value = apiErrorDetails(e)
+  }
+  finally {
+    if (latestCount.isCurrent(token)) counting.value = false
   }
 }
 
@@ -142,6 +212,7 @@ async function search(q: string, options?: { silent?: boolean }) {
   const id = props.agentId
   const token = latestSearch.begin()
   if (!id) return
+  searchedAt = performance.now()
   const silent = options?.silent === true
   try {
     const data = await $fetch<WorkspaceMatches>(treeUrl(id), { query: { q } })
@@ -167,12 +238,13 @@ async function refresh() {
 watch(() => props.agentId, () => {
   openDirs.value = {}
   expandError.value = null
+  countError.value = null
   void load()
 }, { immediate: true })
 defineExpose({ reload: refresh })
 
 // Polled so a file a running agent writes appears without the operator clicking anything.
-// The listing is an attributes-only walk, so this cadence is affordable.
+// A rows read lists only the folders on screen, so this cadence is affordable; counts wait for COUNT_MS.
 const REFRESH_MS = 10_000
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -181,7 +253,11 @@ let timer: ReturnType<typeof setInterval> | null = null
 // Modified or Size never moves a row, and its buttons, out from under a click.
 function poll() {
   if (progress.value || inList.value) return
-  void (query.value ? search(query.value, { silent: true }) : load({ silent: true }))
+  if (query.value) {
+    if (due(searchedAt)) void search(query.value, { silent: true })
+    return
+  }
+  void load({ silent: true, count: due(countedAt) })
 }
 
 const pointerInList = ref(false)
@@ -330,12 +406,24 @@ function ordered(entries: WorkspaceEntry[]): WorkspaceEntry[] {
   const files = entries.filter(entry => entry.kind !== 'dir')
   if (key === 'name') return [...dirs.reverse(), ...files.reverse()]
   const sign = sortDir.value === 'asc' ? 1 : -1
-  const by = (a: WorkspaceEntry, b: WorkspaceEntry) => sign * (a[key] - b[key])
+  // A folder not counted yet sorts after the counted ones either way.
+  const by = (a: WorkspaceEntry, b: WorkspaceEntry) => {
+    const x = a[key]
+    const y = b[key]
+    if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0)
+    return sign * (x - y)
+  }
   return [...dirs.sort(by), ...files.sort(by)]
 }
 
+const NOT_COUNTED = '…'
+
 function modifiedLabel(entry: WorkspaceEntry) {
-  return formatDateTime(new Date(entry.modified).toISOString())
+  return entry.modified === null ? NOT_COUNTED : formatDateTime(new Date(entry.modified).toISOString())
+}
+
+function sizeLabel(size: number | null) {
+  return size === null ? NOT_COUNTED : formatSize(size)
 }
 
 // A filtered folder is shown open, since collapsing it would hide the very match that keeps it visible.
@@ -375,7 +463,11 @@ const capNotice = computed(() => {
 })
 
 // The header's total: the search's while one shows, since a poll then refreshes the search only.
-const total = computed(() => shownMatches.value?.total ?? listing.value?.total ?? 0)
+const total = computed(() => shownMatches.value?.total ?? listing.value?.total ?? null)
+const status = computed(() => {
+  if (loading.value) return 'Loading…'
+  return counting.value ? 'Counting sizes…' : ''
+})
 const listError = computed(() => error.value ?? (query.value ? searchError.value : null))
 
 // Colour and icon move together so the kind is readable without the colour.
@@ -458,14 +550,16 @@ function scrollLogToCurrent() {
 
 // Drops `gone` and its size from every folder above it and from the total, so the list shows the
 // delete at once; the re-read after the run then replaces it with the server's view. A folder
-// above it counts its size whether or not that folder's entries are loaded.
+// above it counts its size whether or not that folder's entries are loaded. A size not counted on
+// either side stays as it was until that re-read.
 function withoutEntry<T extends WorkspaceListing>(tree: T, gone: WorkspaceEntry): T {
+  const less = (size: number | null) => (size === null || gone.size === null ? size : size - gone.size)
   const prune = (list: WorkspaceEntry[]): WorkspaceEntry[] => {
     const out: WorkspaceEntry[] = []
     for (const entry of list) {
       if (entry.path === gone.path) continue
       if (gone.path.startsWith(`${entry.path}/`)) {
-        out.push({ ...entry, size: entry.size - gone.size, children: entry.children && prune(entry.children) })
+        out.push({ ...entry, size: less(entry.size), children: entry.children && prune(entry.children) })
       }
       else {
         out.push(entry)
@@ -473,7 +567,7 @@ function withoutEntry<T extends WorkspaceListing>(tree: T, gone: WorkspaceEntry)
     }
     return out
   }
-  return { ...tree, entries: prune(tree.entries), total: tree.total - gone.size }
+  return { ...tree, entries: prune(tree.entries), total: less(tree.total) }
 }
 
 function plural(count: number, noun: string) {
@@ -678,9 +772,10 @@ watch(() => props.agentId, () => {
       <div class="flex items-center gap-2">
         <span class="text-sm font-medium text-fg-strong">Workspace</span>
         <span
-          v-if="loading"
+          v-if="status"
           class="text-xs text-fg-muted"
-        >Loading…</span>
+          data-testid="workspace-status"
+        >{{ status }}</span>
       </div>
       <div class="flex items-center gap-3">
         <template v-if="listing && selecting">
@@ -732,11 +827,12 @@ watch(() => props.agentId, () => {
             Back up
           </a>
         </template>
+        <!-- As wide as "Total 9999.9 GB", so a count landing moves nothing beside the total. -->
         <span
           v-if="listing"
-          class="text-xs font-mono tabular-nums text-fg-muted"
+          class="min-w-[15ch] text-right text-xs font-mono tabular-nums text-fg-muted"
           data-testid="workspace-total"
-        >Total {{ formatSize(total) }}</span>
+        >Total {{ sizeLabel(total) }}</span>
       </div>
     </div>
 
@@ -946,6 +1042,12 @@ watch(() => props.agentId, () => {
     />
 
     <ApiErrorAlert
+      v-if="countError"
+      :error="countError"
+      class="px-4 pb-3"
+    />
+
+    <ApiErrorAlert
       v-if="listError"
       :error="listError"
       class="px-4 pb-3"
@@ -1133,13 +1235,15 @@ watch(() => props.agentId, () => {
             role="cell"
             class="w-48 shrink-0 text-right text-xs font-mono tabular-nums text-fg-muted max-sm:hidden"
             :data-testid="`ws-modified-${row.entry.path}`"
+            :aria-label="row.entry.modified === null ? 'Not counted yet' : undefined"
           >{{ modifiedLabel(row.entry) }}</span>
 
           <span
             role="cell"
             class="w-20 shrink-0 text-right text-xs font-mono tabular-nums text-fg-muted"
             :data-testid="`ws-size-${row.entry.path}`"
-          >{{ formatSize(row.entry.size) }}</span>
+            :aria-label="row.entry.size === null ? 'Not counted yet' : undefined"
+          >{{ sizeLabel(row.entry.size) }}</span>
 
           <!-- (3) Per-row actions area: download, then delete. Its minimum width keeps the
                columns above lined up on rows that show no delete button. -->

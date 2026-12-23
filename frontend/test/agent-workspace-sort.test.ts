@@ -24,7 +24,7 @@ function file(path: string, size: number, modified: number): WorkspaceEntry {
 }
 
 function dir(path: string, modified: number, children: WorkspaceEntry[]): WorkspaceEntry {
-  const size = children.reduce((n, c) => n + c.size, 0)
+  const size = children.reduce((n, c) => n + (c.size ?? 0), 0)
   return { path, name: path.split('/').pop()!, kind: 'dir', size, modified, protected: false, children }
 }
 

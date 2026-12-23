@@ -11,9 +11,11 @@ import { until } from './until'
 /**
  * JF-658 — the tree loads one folder at a time: the root first, then each folder as it is opened,
  * and a poll re-reads the root with every open folder in one request. A folder whose entries are
- * not loaded carries `children: null`.
+ * not loaded carries `children: null`. The root's rows (`rows: true`) and its count go as two reads
+ * (agent-workspace-counts.test.ts), and a poll sends the rows read.
  */
 const REFRESH_MS = 10_000
+const COUNT_MS = 60_000
 
 function file(path: string, size = 1024): WorkspaceEntry {
   return { path, name: path.split('/').pop()!, kind: 'file', size, modified: 1_763_380_800_000, protected: false, children: null }
@@ -28,7 +30,9 @@ const DOCS: WorkspaceListing = { total: 3072, entries: [folder('docs/deep', 1024
 const DEEP: WorkspaceListing = { total: 1024, entries: [file('docs/deep/plan.md')] }
 const BY_PATH: Record<string, WorkspaceListing> = { '': ROOT, 'docs': DOCS, 'docs/deep': DEEP }
 
-interface Asked { path: string, open: string[], q?: string }
+interface Asked { path: string, open: string[], q?: string, rows?: true }
+
+const ROOT_READS: Asked[] = [{ path: '', open: [], rows: true }, { path: '', open: [] }]
 
 /** Answers each read of the tree, recording what it asked for. */
 function serve(agentId: number, answer: (asked: Asked, event: H3Event) => unknown = asked => BY_PATH[asked.path]) {
@@ -39,6 +43,7 @@ function serve(agentId: number, answer: (asked: Asked, event: H3Event) => unknow
       path: typeof query.path === 'string' ? query.path : '',
       open: ([] as unknown[]).concat(query.open ?? []).map(String),
       ...(typeof query.q === 'string' ? { q: query.q } : {}),
+      ...(query.sizes === 'false' ? { rows: true as const } : {}),
     }
     requests.push(asked)
     return answer(asked, event)
@@ -95,7 +100,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const docs = deferred<WorkspaceListing>()
     const requests = serve(70, asked => asked.path === 'docs' ? docs.promise : BY_PATH[asked.path])
     const component = await mount(70)
-    expect(requests).toEqual([{ path: '', open: [] }])
+    expect(requests).toEqual(ROOT_READS)
     expect(rowPaths(component)).toEqual(CLOSED)
 
     await toggle(component, 'docs')
@@ -125,7 +130,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     await settle()
 
     expect(rowPaths(component)).toEqual(DOCS_OPEN)
-    expect(requests.map(asked => asked.path)).toEqual(['', 'docs'])
+    expect(requests).toEqual([...ROOT_READS, { path: 'docs', open: [] }])
   })
 
   it('closes a folder it could not read and says why, and tries again when it is reopened', async () => {
@@ -174,7 +179,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const polled = ['docs', 'docs/deep', 'docs/deep/new.md', 'docs/deep/plan.md', 'docs/guide.md', 'notes.md']
     await until(() => shows(component, polled))
 
-    expect(requests.at(-1)).toEqual({ path: '', open: ['docs', 'docs/deep'] })
+    expect(requests.at(-1)).toEqual({ path: '', open: ['docs', 'docs/deep'], rows: true })
     expect(rowPaths(component)).toEqual(polled)
     expect(component.find('[data-testid="workspace-total"]').text()).toBe(`Total ${formatSize(5120)}`)
   })
@@ -186,6 +191,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const polled: WorkspaceListing = { ...ROOT, total: 5120 }
     let rootReads = 0
     const requests = serve(74, (asked) => {
+      if (asked.path === '' && !asked.rows) return ROOT
       if (asked.path === '') return ++rootReads === 1 ? ROOT : polled
       return asked.path === 'docs' && asked.open.includes('docs/deep') ? docsWithDeep : BY_PATH[asked.path]
     })
@@ -199,7 +205,7 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
 
     vi.advanceTimersByTime(REFRESH_MS)
     await until(() => component.find('[data-testid="workspace-total"]').text() === `Total ${formatSize(5120)}`)
-    expect(requests.at(-1)).toEqual({ path: '', open: [] })
+    expect(requests.at(-1)).toEqual({ path: '', open: [], rows: true })
 
     await toggle(component, 'docs')
     await until(() => shows(component, DEEP_OPEN))
@@ -212,15 +218,15 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     const poll = deferred<WorkspaceListing>()
     let reads = 0
     const requests = serve(75, (asked) => {
-      if (asked.path !== '') return BY_PATH[asked.path]
+      if (asked.path !== '' || !asked.rows) return BY_PATH[asked.path]
       reads += 1
       return reads === 1 ? ROOT : poll.promise
     })
     const component = await mount(75)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => requests.length >= 2)
-    expect(requests.at(-1)).toEqual({ path: '', open: [] })
+    await until(() => requests.length >= 3)
+    expect(requests.at(-1)).toEqual({ path: '', open: [], rows: true })
     await toggle(component, 'docs')
     await until(() => shows(component, DOCS_OPEN))
     expect(rowPaths(component)).toEqual(DOCS_OPEN)
@@ -229,31 +235,40 @@ describe('AgentWorkspaceManager — one folder at a time', () => {
     await settle()
 
     expect(rowPaths(component)).toEqual(DOCS_OPEN)
-    expect(requests.map(asked => asked.path)).toEqual(['', '', 'docs'])
+    expect(requests).toEqual([...ROOT_READS, { path: '', open: [], rows: true }, { path: 'docs', open: [] }])
   })
 
-  it('re-runs the search, not the tree, on a poll while a filter is typed', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  it('re-runs the search, not the tree, once a minute while a filter is typed', async () => {
+    // performance.now() times the search's minute; until() keeps the real Date for its own deadline.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
     const matches: WorkspaceMatches = { total: 4096, entries: [file('notes.md')], matches: 1, shown: 1 }
     const requests = serve(76, asked => asked.q ? matches : BY_PATH[asked.path])
     const component = await mount(76)
     await component.find('[data-testid="workspace-filter"]').setValue('notes')
-    await vi.waitFor(() => expect(rowPaths(component)).toEqual(['notes.md']))
+    await until(() => isDeepStrictEqual(rowPaths(component), ['notes.md']))
+    const searched = [...ROOT_READS, { path: '', open: [], q: 'notes' }]
+    expect(requests).toEqual(searched)
+
+    for (let tick = 1; tick < COUNT_MS / REFRESH_MS; tick++) vi.advanceTimersByTime(REFRESH_MS)
+    await settle()
+    expect(requests).toEqual(searched)
 
     vi.advanceTimersByTime(REFRESH_MS)
-    await until(() => requests.length >= 3)
+    await until(() => requests.length > searched.length)
 
-    expect(requests).toEqual([{ path: '', open: [] }, { path: '', open: [], q: 'notes' }, { path: '', open: [], q: 'notes' }])
+    expect(requests).toEqual([...searched, { path: '', open: [], q: 'notes' }])
   })
 
   it('keeps a tick made in a search inside a folder the tree has not loaded, and deletes it from the sizes above it', async () => {
     const guide: WorkspaceMatches = { total: 4096, entries: [folder('docs', 3072, [file('docs/guide.md', 2048)])], matches: 1, shown: 1 }
     const reread = deferred<WorkspaceListing>()
-    let reads = 0
+    const reads = { rows: 0, counted: 0 }
     serve(77, (asked) => {
       if (asked.q) return guide
-      reads += 1
-      return reads <= 2 ? ROOT : reread.promise
+      const kind = asked.rows ? 'rows' : 'counted'
+      reads[kind] += 1
+      // The mount's and the reload's reads answer at once; the re-read after the delete is slow.
+      return reads[kind] <= 2 ? ROOT : reread.promise
     })
     const deleted = vi.fn(() => ({ status: 'ok', path: 'docs/guide.md' }))
     registerEndpoint('/api/agents/77/workspace-tree/docs/guide.md', { method: 'DELETE', handler: deleted })

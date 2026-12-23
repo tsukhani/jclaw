@@ -145,14 +145,18 @@ public final class WorkspaceFiles {
      * list is a folder known to hold nothing (or, in a search, nothing that matches).
      * {@code modified} is epoch milliseconds: a file's last-modified time, and for a directory
      * the newest of its own and every entry's under it, since a directory's own time moves only
-     * when an entry directly in it is added, removed or renamed.
+     * when an entry directly in it is added, removed or renamed. A folder's {@code size} and
+     * {@code modified} are null in a {@link #listWorkspaceRows} listing, which walks no subtree.
      */
-    public record WorkspaceEntry(String path, String name, String kind, long size, long modified,
+    public record WorkspaceEntry(String path, String name, String kind, @Nullable Long size, @Nullable Long modified,
                                  @SerializedName("protected") boolean isProtected,
                                  @Nullable List<WorkspaceEntry> children) {}
 
-    /** One folder's listing: {@code total} is the byte sum of every file under that folder. */
-    public record WorkspaceListing(long total, List<WorkspaceEntry> entries) {}
+    /**
+     * One folder's listing: {@code total} is the byte sum of every file under that folder, null in a
+     * {@link #listWorkspaceRows} listing of a workspace that holds anything.
+     */
+    public record WorkspaceListing(@Nullable Long total, List<WorkspaceEntry> entries) {}
 
     /**
      * A name search over a whole workspace: {@code entries} holds the matches, each nested
@@ -187,20 +191,45 @@ public final class WorkspaceFiles {
     public static WorkspaceListing listWorkspace(String agentName, String folder, Set<String> open)
             throws IOException {
         var root = acquireWorkspacePath(agentName, "");
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            if (folder.isEmpty()) return new WorkspaceListing(0, List.of());
-            throw new NoSuchFileException(folder);
-        }
-        var dir = root;
-        if (!folder.isEmpty()) {
-            acquireContained(root, folder);
-            dir = root.resolve(folder).normalize();
-            if (!dir.startsWith(root)) throw new SecurityException("Path escapes workspace root: " + folder);
-            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(folder);
-        }
+        var dir = listedFolder(root, folder);
+        if (dir == null) return new WorkspaceListing(0L, List.of());
         var entries = new ArrayList<WorkspaceEntry>();
         var subtree = walk(root, dir, entries, open);
         return new WorkspaceListing(subtree.size(), entries);
+    }
+
+    /**
+     * {@link #listWorkspace} without what only a walk of a folder's whole subtree tells: each folder's
+     * size and newest change, and the total, are null, and no folder but {@code folder} and the open
+     * ones under it is read. The page shows these rows first, since the counted listing of a
+     * 247k-entry workspace took 2.5 s (2026-12-22).
+     *
+     * @throws SecurityException     when the folder resolves outside the workspace root
+     * @throws NoSuchFileException   when {@code folder} names no real folder (a link is not one)
+     * @throws IOException           when a directory cannot be read
+     */
+    public static WorkspaceListing listWorkspaceRows(String agentName, String folder, Set<String> open)
+            throws IOException {
+        var root = acquireWorkspacePath(agentName, "");
+        var dir = listedFolder(root, folder);
+        if (dir == null) return new WorkspaceListing(0L, List.of());
+        var entries = new ArrayList<WorkspaceEntry>();
+        listRows(root, dir, entries, open);
+        return new WorkspaceListing(null, entries);
+    }
+
+    /** The folder a listing reads, or null for the root of a workspace that was never materialized. */
+    private static @Nullable Path listedFolder(Path root, String folder) throws NoSuchFileException {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            if (folder.isEmpty()) return null;
+            throw new NoSuchFileException(folder);
+        }
+        if (folder.isEmpty()) return root;
+        acquireContained(root, folder);
+        var dir = root.resolve(folder).normalize();
+        if (!dir.startsWith(root)) throw new SecurityException("Path escapes workspace root: " + folder);
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(folder);
+        return dir;
     }
 
     /**
@@ -252,13 +281,34 @@ public final class WorkspaceFiles {
         return new Subtree(size, newest);
     }
 
+    /** Lists {@code dir}'s entries in {@code out}, descending only into the folders in {@code open}. */
+    private static void listRows(Path root, Path dir, List<WorkspaceEntry> out, Set<String> open) throws IOException {
+        try (var children = Files.newDirectoryStream(dir)) {
+            for (var child : children) {
+                var seen = see(root, child);
+                if (seen == null) continue;
+                if (!seen.attrs().isDirectory()) {
+                    out.add(seen.file(dir.equals(root)));
+                    continue;
+                }
+                List<WorkspaceEntry> nested = null;
+                if (open.contains(seen.relative())) {
+                    nested = new ArrayList<>();
+                    listRows(root, child, nested, open);
+                }
+                out.add(seen.folder(null, null, nested));
+            }
+        }
+        out.sort(FOLDERS_FIRST_BY_NAME);
+    }
+
     /** One entry of a walk, its attributes read without following a link. */
     private record Seen(Path child, String relative, BasicFileAttributes attrs) {
         String name() { return child.getFileName().toString(); }
 
         long modified() { return attrs.lastModifiedTime().toMillis(); }
 
-        WorkspaceEntry folder(long size, long modified, @Nullable List<WorkspaceEntry> children) {
+        WorkspaceEntry folder(@Nullable Long size, @Nullable Long modified, @Nullable List<WorkspaceEntry> children) {
             return new WorkspaceEntry(relative, name(), "dir", size, modified, false, children);
         }
 
