@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.WorkspaceFiles;
 import services.WorkspaceFiles.WorkspaceEntry;
+import utils.AppClock;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -12,6 +13,9 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
@@ -286,6 +290,41 @@ class WorkspaceListingTest extends UnitTest {
         assertEquals("file", inner.kind());
         assertEquals(Files.readAttributes(root.resolve("data/inner"), BasicFileAttributes.class,
                 LinkOption.NOFOLLOW_LINKS).size(), inner.size(), "a link counts its own bytes, not its target's");
+    }
+
+    private long dataSizeAt(Instant at) throws IOException {
+        var listing = AppClock.callWith(Clock.fixed(at, ZoneOffset.UTC),
+                () -> WorkspaceFiles.listWorkspace(agentName, "", Set.of()));
+        return find(listing.entries(), "data").size();
+    }
+
+    @Test
+    void aChangeMadeAroundJClawShowsOnceItsFolderIsRecounted() throws Exception {
+        Files.createDirectories(root.resolve("data"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        var t0 = Instant.parse("2026-12-23T00:00:00Z");
+        assertEquals(5L, dataSizeAt(t0));
+
+        Files.writeString(root.resolve("data/c.txt"), "abc");
+
+        assertEquals(5L, dataSizeAt(t0.plusSeconds(59)), "a count under a minute old is served as it is");
+        assertEquals(5L, dataSizeAt(t0.plusSeconds(60)), "a minute-old count is served while its recount runs");
+        AwaitFixture.await().untilAsserted(() -> assertEquals(8L, dataSizeAt(t0.plusSeconds(60))));
+    }
+
+    @Test
+    void aDeleteOrAWriteThroughJClawShowsInTheFolderSizeAtOnce() throws Exception {
+        Files.createDirectories(root.resolve("data/nested"));
+        Files.writeString(root.resolve("data/b.txt"), "hello");
+        Files.writeString(root.resolve("data/nested/a.bin"), "abc");
+        var t0 = Instant.parse("2026-12-23T00:00:00Z");
+        assertEquals(8L, dataSizeAt(t0));
+
+        assertEquals(WorkspaceFiles.DeleteOutcome.DELETED, WorkspaceFiles.deleteWorkspaceEntry(agentName, "data/b.txt"));
+        assertEquals(3L, dataSizeAt(t0.plusSeconds(1)), "the delete dropped data's count");
+
+        assertTrue(WorkspaceFiles.writeAgentFile(agentName, "data/nested/new.txt", "1234567"));
+        assertEquals(10L, dataSizeAt(t0.plusSeconds(2)), "the write two folders down dropped data's count too");
     }
 
     @Test

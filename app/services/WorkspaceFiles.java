@@ -171,12 +171,18 @@ public final class WorkspaceFiles {
                     .thenComparing(WorkspaceEntry::name, String.CASE_INSENSITIVE_ORDER);
 
     /** A folder's whole subtree: its byte sum and newest change, or {@code Long.MIN_VALUE} when empty. */
-    private record Subtree(long size, long newest) {}
+    public record Subtree(long size, long newest) {}
+
+    /** Each closed row folder's last count, recounted behind a listing once a minute old, as the dashboard's size card is. */
+    private static final WorkspaceFolderCounts folderCounts =
+            new WorkspaceFolderCounts((root, dir) -> walk(root, dir, null, Set.of()), Duration.ofSeconds(60), 10_000);
 
     /**
      * Attribute-only listing of one folder of an agent's workspace (JCLAW-1247, JF-658): a
      * folder's size and newest change cover its whole subtree, dotfiles are listed like any
-     * other entry, and no file is opened. A folder in {@code open} carries its own entries too,
+     * other entry, and no file is opened. A closed folder's are its last count, which
+     * {@link WorkspaceFolderCounts} redoes once a minute old, so a change made around this
+     * class can show up to a recount late. A folder in {@code open} carries its own entries too,
      * so a page refreshes everything it shows in one walk; any other folder's children are null.
      * Symlinks are never followed: one that resolves outside the root is dropped by the guard,
      * one inside is listed as a file of the link's own size. A workspace that was never
@@ -265,7 +271,8 @@ public final class WorkspaceFiles {
                 if (seen == null) continue;
                 if (seen.attrs().isDirectory()) {
                     var nested = out != null && open.contains(seen.relative()) ? new ArrayList<WorkspaceEntry>() : null;
-                    var sub = walk(root, child, nested, open);
+                    // A closed row takes its folder's last count; a pure count, as a recount is, walks everything.
+                    var sub = out != null && nested == null ? folderCounts.countOf(root, child) : walk(root, child, nested, open);
                     var modified = Math.max(seen.modified(), sub.newest());
                     size += sub.size();
                     newest = Math.max(newest, modified);
@@ -412,6 +419,7 @@ public final class WorkspaceFiles {
         } finally {
             // A removal that fails partway has still removed most of the subtree.
             fileCache.invalidate(agentName + "/" + relative);
+            folderCounts.forget(target);
             invalidateWorkspaceSize();
         }
         EventLogger.info(LOG_CATEGORY, "Deleted workspace entry %s/%s".formatted(agentName, relative));
@@ -723,6 +731,8 @@ public final class WorkspaceFiles {
                 if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) deleteRecursively(path);
             } catch (IOException | UncheckedIOException e) {
                 if (failure == null) failure = e.getMessage();
+            } finally {
+                folderCounts.forget(path);
             }
         }
         if (failure != null) {
@@ -1175,6 +1185,7 @@ public final class WorkspaceFiles {
             Files.createDirectories(path.getParent());
             NoFollowWrite.writeString(path, content);
             fileCache.invalidate(agentName + "/" + filename);
+            folderCounts.forget(path);
             return true;
         } catch (SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, "Path traversal blocked for %s/%s: %s"
@@ -1202,6 +1213,8 @@ public final class WorkspaceFiles {
             }
             Files.createDirectories(dest.getParent());
             Files.move(src, dest);
+            folderCounts.forget(src);
+            folderCounts.forget(dest);
             EventLogger.info(LOG_CATEGORY, "Moved agent workspace %s -> %s"
                     .formatted(src.getFileName(), dest.getFileName()));
         } catch (IOException e) {
@@ -1222,6 +1235,8 @@ public final class WorkspaceFiles {
         } catch (IOException | UncheckedIOException e) {
             EventLogger.warn(LOG_CATEGORY, "Failed to remove workspace for deleted agent %s: %s"
                     .formatted(agentName, e.getMessage()));
+        } finally {
+            folderCounts.forget(dir);
         }
     }
 }
