@@ -1294,9 +1294,10 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * Run the round-1 streaming call and retry once on transient HTTP 5xx errors, unless the turn's smaller resend takes
-     * the retry's place ({@link #smallerResendFollows}). Returns {@code null} when cancellation fired during either
-     * await. A {@code started} call, already dispatched, is awaited in place of the first.
+     * Run the round-1 streaming call and retry once on transient HTTP 5xx errors that came before any delta reached the
+     * reader, unless the turn's smaller resend takes the retry's place ({@link #smallerResendFollows}). Returns
+     * {@code null} when cancellation fired during either await. A {@code started} call, already dispatched, is awaited
+     * in place of the first.
      *
      * <p>JCLAW-1182: the dispatch is secondary-aware, the way the synchronous loop's has been
      * since JCLAW-300. It fails over only while the user cannot see the switch: on a breaker
@@ -1323,8 +1324,11 @@ final class StreamingAgentRunner {
         // JCLAW-1188: a breaker's refusal is not transient — retrying re-enters the same open
         // breaker and can spend a HALF_OPEN permit the first refusal was waiting on.
         // An unread call has retried already, as the sync engine's does.
+        // Not once a delta reached the reader, the failover's rule: no frame takes the partial text or thinking back,
+        // so the retry's answer, from the top, would follow it on screen.
         if (!StreamedCall.unread() && accumulator.error() instanceof LlmProvider.LlmException.ServerError
                 && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)
+                && !accumulator.deltaSent()
                 && !smallerResendFollows(agent, conversation, primary, messages, tools, overflow, accumulator)) {
             EventLogger.warn("llm", agent.name, channelType, "Retrying streaming after transient error");
             accumulator = StreamedCall.start(

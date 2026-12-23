@@ -1146,10 +1146,68 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaGetsNoSmallerResend() throws Exception {
+    void aFirstStreamedRound5xxRefusingForLengthAfterItsFirstDeltaGetsNeitherASmallerResendNorTheRetry()
+            throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, textThenServerErrorRefusingForLength("Partial answer"),
-                text("Answer after the retry."), text("never sent"));
+                text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertEquals(List.of("Partial answer"), harness.tokens);
+        assertEquals(List.of("primary"), calls, "either would answer again from the top, after text the reader saw");
+        assertEquals(STREAM_REFUSAL, harness.error.get().getMessage());
+        assertNull(harness.completed.get());
+    }
+
+    // --- JF-1389: round 1's 5xx retry, like the failover, is made only while the reader has been shown nothing ---
+
+    private static final String STREAM_SERVER_ERROR = "Stream error: {\"error\":{\"code\":500,"
+            + "\"message\":\"The server had an error.\",\"type\":\"server_error\"}}";
+    private static final String STREAM_REFUSAL = "Stream error: {\"error\":{\"message\":\"This model's maximum "
+            + "context length is 100000 tokens.\",\"type\":\"server_error\",\"code\":\"context_length_exceeded\"}}";
+
+    @Test
+    void aFirstStreamedRound5xxAfterItsFirstDeltaIsNotRetriedSoTheReaderIsShownThatTextOnce() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, textThenServerError("Partial answer"),
+                text("Partial answer, and the rest of it."));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertEquals(List.of("Partial answer"), harness.tokens,
+                "a retry answers again from the top, and its text would follow the partial text on the reader's screen");
+        assertEquals(List.of("primary"), calls);
+        assertEquals(STREAM_SERVER_ERROR, harness.error.get().getMessage());
+        assertNull(harness.completed.get());
+    }
+
+    @Test
+    void aFirstStreamedRound5xxAfterOnlyThinkingIsNotRetriedEither() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, reasoningThenServerError("Weighing it up"), text("never sent"));
+        var name = register("primary", primary);
+        var convo = seededConversation(persistAgent(name, null));
+
+        var harness = stream(convo);
+
+        assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+        assertEquals(List.of("Weighing it up"), harness.reasoning, "the reader was shown the thinking");
+        assertEquals(List.of(), harness.tokens);
+        assertEquals(List.of("primary"), calls);
+        assertEquals(STREAM_SERVER_ERROR, harness.error.get().getMessage());
+    }
+
+    @Test
+    void aFirstStreamedRound5xxBeforeAnyDeltaIsRetriedOnceAndTheReaderIsShownOnlyTheRetrysAnswer() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, serverError(), text("Answer after the retry."), text("never sent"));
         var name = register("primary", primary);
         var convo = seededConversation(persistAgent(name, null));
 
@@ -1157,11 +1215,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
         assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
         assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals(List.of("Answer after the retry."), harness.tokens);
         assertEquals("Answer after the retry.", harness.completed.get());
         assertEquals(List.of("primary", "primary"), calls);
-        assertEquals(sent(primary.bodies.get(0)), sent(primary.bodies.get(1)),
-                "no smaller resend follows output the reader saw: the second call is round 1's untrimmed 5xx retry, "
-                        + "and whether that retry should follow output is open (JF-1389)");
     }
 
     @Test
@@ -1922,6 +1978,14 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 + "\"type\":\"server_error\"}}\n\n");
     }
 
+    /** A stream that sends {@code thinking} as reasoning, no reply text, and then fails with a server error frame. */
+    private static Reply reasoningThenServerError(String thinking) {
+        return new Reply(200, "data: {\"id\":\"c1\",\"model\":\"" + MODEL + "\",\"choices\":[{\"index\":0,"
+                + "\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"" + thinking + "\"}}]}\n\n"
+                + "data: {\"error\":{\"code\":500,\"message\":\"The server had an error.\","
+                + "\"type\":\"server_error\"}}\n\n");
+    }
+
     /** {@link #textThenServerError} whose error frame refuses the request for length. */
     private static Reply textThenServerErrorRefusingForLength(String delta) {
         return new Reply(200, "data: {\"id\":\"c1\",\"model\":\"" + MODEL + "\",\"choices\":[{\"index\":0,"
@@ -2430,6 +2494,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         final AtomicReference<String> completed = new AtomicReference<>();
         final AtomicReference<Exception> error = new AtomicReference<>();
         final CountDownLatch terminated = new CountDownLatch(1);
+        /** The reply text and the thinking the reader was sent, in the order they came. */
+        final List<String> tokens = new CopyOnWriteArrayList<>();
+        final List<String> reasoning = new CopyOnWriteArrayList<>();
     }
 
     private static AgentRunner.StreamingCallbacks callbacks() {
@@ -2442,7 +2509,7 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private static Harness stream(Conversation convo, String message) {
         var h = new Harness();
-        var cb = new AgentRunner.StreamingCallbacks(_ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {},
+        var cb = new AgentRunner.StreamingCallbacks(_ -> {}, h.tokens::add, h.reasoning::add, _ -> {}, _ -> {},
                 content -> { h.completed.set(content); h.terminated.countDown(); },
                 error -> { h.error.set(error); h.terminated.countDown(); },
                 h.terminated::countDown);
