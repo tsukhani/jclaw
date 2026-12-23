@@ -233,9 +233,13 @@ public class ApiAuthController extends Controller {
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = AuthStatusResponse.class)))
     @AgentAccess(OPERATOR_ONLY)
     public static void status() {
+        renderJSON(gson.toJson(new AuthStatusResponse(passwordSet())));
+    }
+
+    /** Whether an admin password is set: none on a fresh install, nor after {@code jclaw.sh reset} clears it. */
+    public static boolean passwordSet() {
         var hash = ConfigService.get(PASSWORD_HASH_KEY);
-        var passwordSet = hash != null && !hash.isBlank();
-        renderJSON(gson.toJson(new AuthStatusResponse(passwordSet)));
+        return hash != null && !hash.isBlank();
     }
 
     /** POST /api/auth/setup — unauthenticated but only accepted when no

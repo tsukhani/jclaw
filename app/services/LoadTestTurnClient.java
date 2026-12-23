@@ -51,15 +51,21 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
      *                   drained, so its times include the wait
      * @param ttftMs     from the start's send to the turn's own first {@code token} frame; -1 when none came
      * @param durationMs from the start's send to the turn's own terminal frame, or to the failure
+     * @param failure    why it failed, for the operator reading the run (the request and its answer, or the frame that
+     *                   ended the turn); null for a turn that completed
      */
-    public record Outcome(boolean completed, boolean queued, long ttftMs, long durationMs) {
+    public record Outcome(boolean completed, boolean queued, long ttftMs, long durationMs, @Nullable String failure) {
 
-        public static Outcome failed(long ttftMs, long durationMs) {
-            return new Outcome(false, false, ttftMs, durationMs);
+        public static Outcome failed(long ttftMs, long durationMs, String failure) {
+            return new Outcome(false, false, ttftMs, durationMs, failure);
         }
     }
 
+    /** How much of an error frame's text a failure quotes. */
+    private static final int QUOTED = 200;
+
     private static final MediaType JSON = MediaType.get(HttpKeys.APPLICATION_JSON);
+    private static final String START = "POST /api/chat/turn";
     private static final String DATA = "data: ";
     // A delta frame opens with its type (TurnFrames.Chunk), so the frequent ones skip the parse.
     private static final String TOKEN_DELTA = DATA + "{\"type\":\"token\"";
@@ -71,20 +77,36 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
 
     private enum QueueState { IDLE, BUSY, UNREADABLE }
 
-    /** A start's {@code status}, empty for a refusal, and a {@code queued} one's place in line. */
-    private record Answer(String status, int position) {
+    /** A start's {@code status}, empty for a refusal, a {@code queued} one's place in line, and why a refusal was one. */
+    private record Answer(String status, int position, @Nullable String refusal) {
 
-        static final Answer REFUSED = new Answer("", 0);
+        static Answer refused(String why) {
+            return new Answer("", 0, why);
+        }
+    }
+
+    /** The idle check's answer, and why it could not be read. */
+    private record QueueAnswer(QueueState state, @Nullable String unreadable) {
+
+        static final QueueAnswer IDLE = new QueueAnswer(QueueState.IDLE, null);
+        static final QueueAnswer BUSY = new QueueAnswer(QueueState.BUSY, null);
+    }
+
+    /** A request the server answered with something other than 200, its message the failure to report. */
+    private static final class Refused extends IOException {
+        Refused(String failure) {
+            super(failure);
+        }
     }
 
     /**
      * {@code turn} names the turn a deadline belongs to, so one that fired as its turn ended is not the next one's;
      * {@code turnId} is the id an {@code init} carries, which a stop names (JF-226).
      */
-    private record Event(Kind kind, long atNanos, @Nullable Object turn, @Nullable Long turnId) {
+    private record Event(Kind kind, long atNanos, @Nullable Object turn, @Nullable Long turnId, @Nullable String ending) {
 
         static Event of(Kind kind, long atNanos) {
-            return new Event(kind, atNanos, null, null);
+            return new Event(kind, atNanos, null, null, null);
         }
     }
 
@@ -119,10 +141,11 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
     @Override
     public Outcome runTurn(String body) {
         long waiting = System.nanoTime();
-        if (!awaitIdle(http, baseUrl, cookie, conversationId, deadlines, turnTimeout)) {
+        var notIdle = awaitIdle(http, baseUrl, cookie, conversationId, deadlines, turnTimeout);
+        if (notIdle != null) {
             // What holds the conversation may already have frames on this subscription.
             closeSubscription();
-            return Outcome.failed(-1, msSince(waiting, System.nanoTime()));
+            return Outcome.failed(-1, msSince(waiting, System.nanoTime()), notIdle);
         }
         long opening = System.nanoTime();
         var sub = subscription;
@@ -132,34 +155,37 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
             sub = null;
         }
         if (sub == null) {
+            var path = "/api/conversations/" + conversationId + "/stream";
             try {
-                sub = Subscription.open(http, request("/api/conversations/" + conversationId + "/stream").get().build());
-            } catch (IOException _) {
-                return Outcome.failed(-1, msSince(opening, System.nanoTime()));
+                sub = Subscription.open(http, request(path).get().build());
+            } catch (IOException e) {
+                return Outcome.failed(-1, msSince(opening, System.nanoTime()), failure("GET " + path, e));
             }
             subscription = sub;
         }
         var events = sub.events;
         var turn = new Object();
         long t0 = System.nanoTime();
-        Runnable expire = () -> events.add(new Event(Kind.DEADLINE, System.nanoTime(), turn, null));
+        Runnable expire = () -> events.add(new Event(Kind.DEADLINE, System.nanoTime(), turn, null, null));
         var deadline = deadlines.schedule(expire, turnTimeout.toNanos(), TimeUnit.NANOSECONDS);
         try {
             Answer answer;
             try {
                 answer = start(body);
-            } catch (IOException _) {
+            } catch (IOException e) {
                 lose(null);
-                return Outcome.failed(-1, msSince(t0, System.nanoTime()));
+                return Outcome.failed(-1, msSince(t0, System.nanoTime()), failure(START, e));
             }
             return switch (answer.status()) {
                 case "started" -> read(events, turn, t0, 0);
                 case "queued" -> read(events, turn, t0, answer.position());
-                case "command" -> new Outcome(true, false, -1, msSince(t0, System.nanoTime()));
+                case "command" -> new Outcome(true, false, -1, msSince(t0, System.nanoTime()), null);
                 default -> {
                     // A 500 can come after the turn began on the stream, its frames on their way to this subscription.
                     closeSubscription();
-                    yield Outcome.failed(-1, msSince(t0, System.nanoTime()));
+                    var refusal = answer.refusal();
+                    yield Outcome.failed(-1, msSince(t0, System.nanoTime()),
+                            refusal != null ? refusal : START + " answered status '" + answer.status() + "'");
                 }
             };
         } finally {
@@ -181,7 +207,7 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 lose(turnId);
-                return new Outcome(false, queued, ttftMs, msSince(t0, System.nanoTime()));
+                return new Outcome(false, queued, ttftMs, msSince(t0, System.nanoTime()), "the run was interrupted");
             }
             boolean own = stillAhead == 0;
             // An enum switch: javac takes a `when` guard only on a pattern label, so each arm's condition stays an if.
@@ -196,17 +222,21 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
                     if (!own) {
                         stillAhead--;
                     } else {
-                        return new Outcome(event.kind() == Kind.COMPLETE, queued, ttftMs, msSince(t0, event.atNanos()));
+                        boolean completed = event.kind() == Kind.COMPLETE;
+                        return new Outcome(completed, queued, ttftMs, msSince(t0, event.atNanos()),
+                                completed ? null : event.ending());
                     }
                 }
                 case CLOSED -> {
                     lose(turnId);
-                    return new Outcome(false, queued, ttftMs, msSince(t0, event.atNanos()));
+                    return new Outcome(false, queued, ttftMs, msSince(t0, event.atNanos()),
+                            "the conversation stream closed before the turn ended");
                 }
                 case DEADLINE -> {
                     if (event.turn() == turn) {
                         lose(turnId);
-                        return new Outcome(false, queued, ttftMs, msSince(t0, event.atNanos()));
+                        return new Outcome(false, queued, ttftMs, msSince(t0, event.atNanos()),
+                                "no terminal frame within " + span(turnTimeout));
                     }
                 }
             }
@@ -219,15 +249,15 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         call.timeout().timeout(turnTimeout.toNanos(), TimeUnit.NANOSECONDS);
         try (var response = call.execute()) {
             var text = response.body().string();
-            if (response.code() != 200) return Answer.REFUSED;
+            if (response.code() != 200) return Answer.refused(refusal(START, response.code(), text));
             try {
                 var answer = JsonParser.parseString(text).getAsJsonObject();
-                if (!answer.has("status")) return Answer.REFUSED;
+                if (!answer.has("status")) return Answer.refused(START + " answered 200 without a status");
                 // Behind at least the turn holding the conversation, whatever the answer says.
                 int position = answer.has("position") ? answer.get("position").getAsInt() : 1;
-                return new Answer(answer.get("status").getAsString(), Math.max(1, position));
+                return new Answer(answer.get("status").getAsString(), Math.max(1, position), null);
             } catch (RuntimeException _) {
-                return Answer.REFUSED;
+                return Answer.refused(START + " answered 200 with an answer it could not read");
             }
         }
     }
@@ -271,19 +301,21 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
     }
 
     /**
-     * Whether {@code GET /api/conversations/{id}/queue} reported the conversation idle within {@code limit}. False once
-     * {@code limit} passes with a turn still holding it, or at an answer that cannot be read, which says nothing about
-     * what holds it. A busy conversation is asked again after a few milliseconds.
+     * Wait until {@code GET /api/conversations/{id}/queue} reports the conversation idle, for at most {@code limit}.
+     * Null once it does, else why not: {@code limit} passed with a turn still holding it, or an answer that cannot be
+     * read, which says nothing about what holds it. A busy conversation is asked again after a few milliseconds.
      */
-    public static boolean awaitIdle(OkHttpClient http, String baseUrl, String cookie, long conversationId,
-                                    ScheduledExecutorService scheduler, Duration limit) {
-        var request = new Request.Builder().url(baseUrl + "/api/conversations/" + conversationId + "/queue")
-                .header("Cookie", cookie).get().build();
+    public static @Nullable String awaitIdle(OkHttpClient http, String baseUrl, String cookie, long conversationId,
+                                             ScheduledExecutorService scheduler, Duration limit) {
+        var path = "/api/conversations/" + conversationId + "/queue";
+        var request = new Request.Builder().url(baseUrl + path).header("Cookie", cookie).get().build();
         long giveUpAt = System.nanoTime() + limit.toNanos();
         while (true) {
-            var state = queueState(http, request);
-            if (state != QueueState.BUSY) return state == QueueState.IDLE;
-            if (System.nanoTime() >= giveUpAt || !pause(scheduler)) return false;
+            var answer = queueState(http, request, "GET " + path);
+            if (answer.state() == QueueState.IDLE) return null;
+            if (answer.state() == QueueState.UNREADABLE) return answer.unreadable();
+            if (System.nanoTime() >= giveUpAt) return "the conversation was still busy after " + span(limit);
+            if (!pause(scheduler)) return "the run ended while the conversation was busy";
         }
     }
 
@@ -302,17 +334,63 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
         return true;
     }
 
-    private static QueueState queueState(OkHttpClient http, Request request) {
+    private static QueueAnswer queueState(OkHttpClient http, Request request, String what) {
         var call = http.newCall(request);
         call.timeout().timeout(10, TimeUnit.SECONDS);
         try (var response = call.execute()) {
-            if (response.code() != 200) return QueueState.UNREADABLE;
-            var answer = JsonParser.parseString(response.body().string()).getAsJsonObject();
-            if (!answer.has("busy")) return QueueState.UNREADABLE;
-            return answer.get("busy").getAsBoolean() ? QueueState.BUSY : QueueState.IDLE;
-        } catch (IOException | RuntimeException _) {
-            return QueueState.UNREADABLE;
+            var text = response.body().string();
+            if (response.code() != 200) return unreadable(refusal(what, response.code(), text));
+            var answer = JsonParser.parseString(text).getAsJsonObject();
+            if (!answer.has("busy")) return unreadable(what + " answered 200 without busy");
+            return answer.get("busy").getAsBoolean() ? QueueAnswer.BUSY : QueueAnswer.IDLE;
+        } catch (IOException e) {
+            return unreadable(failure(what, e));
+        } catch (RuntimeException _) {
+            return unreadable(what + " answered 200 with an answer it could not read");
         }
+    }
+
+    /** {@code d} as a failure reads it: whole seconds in seconds, else in milliseconds. */
+    private static String span(Duration d) {
+        return d.toMillisPart() == 0 && d.toSeconds() > 0 ? d.toSeconds() + " s" : d.toMillis() + " ms";
+    }
+
+    private static QueueAnswer unreadable(String why) {
+        return new QueueAnswer(QueueState.UNREADABLE, why);
+    }
+
+    /**
+     * {@code request} answered {@code status} as a failure: the status, then the error's {@code code} when the body is
+     * one {@code ApiResponses.error} wrote ({@code 401 password_unset}).
+     */
+    static String refusal(String request, int status, String body) {
+        String code = null;
+        try {
+            var json = JsonParser.parseString(body);
+            if (json.isJsonObject()) {
+                var field = json.getAsJsonObject().has("code") ? json.getAsJsonObject().get("code")
+                        : json.getAsJsonObject().get("error");
+                if (field != null && field.isJsonPrimitive()) code = field.getAsString();
+            }
+        } catch (RuntimeException _) {
+            // Not JSON: the status says it all.
+        }
+        return request + " answered " + status + (code == null || code.isBlank() ? "" : " " + code);
+    }
+
+    /** {@code request} failing with {@code e}: its refusal as {@link #refusal} words it, or the I/O error. */
+    private static String failure(String request, IOException e) {
+        return e instanceof Refused ? request + " " + e.getMessage() : request + " failed: " + e.getMessage();
+    }
+
+    /** An {@code error} or {@code stopped} frame as the reason its turn failed, quoting an error's text. */
+    static String endedBy(JsonObject frame) {
+        var type = frame.has("type") ? frame.get("type").getAsString() : "";
+        var content = frame.get("content");
+        var text = content != null && content.isJsonPrimitive() ? content.getAsString().strip().replaceAll("\\s+", " ") : "";
+        if (text.length() > QUOTED) text = text.substring(0, QUOTED) + "...";
+        var frameName = "stopped".equals(type) ? "a stopped frame" : "an error frame";
+        return "the turn ended with " + frameName + (text.isEmpty() ? "" : ": " + text);
     }
 
     /** One open conversation stream, read on a virtual thread of its own into {@link #events}. */
@@ -334,8 +412,10 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
             call.timeout().timeout(0, TimeUnit.SECONDS);
             var response = call.execute();
             if (response.code() != 200) {
-                response.close();
-                throw new IOException("conversation stream answered HTTP " + response.code());
+                try (response) {
+                    var refusal = refusal("", response.code(), response.body().string());
+                    throw new Refused(refusal.strip());
+                }
             }
             var subscription = new Subscription(call, response);
             Thread.ofVirtual().name("loadtest-subscription").start(subscription::read);
@@ -379,10 +459,10 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
             var type = frame.has("type") ? frame.get("type").getAsString() : "";
             return switch (type) {
                 case "init" -> new Event(Kind.INIT, atNanos, null,
-                        frame.has("turn") ? frame.get("turn").getAsLong() : null);
+                        frame.has("turn") ? frame.get("turn").getAsLong() : null, null);
                 case "token" -> Event.of(Kind.TOKEN, atNanos);
                 case "complete" -> Event.of(Kind.COMPLETE, atNanos);
-                case "error", "stopped" -> Event.of(Kind.ENDED, atNanos);
+                case "error", "stopped" -> new Event(Kind.ENDED, atNanos, null, null, endedBy(frame));
                 default -> null;
             };
         }

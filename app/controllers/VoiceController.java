@@ -808,8 +808,7 @@ public class VoiceController extends WebSocketController {
         // credential generation must not open a socket either. JCLAW-1031 replaces this whole
         // hand-rolled helper with an @With(AuthCheck.class) mount.
         if (ApiAuthController.sessionRejection() != null) return false;
-        var hash = ConfigService.get(ApiAuthController.PASSWORD_HASH_KEY);
-        return hash != null && !hash.isBlank();
+        return ApiAuthController.passwordSet();
     }
 
     private static @Nullable Agent resolveAgent(JsonObject msg) {

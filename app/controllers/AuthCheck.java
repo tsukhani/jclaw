@@ -5,7 +5,6 @@ import org.jspecify.annotations.Nullable;
 import play.mvc.Before;
 import play.mvc.Controller;
 import play.mvc.Http;
-import services.ConfigService;
 import services.Tx;
 import utils.ApiResponses;
 
@@ -124,8 +123,7 @@ public class AuthCheck extends Controller {
      * operator, so nothing on it should be driving the API on that operator's behalf.
      */
     private static void requireProvisionedInstance() {
-        var hash = ConfigService.get(ApiAuthController.PASSWORD_HASH_KEY);
-        if (hash == null || hash.isBlank()) {
+        if (!ApiAuthController.passwordSet()) {
             session.clear();
             ApiResponses.error(401, ApiResponses.PASSWORD_UNSET, AUTH_REQUIRED);
         }

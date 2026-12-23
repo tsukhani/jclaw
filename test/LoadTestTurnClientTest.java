@@ -197,6 +197,7 @@ class LoadTestTurnClientTest extends UnitTest {
             var next = client.runTurn(BODY);
 
             assertFalse(held.completed(), held::toString);
+            assertEquals("the conversation was still busy after 300 ms", held.failure());
             assertEquals(-1, held.ttftMs(), held::toString);
             assertTrue(held.durationMs() >= 300, held::toString);
             assertTrue(next.completed(), next::toString);
@@ -222,8 +223,39 @@ class LoadTestTurnClientTest extends UnitTest {
                 assertFalse(failed.completed(), failed::toString);
                 assertEquals(-1, failed.ttftMs(), failed::toString);
             }
+            assertEquals(IDLE + " answered 500 internal_error", refused.failure());
+            assertEquals(IDLE + " answered 200 without busy", unnamed.failure());
+            assertEquals(IDLE + " answered 200 with an answer it could not read", malformed.failure());
             assertTrue(next.completed(), next::toString);
+            assertNull(next.failure());
             assertEquals(List.of(IDLE, IDLE, IDLE, IDLE, SUBSCRIBE, START), routes.logged());
+        }
+    }
+
+    @Test
+    void aTurnTheServerRefusesForWantOfAnAdminPasswordSaysSoAndStartsNothing() {
+        try (var client = client((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.COMPLETE),
+                Duration.ofSeconds(10))) {
+            // The body ApiResponses.error writes for AuthCheck's refusal.
+            routes.answerQueueWith(401,
+                    "{\"type\":\"error\",\"code\":\"password_unset\",\"message\":\"Authentication required\"}");
+            var refused = client.runTurn(BODY);
+
+            assertFalse(refused.completed(), refused::toString);
+            assertEquals(IDLE + " answered 401 password_unset", refused.failure());
+            assertEquals(List.of(IDLE), routes.logged());
+        }
+    }
+
+    @Test
+    void aTurnWhoseConversationStreamIsRefusedSaysWhichRequestAndStartsNothing() {
+        try (var client = client(new FakeChatRoutes((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
+                FakeChatRoutes.COMPLETE), 403), Duration.ofSeconds(10))) {
+            var refused = client.runTurn(BODY);
+
+            assertFalse(refused.completed(), refused::toString);
+            assertEquals(SUBSCRIBE + " answered 403", refused.failure());
+            assertEquals(List.of(IDLE, SUBSCRIBE), sent());
         }
     }
 
@@ -235,8 +267,10 @@ class LoadTestTurnClientTest extends UnitTest {
             var next = client.runTurn(BODY);
 
             assertFalse(failed.completed(), failed::toString);
+            assertEquals("the turn ended with an error frame: The provider refused the request.", failed.failure());
             assertTrue(failed.ttftMs() >= 0, failed::toString);
             assertTrue(next.completed(), next::toString);
+            assertNull(next.failure());
             assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, START), sent());
         }
     }
@@ -248,6 +282,7 @@ class LoadTestTurnClientTest extends UnitTest {
             var outcome = client.runTurn(BODY);
 
             assertFalse(outcome.completed(), outcome::toString);
+            assertEquals("the turn ended with a stopped frame", outcome.failure());
             assertEquals(-1, outcome.ttftMs(), outcome::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START), sent());
         }
@@ -261,6 +296,7 @@ class LoadTestTurnClientTest extends UnitTest {
             var next = client.runTurn(BODY);
 
             assertFalse(timedOut.completed(), timedOut::toString);
+            assertEquals("no terminal frame within 300 ms", timedOut.failure());
             assertTrue(timedOut.durationMs() >= 300, timedOut::toString);
             assertTrue(next.completed(), next::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START, STOP, IDLE, SUBSCRIBE, START), sent());
@@ -291,6 +327,7 @@ class LoadTestTurnClientTest extends UnitTest {
             var next = client.runTurn(BODY);
 
             assertFalse(refused.completed(), refused::toString);
+            assertEquals("POST /api/chat/turn answered 500 internal_error", refused.failure());
             assertTrue(next.completed(), next::toString);
             assertEquals(List.of(IDLE, SUBSCRIBE, START, IDLE, SUBSCRIBE, START), sent());
         }

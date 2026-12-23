@@ -4842,6 +4842,14 @@ print(json.dumps(data, indent=2))
 # figure reported by the provider; absent for the mock and unpriced providers.
 # A compare pays for both of its runs, the stream run being its baseline.
 runs = [data] + ([data["baseline"]] if data.get("baseline") else [])
+# JF-1397: a run whose turns failed says why, or a refused password reads as a slow provider.
+for r in runs:
+    if r.get("errorCount"):
+        print()
+        print("%s of %s turns failed%s. The first failure: %s"
+              % (r["errorCount"], r.get("totalRequests"),
+                 (" (%s run)" % r.get("path")) if len(runs) > 1 else "",
+                 r.get("firstFailure") or "no reason reported"))
 spent = [(r.get("costUsd") or 0, r.get("promptTokens") or 0, r.get("completionTokens") or 0) for r in runs]
 if len(runs) > 1:
     spent.append(tuple(sum(s[i] for s in spent) for i in range(3)))

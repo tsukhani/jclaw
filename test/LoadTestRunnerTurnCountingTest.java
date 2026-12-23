@@ -87,9 +87,19 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(6, r.totalRequests(), r::toString);
         assertEquals(0, r.successCount(), r::toString);
         assertEquals(6, r.errorCount(), r::toString);
+        assertEquals("the turn ended with an error frame: The provider refused the request.", r.firstFailure());
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 0),
                 () -> "failed turns must stay out of the per-turn buckets: " + r.turnBuckets());
+    }
+
+    @Test
+    void onTheStreamPathARefusedTurnReportsTheRequestAndItsStatus() {
+        var r = run(LoadTestRunner.Path.STREAM, (_, _) -> FakeChatRoutes.Turn.answered(500,
+                "{\"type\":\"error\",\"code\":\"internal_error\",\"message\":\"boom\"}"));
+
+        assertEquals(6, r.errorCount(), r::toString);
+        assertEquals("POST /api/chat/stream answered 500 internal_error", r.firstFailure());
     }
 
     @Test
@@ -100,6 +110,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(LoadTestRunner.Path.STREAM, r.path());
         assertEquals(6, r.successCount(), r::toString);
         assertEquals(0, r.errorCount(), r::toString);
+        assertNull(r.firstFailure(), r::toString);
         assertEquals(0, r.queuedCount(), r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 2 && b.ttftCount() == 2),
@@ -126,6 +137,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     void onTheTurnPathEveryTurnStartsThroughChatTurnAfterItsClientSubscribed() {
         var r = run(LoadTestRunner.Path.TURN, (_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT,
                 FakeChatRoutes.FIRST_TOKEN, FakeChatRoutes.TOKEN, FakeChatRoutes.COMPLETE));
+        assertNull(r.firstFailure(), r::toString);
 
         assertEquals(LoadTestRunner.Path.TURN, r.path());
         assertEquals(6, r.totalRequests(), r::toString);
@@ -187,6 +199,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
                 FakeChatRoutes.ERROR));
 
         assertEquals(6, r.totalRequests(), r::toString);
+        assertEquals("the turn ended with an error frame: The provider refused the request.", r.firstFailure());
         assertEquals(0, r.successCount(), r::toString);
         assertEquals(6, r.errorCount(), r::toString);
         assertNotNull(r.turnBuckets());

@@ -160,6 +160,8 @@ public class ApiMetricsController extends Controller {
      * @param totalRequests      total requests issued in the run
      * @param successCount       requests that returned a successful response
      * @param errorCount         requests that errored
+     * @param firstFailure       why the first turn to fail failed, such as
+     *                           {@code GET /api/conversations/12/queue answered 401 password_unset}; absent when none did
      * @param queuedCount        turns whose start was answered {@code queued}, which then ran when they drained
      * @param wallClockMs        end-to-end wall-clock duration in ms
      * @param avgPerRequestMs    average per-request duration in ms
@@ -183,7 +185,8 @@ public class ApiMetricsController extends Controller {
      *                           measure
      * @param compareOrder       with {@code "path":"compare"}, the paths in the order they ran
      */
-    public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount, int queuedCount,
+    public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount,
+                                   @Nullable String firstFailure, int queuedCount,
                                    long wallClockMs, long avgPerRequestMs, long minPerRequestMs,
                                    long maxPerRequestMs, long avgTtftMs, long clientTtftMeanMs,
                                    long clientDurationMeanMs, int avgResponseTokens,
@@ -856,6 +859,12 @@ public class ApiMetricsController extends Controller {
     public static void loadtest() {
         var input = parseLoadtestInput();
         validateLoadtestInput(input);
+        // The run's turns sign in as the admin, and with no password set the server refuses each one (JF-1397).
+        if (!ApiAuthController.passwordSet()) {
+            ApiResponses.error(409, ApiResponses.PASSWORD_UNSET, "No admin password is set on this instance, so"
+                    + " the server would refuse every turn of the run (401 password_unset). Set the password first:"
+                    + " open the web interface, or POST /api/auth/setup.");
+        }
         enableMockProviderIfNeeded(input.real());
 
         // Auto-bump the LLM dispatcher cap if --concurrency would saturate it.
@@ -1106,6 +1115,7 @@ public class ApiMetricsController extends Controller {
         out.addProperty("totalRequests", result.totalRequests());
         out.addProperty("successCount", result.successCount());
         out.addProperty("errorCount", result.errorCount());
+        if (result.firstFailure() != null) out.addProperty("firstFailure", result.firstFailure());
         out.addProperty("queuedCount", result.queuedCount());
         out.addProperty("wallClockMs", result.wallClockMs());
         out.addProperty("avgPerRequestMs", result.avgPerRequestMs());

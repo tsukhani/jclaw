@@ -242,6 +242,10 @@ final class FakeChatRoutes implements Interceptor {
         if ("/api/chat/stream".equals(path)) {
             var sse = new StringBuilder();
             for (var frame : turn.frames()) sse.append("data: ").append(frame).append("\n\n");
+            // A refused request answers with its error body, as the server's ApiResponses.error does, not a stream.
+            if (turn.code() != 200 && turn.frames().isEmpty()) {
+                return respond(chain, turn.code(), ResponseBody.create(turn.answer(), JSON));
+            }
             if (turn.heldAfterEndMs() == 0) {
                 return respond(chain, turn.code(), ResponseBody.create(sse.toString(), EVENT_STREAM));
             }

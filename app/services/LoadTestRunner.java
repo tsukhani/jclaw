@@ -41,6 +41,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 
 /**
@@ -84,6 +85,7 @@ public final class LoadTestRunner {
     /** The username {@link #mintAdminSessionCookie} signs in as, which a web turn takes as its conversation's peer. */
     private static final String LOADTEST_USERNAME = "admin";
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);
+    private static final String STREAM_TURN = "POST /api/chat/stream";
     private static final Duration TURN_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration WARMUP_TIMEOUT = Duration.ofSeconds(60);
     /** Recorded by every trace that got past its prologue, at its end: one per streamed turn. */
@@ -257,6 +259,9 @@ public final class LoadTestRunner {
      *                           Combined with {@code turnBuckets}, lets you
      *                           attribute the cold-start cliff to the dominant
      *                           server-side segment.
+     * @param firstFailure       Why the first turn to fail failed, such as
+     *                           {@code GET /api/conversations/12/queue answered 401 password_unset};
+     *                           null when none did (JF-1397).
      */
     public record Result(
             Path path,
@@ -278,7 +283,8 @@ public final class LoadTestRunner {
             long completionTokens,
             double costUsd,
             @Nullable List<TurnBucket> turnBuckets,
-            List<SegmentBreakdown> serverSegments) {}
+            List<SegmentBreakdown> serverSegments,
+            @Nullable String firstFailure) {}
 
     /**
      * Per-turn-position aggregate across all workers in a run. TTFT is
@@ -463,7 +469,8 @@ public final class LoadTestRunner {
                     tokenStats.completionTokens(),
                     tokenStats.costUsd(),
                     turnBuckets,
-                    serverSegments);
+                    serverSegments,
+                    metrics.firstFailure.get());
         } finally {
             deadlines.shutdownNow();
         }
@@ -694,6 +701,7 @@ public final class LoadTestRunner {
     private static final class RunMetrics {
         final AtomicInteger success = new AtomicInteger();
         final AtomicInteger error = new AtomicInteger();
+        final AtomicReference<@Nullable String> firstFailure = new AtomicReference<>();
         final AtomicInteger queued = new AtomicInteger();
         /** Turns that completed after starting at once, each of which records {@link #TRACE_ENDED} when it ends. */
         final AtomicInteger streamedCompletions = new AtomicInteger();
@@ -766,9 +774,10 @@ public final class LoadTestRunner {
             long waiting = System.nanoTime();
             // Never busy here, since this path releases before its terminal frame; asked anyway, so a run on each
             // path sends the server the same requests.
-            if (!LoadTestTurnClient.awaitIdle(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
-                    ctx.deadlines(), timeout)) {
-                return LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - waiting) / 1_000_000L);
+            var notIdle = LoadTestTurnClient.awaitIdle(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), conversationId,
+                    ctx.deadlines(), timeout);
+            if (notIdle != null) {
+                return LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - waiting) / 1_000_000L, notIdle);
             }
             return streamTurn(ctx.client(), ctx.baseUrl(), ctx.sessionCookie(), body, ctx.req().compress(), timeout);
         };
@@ -788,8 +797,9 @@ public final class LoadTestRunner {
         LoadTestTurnClient.Outcome outcome;
         try {
             outcome = driver.runTurn(body);
-        } catch (RuntimeException _) {
-            outcome = LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - t0) / 1_000_000L);
+        } catch (RuntimeException e) {
+            outcome = LoadTestTurnClient.Outcome.failed(-1, (System.nanoTime() - t0) / 1_000_000L,
+                    "the turn threw " + e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage()));
         }
         var metrics = ctx.metrics();
         long d = outcome.durationMs();
@@ -803,6 +813,8 @@ public final class LoadTestRunner {
             if (outcome.ttftMs() >= 0 && !outcome.queued()) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
         } else {
             metrics.error.incrementAndGet();
+            var failure = outcome.failure();
+            metrics.firstFailure.compareAndSet(null, failure != null ? failure : "no reason was recorded");
         }
     }
 
@@ -817,6 +829,7 @@ public final class LoadTestRunner {
         long t0 = System.nanoTime();
         long completedAt = -1;
         long ttftMs = -1;
+        String failure;
         try {
             var builder = new okhttp3.Request.Builder()
                     .url(baseUrl + "/api/chat/stream")
@@ -830,16 +843,20 @@ public final class LoadTestRunner {
                     var read = consumeSseStream(resp.body(), t0);
                     completedAt = read.completedAtNanos();
                     ttftMs = read.ttftMs();
+                    var endedBy = read.endedBy();
+                    failure = endedBy != null ? endedBy : STREAM_TURN + " ended without a complete frame";
                 } else {
-                    resp.body().bytes();
+                    failure = LoadTestTurnClient.refusal(STREAM_TURN, resp.code(), resp.body().string());
                 }
             }
-        } catch (IOException _) {
+        } catch (IOException e) {
             // No answer, or the stream broke off before it ended: a failed turn.
+            failure = STREAM_TURN + " failed: " + e.getMessage();
         }
         boolean completed = completedAt >= 0;
         long end = completed ? completedAt : System.nanoTime();
-        return new LoadTestTurnClient.Outcome(completed, false, ttftMs, (end - t0) / 1_000_000L);
+        return new LoadTestTurnClient.Outcome(completed, false, ttftMs, (end - t0) / 1_000_000L,
+                completed ? null : failure);
     }
 
     /**
@@ -852,9 +869,10 @@ public final class LoadTestRunner {
      * {@code web/ttft} histogram, which excludes the network round-trip.
      *
      * <p>{@code completedAtNanos} is when the {@code type:"complete"} frame arrived — the only
-     * signal that the turn succeeded — or {@code -1} when it never did.
+     * signal that the turn succeeded — or {@code -1} when it never did. {@code endedBy} is the
+     * reason the first {@code error} or {@code stopped} frame gives, null when none came.
      */
-    private record SseConsumeResult(long ttftMs, long completedAtNanos) {}
+    private record SseConsumeResult(long ttftMs, long completedAtNanos, @Nullable String endedBy) {}
 
     /**
      * Read the SSE response body line-by-line, timestamping the first token frame for TTFT and
@@ -870,6 +888,7 @@ public final class LoadTestRunner {
             throws IOException {
         long ttftMs = -1L;
         long completedAt = -1L;
+        String endedBy = null;
         try (var source = body.source()) {
             String line;
             while ((line = source.readUtf8Line()) != null) {
@@ -881,9 +900,16 @@ public final class LoadTestRunner {
                 if (completedAt < 0 && jsonStr.contains("\"type\":\"complete\"")) {
                     completedAt = System.nanoTime();
                 }
+                if (endedBy == null && (jsonStr.contains("\"type\":\"error\"") || jsonStr.contains("\"type\":\"stopped\""))) {
+                    try {
+                        endedBy = LoadTestTurnClient.endedBy(JsonParser.parseString(jsonStr).getAsJsonObject());
+                    } catch (RuntimeException _) {
+                        // Not a frame it can read; the turn still failed for want of its complete frame.
+                    }
+                }
             }
         }
-        return new SseConsumeResult(ttftMs, completedAt);
+        return new SseConsumeResult(ttftMs, completedAt, endedBy);
     }
 
     /**

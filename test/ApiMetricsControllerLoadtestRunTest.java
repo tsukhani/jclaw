@@ -81,6 +81,22 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
     }
 
     @Test
+    void aRunOnAnInstanceWithNoAdminPasswordIsRefusedBeforeAnyTurnAndSaysWhy() {
+        // JF-1397: every turn would be refused 401 password_unset, and the run reported only errorCount.
+        AuthFixture.clearAdminPassword();
+        var response = POST(authedLoadtestRequest(), "/api/metrics/loadtest", "application/json",
+                "{\"concurrency\":1,\"turns\":1,\"ttftMs\":1,\"tokensPerSecond\":200,\"responseTokens\":5}");
+
+        assertEquals(409, response.status.intValue(), getContent(response));
+        var body = JsonParser.parseString(getContent(response)).getAsJsonObject();
+        assertEquals("password_unset", body.get("code").getAsString());
+        assertEquals("No admin password is set on this instance, so the server would refuse every turn of the run"
+                + " (401 password_unset). Set the password first: open the web interface, or POST /api/auth/setup.",
+                body.get("message").getAsString());
+        assertFalse(LoadTestHarness.isRunning(), "the refusal must come before the mock provider starts");
+    }
+
+    @Test
     void mockLoadtestRunReportsExactCountsAndPerTurnBuckets() {
         // 1 worker × 2 turns against the mock provider (1 ms TTFT, 5 tokens at
         // 200 tok/s) — small enough to finish fast, multi-turn so the
