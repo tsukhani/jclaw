@@ -304,7 +304,7 @@ const growthHeader = computed(() => {
 
     <div
       v-if="growth?.sampledOn"
-      class="overflow-x-auto"
+      class="relative overflow-x-auto"
     >
       <table
         class="w-full text-xs tabular-nums"

@@ -340,7 +340,7 @@ onUnmounted(() => stopImagegenLocalPolling())
               class="flex-1 text-sm"
               :class="bflApiKeyConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Black Forest Labs (Flux)</span>
             <span
               v-if="!bflApiKeyConfigured"
@@ -430,7 +430,7 @@ onUnmounted(() => stopImagegenLocalPolling())
               class="flex-1 text-sm"
               :class="replicateApiKeyConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Replicate</span>
             <span
               v-if="!replicateApiKeyConfigured"
@@ -525,7 +525,7 @@ onUnmounted(() => stopImagegenLocalPolling())
                 class="text-sm"
                 :class="(fluxUvAvailable && !imageLocalUnsupported)
                   ? 'text-fg-primary'
-                  : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                  : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
               >Self-Hosted (Flux 2 Klein)</span>
             </label>
             <span

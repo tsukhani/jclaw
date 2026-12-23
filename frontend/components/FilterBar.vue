@@ -413,7 +413,7 @@ function handleInputKeydown(e: KeyboardEvent) {
               type="text"
               placeholder="View name..."
               aria-label="Saved view name"
-              class="flex-1 px-2 py-1 bg-muted border border-border rounded-sm text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden focus:border-ring"
+              class="flex-1 min-w-0 px-2 py-1 bg-muted border border-border rounded-sm text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden focus:border-ring"
               @keydown.enter="saveCurrentView"
               @keydown.escape="showSaveInput = false"
             >

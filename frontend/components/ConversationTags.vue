@@ -127,10 +127,12 @@ function onKeydown(e: KeyboardEvent) {
           {{ tag }}
         </button>
         <span v-else>{{ tag }}</span>
+        <!-- 24×24 target (WCAG 2.5.8). The negative margins keep the glyph's own footprint in the chip, and the
+             right one stops at the chip's 6px padding so the target never reaches the next chip. -->
         <button
           v-if="editing"
           type="button"
-          class="text-fg-muted hover:text-fg-strong"
+          class="inline-flex items-center min-w-6 min-h-6 -my-1 -ml-2.5 -mr-1.5 pl-2.5 pr-1.5 text-fg-muted hover:text-fg-strong"
           :aria-label="`Remove tag ${tag}`"
           :disabled="loading"
           @click="remove(tag)"

@@ -161,7 +161,7 @@ const inputClass = 'bg-surface-elevated border border-input text-sm text-fg-prim
         </p>
       </div>
 
-      <fieldset class="grid gap-4 sm:grid-cols-3">
+      <fieldset class="grid min-w-0 gap-4 sm:grid-cols-3">
         <legend class="sr-only">
           Limits
         </legend>
@@ -199,7 +199,7 @@ const inputClass = 'bg-surface-elevated border border-input text-sm text-fg-prim
         </div>
       </fieldset>
 
-      <fieldset class="flex flex-col gap-2">
+      <fieldset class="flex flex-col min-w-0 gap-2">
         <legend class="text-xs font-medium text-fg-primary mb-1">
           Crawl
         </legend>
@@ -257,7 +257,7 @@ const inputClass = 'bg-surface-elevated border border-input text-sm text-fg-prim
         </div>
       </fieldset>
 
-      <fieldset class="flex flex-col gap-2">
+      <fieldset class="flex flex-col min-w-0 gap-2">
         <legend class="text-xs font-medium text-fg-primary mb-1">
           Output
         </legend>

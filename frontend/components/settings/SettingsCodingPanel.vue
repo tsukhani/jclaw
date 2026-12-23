@@ -151,10 +151,11 @@ async function useHarness(h: DetectedHarness) {
   saving.value = false
 }
 
-// Border/text styling for a chip: dim when unavailable, emerald when it's the
-// currently-active command, neutral-with-hover otherwise.
+// Border/text styling for a chip: muted when unavailable, emerald when it's the
+// currently-active command, neutral-with-hover otherwise. An unavailable chip's
+// disabled button dims itself, not the chip, so its still-enabled remove × keeps 3:1.
 function chipClass(h: DetectedHarness): string {
-  if (!h.available) return 'border-border text-fg-muted opacity-60'
+  if (!h.available) return 'border-border text-fg-muted'
   if (subagentAcpCommand.value === h.command) {
     return 'border-emerald-500 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'
   }
@@ -373,7 +374,7 @@ async function saveAcpModel(value: string) {
                   :disabled="!h.available || saving"
                   :title="h.available ? `Use ${h.command}` : h.reason"
                   class="inline-flex items-center gap-1.5 px-2 py-1 text-xs"
-                  :class="h.available ? 'cursor-pointer' : 'cursor-not-allowed'"
+                  :class="h.available ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'"
                   @click="h.available && useHarness(h)"
                 >
                   <span

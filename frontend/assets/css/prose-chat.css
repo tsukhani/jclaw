@@ -151,7 +151,8 @@ figure.visual-view figcaption, .visual-note, .visual-error { font-size: 0.875em;
 .visual-scroll:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .visual-figure text { fill: currentcolor; font-size: 12px; }
 .visual-grid { stroke: currentcolor; stroke-opacity: 0.08; }
-.visual-axis { stroke: currentcolor; stroke-opacity: 0.45; }
+.visual-axis { stroke: currentcolor; stroke-opacity: 0.6; }
+.dark .visual-axis { stroke-opacity: 0.45; }
 .visual-tick { fill-opacity: 0.8; }
 .dark .visual-tick { fill-opacity: 0.7; }
 .visual-figure .visual-axis-title { font-size: 12px; }
@@ -161,7 +162,8 @@ figure.visual-view figcaption, .visual-note, .visual-error { font-size: 0.875em;
 .visual-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; list-style: none; padding: 0; margin: 0.35em 0 0; font-size: max(0.8em, 0.75rem); }
 .visual-legend li { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0; }
 .visual-legend svg { width: 34px; display: inline; }
-.visual-node rect { fill: var(--surface); stroke: currentcolor; stroke-opacity: 0.5; stroke-width: 1.25; }
+.visual-node rect { fill: var(--surface); stroke: currentcolor; stroke-opacity: 0.6; stroke-width: 1.25; }
+.dark .visual-node rect { stroke-opacity: 0.5; }
 .visual-node, .visual-edge { transition: opacity 200ms; }
 .visual-node.visual-focus rect { stroke: var(--visual-series-1); stroke-opacity: 1; stroke-width: 2.5; }
 .visual-dim { opacity: 0.3; }
@@ -250,9 +252,11 @@ figure.visual-view figcaption, .visual-note, .visual-error { font-size: 0.875em;
 .prose-chat strong { color: #171717; font-weight: 600; }
 .prose-chat em { color: #404040; }
 
+/* #047857 on the 18% tint over the user bubble's --muted is 4.29:1; #065f46 is 6.0:1. */
 .prose-chat a.workspace-file:hover {
   background: rgb(16, 185, 129, 18%);
   border-color: rgb(16, 185, 129, 60%);
+  color: #065f46;
 }
 .prose-chat img:hover { border-color: rgb(0,0,0,20%); }
 .prose-chat th { color: #171717; border-bottom: 1px solid rgb(0,0,0,15%); font-weight: 600; }

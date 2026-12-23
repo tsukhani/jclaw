@@ -755,7 +755,8 @@ const navGroups: NavGroup[] = [
           </button>
           <div class="flex items-center gap-0.5 p-0.5 border border-fg-muted/40 rounded-full">
             <button
-              :class="themeMode === 'system' ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :class="themeMode === 'system' ? 'bg-muted text-fg-strong ring-1 ring-input' : 'text-fg-muted hover:text-fg-strong'"
+              :aria-pressed="themeMode === 'system'"
               class="p-1.5 rounded-full transition-colors"
               title="System theme"
               @click="setTheme('system', $event.currentTarget)"
@@ -766,7 +767,8 @@ const navGroups: NavGroup[] = [
               />
             </button>
             <button
-              :class="themeMode === 'light' ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :class="themeMode === 'light' ? 'bg-muted text-fg-strong ring-1 ring-input' : 'text-fg-muted hover:text-fg-strong'"
+              :aria-pressed="themeMode === 'light'"
               class="p-1.5 rounded-full transition-colors"
               title="Light theme"
               @click="setTheme('light', $event.currentTarget)"
@@ -777,7 +779,8 @@ const navGroups: NavGroup[] = [
               />
             </button>
             <button
-              :class="themeMode === 'dark' ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :class="themeMode === 'dark' ? 'bg-muted text-fg-strong ring-1 ring-input' : 'text-fg-muted hover:text-fg-strong'"
+              :aria-pressed="themeMode === 'dark'"
               class="p-1.5 rounded-full transition-colors"
               title="Dark theme"
               @click="setTheme('dark', $event.currentTarget)"

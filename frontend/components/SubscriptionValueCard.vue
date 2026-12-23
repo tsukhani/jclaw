@@ -522,7 +522,7 @@ const filterNote = computed(() => {
       </p>
       <div
         v-else
-        class="mt-1.5 overflow-x-auto border border-border bg-surface-elevated"
+        class="relative mt-1.5 overflow-x-auto border border-border bg-surface-elevated"
       >
         <table
           class="w-full min-w-[34rem] text-xs"

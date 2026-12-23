@@ -856,7 +856,7 @@ const columns: DataTableColumn<Conversation>[] = [
           },
         }, [h(starred ? StarSolidIcon : StarOutlineIcon, { class: 'w-4 h-4' })]),
         v
-          ? h('span', { 'class': 'text-fg-primary truncate max-w-56 block', 'title': v, 'data-testid': 'conversation-title' }, v)
+          ? h('span', { 'class': 'text-fg-primary truncate min-w-24 max-w-56 block', 'title': v, 'data-testid': 'conversation-title' }, v)
           : h('span', { class: 'text-fg-muted' }, '—'),
       ]
       // D23: a side conversation names the one it started from, which it outlives. Only the title truncates, so
@@ -880,8 +880,9 @@ const columns: DataTableColumn<Conversation>[] = [
       // As in the Agent cell, grid-cols-1 lets the title shrink below its max-w-56: at 1280, with a select column and a
       // WhatsApp row's channel and peer, the other columns leave it about 210 px, and a side conversation's line shares it.
       // Only the title line: a badge cannot shrink, so the badges must still set the column's minimum or they spill
-      // over the Channel text.
-      const name = h('span', { class: 'grid min-w-0 grid-cols-1' }, [
+      // over the Channel text. min-w-30 holds the star and the title's 6rem floor, so a narrow table scrolls instead of
+      // squeezing the title to nothing at 640 and 320.
+      const name = h('span', { class: 'grid min-w-30 grid-cols-1' }, [
         h('span', { class: 'inline-flex min-w-0 max-w-full items-center gap-1.5' }, children),
       ])
       // The badges wrap under the name rather than widen the column: the table sizes columns to their content, and a
@@ -1062,7 +1063,7 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
 
 <template>
   <div>
-    <div class="flex items-center justify-between mb-6">
+    <div class="flex max-sm:flex-wrap items-center justify-between gap-y-2 mb-6">
       <div class="flex items-center gap-3">
         <h1 class="text-lg font-semibold text-fg-strong">
           Conversations

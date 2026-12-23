@@ -285,7 +285,7 @@ async function doImport(mode: 'merge' | 'replace') {
          (filters first, then a search that scopes within the active category). -->
     <label
       for="prompt-search"
-      class="mb-8 flex w-full max-w-sm items-center gap-2 px-3 py-1.5 border border-border bg-surface-elevated"
+      class="mb-8 flex w-full max-w-sm items-center gap-2 px-3 py-1.5 border border-border bg-surface-elevated focus-within:border-ring"
     >
       <MagnifyingGlassIcon
         class="w-4 h-4 text-fg-muted shrink-0"

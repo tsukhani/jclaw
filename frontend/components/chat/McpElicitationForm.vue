@@ -261,6 +261,7 @@ const inputClass = 'w-full px-2 py-1 bg-muted border border-input text-sm text-f
 
           <fieldset
             v-else-if="f.kind === 'choices'"
+            class="min-w-0"
             :aria-describedby="describedBy(f)"
             :aria-invalid="problems[f.key] ? true : undefined"
           >

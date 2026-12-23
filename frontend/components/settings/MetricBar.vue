@@ -41,8 +41,8 @@ const parts = computed(() => {
 <template>
   <div
     class="relative h-1 w-full rounded-full bg-muted overflow-hidden"
-    role="img"
-    :aria-label="segments.map(s => s.label).join(', ')"
+    :role="parts.length ? 'img' : undefined"
+    :aria-label="parts.length ? segments.map(s => s.label).join(', ') : undefined"
   >
     <div
       v-for="p in parts"

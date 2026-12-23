@@ -228,7 +228,7 @@ const summary = computed(() => {
         </span>
       </div>
       <fieldset
-        class="inline-flex border border-border text-xs"
+        class="inline-flex min-w-0 border border-border text-xs"
         aria-label="Chart form"
       >
         <button

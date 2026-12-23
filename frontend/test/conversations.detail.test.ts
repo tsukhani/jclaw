@@ -144,7 +144,7 @@ describe('Conversation detail page', () => {
   it('shows an empty state when the conversation cannot be loaded', async () => {
     setupApi({ missing: true })
     const c = await mountPage()
-    expect(c.text()).toContain('Conversation not found')
+    expect(c.find('h1').text()).toBe('Conversation not found.')
   })
 
   it('renders the conversation identity', async () => {

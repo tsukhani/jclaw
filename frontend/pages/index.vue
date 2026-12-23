@@ -553,7 +553,8 @@ onBeforeUnmount(() => {
               :key="w.key"
               type="button"
               class="px-2.5 py-1 text-xs"
-              :class="latencyWindow === w.key ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+              :class="latencyWindow === w.key ? 'bg-muted text-fg-strong ring-1 ring-inset ring-input' : 'text-fg-muted hover:text-fg-strong'"
+              :aria-pressed="latencyWindow === w.key"
               @click="latencyWindow = w.key"
             >
               {{ w.label }}

@@ -2013,7 +2013,7 @@ function exportConversation() {
           <form
             ref="composerForm"
             data-tour="chat-composer"
-            class="@container/composer bg-surface-elevated border border-neutral-200 dark:border-neutral-700/50 rounded-[22px]
+            class="@container/composer bg-surface-elevated border border-neutral-200 dark:border-neutral-700/50 focus-within:border-ring rounded-[22px]
                  shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_14px_rgba(0,0,0,0.05),0_18px_40px_rgba(0,0,0,0.05)]
                  dark:shadow-[0_4px_16px_#0000004d]
                  overflow-hidden"

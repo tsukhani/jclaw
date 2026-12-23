@@ -667,7 +667,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     ])
     expect(wrapper.find('tfoot').text()).toContain('$120')
     expect(wrapper.text()).toMatch(/Combined total.*\$120/)
-    for (const chip of wrapper.findAll('button[aria-pressed]')) {
+    for (const chip of wrapper.findAll('button[aria-pressed][data-testid*="-filter-"]')) {
       expect(chip.attributes('disabled')).toBeDefined()
     }
   })

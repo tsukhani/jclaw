@@ -183,7 +183,7 @@ async function setCaptionModel(value: string) {
               class="flex-1 text-sm"
               :class="openrouterApiKeyConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >OpenRouter</span>
             <span
               v-if="!openrouterApiKeyConfigured"

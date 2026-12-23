@@ -3,7 +3,7 @@ import { mountSuspended, mockNuxtImport, registerEndpoint } from '@nuxt/test-uti
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
 import type { H3Event } from 'h3'
-import { getQuery } from 'h3'
+import { createError, getQuery } from 'h3'
 import ScrapeJobDetail from '~/pages/scrapes/[id].vue'
 import type { ScrapeJob, ScrapeJobPage, ScrapeJobState } from '~/types/api'
 import { until } from './until'
@@ -180,6 +180,17 @@ describe('Scrape job detail', () => {
     expect(header).toContain('Stopped: page budget (500) reached.')
     expect(header).toContain('It continued on its own after JClaw restarted once.')
     expect(view.find('a[download]').attributes('href')).toBe('/api/scrape-jobs/9/download')
+    view.unmount()
+  })
+
+  it('still names the page with a heading when the job cannot be loaded', async () => {
+    routeParams.value = { id: '10' }
+    registerEndpoint('/api/scrape-jobs/10', () => {
+      throw createError({ statusCode: 404, statusMessage: 'no such scrape job' })
+    })
+    const view = await mountSuspended(ScrapeJobDetail)
+    await until(() => view.text().includes('Could not load this scrape'))
+    expect(view.find('h1').text()).toBe('Scrape')
     view.unmount()
   })
 })

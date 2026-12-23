@@ -135,6 +135,12 @@ const extractFields = computed(() => Object.entries(job.value?.options.extract ?
 
 <template>
   <div>
+    <h1
+      v-if="!job"
+      class="sr-only"
+    >
+      Scrape
+    </h1>
     <ApiErrorAlert
       :error="jobError"
       headline="Could not load this scrape"

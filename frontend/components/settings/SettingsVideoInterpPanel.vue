@@ -338,7 +338,7 @@ async function setVideoModel(value: string) {
               class="flex-1 text-sm"
               :class="openrouterApiKeyConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >OpenRouter</span>
             <span
               v-if="!openrouterApiKeyConfigured"
@@ -367,7 +367,7 @@ async function setVideoModel(value: string) {
               class="flex-1 text-sm"
               :class="vllmReachable
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >vLLM (self-hosted)</span>
             <button
               v-if="vllmConfigured && !vllmReachable"
@@ -414,7 +414,7 @@ async function setVideoModel(value: string) {
               class="flex-1 text-sm"
               :class="ollamaLocalConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Ollama (local)</span>
             <span
               v-if="!ollamaLocalConfigured"
@@ -443,7 +443,7 @@ async function setVideoModel(value: string) {
               class="flex-1 text-sm"
               :class="ollamaCloudConfigured
                 ? 'text-fg-primary'
-                : 'text-amber-800 dark:text-amber-300 opacity-80'"
+                : 'text-amber-800 dark:text-amber-300 dark:opacity-80'"
             >Ollama (cloud)</span>
             <span
               v-if="!ollamaCloudConfigured"

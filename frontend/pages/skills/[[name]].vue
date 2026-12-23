@@ -1404,7 +1404,7 @@ function totalSkillCount(agentId: number) {
                 {{ filteredSkills.length }}{{ globalFilter ? ` / ${skills?.length ?? 0}` : '' }}
               </span>
             </div>
-            <div class="flex items-center gap-2 px-2 py-1 bg-muted border border-input">
+            <div class="flex items-center gap-2 px-2 py-1 bg-muted border border-input focus-within:border-ring">
               <MagnifyingGlassIcon
                 class="w-3.5 h-3.5 text-fg-muted shrink-0"
                 aria-hidden="true"
@@ -1414,7 +1414,7 @@ function totalSkillCount(agentId: number) {
                 placeholder="Filter skills..."
                 name="global-skill-filter"
                 aria-label="Filter global skills by name"
-                class="flex-1 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
+                class="flex-1 min-w-0 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
               >
               <button
                 v-if="globalFilter"
@@ -1476,7 +1476,7 @@ function totalSkillCount(agentId: number) {
                         ref="renameInput"
                         v-model="renameValue"
                         :aria-label="`Rename skill ${skill.folderName || skill.name}`"
-                        class="text-xs text-fg-strong font-mono bg-muted border border-input px-1.5 py-0.5 flex-1 focus:outline-hidden focus:border-emerald-600 dark:focus:border-emerald-500"
+                        class="text-xs text-fg-strong font-mono bg-muted border border-input px-1.5 py-0.5 flex-1 min-w-0 focus:outline-hidden focus:border-emerald-600 dark:focus:border-emerald-500"
                         @keydown.enter="commitRename(skill)"
                         @keydown.escape="cancelRename"
                         @blur="commitRename(skill)"
@@ -1615,7 +1615,7 @@ function totalSkillCount(agentId: number) {
                 placeholder="Filter agents..."
                 name="agent-filter"
                 aria-label="Filter agents by name"
-                class="flex-1 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
+                class="flex-1 min-w-0 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
               >
               <button
                 v-if="agentFilter"

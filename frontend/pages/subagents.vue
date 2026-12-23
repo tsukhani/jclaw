@@ -577,6 +577,7 @@ function closePeek() {
               scope="col"
               class="px-4 py-2.5 font-medium w-8"
             >
+              <span class="sr-only">Select</span>
               <input
                 type="checkbox"
                 :checked="allRunsSelected"

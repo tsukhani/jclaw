@@ -1625,7 +1625,7 @@ function zoneForTaskRender(task: Task): string | undefined {
                             rows="2"
                             :aria-label="`Step ${i + 1}`"
                             placeholder="Step instruction…"
-                            class="flex-1 px-2 py-1 bg-muted border border-input text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden focus:border-ring transition-colors resize-y"
+                            class="flex-1 min-w-0 px-2 py-1 bg-muted border border-input text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden focus:border-ring transition-colors resize-y"
                           />
                           <div class="flex flex-col gap-0.5 shrink-0">
                             <button

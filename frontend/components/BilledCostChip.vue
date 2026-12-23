@@ -46,7 +46,7 @@ watch(chip, (shown) => {
         type="button"
         data-testid="billed-diff-chip"
         :aria-label="chip.label"
-        class="inline-flex items-center rounded px-1 text-[11px] leading-4 font-medium tabular-nums whitespace-nowrap cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="inline-flex items-center rounded px-1 text-xs leading-4 font-medium tabular-nums whitespace-nowrap cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         :class="chip.tone === 'warn'
           ? 'bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300'
           : 'bg-muted text-fg-muted'"

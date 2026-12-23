@@ -2062,12 +2062,14 @@ const groupedProviders = computed(() => {
               />
               <input
                 v-model="discoverySearch"
+                name="discovery-search"
                 placeholder="Search models..."
                 aria-label="Search discovered models"
                 class="flex-1 min-w-0 px-2 py-1 bg-transparent text-xs text-fg-strong placeholder-fg-muted focus:outline-hidden"
               >
               <select
                 v-model="discoveryFilterThinking"
+                name="discovery-thinking-filter"
                 aria-label="Filter by thinking support"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2084,6 +2086,7 @@ const groupedProviders = computed(() => {
               <select
                 v-if="discoveryHasVision"
                 v-model="discoveryFilterVision"
+                name="discovery-vision-filter"
                 aria-label="Filter by vision support"
                 class="bg-muted border border-input text-xs text-fg-muted px-1.5 py-0.5 focus:outline-hidden"
               >
@@ -2195,7 +2198,7 @@ const groupedProviders = computed(() => {
                 v-for="model in filteredDiscoveredModels"
                 :key="model.id"
                 type="button"
-                :class="discoverySelected.has(model.id) ? 'bg-blue-100 dark:bg-blue-900/20' : ''"
+                :class="discoverySelected.has(model.id) ? 'bg-blue-100/30 dark:bg-blue-900/10' : ''"
                 class="w-full text-left px-4 py-1.5 flex items-center gap-3 hover:bg-muted cursor-pointer transition-colors bg-transparent border-0"
                 @click="toggleDiscoverySelect(model.id)"
               >
@@ -2223,7 +2226,7 @@ const groupedProviders = computed(() => {
                 <div class="flex items-center gap-2 shrink-0">
                   <span
                     v-if="model.isFree"
-                    class="text-xs text-green-700 dark:text-green-400 border border-green-400/30 px-1"
+                    class="text-xs text-green-800 dark:text-green-400 border border-green-400/30 px-1"
                   >free</span>
                   <span
                     v-else-if="(model.promptPrice ?? -1) >= 0"
@@ -2244,7 +2247,7 @@ const groupedProviders = computed(() => {
                   /></span>
                   <span
                     v-else-if="model.supportsThinking && model.thinkingDetectedFromProvider"
-                    class="text-xs text-emerald-700 dark:text-emerald-400 border border-emerald-400/30 px-1"
+                    class="text-xs text-emerald-800 dark:text-emerald-400 border border-emerald-400/30 px-1"
                     title="Thinking support confirmed by provider"
                   >thinking</span>
                   <span
@@ -2264,7 +2267,7 @@ const groupedProviders = computed(() => {
                   >vision?</span>
                   <span
                     v-if="model.supportsAudio && model.audioDetectedFromProvider"
-                    class="text-xs text-amber-700 dark:text-amber-400 border border-amber-400/30 px-1"
+                    class="text-xs text-amber-800 dark:text-amber-400 border border-amber-400/30 px-1"
                     title="Audio support confirmed by provider"
                   >audio</span>
                   <span
@@ -2286,7 +2289,7 @@ const groupedProviders = computed(() => {
                      so only a provider-confirmed negative is ever shown. -->
                   <span
                     v-if="isDeclaredToolIncapable(model)"
-                    class="text-xs text-orange-700 dark:text-orange-400 border border-orange-400/30 px-1"
+                    class="text-xs text-orange-800 dark:text-orange-400 border border-orange-400/30 px-1"
                     title="This model cannot call tools — an agent's tools and skills are unavailable with it"
                   >no tools</span>
                   <span

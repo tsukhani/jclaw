@@ -248,6 +248,19 @@ describe('SettingsJvmPanel — visuals', () => {
     expect(c.find('[data-testid="jvm-rss"]').text()).toContain('1.5 GB')
   })
 
+  it('exposes an empty bar as no image rather than an unnamed one', async () => {
+    stats = sample({ machineMemoryBytes: null })
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+
+    const empty = c.find('[data-testid="jvm-rss-bar"]')
+    expect(empty.attributes('role')).toBeUndefined()
+    expect(empty.attributes('aria-label')).toBeUndefined()
+    const drawn = c.find('[data-testid="jvm-heap-bar"]')
+    expect(drawn.attributes('role')).toBe('img')
+    expect(drawn.attributes('aria-label')).toBe('Used, Held, unused')
+  })
+
   it('draws no trend line until there are two samples to join', async () => {
     const c = await mountSuspended(SettingsJvmPanel)
     await flushPromises()

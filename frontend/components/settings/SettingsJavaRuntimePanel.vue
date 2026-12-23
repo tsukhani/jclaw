@@ -388,7 +388,7 @@ const errorLine = computed(() =>
           <button
             v-if="canDownload"
             class="px-3 py-1.5 text-xs font-medium text-white
-                   bg-emerald-600 hover:bg-emerald-700 rounded-full transition-colors"
+                   bg-emerald-700 hover:bg-emerald-800 rounded-full transition-colors"
             @click="download"
           >
             Download {{ latestName }}
@@ -397,7 +397,7 @@ const errorLine = computed(() =>
             v-for="s in offeredSwitches"
             :key="s.vendor"
             class="px-3 py-1.5 text-xs font-medium text-white
-                   bg-emerald-600 hover:bg-emerald-700 rounded-full transition-colors"
+                   bg-emerald-700 hover:bg-emerald-800 rounded-full transition-colors"
             @click="switchJava(s)"
           >
             Switch to {{ s.vendor }}

@@ -1165,7 +1165,8 @@ defineExpose({ refresh })
             :key="w.key"
             type="button"
             class="px-2.5 py-1 text-xs"
-            :class="selectedWindow === w.key ? 'bg-muted text-fg-strong' : 'text-fg-muted hover:text-fg-strong'"
+            :class="selectedWindow === w.key ? 'bg-muted text-fg-strong ring-1 ring-inset ring-input' : 'text-fg-muted hover:text-fg-strong'"
+            :aria-pressed="selectedWindow === w.key"
             @click="selectedWindow = w.key"
           >
             {{ w.label }}
@@ -1739,7 +1740,7 @@ defineExpose({ refresh })
             v-if="view === 'table'"
             class="overflow-x-auto border-t border-border"
           >
-            <table class="w-full min-w-[42rem] text-xs table-fixed">
+            <table class="w-full min-w-[60rem] text-xs table-fixed">
               <thead class="text-fg-muted bg-muted/20">
                 <tr>
                   <th
@@ -2090,7 +2091,7 @@ defineExpose({ refresh })
           data-testid="combined-total"
           tabindex="0"
           aria-label="Combined total"
-          class="overflow-x-auto pt-6 bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2
+          class="relative overflow-x-auto pt-6 bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2
                  focus-visible:outline-ring"
         >
           <table class="w-full min-w-[42rem] text-xs table-fixed">

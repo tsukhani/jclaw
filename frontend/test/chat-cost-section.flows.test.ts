@@ -312,7 +312,7 @@ describe('ChatCostSection — per-token chip auto-clear', () => {
 
     expect(wrapper.text()).toContain('gpt-4.1')
     expect(wrapper.text()).not.toContain('OpenRouter')
-    const pressed = wrapper.findAll('button[aria-pressed="true"]')
+    const pressed = wrapper.findAll('button[aria-pressed="true"][data-testid*="-filter-"]')
     expect(pressed).toHaveLength(0)
   })
 })

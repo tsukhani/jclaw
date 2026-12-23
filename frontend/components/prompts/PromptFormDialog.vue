@@ -5,7 +5,7 @@
 //    same form (step 2) for the operator to tweak or save.
 //  - Edit: opens straight to the form, pre-filled from the existing prompt.
 // The form step is identical in both modes, so review-generated == edit.
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '~/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '~/components/ui/dialog'
 import type { Prompt, PromptCategory } from '~/types/api'
 
 const props = defineProps<{
@@ -54,6 +54,12 @@ const dialogTitle = computed(() => {
   if (isEdit.value) return 'Edit prompt'
   return step.value === 'describe' ? 'New prompt' : 'Review prompt'
 })
+const dialogDescription = computed(() => {
+  if (isEdit.value) return 'Change the prompt\'s title, category, text or tags.'
+  return step.value === 'describe'
+    ? 'Describe the prompt you want, then generate a draft to review.'
+    : 'Review the generated title, category, text and tags before creating the prompt.'
+})
 const canSave = computed(() => !!title.value.trim() && !!content.value.trim() && !!category.value)
 
 async function generate() {
@@ -95,6 +101,9 @@ async function save() {
     <DialogContent class="max-w-lg">
       <DialogHeader>
         <DialogTitle>{{ dialogTitle }}</DialogTitle>
+        <DialogDescription class="sr-only">
+          {{ dialogDescription }}
+        </DialogDescription>
       </DialogHeader>
 
       <!-- Step 1 (create only): describe → generate -->

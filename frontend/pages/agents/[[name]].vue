@@ -3419,7 +3419,7 @@ const agentKinds = [
                 ref="workspaceTextareaEl"
                 v-model="workspaceContent"
                 class="workspace-editor relative w-full h-full px-4 py-3 bg-transparent text-sm text-fg-primary font-mono
-                       resize-none focus:outline-hidden"
+                       resize-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 @scroll="syncWorkspaceBackdrop"
               />
             </label>

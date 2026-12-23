@@ -226,12 +226,12 @@ function exportConversation() {
       &larr; Back to conversations
     </button>
 
-    <div
+    <h1
       v-if="!conversation"
       class="text-center text-fg-muted py-12"
     >
       Conversation not found.
-    </div>
+    </h1>
 
     <template v-else>
       <!--

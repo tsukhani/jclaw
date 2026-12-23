@@ -159,6 +159,7 @@ function onCloseAutoFocus(event: Event) {
           <input
             v-model="query"
             type="text"
+            name="model-search"
             placeholder="Search models"
             aria-label="Search models"
             class="w-full h-9 pl-8 pr-3 rounded-3xl dark:bg-input/20 border border-input

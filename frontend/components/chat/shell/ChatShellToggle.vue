@@ -99,7 +99,7 @@ function onClick() {
       data-testid="chat-rail-badge"
       aria-hidden="true"
       class="pointer-events-none absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-emerald-700 dark:bg-emerald-400 text-white dark:text-neutral-950
-             text-[11px] leading-4 font-semibold tabular-nums text-center ring-2 ring-surface"
+             text-xs leading-4 font-semibold tabular-nums text-center ring-2 ring-surface"
     >{{ v.badge }}</span>
     <span
       v-else-if="v.dot"
