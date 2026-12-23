@@ -125,6 +125,13 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
             return editResult;
         }
 
+        boolean deleteResult = true;
+
+        @Override public boolean deleteMessage(String channelId, String ts) {
+            calls.add("deleteMessage " + ts);
+            return deleteResult;
+        }
+
         /** An upload of the file so named throws, as a network failure inside the uploader would. */
         String failUploadOf;
 
@@ -493,6 +500,86 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         assertEquals(List.of("startStream Hel", "stopStream 1700000000.0001",
                 "postFallback " + NOTICE + " in 1700.0"), f.calls);
+    }
+
+    // JF-1401: a draft that shows only tool progress never outlives a turn that ends with no reply.
+
+    @Test
+    void aCancelOfATurnShowingOnlyToolProgressDeletesThatDraft() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.toolProgress("web_search");
+
+        sink.cancel();
+
+        assertEquals(List.of("postMessage Working…\n• web_search", "deleteMessage " + f.postResult), f.calls);
+    }
+
+    @Test
+    void aCancelWhoseDeleteFailsEditsTheToolProgressDraftToStopped() {
+        var f = new FakeSlacker();
+        f.deleteResult = false;
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.toolProgress("web_search");
+
+        sink.cancel();
+
+        assertEquals(List.of("postMessage Working…\n• web_search", "deleteMessage " + f.postResult,
+                "editMessage Stopped."), f.calls);
+    }
+
+    @Test
+    void aCancelOfTheCompactionNoticesDraftDeletesIt() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.compacting("Compacting this conversation (~182k tokens)…");
+
+        sink.cancel();
+
+        assertEquals(List.of("postMessage Working…\n• Compacting this conversation (~182k tokens)…",
+                "deleteMessage " + f.postResult), f.calls);
+    }
+
+    @Test
+    void aCancelOfADraftShowingReplyTextLeavesItAsItStood() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.toolProgress("web_search");
+        sink.update("Hel");
+
+        sink.cancel();
+
+        assertEquals(List.of("postMessage Working…\n• web_search", "editMessage Hel"), f.calls);
+    }
+
+    @Test
+    void aTurnThatRanToolsAndEndsWithNoTextDeletesItsToolProgressDraft() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.toolProgress("subagent_spawn");
+        sink.toolProgress("subagent_yield");
+
+        sink.seal("");
+
+        assertEquals(List.of("postMessage Working…\n• subagent_spawn",
+                "editMessage Working…\n• subagent_spawn\n• subagent_yield", "deleteMessage " + f.postResult), f.calls);
+    }
+
+    @Test
+    void aBlankSealOfADraftShowingReplyTextLeavesItAsItStood() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", null, null, f, 0L);
+        sink.begin();
+        sink.update("Hel");
+
+        sink.seal("");
+
+        assertEquals(List.of("postMessage Hel"), f.calls, "no edit to an empty text");
     }
 
     @Test

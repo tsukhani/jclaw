@@ -745,6 +745,10 @@ class ChannelReplyOrderTest extends UnitTest {
             return true;
         }
 
+        @Override public boolean deleteMessage(String channelId, String ts) {
+            return true;
+        }
+
         @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
                                             @Nullable String caption) {
             uploaded.add(displayName);

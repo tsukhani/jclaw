@@ -2086,6 +2086,11 @@ class SideQuestionTest extends UnitTest {
             return true;
         }
 
+        @Override public boolean deleteMessage(String channelId, String ts) {
+            calls.add("delete " + ts);
+            return true;
+        }
+
         @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
                                             @Nullable String caption) {
             calls.add("upload " + displayName);

@@ -70,6 +70,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         @Nullable String postMessage(String channelId, String text, @Nullable String threadTs);
         /** JCLAW-346: edit a message's text (chat.update); return true on success. */
         boolean editMessage(String channelId, String ts, String text);
+        /** JF-1401: delete a message the bot posted (chat.delete); return true on success. */
+        boolean deleteMessage(String channelId, String ts);
         /** Upload a file (the bot token is bound at construction); return true on success. */
         boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
                            @Nullable String caption);
@@ -96,6 +98,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 return SlackChannel.postText(c, text, th, botToken);
             }
             @Override public boolean editMessage(String c, String ts, String text) { return SlackChannel.editMessage(c, ts, text, botToken); }
+            @Override public boolean deleteMessage(String c, String ts) { return SlackChannel.deleteMessage(c, ts, botToken); }
             @Override public boolean uploadFile(String peer, @Nullable String th, File f, String name,
                                                 @Nullable String cap) {
                 return SlackFileUploader.upload(botToken, peer, th, f, name, cap);
@@ -185,12 +188,14 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     }
 
     /** JCLAW-442: {@link ChannelStreamingSink} cancellation with no stop behind it
-     *  — clear the "is typing…" status; a stop calls {@link #stop}. */
+     *  — clear the "is typing…" status; a stop calls {@link #stop}. A draft that shows only tool progress is deleted,
+     *  or reads "Stopped." when the delete fails (JF-1401): left, "Working…" would stay in the channel for good. */
     @Override
     public void cancel() {
         lock.lock();
         try {
             clearStatus();
+            if (!turnStopped && !finished && draftShowsOnlyToolProgress()) retireToolProgressDraft(STOPPED_TEXT);
         } finally {
             lock.unlock();
         }
@@ -327,6 +332,10 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             if (nativeMode && ts != null) {
                 attempt("appendStream", this::flush);
                 attempt("stopStream", () -> slacker.stopStream(channelId, ts));
+            } else if (draft != null && fullText.isBlank()) {
+                // A turn that ran tools and wrote nothing, as one that yields to a subagent does: chat.update takes no
+                // empty text (JF-1401). A draft that shows reply text keeps it.
+                if (draftShowsOnlyToolProgress()) retireToolProgressDraft(null);
             } else if (draft != null) {
                 // Replace the raw live preview with clean mrkdwn-formatted text.
                 var formatted = SlackMarkdownFormatter.format(fullText);
@@ -471,6 +480,27 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         } catch (RuntimeException e) {
             EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE,
                     "File upload failed for %s: %s".formatted(displayName, e.getMessage()));
+        }
+    }
+
+    /**
+     * Deletes the draft that shows only tool progress, which the bot posted, so Slack's {@code chat.delete} takes it;
+     * when the delete fails, edits it to {@code fallback}, or leaves it with none.
+     */
+    private void retireToolProgressDraft(@Nullable String fallback) {
+        var ts = Objects.requireNonNull(draftTs, "retired only while the draft shows tool progress");
+        var deleted = false;
+        try {
+            deleted = slacker.deleteMessage(channelId, ts);
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack deleteMessage failed: %s".formatted(e));
+        }
+        if (deleted) {
+            draftTs = null;
+            lastDraftText = null;
+            toolDraftText = null;
+        } else if (fallback != null) {
+            attempt("editMessage", () -> slacker.editMessage(channelId, ts, fallback));
         }
     }
 

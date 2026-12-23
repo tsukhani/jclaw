@@ -381,6 +381,19 @@ public class SlackChannel implements Channel {
         }
     }
 
+    /**
+     * JF-1401: delete a message the bot posted via {@code chat.delete}, which with a bot token deletes only that bot's
+     * own messages (Slack's method reference). Returns false on error, so the caller can fall back to an edit.
+     */
+    public static boolean deleteMessage(String channelId, String ts, String botToken) {
+        if (botToken == null || botToken.isBlank()) return false;
+        try {
+            return methods(botToken).chatDelete(r -> r.channel(channelId).ts(ts)).isOk();
+        } catch (SlackApiException | IOException _) {
+            return false;
+        }
+    }
+
     private static long parseRetryAfterMs(String header) {
         if (header == null || header.isBlank()) return 0L;
         try {
