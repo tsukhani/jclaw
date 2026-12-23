@@ -23,7 +23,7 @@ export function queuedUntil(prompt: OutlinePrompt, zone: string): string {
 }
 
 /** The words a jump's announcement names its prompt by (D38): the line's first eight. */
-export function firstWords(prompt: OutlinePrompt): string {
+export function promptFirstWords(prompt: OutlinePrompt): string {
   const words = promptLine(prompt).split(' ')
   return words.length > 8 ? `${words.slice(0, 8).join(' ')}…` : words.join(' ')
 }

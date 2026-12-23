@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { zonedClock, dayClock, dayLabel, dayRange, fullTime, isoWithOffset, outlineCompactTime, promptTime, sameDay } from '~/utils/outline-time'
-import { attachmentsLabel, firstWords, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
+import { attachmentsLabel, promptFirstWords, promptLine, queuedUntil, sentAt } from '~/utils/outline-prompt'
 import type { OutlinePrompt } from '~/types/api'
 
 // Kuala Lumpur is UTC+8, so an instant's UTC day and its day in the zone differ for the first eight hours of a UTC day.
@@ -102,8 +102,8 @@ describe('outline prompts (M1 D34, D38, D40)', () => {
   })
 
   it('names a jump\'s prompt by its first eight words', () => {
-    expect(firstWords(prompt({ line: 'one two three four five six seven eight' }))).toBe('one two three four five six seven eight')
-    expect(firstWords(prompt({ line: 'one two three four five six seven eight nine' }))).toBe('one two three four five six seven eight…')
-    expect(firstWords(prompt({ line: '', attachments: ['a.png'] }))).toBe('1 attachment')
+    expect(promptFirstWords(prompt({ line: 'one two three four five six seven eight' }))).toBe('one two three four five six seven eight')
+    expect(promptFirstWords(prompt({ line: 'one two three four five six seven eight nine' }))).toBe('one two three four five six seven eight…')
+    expect(promptFirstWords(prompt({ line: '', attachments: ['a.png'] }))).toBe('1 attachment')
   })
 })
