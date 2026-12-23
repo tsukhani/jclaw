@@ -953,6 +953,36 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.countRequests("deleteMessage")));
     }
 
+    // ==================== JF-1399: a newer message takes the reply back ====================
+
+    @Test
+    void aRetractDeletesThePartialReplyAndSendsNothing() {
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 48L, "private", 4321, null);
+        pokePending(sink, "Half an answer");
+        TelegramStreamingSinkTestHooks.flush(sink);
+        assertNotNull(TelegramStreamingSinkTestHooks.messageId(sink), "test precondition: the partial is on screen");
+
+        sink.retract();
+        sink.retract();
+        sink.seal("Half an answer, and the rest.");
+
+        assertEquals(1, server.countRequests("deleteMessage"), "requests=" + server.requests());
+        assertEquals(List.of("Half an answer"), texts("sendMessage"), "no notice, and nothing after it");
+        assertEquals(0, server.countRequests("editMessageText"));
+    }
+
+    @Test
+    void aRetractOfAReplyAlreadyDeliveredTakesNothingBack() {
+        var sink = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent, 49L, "private");
+        pokePending(sink, "The whole reply.");
+        TelegramStreamingSinkTestHooks.flush(sink);
+        sink.seal("The whole reply.");
+
+        sink.retract();
+
+        assertEquals(0, server.countRequests("deleteMessage"), "requests=" + server.requests());
+    }
+
     // ==================== JCLAW-384: streamed reply lands in the bot-sent-id cache ====================
 
     @Test

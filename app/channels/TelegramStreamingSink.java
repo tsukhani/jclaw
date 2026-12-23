@@ -662,6 +662,20 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
         TelegramChannel.forToken(botToken).sendTurn(chatId, notice, agent, replyToMessageId, messageThreadId);
     }
 
+    /** JF-1399: {@link #cancel}, then the reply's message deleted, whatever it showed, and nothing sent. */
+    @Override
+    public void retract() {
+        if (!quiesce()) return;
+        boolean shown;
+        stateLock.lock();
+        try {
+            shown = messageId != null;
+        } finally {
+            stateLock.unlock();
+        }
+        if (shown) deletePlaceholderSafely();
+    }
+
     /** {@link #cancel}'s work; false, doing nothing, once the sink was sealed, errored, canceled or stopped. */
     private boolean quiesce() {
         if (!sealed.compareAndSet(false, true)) return false;

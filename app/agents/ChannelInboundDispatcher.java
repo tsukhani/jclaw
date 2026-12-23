@@ -329,6 +329,7 @@ final class ChannelInboundDispatcher {
         switch (stop) {
             case NOTICE -> sink.stop(AgentRunner.STOP_NOTICE);
             case SILENT -> sink.stop(null);
+            case RETRACTED -> sink.retract();
             case SENT -> { /* the stop ended the sink itself */ }
         }
     }

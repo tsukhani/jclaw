@@ -672,9 +672,10 @@ public class ConversationQueue {
             storeLine(conversationId, interrupt.state(), interrupt.line());
             var stopped = interrupt.stopped();
             if (stopped != null && interrupt.ownTurn()) {
-                // As the sender's own /stop of that turn, which they are told of, unless it no longer answers them.
+                // As the sender's own /stop of that turn, unless it no longer answers them, but with its reply taken back
+                // and no notice: the message that stopped it is answered in its place (the operator's ruling, 2026-12-23).
                 stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
-                        ownedStop(conversationChannel, true), stopped, new OwnMessageOnly(message.senderId()), message);
+                        ChannelStop.RETRACTED, stopped, new OwnMessageOnly(message.senderId()), message);
             } else if (stopped != null) {
                 stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
                         stopped, null, message);
@@ -935,7 +936,12 @@ public class ConversationQueue {
         /** The operator's, which the stop sent itself, before the next queued message ran (decision 6). */
         SENT,
         /** Owes the person nothing more: their own {@code /stop} answered them. */
-        SILENT
+        SILENT,
+        /**
+         * A newer message of the same person's stopped it (JF-1399): the stopped turn takes its reply back, which
+         * that message is answered in place of, and sends nothing.
+         */
+        RETRACTED
     }
 
     /** The conversations whose turn the operator's Stop applies to: every one but an app's (JF-197b). */

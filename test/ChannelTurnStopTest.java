@@ -2245,7 +2245,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         AwaitFixture.awaitIdle(convo.id);
 
-        assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events(), "left as it stood, then the notice");
+        assertEquals(List.of("update Hel", "retract"), turn.events(),
+                "taken back with no notice, since the new message is answered in its place");
         assertEquals(List.of("seal "), next.events(), "it runs next, so it is never told it was queued");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
@@ -2300,7 +2301,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
         AwaitFixture.awaitIdle(convo.id);
 
-        assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
+        assertEquals(List.of("update Hel", "retract"), turn.events());
         assertEquals(List.of("seal " + QUEUED), other.events());
         assertEquals(List.of("seal "), own.events());
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
@@ -2895,6 +2896,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             record("stop " + notice);
             var hold = holdStop;
             if (hold != null) await(hold);
+            ended.countDown();
+        }
+
+        @Override public void retract() {
+            record("retract");
             ended.countDown();
         }
 

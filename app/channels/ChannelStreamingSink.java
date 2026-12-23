@@ -44,6 +44,15 @@ public interface ChannelStreamingSink {
      */
     void stop(@Nullable String notice);
 
+    /**
+     * A newer message of the same person's stopped the turn (JF-1399): quiesce as {@link #stop} does, take back the
+     * reply it showed, and send nothing, since that message is answered in its place. The default leaves the reply as
+     * it stood; Telegram, whose messages alone interrupt, deletes it.
+     */
+    default void retract() {
+        stop(null);
+    }
+
     /** Optional (JCLAW-346): surface a completed tool call (by name) as live
      *  progress before the assistant's text turn begins. Default no-op —
      *  Slack's off-thread draft preview and Telegram's reply placeholder (JF-1398) override it. */

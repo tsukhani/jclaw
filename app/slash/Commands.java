@@ -97,7 +97,7 @@ public final class Commands {
     private static final String NOT_OWNER_MSG = "Only the operator can use this command.";
 
     public static final String INTERRUPT_ON_TELEGRAM = "Interrupt is on: a new message of yours stops the reply to your last "
-            + "one, which keeps what it wrote, and is answered next. /interrupt off makes new messages wait instead.";
+            + "one, which is deleted, and is answered next. /interrupt off makes new messages wait instead.";
     public static final String INTERRUPT_OFF_TELEGRAM = "Interrupt is off: a new message waits until the reply is done. "
             + "/interrupt on lets it stop the reply instead.";
     public static final String INTERRUPT_ON_WEB = "Always interrupt is on for this conversation: each message you send stops "
