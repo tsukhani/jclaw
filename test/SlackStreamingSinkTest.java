@@ -1,3 +1,4 @@
+import channels.SlackMarkdownFormatter;
 import channels.SlackStreamingSink;
 import channels.SlackStreamingSink.Slacker;
 import llm.LlmProvider;
@@ -7,6 +8,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConversationService;
+import services.EventLogger;
 import services.Tx;
 import utils.AppClock;
 import utils.LlmErrorTemplates;
@@ -59,6 +61,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         volatile RuntimeException appendFailure;
         volatile RuntimeException postFailure;
         volatile RuntimeException editFailure;
+        volatile RuntimeException statusFailure;
         boolean appendResult = true;
         /** Runs inside appendStream before it returns or throws, as the time a slow call takes. */
         volatile Runnable whileAppending;
@@ -99,6 +102,7 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
 
         @Override public void setStatus(String channelId, String threadTs, String status) {
             statuses.add(status);
+            if (statusFailure != null) throw statusFailure;
         }
 
         @Override public void postFallback(String channelId, String text, String threadTs) {
@@ -696,39 +700,133 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aToolProgressPostThatThrowsEndsTheLiveDraftAndTheSealPostsTheReplyOnce() {
+    void aToolProgressPostThatThrowsIsLoggedNotRethrownEndsTheLiveDraftAndTheSealPostsTheReplyOnce() {
         var f = new FakeSlacker();
         f.postFailure = UNREADABLE;
         var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
         sink.begin();
 
-        var thrown = assertThrows(IllegalStateException.class, () -> sink.toolProgress("web_search"));
+        var warnings = EventLogger.captureForTest(() -> sink.toolProgress("web_search"));
         f.postFailure = null;
         var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"));
         sink.seal("Hello");
 
-        assertSame(UNREADABLE, thrown);
+        assertEquals(List.of(DRAFT_CALL_FAILED), warnings(warnings));
         assertEquals(List.of(false, false), threw);
         assertEquals(List.of("postMessage Working…\n• web_search", "postFallback Hello in null"), f.calls);
     }
 
     @Test
-    void aToolProgressEditThatThrowsEndsTheLiveDraftAndTheSealStillMakesTheFinalEdit() {
+    void aToolProgressEditThatThrowsIsLoggedNotRethrownEndsTheLiveDraftAndTheSealStillMakesTheFinalEdit() {
         var f = new FakeSlacker();
         var sink = new SlackStreamingSink("C1", null, "U1", f, 0L);
         sink.begin();
 
         sink.toolProgress("web_search");
         f.editFailure = UNREADABLE;
-        var thrown = assertThrows(IllegalStateException.class, () -> sink.toolProgress("read_file"));
+        var warnings = EventLogger.captureForTest(() -> sink.toolProgress("read_file"));
         f.editFailure = null;
         var threw = List.of(deliver(sink, "Hel"), deliver(sink, "lo"));
         sink.seal("Hello");
 
-        assertSame(UNREADABLE, thrown);
+        assertEquals(List.of(DRAFT_CALL_FAILED), warnings(warnings));
         assertEquals(List.of(false, false), threw);
         assertEquals(List.of("postMessage Working…\n• web_search", "editMessage Working…\n• web_search\n• read_file",
                 "editMessage Hello"), f.calls);
+    }
+
+    // --- JF-1388: a Slack call that throws in the seal, the error notice or a status line counts as one that failed ---
+
+    private static final String DRAFT_CALL_FAILED =
+            "Slack draft postMessage or editMessage failed: java.lang.IllegalStateException: unreadable response";
+
+    @Test
+    void aStreamAppendThatThrowsAtTheSealStillStopsTheStreamClearsTheStatusAndUploadsTheLinkedFile() {
+        var agent = AgentService.create("slack-seal-append-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 500L, agent.name);
+        at(0, sink::begin);
+        at(0, () -> sink.update("Hel"));
+        at(100, () -> sink.update("lo"));
+        f.appendFailure = UNREADABLE;
+
+        var warnings = EventLogger.captureForTest(() -> at(100, () -> sink.seal("Saved as [annealing.md](annealing.md).")));
+
+        assertEquals(List.of("startStream Hel", "appendStream lo", "stopStream 1700000000.0001"), f.calls);
+        assertEquals(List.of("is typing...", ""), f.statuses);
+        assertEquals(List.of("annealing.md"), f.uploaded);
+        assertEquals(List.of(failed("appendStream")), warnings(warnings));
+    }
+
+    @Test
+    void aDraftSealEditThatThrowsStillUploadsTheLinkedFileAndClearsTheStatus() {
+        var agent = AgentService.create("slack-seal-edit-agent", "openrouter", "gpt-4.1");
+        AgentService.writeWorkspaceFile(agent.name, "annealing.md", "# Annealing");
+        var f = new FakeSlacker();
+        // A thread with no recipient: the status line shows, and the reply streams as a draft.
+        var sink = new SlackStreamingSink("C1", "1700.0", null, f, 0L, agent.name);
+        sink.begin();
+        sink.update("Hel");
+        f.editFailure = UNREADABLE;
+        var reply = "Saved as [annealing.md](annealing.md).";
+
+        var warnings = EventLogger.captureForTest(() -> sink.seal(reply));
+
+        assertEquals(List.of("postMessage Hel", "editMessage " + SlackMarkdownFormatter.format(reply)), f.calls);
+        assertEquals(List.of("is typing...", ""), f.statuses);
+        assertEquals(List.of("annealing.md"), f.uploaded);
+        assertEquals(List.of(failed("editMessage")), warnings(warnings));
+    }
+
+    @Test
+    void aStreamAppendThatThrowsInTheErrorNoticeStillStopsTheStreamAndClearsTheStatus() {
+        var notice = errorNotice();
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
+        sink.begin();
+        sink.update("Hel");
+        f.appendFailure = UNREADABLE;
+
+        var warnings = EventLogger.captureForTest(() -> sink.errorFallback(new RuntimeException("boom")));
+
+        assertEquals(List.of("startStream Hel", "appendStream \n\n" + notice, "stopStream 1700000000.0001"), f.calls);
+        assertEquals(List.of("is typing...", ""), f.statuses);
+        assertEquals(List.of("Streaming error: boom", failed("appendStream")), warnings(warnings));
+    }
+
+    @Test
+    void aStatusLineThatThrowsIsLoggedAndTheCompactionNoticeAndTheSealGoOn() {
+        var f = new FakeSlacker();
+        var sink = new SlackStreamingSink("C1", "1700.0", "U1", f, 0L);
+        sink.begin();
+        f.statusFailure = UNREADABLE;
+
+        var warnings = EventLogger.captureForTest(() -> {
+            sink.compacting("Compacting this conversation (~182k tokens)…");
+            sink.update("Hel");
+            sink.seal("Hel");
+        });
+
+        assertEquals(List.of("is typing...", "is compacting this conversation (~182k tokens)...", ""), f.statuses);
+        assertEquals(List.of("startStream Hel", "stopStream 1700000000.0001"), f.calls);
+        assertEquals(List.of(failed("setStatus"), failed("setStatus")),
+                warnings(warnings));
+    }
+
+    private static String failed(String call) {
+        return "Slack " + call + " failed: java.lang.IllegalStateException: unreadable response";
+    }
+
+    private static List<String> warnings(List<EventLogger.Captured> logged) {
+        return logged.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message).toList();
+    }
+
+    /** The notice an error posts, as a sink with nothing streamed posts it. */
+    private static String errorNotice() {
+        var f = new FakeSlacker();
+        new SlackStreamingSink("C1", null, "U1", f, 0L).errorFallback(new RuntimeException("boom"));
+        return f.fallbackPosts.getFirst();
     }
 
     /** A clock the test moves by hand, and a slow fake call moves while it runs; bound through {@link AppClock#runWith}. */

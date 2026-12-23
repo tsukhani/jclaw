@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.TurnFrames;
+import channels.SlackStreamingSink;
 import channels.TelegramChannel;
 import channels.TelegramStreamingSink;
 import com.google.gson.JsonElement;
@@ -16,6 +17,7 @@ import play.test.UnitTest;
 import services.AgentService;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.EventLogger;
 import services.Tx;
 
 import java.io.IOException;
@@ -180,6 +182,57 @@ class ChannelTurnBroadcastTest extends UnitTest {
     }
 
     // --- helpers ---
+
+    /**
+     * JF-1388: nothing isolates the sink's tool-progress callback, so a Slack draft post that throws in it would skip the
+     * tool round's later frames and fail the turn. It is logged instead: the watchers still get the round's second call,
+     * and the reply goes out once.
+     */
+    @Test
+    void aSlackToolProgressPostThatThrowsLeavesTheWatchersTheRoundsOtherCallAndTheReplyPostedOnce() throws Exception {
+        try (var toolModel = new HeldModel((m, exchange, _) -> LlmReplyFixture.send(exchange,
+                m.calls.get() == 1 ? ChannelTurnStopTest.twoNoops() : HeldModel.replyCompletion()))) {
+            var agent = Tx.run(() -> {
+                var created = AgentService.create("tool-round-" + UUID.randomUUID().toString().substring(0, 8),
+                        toolModel.provider, HeldModel.MODEL);
+                created.enabled = true;
+                created.save();
+                return created;
+            });
+            var peer = "slack-tool-round-" + UUID.randomUUID();
+            var conversation = Tx.run(() -> ConversationService.create(Agent.findById(agent.id), "slack", peer));
+            var slack = new SlackStreamingSinkTest.FakeSlacker();
+            slack.postFailure = new IllegalStateException("unreadable response");
+            var watcher = new ConversationTurnStreamTest.RecordingSink();
+            var heard = new AtomicReference<List<String>>();
+            ToolRegistryFixture.withTools(List.of(ChannelTurnStopTest.noop("noop_a"), ChannelTurnStopTest.noop("noop_b")),
+                    () -> {
+                        var unsubscribe = ConversationTurnStream.subscribe(conversation.id, null, watcher);
+                        try {
+                            var warnings = EventLogger.captureMatchingForTest(
+                                    e -> agent.name.equals(e.agentId()) && "WARN".equals(e.level()), seen -> {
+                                        AgentRunner.processInboundForAgentStreaming(agent, "slack", peer, ASK,
+                                                _ -> new SlackStreamingSink("C-round", null, "U1", slack, 0L, agent.name));
+                                        heard.set(ConversationTurnStreamTest.data(
+                                                watcher.awaitData(json(TurnFrames.complete(REPLY)))));
+                                        AwaitFixture.awaitTurnEnded(conversation.id);
+                                    });
+                            assertEquals(List.of("Slack draft postMessage or editMessage failed: "
+                                    + "java.lang.IllegalStateException: unreadable response"),
+                                    warnings.stream().map(EventLogger.Captured::message).toList());
+                        } finally {
+                            unsubscribe.run();
+                        }
+                    });
+
+            assertEquals(List.of("noop_a", "noop_b"), heard.get().stream()
+                    .map(data -> JsonParser.parseString(data).getAsJsonObject())
+                    .filter(frame -> "tool_call".equals(frame.get("type").getAsString()))
+                    .map(frame -> frame.get("name").getAsString())
+                    .toList());
+            assertEquals(List.of("postMessage Working…\n• noop_a", "postFallback " + REPLY + " in null"), slack.calls);
+        }
+    }
 
     private void streamDeltas(HttpExchange exchange) throws IOException, InterruptedException {
         var reply = deltas;

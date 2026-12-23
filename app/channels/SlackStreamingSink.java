@@ -323,15 +323,19 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
         try {
             if (turnStopped) return;
             finished = true;
-            if (nativeMode && streamTs != null) {
-                flush();
-                slacker.stopStream(channelId, streamTs);
-            } else if (draftTs != null) {
+            var ts = streamTs;
+            var draft = draftTs;
+            if (nativeMode && ts != null) {
+                attempt("appendStream", this::flush);
+                attempt("stopStream", () -> slacker.stopStream(channelId, ts));
+            } else if (draft != null) {
                 // Replace the raw live preview with clean mrkdwn-formatted text.
-                slacker.editMessage(channelId, draftTs, SlackMarkdownFormatter.format(fullText));
+                var formatted = SlackMarkdownFormatter.format(fullText);
+                attempt("editMessage", () -> slacker.editMessage(channelId, draft, formatted));
             } else {
                 // No native stream and no draft posted (no tokens / draft post failed):
-                // post the full formatted reply once.
+                // post the full formatted reply once. Not attempted: a reply that never went out ends the turn through
+                // its error path, which tells the reader.
                 slacker.postFallback(channelId, fullText, threadTs);
             }
             // In line, not on a thread of their own (JF-263): a channel turn keeps its conversation only until seal
@@ -361,13 +365,15 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             String msg = "⚠️ " + SlackMarkdownFormatter.format(ChannelErrorTemplates.render(
                     ChannelErrorTemplates.forChannelReader(), ErrorRendering.RICH,
                     SlackOutboundPlanner.CAPTION_MAX));
-            if (nativeMode && streamTs != null) {
-                slacker.appendStream(channelId, streamTs, "\n\n" + msg);
-                slacker.stopStream(channelId, streamTs);
-            } else if (draftTs != null) {
-                slacker.editMessage(channelId, draftTs, msg);
+            var ts = streamTs;
+            var draft = draftTs;
+            if (nativeMode && ts != null) {
+                attempt("appendStream", () -> slacker.appendStream(channelId, ts, "\n\n" + msg));
+                attempt("stopStream", () -> slacker.stopStream(channelId, ts));
+            } else if (draft != null) {
+                attempt("editMessage", () -> slacker.editMessage(channelId, draft, msg));
             } else {
-                slacker.postFallback(channelId, msg, threadTs);
+                attempt("postFallback", () -> slacker.postFallback(channelId, msg, threadTs));
             }
             clearStatus();
         } finally {
@@ -386,8 +392,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             if (turnStopped || draftStopped) return;
             if (statusSet) {
                 EventLogger.info(LOG_CATEGORY, agentName, LOG_SOURCE, "Compaction notice set as the assistant status");
-                slacker.setStatus(channelId, threadTs, "is " + Character.toLowerCase(notice.charAt(0))
-                        + notice.substring(1).replace("…", "..."));
+                attempt("setStatus", () -> slacker.setStatus(channelId, threadTs, "is "
+                        + Character.toLowerCase(notice.charAt(0)) + notice.substring(1).replace("…", "...")));
                 return;
             }
         } finally {
@@ -415,7 +421,9 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
                 sb.append("\n• ").append(line);
             }
             var text = sb.toString();
-            sendOrEditDraft(text);
+            // Not rethrown, as a token's is: no caller isolates this callback, so a throw would skip the tool round's
+            // later frames, their media and watchers included, and fail a turn whose tools all ran.
+            attempt("draft postMessage or editMessage", () -> sendOrEditDraft(text));
             // Only once the draft shows it: a failed edit leaves the draft reading the last text that went out.
             if (text.equals(lastDraftText)) toolDraftText = text;
         } finally {
@@ -482,8 +490,21 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
 
     private void clearStatus() {
         if (statusSet) {
-            slacker.setStatus(channelId, threadTs, "");
             statusSet = false;
+            attempt("setStatus", () -> slacker.setStatus(channelId, threadTs, ""));
+        }
+    }
+
+    /**
+     * Makes a Slack call whose outcome the sink goes on without, so one that throws, which the live client does not
+     * catch, counts as one that failed: logged, and the steps after it still run. A throw out of seal would also reach
+     * the turn's error path, which posts an error notice under the reply.
+     */
+    private void attempt(String call, Runnable slackCall) {
+        try {
+            slackCall.run();
+        } catch (RuntimeException e) {
+            EventLogger.warn(LOG_CATEGORY, agentName, LOG_SOURCE, "Slack %s failed: %s".formatted(call, e));
         }
     }
 

@@ -2732,7 +2732,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(runId);
     }
 
-    private static String twoNoops() {
+    static String twoNoops() {
         return """
                 {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
                 {"id":"call_a","type":"function","function":{"name":"noop_a","arguments":"{}"}},
@@ -2741,7 +2741,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""";
     }
 
-    private static ToolRegistry.Tool noop(String name) {
+    static ToolRegistry.Tool noop(String name) {
         return new ToolRegistry.Tool() {
             @Override public String name() { return name; }
             @Override public String description() { return "Does nothing, for the test."; }
