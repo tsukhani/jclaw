@@ -1027,8 +1027,10 @@ describe('Agents page — switching off a skill other skills need warns first (J
 
   async function clickDisable(component: VueWrapper) {
     await openHelperEdit(component)
-    const toggle = component.findAll('button').find(b => b.attributes('title') === 'Disable skill')
-    await toggle!.trigger('click')
+    // The toggle comes with the agent's skills, a read apart from the form's, which can land later.
+    const toggle = () => component.findAll('button').find(b => b.attributes('title') === 'Disable skill')
+    await vi.waitFor(() => expect(toggle()).toBeTruthy())
+    await toggle()!.trigger('click')
     await flushPromises()
   }
 
