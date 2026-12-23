@@ -499,7 +499,7 @@ public class AgentRunner {
         var turnCancel = new AtomicBoolean(false);
         // The caller waits on the reply, never on a person answering an MCP server's form: the agent gets its questions.
         return McpElicitations.unwatched(turnCancel, () -> runUnread(agent, conversation, userMessage, attachments,
-                new TurnOwnership.Acquire(turnCancel, false), null, null));
+                new TurnOwnership.Acquire(turnCancel, false), null, null, NO_READER));
     }
 
     /**
@@ -565,7 +565,20 @@ public class AgentRunner {
                                        Message.@Nullable Kind kind, @Nullable Consumer<String> reply) {
         // No stop-notice target: the drain's hand-over registered the drained message's as the owner's.
         return runUnread(agent, conversation, userMessage, attachments,
-                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice, kind), null, reply);
+                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice, kind), null, reply, NO_READER);
+    }
+
+    /**
+     * {@link #runWithOwnedQueue(Agent, Conversation, String, List, boolean, Long, long, List, Message.Kind, Consumer)}
+     * streaming through {@code cb}, a channel's live reply, which delivers the turn's end itself (JF-1404).
+     */
+    @SuppressWarnings("java:S107") // the drained turn's inputs, its ownership, its stored rows and its live reply
+    static RunResult runWithOwnedQueue(Agent agent, Conversation conversation, String userMessage,
+                                       List<AttachmentService.Input> attachments, boolean skipUserAppend,
+                                       @Nullable Long notice, long generation, List<Long> pendingIds,
+                                       Message.@Nullable Kind kind, StreamingCallbacks cb) {
+        return runUnread(agent, conversation, userMessage, attachments,
+                new TurnOwnership.Owned(generation, skipUserAppend, pendingIds, notice, kind), null, null, cb);
     }
 
     /**
@@ -614,7 +627,7 @@ public class AgentRunner {
         // Empty text + skipUserAppend: the child's reply is already the persisted announce row. A stop's notice goes to
         // the Telegram, Slack or WhatsApp chat, and nowhere on any other channel.
         return runUnread(agent, conversation, "", null, new TurnOwnership.Acquire(turnCancel, true, notice),
-                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId), reply);
+                ConversationQueue.replyTarget(agent, conversation.channelType, conversation.peerId), reply, NO_READER);
     }
 
     /**
@@ -622,11 +635,13 @@ public class AgentRunner {
      * {@code ownership} says, its end as the sync engine's result ({@link RunResult#of}). What it ends on
      * ({@link RunResult#sentOnEnd}) goes to {@code reply} before the conversation is released (JF-263); a send that
      * throws still releases, then reaches the caller. {@code stopNotice} is where a stop of a turn that acquires sends
-     * its notice itself (JF-197b).
+     * its notice itself (JF-197b). {@code cb} streams it: {@link #NO_READER}, or a channel's live reply.
      */
+    @SuppressWarnings("java:S107") // the turn's inputs, its ownership, where a stop and its end go, and its stream
     private static RunResult runUnread(Agent agent, Conversation conversation, String userMessage,
                                        @Nullable List<AttachmentService.Input> attachments, TurnOwnership ownership,
-                                       @Nullable Consumer<String> stopNotice, @Nullable Consumer<String> reply) {
+                                       @Nullable Consumer<String> stopNotice, @Nullable Consumer<String> reply,
+                                       StreamingCallbacks cb) {
         var sendFailure = new AtomicReference<@Nullable RuntimeException>();
         Consumer<TurnOutcome> send = reply == null ? null : outcome -> {
             var text = RunResult.sentOnEnd(outcome);
@@ -637,7 +652,7 @@ public class AgentRunner {
         };
         var outcome = StreamingAgentRunner.runOnCallerThread(new StreamingAgentRunner.TurnRequest(agent,
                 conversation.id, conversation.channelType, conversation.peerId, userMessage, attachments, ownership,
-                NO_READER, null, null, stopNotice, null, false, null, send));
+                cb, null, null, stopNotice, null, false, null, send));
         var failed = sendFailure.get();
         if (failed != null) throw failed;
         return RunResult.of(outcome, conversation);

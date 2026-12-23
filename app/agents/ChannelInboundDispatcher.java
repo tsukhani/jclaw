@@ -273,7 +273,22 @@ final class ChannelInboundDispatcher {
         // instant and don't benefit from the indicator.
         sink.startTypingHeartbeat();
         var isCancelled = ConversationQueue.cancellationFlag(conversation.id);
-        var cb = new AgentRunner.StreamingCallbacks(
+        var cb = channelCallbacks(sink, isCancelled);
+        var admission = new CompletableFuture<AgentRunner.TurnStart>();
+        // A stop ends the sink with its notice itself (JF-197b): every sink's stop is safe from another thread. Should the
+        // message queue, the turn that answers it streams through a sink of its own from the same factory (JF-1404).
+        StreamingAgentRunner.runStreaming(agent, conversation.id, channelType, peerId, turnText,
+                isCancelled, cb, null, attachments, admission, sink::stop, sinkFactory);
+        return admission;
+    }
+
+    /**
+     * How a channel turn on {@code isCancelled} streams its reply through {@code sink}: the live preview, a compaction's
+     * start, tool progress and generated media, the seal, the error notice, and its end as its stop decided. An inbound
+     * turn and a drained one (JF-1404) stream through the same.
+     */
+    static AgentRunner.StreamingCallbacks channelCallbacks(ChannelStreamingSink sink, AtomicBoolean isCancelled) {
+        return new AgentRunner.StreamingCallbacks(
                 _ -> {},                 // onInit — nothing to do for Telegram
                 token -> {               // onToken — live preview edits
                     if (!stopped(isCancelled)) sink.update(token);
@@ -293,11 +308,6 @@ final class ChannelInboundDispatcher {
                 sink::seal,              // onComplete — final edit / planner fallback
                 sink::errorFallback,     // onError — delete placeholder + send error
                 () -> endCancelled(sink, isCancelled));
-        var admission = new CompletableFuture<AgentRunner.TurnStart>();
-        // A stop ends the sink with its notice itself (JF-197b): every sink's stop is safe from another thread.
-        StreamingAgentRunner.runStreaming(agent, conversation.id, channelType, peerId, turnText,
-                isCancelled, cb, null, attachments, admission, sink::stop);
-        return admission;
     }
 
     /** The conversation {@code cmd} acts on: none for {@code /new}, and for a refused command only one that exists. */

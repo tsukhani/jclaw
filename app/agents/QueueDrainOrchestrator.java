@@ -1,5 +1,6 @@
 package agents;
 
+import channels.ChannelStreamingSink;
 import org.jspecify.annotations.Nullable;
 import services.ConversationQueue;
 import services.ConversationService;
@@ -190,14 +191,19 @@ public final class QueueDrainOrchestrator {
                 filesSettled = true;
                 return;
             }
+            var cancel = ConversationQueue.ownerCancel(conversationId, generation);
+            var sink = waiter == null ? liveReply(conversationId, generation, drained) : null;
             runStarted = true;
             // JCLAW-117: the caller transferred queue ownership to this run —
             // use the owned-queue variant to avoid re-acquire.
             var result = DangerousActionGate.withOwnerInitiated(ownerInitiated(drained), conversation,
-                    () -> AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
-                            attachments, skipUserAppend, notice, generation, pendingIds, kind,
-                            ConversationQueue.replyTarget(conversationId, msg,
-                                    ConversationQueue.ownerCancel(conversationId, generation))));
+                    () -> sink == null
+                            ? AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
+                                    attachments, skipUserAppend, notice, generation, pendingIds, kind,
+                                    ConversationQueue.replyTarget(conversationId, msg, cancel))
+                            : AgentRunner.runWithOwnedQueue(msg.agent(), conversation, combined,
+                                    attachments, skipUserAppend, notice, generation, pendingIds, kind,
+                                    ChannelInboundDispatcher.channelCallbacks(sink, cancel)));
             // Stopped before its USER row consumed them, the rows would run the message again after a restart.
             if (result.stopped()) ConversationQueue.discardPending(pendingIds);
         } catch (Exception e) {
@@ -225,6 +231,29 @@ public final class QueueDrainOrchestrator {
             // restart, and its result unsent.
             if (notice != null) BackgroundCompletion.release(conversationId, notice);
         }
+    }
+
+    /**
+     * The live reply the drained turn streams through (JF-1404), built from the newest of {@code drained} whose channel
+     * gave one, as its inbound turn would have streamed, its typing cue started; a stop now ends it with its notice.
+     * Null answers in one piece at the turn's end: a message a restart restored carries none, a stop that came first
+     * sent its notice as a new message, and a factory that fails is logged.
+     */
+    private static @Nullable ChannelStreamingSink liveReply(Long conversationId, long generation,
+                                                            List<ConversationQueue.QueuedMessage> drained) {
+        var newest = drained.reversed().stream().filter(m -> m.liveReply() != null).findFirst().orElse(null);
+        if (newest == null) return null;
+        ChannelStreamingSink sink;
+        try {
+            sink = Objects.requireNonNull(newest.liveReply()).apply(conversationId);
+        } catch (RuntimeException e) {
+            EventLogger.warn("queue", newest.agent().name, newest.channelType(),
+                    "Queued message's live reply not built, so its answer is sent whole: %s".formatted(e.getMessage()));
+            return null;
+        }
+        if (!ConversationQueue.noticeThrough(conversationId, generation, sink::stop)) return null;
+        sink.startTypingHeartbeat();
+        return sink;
     }
 
     /**

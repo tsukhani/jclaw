@@ -1,5 +1,6 @@
 package agents;
 
+import channels.ChannelStreamingSink;
 import com.google.gson.JsonObject;
 import io.opentelemetry.context.Context;
 import llm.FallbackTurn;
@@ -34,6 +35,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -99,6 +101,28 @@ final class StreamingAgentRunner {
     }
 
     /**
+     * {@link #runStreaming(Agent, Long, String, String, String, AtomicBoolean, AgentRunner.StreamingCallbacks, Long,
+     * List, CompletableFuture, Consumer)} whose message, should it queue, carries {@code liveReply}: the channel's sink
+     * factory, through which the turn that answers it streams as this one would have (JF-1404).
+     */
+    @SuppressWarnings("java:S107") // the streaming entrypoint's surface plus a stop's notice and the live reply
+    static void runStreaming(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
+                             String userMessage,
+                             AtomicBoolean isCancelled,
+                             AgentRunner.StreamingCallbacks cb,
+                             @Nullable Long acceptedAtNs,
+                             @Nullable List<AttachmentService.Input> attachments,
+                             @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
+                             @Nullable Consumer<String> stopNotice,
+                             Function<Long, ChannelStreamingSink> liveReply) {
+        var turn = new TurnRequest(agent, conversationId, channelType, peerId, userMessage, attachments,
+                new TurnOwnership.Acquire(isCancelled, false), cb, acceptedAtNs, admission, stopNotice, null, true,
+                null, null, liveReply);
+        Runnable toEnd = () -> runToEnd(turn, false);
+        Thread.ofVirtual().name("agent-stream").start(Context.current().wrap(toEnd));
+    }
+
+    /**
      * {@link #runStreaming} whose frames also go to {@code tab}, the chat stream that sent the turn (JF-209), and whose
      * message, should it queue, carries {@code waiter}, its sender waiting on the reply (JF-702).
      */
@@ -138,7 +162,23 @@ final class StreamingAgentRunner {
                        TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
                        @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
                        @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
-                       ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome) {
+                       ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome,
+                       @Nullable Function<Long, ChannelStreamingSink> liveReply) {
+
+        /**
+         * The inputs bar {@code liveReply}: how a channel message that queues streams the turn that answers it
+         * (JF-1404), which only an inbound channel turn has.
+         */
+        @SuppressWarnings("java:S107") // the canonical inputs bar the live reply
+        TurnRequest(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
+                    String userMessage, @Nullable List<AttachmentService.Input> attachments,
+                    TurnOwnership ownership, AgentRunner.StreamingCallbacks cb, @Nullable Long acceptedAtNs,
+                    @Nullable CompletableFuture<AgentRunner.TurnStart> admission,
+                    @Nullable Consumer<String> stopNotice, TurnBroadcast.@Nullable Tab tab, boolean reader,
+                    ConversationQueue.@Nullable Waiter waiter, @Nullable Consumer<TurnOutcome> onOutcome) {
+            this(agent, conversationId, channelType, peerId, userMessage, attachments, ownership, cb, acceptedAtNs,
+                    admission, stopNotice, tab, reader, waiter, onOutcome, null);
+        }
 
         @SuppressWarnings("java:S107") // the canonical inputs bar the waiter and the outcome's consumer
         TurnRequest(Agent agent, @Nullable Long conversationId, String channelType, String peerId,
@@ -822,7 +862,8 @@ final class StreamingAgentRunner {
         }
         var attachments = turn.attachments();
         return new ConversationQueue.QueuedMessage(turn.userMessage(), turn.channelType(), turn.peerId(), turn.agent(),
-                acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter(), conversation);
+                acquire.skipUserAppend(), attachments == null ? List.of() : attachments, turn.waiter(), conversation,
+                turn.liveReply());
     }
 
     private static @Nullable Long noticeOf(TurnOwnership ownership) {

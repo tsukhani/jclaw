@@ -78,6 +78,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.ObjIntConsumer;
 
 /**
@@ -167,9 +168,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var queued = new RecordingSink();
+        var answer = new RecordingSink();
         streamOnChannel(convo, ASK, turn);
         turn.awaitEvent("update Hel");
-        streamOnChannel(convo, NEXT, queued);
+        streamOnChannel(convo, NEXT, queued, answer);
         queued.awaitEnd();
 
         assertEquals(QueueSnapshots.snapshot(true, 1, true, false,
@@ -185,6 +187,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
         assertEquals(List.of("seal " + QUEUED), queued.events());
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(),
+                "the waiting message's answer streams into a reply of its own (JF-1404)");
+        assertTrue(answer.typing, "with the typing cue while it is written");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
     }
@@ -410,7 +416,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                         new ConversationQueue.QueuedMessage(ASK, "telegram", convo.peerId, convo.agent), null);
                 var ended = ConversationQueue.ownerTurn(convo.id, generation);
                 var queued = new RecordingSink();
-                streamOnChannel(convo, NEXT, queued);
+                streamOnChannel(convo, NEXT, queued, new TelegramStreamingSink(token, convo.peerId, convo.agent,
+                        convo.id, "private", 4322, null));
                 queued.awaitEnd();
                 // A ends: the drain hands the conversation to the queued message, under A's generation.
                 QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
@@ -445,10 +452,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, watcher);
         var turn = new RecordingSink();
         var queued = new RecordingSink();
+        var answer = new RecordingSink();
         try {
             streamOnChannel(convo, ASK, turn);
             turn.awaitEvent("update Hel");
-            streamOnChannel(convo, NEXT, queued);
+            streamOnChannel(convo, NEXT, queued, answer);
             queued.awaitEnd();
             var init = JsonParser.parseString(watcher.awaitUntil(heard -> !heard.isEmpty(), "heard the turn's init")
                     .getFirst().data()).getAsJsonObject();
@@ -467,6 +475,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         assertEquals(List.of("update Hel", "stop " + NOTICE), turn.events());
         assertEquals(List.of("seal " + QUEUED), queued.events());
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
     }
@@ -2217,10 +2227,16 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
     private static void streamInGroup(Conversation convo, String text, ChannelStreamingSink sink, String senderId,
                                       boolean fromOwner) throws InterruptedException {
+        streamInGroup(convo, text, sink, new RecordingSink(), senderId, fromOwner);
+    }
+
+    private static void streamInGroup(Conversation convo, String text, ChannelStreamingSink sink,
+                                      ChannelStreamingSink drained, String senderId, boolean fromOwner)
+            throws InterruptedException {
         onFreshThread(() -> DangerousActionGate.withOwnerInitiated(fromOwner, convo.channelType, convo.peerId,
                 () -> DangerousActionGate.withSender(senderId, () -> {
                     AgentRunner.processInboundForAgentStreaming(convo.agent, convo.channelType, convo.peerId, text,
-                            _ -> sink);
+                            sinks(sink, drained));
                     return null;
                 })));
     }
@@ -2234,10 +2250,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var next = new RecordingSink();
+        var answer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "4242", true);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, next, "4242", true);
+            streamInGroup(convo, NEXT, next, answer, "4242", true);
             next.awaitEnd();
             turn.awaitEnd();
         } finally {
@@ -2248,6 +2265,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("update Hel", "retract"), turn.events(),
                 "taken back with no notice, since the new message is answered in its place");
         assertEquals(List.of("seal "), next.events(), "it runs next, so it is never told it was queued");
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(),
+                "its answer streams into a reply of its own, as an answer given at once does (JF-1404)");
+        assertTrue(answer.typing, "with the typing cue while it is written");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
     }
@@ -2261,10 +2282,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var next = new RecordingSink();
+        var answer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "4242", true);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, next, "4242", true);
+            streamInGroup(convo, NEXT, next, answer, "4242", true);
             next.awaitEnd();
             assertEquals(List.of("update Hel"), turn.events(), "the reply goes on");
         } finally {
@@ -2274,6 +2296,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal " + QUEUED), next.events());
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(), "the message that waited has its answer streamed too");
         assertEquals(List.of("user " + ASK, "assistant Hello", "user " + NEXT, "assistant " + REPLY), rows(convo.id),
                 "the first reply finished whole, the held stream's");
     }
@@ -2285,15 +2309,17 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var other = new RecordingSink();
+        var otherAnswer = new RecordingSink();
         var own = new RecordingSink();
+        var ownAnswer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "4242", false);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, other, "5151", false);
+            streamInGroup(convo, NEXT, other, otherAnswer, "5151", false);
             other.awaitEnd();
             assertEquals(List.of("update Hel"), turn.events(), "another member's message stops nothing");
 
-            streamInGroup(convo, THIRD, own, "4242", false);
+            streamInGroup(convo, THIRD, own, ownAnswer, "4242", false);
             own.awaitEnd();
             turn.awaitEnd();
         } finally {
@@ -2304,6 +2330,10 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("update Hel", "retract"), turn.events());
         assertEquals(List.of("seal " + QUEUED), other.events());
         assertEquals(List.of("seal "), own.events());
+        ownAnswer.awaitEnd();
+        otherAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), ownAnswer.events());
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), otherAnswer.events(), "each member's answer streams into its own reply");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
                 "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id),
                 "the asker's message ran first, and the other member's kept its place behind it");
@@ -2316,10 +2346,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var next = new RecordingSink();
+        var answer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "U42", true);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, next, "U42", true);
+            streamInGroup(convo, NEXT, next, answer, "U42", true);
             next.awaitEnd();
             turn.awaitEnd();
         } finally {
@@ -2329,6 +2360,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         assertEquals(List.of("update Hel", "retract"), turn.events(), "JF-1403: Slack interrupts as Telegram does");
         assertEquals(List.of("seal "), next.events());
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
+        assertTrue(answer.typing);
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + NEXT,
                 "assistant " + REPLY), rows(convo.id));
     }
@@ -2340,15 +2374,17 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var elsewhere = new RecordingSink();
+        var elsewhereAnswer = new RecordingSink();
         var same = new RecordingSink();
+        var sameAnswer = new RecordingSink();
         try {
             streamInThread(convo, ASK, turn, "U42", "1700.0001");
             turn.awaitEvent("update Hel");
-            streamInThread(convo, NEXT, elsewhere, "U42", "1700.0002");
+            streamInThread(convo, NEXT, elsewhere, elsewhereAnswer, "U42", "1700.0002");
             elsewhere.awaitEnd();
             assertEquals(List.of("update Hel"), turn.events(), "a message in another thread stops nothing (JF-1403)");
 
-            streamInThread(convo, THIRD, same, "U42", "1700.0001");
+            streamInThread(convo, THIRD, same, sameAnswer, "U42", "1700.0001");
             same.awaitEnd();
             turn.awaitEnd();
         } finally {
@@ -2359,6 +2395,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertEquals(List.of("update Hel", "retract"), turn.events());
         assertEquals(List.of("seal " + QUEUED), elsewhere.events());
         assertEquals(List.of("seal "), same.events());
+        sameAnswer.awaitEnd();
+        elsewhereAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), sameAnswer.events());
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), elsewhereAnswer.events(),
+                "the message that waited in another thread has its answer streamed into that thread's reply");
         assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
                 "assistant " + REPLY, "user " + NEXT, "assistant " + REPLY), rows(convo.id));
     }
@@ -2370,10 +2411,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var other = new RecordingSink();
+        var otherAnswer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "U42", false);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, other, "U51", false);
+            streamInGroup(convo, NEXT, other, otherAnswer, "U51", false);
             other.awaitEnd();
             assertEquals(List.of("update Hel"), turn.events(), "another member's message stops nothing");
         } finally {
@@ -2383,6 +2425,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal " + QUEUED), other.events());
+        otherAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), otherAnswer.events());
     }
 
     @Test
@@ -2392,10 +2436,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         first = heldAfterFirstToken(release);
         var turn = new RecordingSink();
         var next = new RecordingSink();
+        var answer = new RecordingSink();
         try {
             streamInGroup(convo, ASK, turn, "15550001111", true);
             turn.awaitEvent("update Hel");
-            streamInGroup(convo, NEXT, next, "15550001111", true);
+            streamInGroup(convo, NEXT, next, answer, "15550001111", true);
             next.awaitEnd();
             assertEquals(List.of("update Hel"), turn.events(), "only a Telegram or Slack message interrupts");
         } finally {
@@ -2405,14 +2450,116 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         AwaitFixture.awaitIdle(convo.id);
 
         assertEquals(List.of("seal " + QUEUED), next.events());
+        answer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events(), "WhatsApp's sink sends it whole at the seal, with its typing cue");
+        assertTrue(answer.typing);
+    }
+
+    // --- a waiting message's live reply (JF-1404) ---
+
+    @Test
+    void aStopOfTheTurnAnsweringAWaitingMessageEndsItsLiveReplyWithTheNotice() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var queued = new RecordingSink();
+        var answer = new RecordingSink();
+        try {
+            var generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                    new ConversationQueue.QueuedMessage(ASK, "telegram", convo.peerId, convo.agent), null);
+            streamOnChannel(convo, NEXT, queued, answer);
+            queued.awaitEnd();
+            QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
+            answer.awaitEvent("update Hel");
+            assertTrue(answer.typing, "the cue shows from the turn's start");
+
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "telegram"));
+            answer.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("seal " + QUEUED), queued.events());
+        assertEquals(List.of("update Hel", "stop " + NOTICE), answer.events(),
+                "the notice ends the live reply, keeping what streamed, as it ends an inbound turn's");
+        assertEquals(List.of("user " + NEXT, "assistant " + ConversationService.STOP_MARKER_CONTENT), rows(convo.id));
+    }
+
+    @Test
+    void aNewMessageFromTheSameSenderTakesBackTheLiveReplyToTheirMessageThatWaited() throws Exception {
+        var convo = seedConversation("telegram");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var queued = new RecordingSink();
+        var answer = new RecordingSink();
+        var third = new RecordingSink();
+        var thirdAnswer = new RecordingSink();
+        try {
+            // Held by no sender, so the member's message waits rather than interrupting it.
+            var generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                    new ConversationQueue.QueuedMessage(ASK, "telegram", convo.peerId, convo.agent), null);
+            streamInGroup(convo, NEXT, queued, answer, "4242", true);
+            queued.awaitEnd();
+            QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
+            answer.awaitEvent("update Hel");
+
+            streamInGroup(convo, THIRD, third, thirdAnswer, "4242", true);
+            third.awaitEnd();
+            answer.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), answer.events(), "taken back with no notice, as an inbound reply is");
+        assertEquals(List.of("seal "), third.events());
+        thirdAnswer.awaitEnd();
+        assertEquals(List.of("update " + REPLY, "seal " + REPLY), thirdAnswer.events());
+        assertEquals(List.of("user " + NEXT, "assistant " + ConversationService.STOP_MARKER_CONTENT, "user " + THIRD,
+                "assistant " + REPLY), rows(convo.id));
+    }
+
+    @Test
+    void aWaitingMessageWithNoLiveReplyAsOneARestartRestoresIsAnsweredWhole() throws Exception {
+        var convo = seedConversation("telegram");
+        var token = "channel-stop-" + System.nanoTime();
+        bindTelegram(convo, token);
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            try {
+                var generation = ConversationQueue.tryAcquireOwnership(convo.id,
+                        new ConversationQueue.QueuedMessage(ASK, "telegram", convo.peerId, convo.agent), null);
+                assertEquals(ConversationQueue.NOT_ACQUIRED, ConversationQueue.tryAcquireOwnership(convo.id,
+                        new ConversationQueue.QueuedMessage(NEXT, "telegram", convo.peerId, convo.agent), null),
+                        "test precondition: the message waits, with no channel's sink factory");
+                QueueDrainOrchestrator.runOwned(convo.id, generation, ConversationQueue.drain(convo.id, generation));
+                AwaitFixture.awaitIdle(convo.id);
+                awaitSentTexts(telegram, 1);
+
+                assertEquals(List.of(REPLY), sentTexts(telegram), "sent once, whole, at the turn's end");
+                assertEquals(List.of(), telegram.requests().stream().map(MockTelegramServer.RecordedRequest::method)
+                        .filter(m -> m.equalsIgnoreCase("editMessageText")).toList(), "with nothing streamed");
+                assertEquals(List.of("user " + NEXT, "assistant " + REPLY), rows(convo.id));
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
     }
 
     private static void streamInThread(Conversation convo, String text, ChannelStreamingSink sink, String senderId,
                                        String thread) throws InterruptedException {
+        streamInThread(convo, text, sink, new RecordingSink(), senderId, thread);
+    }
+
+    private static void streamInThread(Conversation convo, String text, ChannelStreamingSink sink,
+                                       ChannelStreamingSink drained, String senderId, String thread)
+            throws InterruptedException {
         onFreshThread(() -> DangerousActionGate.withOwnerInitiated(true, convo.channelType, convo.peerId,
                 () -> DangerousActionGate.withSender(senderId, null, thread, () -> {
                     AgentRunner.processInboundForAgentStreaming(convo.agent, convo.channelType, convo.peerId, text,
-                            _ -> sink);
+                            sinks(sink, drained));
                     return null;
                 })));
     }
@@ -2579,7 +2726,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                                 convo.id, "private", 4321, null));
                         assertTrue(entered.await(30, TimeUnit.SECONDS), "test precondition: the slow step runs");
                         var queued = new RecordingSink();
-                        streamOnChannel(convo, NEXT, queued);
+                        streamOnChannel(convo, NEXT, queued, new TelegramStreamingSink(token, convo.peerId,
+                                convo.agent, convo.id, "private", 4322, null));
                         queued.awaitEnd();
                         try {
                             assertEquals(ConversationQueue.OperatorStop.STOPPED,
@@ -2954,9 +3102,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         volatile @Nullable Runnable onFirstToolProgress;
         /** When set, a stop of the sink holds until it opens, as a slow channel send does. */
         volatile @Nullable CountDownLatch holdStop;
+        /** Whether the turn started the channel's typing cue, which no event records: every turn's sink starts it. */
+        volatile boolean typing;
 
         @Override public void startTypingHeartbeat() {
-            // the cue is the channel's own
+            typing = true;
         }
 
         @Override public void update(String token) {
@@ -3569,8 +3719,24 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     /** Runs a message in as a channel's inbound handler does, on a thread with no transaction of the test's. */
     private static void streamOnChannel(Conversation convo, String text, ChannelStreamingSink sink)
             throws InterruptedException {
+        streamOnChannel(convo, text, sink, new RecordingSink());
+    }
+
+    /** {@link #streamOnChannel(Conversation, String, ChannelStreamingSink)}, the message's drained turn on {@code drained}. */
+    private static void streamOnChannel(Conversation convo, String text, ChannelStreamingSink sink,
+                                        ChannelStreamingSink drained) throws InterruptedException {
         onFreshThread(() -> AgentRunner.processInboundForAgentStreaming(convo.agent, convo.channelType, convo.peerId,
-                text, _ -> sink));
+                text, sinks(sink, drained)));
+    }
+
+    /**
+     * A channel's sink factory for one message: {@code inbound} for the message's own turn, then {@code drained} for the
+     * turn that answers it once it waited or interrupted a reply, which streams through a sink of its own (JF-1404).
+     */
+    private static Function<Long, ChannelStreamingSink> sinks(ChannelStreamingSink inbound,
+                                                             ChannelStreamingSink drained) {
+        var built = new AtomicInteger();
+        return _ -> built.getAndIncrement() == 0 ? inbound : drained;
     }
 
     private static void onFreshThread(Runnable body) throws InterruptedException {

@@ -6,6 +6,7 @@ import agents.DangerousActionGate;
 import agents.QueueDrainOrchestrator;
 import agents.SideConversations;
 import agents.TurnCancellation;
+import channels.ChannelStreamingSink;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.gson.reflect.TypeToken;
@@ -112,14 +113,28 @@ public class ConversationQueue {
      * @param senderThread   JF-1403: the thread it was sent in, {@link DangerousActionGate#senderThread} where it was
      *                       enqueued, in a conversation that holds several (Slack); null elsewhere, and for a stored
      *                       row a restart restores, which never interrupts a Slack reply
+     * @param liveReply      JF-1404: its channel's sink factory, through which the turn that answers it streams, as its
+     *                       inbound turn would have; null answers it in one piece at the turn's end, as for a stored row
+     *                       a restart restores. Kept in memory only.
      */
     public record QueuedMessage(String text, String channelType, String peerId, Agent agent,
                                 boolean skipUserAppend, List<AttachmentService.Input> attachments,
                                 @Nullable Long pendingId, boolean ownerInitiated, @Nullable String senderId,
                                 @Nullable String senderName, @Nullable Waiter waiter, @Nullable Long notice,
-                                Message.@Nullable Kind kind, @Nullable String senderThread) {
+                                Message.@Nullable Kind kind, @Nullable String senderThread,
+                                @Nullable Function<Long, ChannelStreamingSink> liveReply) {
         public QueuedMessage {
             attachments = List.copyOf(attachments);
+        }
+
+        @SuppressWarnings("java:S107") // the record's components, less the live reply
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent, boolean skipUserAppend,
+                             List<AttachmentService.Input> attachments, @Nullable Long pendingId,
+                             boolean ownerInitiated, @Nullable String senderId, @Nullable String senderName,
+                             @Nullable Waiter waiter, @Nullable Long notice, Message.@Nullable Kind kind,
+                             @Nullable String senderThread) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, pendingId, ownerInitiated, senderId,
+                    senderName, waiter, notice, kind, senderThread, null);
         }
 
         @SuppressWarnings("java:S107") // the record's components, less the thread
@@ -183,9 +198,17 @@ public class ConversationQueue {
         public QueuedMessage(String text, String channelType, String peerId, Agent agent,
                              boolean skipUserAppend, List<AttachmentService.Input> attachments,
                              @Nullable Waiter waiter, @Nullable Conversation chat) {
+            this(text, channelType, peerId, agent, skipUserAppend, attachments, waiter, chat, null);
+        }
+
+        /** {@link #QueuedMessage(String, String, String, Agent, boolean, List, Waiter, Conversation)} with its live reply. */
+        public QueuedMessage(String text, String channelType, String peerId, Agent agent,
+                             boolean skipUserAppend, List<AttachmentService.Input> attachments,
+                             @Nullable Waiter waiter, @Nullable Conversation chat,
+                             @Nullable Function<Long, ChannelStreamingSink> liveReply) {
             this(text, channelType, peerId, agent, skipUserAppend, attachments, null,
                     chat != null && DangerousActionGate.ownerInitiatedIn(chat), DangerousActionGate.senderId(),
-                    DangerousActionGate.senderName(), waiter, null, null, DangerousActionGate.senderThread());
+                    DangerousActionGate.senderName(), waiter, null, null, DangerousActionGate.senderThread(), liveReply);
         }
 
         public QueuedMessage(String text, String channelType, String peerId, Agent agent) {
@@ -203,7 +226,7 @@ public class ConversationQueue {
 
         private QueuedMessage withPendingId(@Nullable Long id) {
             return new QueuedMessage(text, channelType, peerId, agent, skipUserAppend, attachments, id, ownerInitiated,
-                    senderId, senderName, waiter, notice, kind, senderThread);
+                    senderId, senderName, waiter, notice, kind, senderThread, liveReply);
         }
 
         public List<String> attachmentNames() {
@@ -1448,6 +1471,22 @@ public class ConversationQueue {
     }
 
     /**
+     * Sends the notice of a stop of the turn that owns {@code conversationId} at {@code generation} to {@code notice}:
+     * the live reply a drained channel turn streams through, which the notice ends as an inbound turn's, in place of the
+     * new message {@link #replyTarget(QueuedMessage)} sends (JF-1404). False, changing nothing, once that turn no longer
+     * owns the conversation: a stop came first, and sent its notice there.
+     */
+    public static boolean noticeThrough(Long conversationId, long generation, Consumer<String> notice) {
+        var state = queues.get(conversationId);
+        if (state == null) return false;
+        synchronized (state) {
+            if (state.generation != generation || !state.processing) return false;
+            state.ownerNotice = notice;
+            return true;
+        }
+    }
+
+    /**
      * Where the reply of {@code message}'s turn, running on {@code turnCancel} in {@code conversationId}, goes:
      * {@link #replyTarget(QueuedMessage)}, but on a voice conversation a yield-resume's, the agent's once a subagent it
      * yielded on ends, goes to the overlay open there, which speaks it on that flag (JF-704). Any other voice message no
@@ -1761,7 +1800,8 @@ public class ConversationQueue {
      * the front sender's run on a Telegram, Slack or WhatsApp conversation ({@link #batchesBySender}). Ownership transfers to the caller — processing stays true — with the cancel
      * flag {@link #ownerCancel} hands the drained run: the {@link Waiter}'s, when the front message has one, so its
      * sender's stop reaches the run (JF-702), and a fresh one otherwise. The run's reply goes where
-     * {@link #replyTarget(QueuedMessage)} sends it, which is also where a stop sends its notice.
+     * {@link #replyTarget(QueuedMessage)} sends it, which is also where a stop sends its notice, unless the run streams
+     * into a live reply, which then takes the notice ({@link #noticeThrough}, JF-1404).
      */
     private static List<QueuedMessage> handOver(QueueState state) {
         state.ownerTurn = TURNS.incrementAndGet();
