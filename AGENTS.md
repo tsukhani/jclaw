@@ -3,7 +3,7 @@
 This file is the canonical, harness-agnostic guide for AI coding agents working in this repository — read by Claude Code, Codex, Cursor, and other coding harnesses. (`CLAUDE.md` points here.)
 
 <!-- bmad:context -->
-<!-- Verified 2026-12-23 against 005b17949. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
+<!-- Verified 2026-12-23 against 7a313ac5b. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
 
 ## jclaw
 
@@ -84,7 +84,6 @@ AI agent platform on a Play 1.x fork (Java 25, virtual threads) with a Nuxt 4 SP
 - Bulk and cascade deletes skip `@PostRemove` and orphan Lucene docs — evict explicitly. A Lucene codec-boundary bump wipes `data/jclaw-lucene/`, which rebuilds itself, rather than adding backward-codecs; verify it through the live search endpoint.
 - "Zero call sites" is not dead code: a retention Javadoc, `@SuppressWarnings("unused")` or a reflection test marks a deliberate keep. Every `renameKeyIfPresent` call stays once applied: an install can upgrade straight from any earlier release, and a rename it skipped must still run.
 - A worktree branched before a `.play-version` bump fails every Gradle task once `/opt/play1` moves: rebase it onto `main` first.
-- H2 2.5.252, the version the play1 fork ships, can lose the last commit to a hard stop (h2database#4446; JF-493, JF-540). H2 2.6.260 (2026-12-18) fixes it, and PF-274 moves the fork to it; JClaw neither patches H2 nor changes its settings for it. Once a fork release ships 2.6.260 (JF-1394): bump `.play-version`, `kill -9` a test install 10 s after a write and check the row survived, and drop the H2-defect bullet from the user guide's Settings > Database note, keeping its write-delay bullet (h2database#4479).
 - JCLAW acceptance criteria forward-reference helpers and tickets that were never built: verify before designing around them.
 - Log anything that can carry a command, a URL or tool arguments through `EventLogger`, never `play.Logger`, which bypasses `SecretRedactor`. When reading `logs/application.log` or `event_log` rows written before the mask, never print an `exec:` or `args:` line.
 - `memory.jpa.vector.queryPrefix` and `memory.recall.minCosine` move together. A CSP, if enabled, must allow `'unsafe-inline'` for `script-src`; Nuxt inlines `window.__NUXT__`.
