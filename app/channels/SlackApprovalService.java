@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Generic Slack approve/deny Block Kit workflow (JCLAW-350) — the Slack analog of
@@ -111,23 +112,72 @@ public final class SlackApprovalService {
         }
         var approvalId = ApprovalRegistry.newId();
         var prompt = parts.get(last);
+        var posted = new PostedPrompt(botToken, channelId);
+        // Pending before the post (JF-1402): the owner can tap the buttons as soon as Slack shows them, before the post
+        // returns here.
+        REGISTRY.register(approvalId, authorizedUserId, future, new ApprovalRegistry.LivePrompt() {
+            @Override public void onResolved(boolean denied) {
+                posted.retire(denied ? "🚫 Denied." : "✅ Approved.");
+            }
+            @Override public void onExpired() {
+                posted.retire("⏲ Approval request expired.");
+            }
+        });
         var messageTs = slack.post(channelId, threadTs, prompt, approvalBlocks(approvalId, prompt, allowScopes));
         if (messageTs == null) {
             EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Approval prompt failed to post to channel %s; resolving as EXPIRED".formatted(channelId));
-            future.complete(Outcome.EXPIRED);
+            REGISTRY.expire(approvalId, Outcome.EXPIRED);
             return future;
         }
+        posted.posted(messageTs);
         EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
                 "Approval %s requested in channel %s".formatted(approvalId, channelId));
-        return REGISTRY.register(approvalId, authorizedUserId, future, new ApprovalRegistry.LivePrompt() {
-            @Override public void onResolved(boolean denied) {
-                swapToStatic(botToken, channelId, messageTs, denied ? "🚫 Denied." : "✅ Approved.");
+        return future;
+    }
+
+    /**
+     * The message a prompt's buttons came in, which is swapped to a static line once the prompt is answered or expires.
+     * A tap can answer it before the post has returned its ts, so the line is kept until the ts is known.
+     */
+    private static final class PostedPrompt {
+        private final String botToken;
+        private final String channelId;
+        private final ReentrantLock lock = new ReentrantLock();
+        private @Nullable String ts;
+        private @Nullable String owed;
+
+        PostedPrompt(String botToken, String channelId) {
+            this.botToken = botToken;
+            this.channelId = channelId;
+        }
+
+        /** Swaps the message to {@code line}, at once when it is posted, else once it is. */
+        void retire(String line) {
+            String postedTs;
+            lock.lock();
+            try {
+                postedTs = ts;
+                if (postedTs == null) owed = line;
+            } finally {
+                lock.unlock();
             }
-            @Override public void onExpired() {
-                swapToStatic(botToken, channelId, messageTs, "⏲ Approval request expired.");
+            if (postedTs != null) swapToStatic(botToken, channelId, postedTs, line);
+        }
+
+        /** The post returned {@code postedTs}: makes any swap an answer made before it. */
+        void posted(String postedTs) {
+            String line;
+            lock.lock();
+            try {
+                ts = postedTs;
+                line = owed;
+                owed = null;
+            } finally {
+                lock.unlock();
             }
-        });
+            if (line != null) swapToStatic(botToken, channelId, postedTs, line);
+        }
     }
 
     /**

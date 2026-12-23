@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -791,6 +792,86 @@ class ApprovalPromptTest extends UnitTest {
                     + posts.stream().map(ApprovalPromptTest::slackSent).toList());
         });
         return found.get();
+    }
+
+    // ── JF-1402: a tap counts however soon it comes after the buttons ──
+
+    @Test
+    void aTelegramTapThatArrivesWhileTheButtonsAreStillBeingSentApproves() throws Exception {
+        var release = new CountDownLatch(1);
+        server.holdNext("sendMessage", release);
+        var requested = new CompletableFuture<CompletableFuture<TelegramApprovalService.Outcome>>();
+        Thread.ofVirtual().start(() -> requested.complete(
+                TelegramApprovalService.request(BOT_TOKEN, TG_USER, TG_USER, List.of("Run it?"), true)));
+        try {
+            // Telegram has the buttons, so the user can tap them, before the send has returned to JClaw.
+            AwaitFixture.await().untilAsserted(() -> assertEquals(1, server.countRequests("sendMessage")));
+            var id = TELEGRAM_CALLBACK_ID.matcher(server.requests().getLast().body());
+            assertTrue(id.find(), server.requests().getLast().body());
+
+            var tap = TelegramApprovalService.resolve(id.group(1), TelegramApprovalCallback.Decision.APPROVE_ONCE,
+                    TG_USER);
+
+            assertTrue(tap.resolved(), "the tap answered: " + tap.userMessage());
+        } finally {
+            release.countDown();
+        }
+        assertEquals(TelegramApprovalService.Outcome.APPROVED_ONCE,
+                requested.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void aTelegramPromptWhoseButtonsFailToSendLeavesNothingPending() {
+        server.respondWith("sendMessage", 400, TELEGRAM_REFUSED_IT);
+
+        var outcome = TelegramApprovalService.request(BOT_TOKEN, TG_USER, TG_USER, List.of("Run it?"), true);
+
+        assertEquals(TelegramApprovalService.Outcome.EXPIRED, outcome.getNow(null));
+        var id = TELEGRAM_CALLBACK_ID.matcher(server.requests().getLast().body());
+        assertTrue(id.find(), server.requests().getLast().body());
+        assertFalse(TelegramApprovalService.isPending(id.group(1)));
+        assertEquals("This approval is no longer pending.", TelegramApprovalService.resolve(id.group(1),
+                TelegramApprovalCallback.Decision.APPROVE_ONCE, TG_USER).userMessage());
+    }
+
+    @Test
+    void aSlackTapThatArrivesWhileTheButtonsAreStillBeingPostedApprovesAndTheMessageSaysSo() {
+        var token = "xoxb-prompt-early-tap";
+        slackTokens.add(token);
+        var tapped = new AtomicReference<SlackApprovalService.Resolution>();
+        var updates = new CopyOnWriteArrayList<String>();
+        SlackApprovalService.installForTest(token, new SlackApprovalService.Wire() {
+            @Override public String post(String channelId, String threadTs, String fallbackText, List<LayoutBlock> blocks) {
+                // Slack has the buttons, so the owner can tap them, before the post has returned to JClaw.
+                tapped.set(SlackApprovalService.resolve(slackApprovalId(blocks),
+                        SlackApprovalCallback.Decision.APPROVE_ONCE, SLACK_OWNER));
+                return "1700000000.000001";
+            }
+            @Override public boolean update(String channelId, String ts, String fallbackText, List<LayoutBlock> blocks) {
+                updates.add(ts + " " + fallbackText);
+                return true;
+            }
+        });
+
+        var outcome = SlackApprovalService.request(token, SLACK_CHANNEL_ID, null, SLACK_OWNER, List.of("Run it?"), true);
+
+        assertTrue(tapped.get().resolved(), "the tap answered: " + tapped.get().userMessage());
+        assertEquals(SlackApprovalService.Outcome.APPROVED_ONCE, outcome.getNow(null));
+        assertEquals(List.of("1700000000.000001 ✅ Approved."), updates, "the message says so once its ts is known");
+    }
+
+    @Test
+    void aSlackPromptWhoseButtonsFailToPostLeavesNothingPending() {
+        var posts = new ArrayList<List<LayoutBlock>>();
+        var token = slackToken(posts, _ -> false);
+
+        var outcome = SlackApprovalService.request(token, SLACK_CHANNEL_ID, null, SLACK_OWNER, List.of("Run it?"), true);
+
+        assertEquals(SlackApprovalService.Outcome.EXPIRED, outcome.getNow(null));
+        var id = slackApprovalId(posts.getLast());
+        assertFalse(SlackApprovalService.isPending(id));
+        assertEquals("This approval is no longer pending.", SlackApprovalService.resolve(id,
+                SlackApprovalCallback.Decision.APPROVE_ONCE, SLACK_OWNER).userMessage());
     }
 
     /** The test's one agent bound to Telegram: a bot token binds a single agent. */
