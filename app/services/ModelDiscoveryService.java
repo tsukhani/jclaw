@@ -3,6 +3,7 @@ package services;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.gson.JsonParser;
+import llm.ProviderType;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
@@ -61,7 +62,7 @@ public class ModelDiscoveryService {
      *
      * <p>The protocol — native Ollama, native LM Studio, llama.cpp (OpenAI-compatible
      * plus the reasoning levels of {@code /props}), or OpenAI-compatible — is resolved
-     * from the provider name by {@link DiscoveryStrategy#forProvider}, and each one applies its own tier of the JCLAW-183 non-chat filter. Adding a
+     * from the provider's type, or its name when it has none, by {@link DiscoveryStrategy#forProvider}, and each one applies its own tier of the JCLAW-183 non-chat filter. Adding a
      * protocol is a new {@link DiscoveryStrategy} subtype, not an edit here.
      */
     public static DiscoveryResult discover(String providerName, String baseUrl, String apiKey) {
@@ -77,7 +78,8 @@ public class ModelDiscoveryService {
                 return new DiscoveryResult.Error(400, "Provider base URL rejected by SSRF guard");
             }
         }
-        return DiscoveryStrategy.forProvider(providerName).discover(providerName, baseUrl, apiKey);
+        return DiscoveryStrategy.forProvider(providerName, ProviderType.declared(providerName))
+                .discover(providerName, baseUrl, apiKey);
     }
 
     @SuppressWarnings("java:S1193") // Catches Exception broadly; instanceof InterruptedException restores interrupt status defensively

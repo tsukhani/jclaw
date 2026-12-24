@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Loads LLM provider configurations from the Config database table and
@@ -66,6 +67,15 @@ public final class ProviderRegistry {
     private static final long REFRESH_INTERVAL_MS = 60_000;
     private static final Object refreshLock = new Object();
     private static final AtomicBoolean refreshing = new AtomicBoolean(false);
+    // Taken by each refresh before it reads the config, so a refresh that read it earlier never replaces one that read
+    // it later: refreshNow runs beside a refresh already reading, which may predate the write refreshNow is for.
+    private static final AtomicLong refreshTickets = new AtomicLong();
+    private static long publishedTicket; // guarded by refreshLock
+
+    /** Whether {@code name}'s {@code provider.*} rows belong to an image-generation backend, never a chat provider. */
+    public static boolean isImageOnly(String name) {
+        return IMAGE_ONLY_PROVIDERS.contains(name);
+    }
 
     public static @Nullable LlmProvider get(@Nullable String name) {
         // Map.of() is the initial cache and its get(null) throws, so the guard is not
@@ -131,7 +141,17 @@ public final class ProviderRegistry {
         }
     }
 
+    /**
+     * Re-read the providers now, for a caller that has just stored one and must find it served: unlike
+     * {@link #refresh}, which skips while another refresh runs, this one always runs, and a refresh already reading
+     * the config before the write cannot replace its result.
+     */
+    public static void refreshNow() {
+        Tx.run(ProviderRegistry::refreshInner);
+    }
+
     private static void refreshInner() {
+        var ticket = refreshTickets.incrementAndGet();
         // Snapshot all config in one DB roundtrip — no lock held during IO,
         // so concurrent get() calls are not blocked by the DB read.
         var allConfigs = ConfigService.listAll();
@@ -163,13 +183,17 @@ public final class ProviderRegistry {
         for (var name : providerNames) {
             if (IMAGE_ONLY_PROVIDERS.contains(name)) continue; // image-gen only — not a chat provider
             var config = buildProviderConfig(name, configMap);
-            if (config != null) newCache.put(name, LlmProvider.forConfig(config));
+            if (config != null) {
+                newCache.put(name, LlmProvider.forConfig(config, ProviderType.parse(configMap.get(ProviderType.key(name)))));
+            }
         }
 
         // Only hold the lock for the atomic pointer swap
         synchronized (refreshLock) {
+            if (ticket < publishedTicket) return;
             cache = Collections.unmodifiableMap(newCache);
             lastRefresh = System.currentTimeMillis();
+            publishedTicket = ticket;
         }
     }
 

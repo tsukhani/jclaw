@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import { isDeclaredToolIncapable, isLocalProvider } from '~/composables/useProviders'
+import { isDeclaredToolIncapable, isLocalProvider, isOllamaProvider } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
 import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
 import OllamaCloudQuota from './OllamaCloudQuota.vue'
@@ -193,10 +193,10 @@ function keepAliveFor(name: string): string {
 }
 
 // JCLAW-1158: per-provider native /api/chat toggle, offered wherever the backend routes the
-// provider to OllamaProvider (any name containing "ollama"). An absent key reads as off,
-// matching ConfigService.getBoolean's default on the read side.
-function isOllamaProvider(name: string): boolean {
-  return name.toLowerCase().includes('ollama')
+// provider to OllamaProvider. An absent key reads as off, matching ConfigService.getBoolean's
+// default on the read side.
+function isOllama(name: string): boolean {
+  return isOllamaProvider(name, configData.value)
 }
 
 function nativeApiKey(name: string): string {
@@ -1347,7 +1347,7 @@ const groupedProviders = computed(() => {
           </div>
           <!-- useNativeApi — every Ollama provider (JCLAW-1158) -->
           <div
-            v-if="isOllamaProvider(name)"
+            v-if="isOllama(name)"
             class="px-4 py-2 flex max-sm:flex-wrap items-center gap-3"
           >
             <span class="text-xs font-mono text-fg-muted w-48 max-sm:w-full shrink-0 flex items-center gap-1.5">

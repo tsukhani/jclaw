@@ -71,6 +71,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             // A local or helper building a family the READ patterns name.
             "jobs/TokenizerCalibrationJob.java: get(configKey",
             "jobs/TokenizerCalibrationJob.java: set(configKey",
+            "llm/ProviderType.java: get(key(providerName)",
             "llm/ToolCapabilityMemo.java: get(key",
             "llm/ToolCapabilityMemo.java: set(key",
             "llm/routing/RouterPolicy.java: get(modelsKey(c)",

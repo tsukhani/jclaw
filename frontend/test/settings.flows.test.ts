@@ -146,6 +146,7 @@ function defaultConfigEntries() {
 function setupDefaultApi(opts?: {
   capturePost?: (body: { key?: string, value?: string }) => void
   processes?: () => unknown[]
+  extraEntries?: { key: string, value: string, updatedAt: string }[]
 }) {
   registerEndpoint('/api/agents', () => [
     { id: 1, name: 'main', modelProvider: 'ollama-cloud', modelId: 'kimi-k2.5',
@@ -161,7 +162,7 @@ function setupDefaultApi(opts?: {
   registerEndpoint('/api/processes', () => opts?.processes?.() ?? [])
   registerEndpoint('/api/config', {
     method: 'GET',
-    handler: () => ({ entries: defaultConfigEntries() }),
+    handler: () => ({ entries: [...defaultConfigEntries(), ...(opts?.extraEntries ?? [])] }),
   })
   registerEndpoint('/api/config', {
     method: 'POST',
@@ -429,6 +430,21 @@ describe('Settings page — ollama useNativeApi (JCLAW-1158)', () => {
     // total_duration over it.
     expect(component.text().match(/useNativeApi/g) ?? []).toHaveLength(2)
     expect(component.find('button[aria-label="openrouter native API"]').exists()).toBe(false)
+  })
+
+  it('follows a provider\'s type over its name (JF-1463)', async () => {
+    const at = '2026-12-24T10:00:00Z'
+    setupDefaultApi({ extraEntries: [
+      { key: 'provider.gpu-box.baseUrl', value: 'https://gpu.example.test/v1', updatedAt: at },
+      { key: 'provider.gpu-box.type', value: 'ollama', updatedAt: at },
+      { key: 'provider.ollama-backup.baseUrl', value: 'https://llm.example.test/v1', updatedAt: at },
+      { key: 'provider.ollama-backup.type', value: 'openai-compatible', updatedAt: at },
+    ] })
+    const component = await mountSettingsSection('providers')
+
+    expect(component.find('button[aria-label="gpu-box native API"]').exists()).toBe(true)
+    expect(component.find('button[aria-label="ollama-backup native API"]').exists()).toBe(false)
+    expect(component.find('button[aria-label="ollama-local native API"]').exists()).toBe(true)
   })
 
   it('reads as off when the key is absent and writes true on the first click', async () => {

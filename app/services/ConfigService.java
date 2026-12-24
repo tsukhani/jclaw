@@ -15,6 +15,7 @@ import llm.LlmResilience;
 import llm.OllamaProvider;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
+import llm.ProviderType;
 import llm.ReportedWindows;
 import llm.routing.ClassifierHealth;
 import llm.routing.ModelRouter;
@@ -71,6 +72,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.SequencedMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -348,6 +350,31 @@ public class ConfigService {
     }
 
     /**
+     * Store every row of {@code rows}, only while no key under {@code prefix} exists, in a transaction of their own that
+     * has committed by the time this returns true; then run each row's side effects, as {@link #setWithSideEffects}
+     * does. The caller checks each row with {@link #rejectionFor} first: nothing here refuses one. A row a concurrent
+     * writer stored first under the prefix answers false rather than dooming the caller's transaction (JF-1084).
+     *
+     * @return whether the rows were stored
+     */
+    public static boolean setAllIfNoneUnder(String prefix, SequencedMap<String, String> rows) {
+        boolean stored;
+        try {
+            stored = Tx.inOwnTransaction(() -> {
+                if (!entriesUnder(prefix).isEmpty()) return false;
+                rows.forEach(ConfigService::set);
+                return true;
+            });
+        } catch (PersistenceException e) {
+            if (!UniqueViolations.causedBy(e)) throw e;
+            stored = false;
+        }
+        // Some effects read and write through the caller's transaction, and a caller need not hold one.
+        if (stored) Tx.run(() -> rows.forEach((key, value) -> SIDE_EFFECTS.forEach(effect -> effect.apply(key, value))));
+        return stored;
+    }
+
+    /**
      * The refusal {@link #setWithSideEffects} would answer for this write, without storing it or
      * running a side effect.
      *
@@ -559,6 +586,11 @@ public class ConfigService {
                 && value != null && !value.isBlank()
                 && !"true".equalsIgnoreCase(value.trim()) && !"false".equalsIgnoreCase(value.trim())) {
             return PROVIDER_KEY_PREFIX + "*" + booleanSuffix + " must be 'true' or 'false'.";
+        }
+        // JF-1463: a type no client answers to reads as no type, so the provider would speak whatever its name implies.
+        if (key.endsWith(ProviderType.KEY_SUFFIX) && value != null && !value.isBlank()
+                && ProviderType.parse(value) == null) {
+            return PROVIDER_KEY_PREFIX + "*" + ProviderType.KEY_SUFFIX + " must be " + ProviderType.allowedValues() + ".";
         }
         var reserved = reservedProviderRejection(key);
         if (reserved != null) {

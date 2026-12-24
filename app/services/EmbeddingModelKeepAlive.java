@@ -1,10 +1,12 @@
 package services;
 
 import llm.ProviderLocality;
+import llm.ProviderType;
 import memory.MemoryVectorSettings;
 import okhttp3.MediaType;
 import okhttp3.Request;
 import okhttp3.RequestBody;
+import org.jspecify.annotations.Nullable;
 import play.Logger;
 import utils.HttpFactories;
 import utils.HttpKeys;
@@ -83,9 +85,21 @@ public final class EmbeddingModelKeepAlive {
      *         testable without a provider or a network.
      */
     public static Strategy strategyFor(String providerName, String baseUrl, boolean declaredLocal) {
+        return strategyFor(providerName, null, baseUrl, declaredLocal);
+    }
+
+    /**
+     * {@link #strategyFor(String, String, boolean)} for a provider whose row may declare its protocol (JF-1463): an
+     * {@code ollama} type is pinned as Ollama is, and an {@code openai-compatible} one is not pinned, whatever its name.
+     *
+     * @param type the provider's declared protocol, or null when its name decides
+     */
+    public static Strategy strategyFor(String providerName, @Nullable ProviderType type, String baseUrl,
+                                       boolean declaredLocal) {
         if (providerName == null || providerName.isBlank()) return Strategy.NONE;
         if (baseUrl == null || baseUrl.isBlank()) return Strategy.NONE;
         if (!declaredLocal && !ProviderLocality.isLocalUrl(baseUrl)) return Strategy.NONE;
+        if (type != null) return type == ProviderType.OLLAMA ? Strategy.OLLAMA_KEEP_ALIVE : Strategy.NONE;
         var name = providerName.toLowerCase(Locale.ROOT);
         if (name.contains("ollama")) return Strategy.OLLAMA_KEEP_ALIVE;
         if (name.contains("lmstudio") || name.contains("lm-studio")) return Strategy.LM_STUDIO_TTL;
@@ -105,7 +119,8 @@ public final class EmbeddingModelKeepAlive {
         var baseUrl = ConfigService.get("provider." + providerName + ".baseUrl");
         if (baseUrl == null || baseUrl.isBlank()) return false;
 
-        var strategy = strategyFor(providerName, baseUrl, ProviderLocality.isLocal(providerName));
+        var strategy = strategyFor(providerName, ProviderType.declared(providerName), baseUrl,
+                ProviderLocality.isLocal(providerName));
         if (strategy == Strategy.NONE) return false;
 
         var model = MemoryVectorSettings.model();

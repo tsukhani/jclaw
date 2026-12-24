@@ -190,16 +190,26 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     /**
-     * Factory method: creates the right {@link LlmProvider} subclass based on
-     * the provider name in the config. Matches against known substrings
-     * declaratively via {@link FactoryHolder}; falls back to
+     * {@link #forConfig(ProviderConfig, ProviderType)} with the type {@code config.name()}'s row declares.
+     *
+     * @param config the provider configuration to instantiate against
+     * @return the {@link LlmProvider} subclass for {@code config.name()}
+     */
+    public static LlmProvider forConfig(ProviderConfig config) {
+        return forConfig(config, ProviderType.declared(config.name()));
+    }
+
+    /**
+     * Factory method: the client {@code type} names, or, with no type, the right subclass for the provider's
+     * name, matched against known substrings declaratively via {@link FactoryHolder} and falling back to
      * {@link OpenAiProvider} for unknown/standard OpenAI-compatible providers.
      *
      * @param config the provider configuration to instantiate against
-     * @return the most specific {@link LlmProvider} subclass for
-     *         {@code config.name()}
+     * @param type   the provider's declared protocol, or null when its name decides
+     * @return the {@link LlmProvider} subclass for {@code config}
      */
-    public static LlmProvider forConfig(ProviderConfig config) {
+    public static LlmProvider forConfig(ProviderConfig config, @Nullable ProviderType type) {
+        if (type != null) return type.create(config);
         var lowerName = config.name().toLowerCase();
         for (var entry : FactoryHolder.MAP.entrySet()) {
             if (lowerName.contains(entry.getKey())) {

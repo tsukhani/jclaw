@@ -194,6 +194,7 @@ public final class ConfigKeyCatalog {
             provider.*.subscriptionMeasureFrom
             provider.*.subscriptionMonthlyUsd
             provider.*.subscriptionStartedAt
+            provider.*.type
             provider.*.useNativeApi
             provider.loadtest-mock.maxConcurrency
             provider.loadtest-mock.maxTurns

@@ -12,6 +12,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import llm.PaymentModality;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
+import llm.ProviderType;
 import memory.JpaMemoryStore;
 import memory.MemoryVectorSettings;
 import org.jspecify.annotations.Nullable;
@@ -37,9 +38,13 @@ import utils.Strings;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.SequencedMap;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static controllers.AgentAccess.Level.OPEN;
@@ -134,6 +139,209 @@ public class ApiProvidersController extends Controller {
                 })
                 .toList();
         renderJSON(gson.toJson(infos));
+    }
+
+    /**
+     * The body {@code POST /api/providers} takes: {@code name} alone makes a provider card with blank base URL and key,
+     * and every other field is stored as the row of the same name, {@code provider.<name>.<field>}. {@code type} is
+     * {@code openai-compatible} (the default) or {@code ollama}; {@code keepAlive} and {@code useNativeApi} go with
+     * {@code ollama} only. {@code paymentModality} is {@code PER_TOKEN} or {@code SUBSCRIPTION}. {@code models} takes
+     * the entries {@code POST /api/providers/{name}/models} takes, each written as that route writes it.
+     */
+    @SuppressWarnings("unused")
+    public record CreateProviderRequest(String name,
+                                        @Nullable String type,
+                                        @Nullable String baseUrl,
+                                        @Nullable String apiKey,
+                                        @Nullable String leaderboardUrl,
+                                        @Nullable String paymentModality,
+                                        @Nullable Double subscriptionMonthlyUsd,
+                                        @Nullable String subscriptionStartedAt,
+                                        @Nullable String subscriptionMeasureFrom,
+                                        @Nullable Boolean enabled,
+                                        @Nullable Boolean local,
+                                        @Nullable String keepAlive,
+                                        @Nullable Boolean useNativeApi,
+                                        @Nullable List<ModelInfoRequest> models) {}
+
+    /**
+     * @param registered whether the registry serves the provider now, which takes a base URL and a key
+     * @param config     each row written, under its full key, a credential masked
+     */
+    public record CreateProviderResponse(String name, String type, boolean registered,
+                                         Map<String, @Nullable String> config) {}
+
+    /**
+     * POST /api/providers — a new provider, its rows written together or not at all (JF-1463). A name any row
+     * already uses is a 409, so this never points a stored key at another URL: changing a provider stays
+     * {@code POST /api/config}'s, which only the operator may write.
+     */
+    @SuppressWarnings("java:S2259")
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = CreateProviderRequest.class)))
+    @ApiResponse(responseCode = "201", content = @Content(schema = @Schema(implementation = CreateProviderResponse.class)))
+    @Operation(summary = "Create an LLM provider: name, type (openai-compatible by default, or ollama), base URL, "
+            + "key, billing and models; a name already in use is a 409")
+    @AgentAccess(value = OPEN,
+            reason = "adds a provider to every model picker: the operator and main only "
+                    + "(RequestPrincipal.requireOperatorOrMain); a name in use is a 409, so no stored key is "
+                    + "pointed at a new URL, and the baseUrl stays behind SsrfGuard")
+    public static void create() {
+        RequestPrincipal.requireOperatorOrMain("create a provider");
+        var body = JsonBodyReader.readJsonBody();
+        if (body == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "A JSON object with 'name' is required");
+            throw ApiResponses.unreachable();
+        }
+        var name = newProviderName(body);
+        var type = newProviderType(body);
+        var rows = newProviderRows(body, name, type);
+        for (var row : rows.entrySet()) {
+            var rejection = ConfigService.rejectionFor(row.getKey(), row.getValue());
+            if (rejection == null) continue;
+            // A 400 for the models, as POST /api/providers/{name}/models answers; a 403 for a row
+            // POST /api/config would refuse, as that route answers.
+            if (row.getKey().equals(ProviderModelLists.key(name))) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
+            }
+            ApiResponses.error(403, ApiResponses.FORBIDDEN, rejection);
+        }
+        var prefix = PROVIDER_CONFIG_PREFIX + name + ".";
+        if (!ProviderModelLists.locked(name, () -> ConfigService.setAllIfNoneUnder(prefix, rows))) {
+            ApiResponses.error(409, ApiResponses.CONFLICT,
+                    "Provider '%s' already exists; change it in Settings > LLM Providers".formatted(name));
+        }
+        // The registry otherwise re-reads the config only once a minute.
+        ProviderRegistry.refreshNow();
+        var shown = new LinkedHashMap<String, @Nullable String>();
+        rows.forEach((key, value) -> shown.put(key, ConfigService.maskValue(key, value)));
+        response.status = 201;
+        renderJSON(gson.toJson(new CreateProviderResponse(name, type.value(), ProviderRegistry.get(name) != null, shown)));
+    }
+
+    // A dot would split provider.<name>.<field> elsewhere than at the name, and an upper-case letter would make a
+    // second card for a name the substring rules read case-blind.
+    private static final Pattern PROVIDER_NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
+    private static final List<String> NEW_PROVIDER_TEXT_FIELDS = List.of(
+            "leaderboardUrl", "subscriptionStartedAt", "subscriptionMeasureFrom", "keepAlive");
+    private static final List<String> NEW_PROVIDER_FLAG_FIELDS = List.of("enabled", "local", "useNativeApi");
+    private static final Set<String> OLLAMA_ONLY_FIELDS = Set.of("keepAlive", "useNativeApi");
+    private static final Set<String> NEW_PROVIDER_FIELDS = Set.of("name", "type", "baseUrl", "apiKey", "leaderboardUrl",
+            "paymentModality", "subscriptionMonthlyUsd", "subscriptionStartedAt", "subscriptionMeasureFrom", "enabled",
+            "local", "keepAlive", "useNativeApi", "models");
+
+    private static String newProviderName(JsonObject body) {
+        var name = body.has(KEY_NAME) && body.get(KEY_NAME).isJsonPrimitive() ? body.get(KEY_NAME).getAsString() : "";
+        if (!PROVIDER_NAME.matcher(name).matches()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'name' is required: lowercase letters, digits "
+                    + "and hyphens, starting with a letter or digit, at most 64 characters");
+        }
+        if (isInternalProvider(name) || ProviderRegistry.isImageOnly(name)) {
+            ApiResponses.error(403, ApiResponses.FORBIDDEN,
+                    "'%s' is reserved for a provider JClaw runs itself".formatted(name));
+        }
+        return name;
+    }
+
+    private static ProviderType newProviderType(JsonObject body) {
+        if (!body.has("type") || body.get("type").isJsonNull()) return ProviderType.OPENAI_COMPATIBLE;
+        var type = body.get("type").isJsonPrimitive() ? ProviderType.parse(body.get("type").getAsString()) : null;
+        if (type == null) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "Field 'type' must be " + ProviderType.allowedValues());
+            throw ApiResponses.unreachable();
+        }
+        return type;
+    }
+
+    /** The rows a create writes, each keyed {@code provider.<name>.<field>}, in the order the card lists them. */
+    private static SequencedMap<String, String> newProviderRows(JsonObject body, String name, ProviderType type) {
+        var unknown = body.keySet().stream().filter(f -> !NEW_PROVIDER_FIELDS.contains(f)).sorted().toList();
+        if (!unknown.isEmpty()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown field(s) %s; a provider takes %s"
+                    .formatted(String.join(", ", unknown), String.join(", ", NEW_PROVIDER_FIELDS.stream().sorted().toList())));
+        }
+        if (type != ProviderType.OLLAMA && OLLAMA_ONLY_FIELDS.stream().anyMatch(body::has)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "'keepAlive' and 'useNativeApi' are Ollama settings: send them with \"type\": \"ollama\"");
+        }
+        var prefix = PROVIDER_CONFIG_PREFIX + name + ".";
+        var rows = new LinkedHashMap<String, String>();
+        rows.put(ProviderType.key(name), type.value());
+        rows.put(prefix + "baseUrl", newProviderText(body, "baseUrl"));
+        rows.put(prefix + "apiKey", newProviderText(body, "apiKey"));
+        for (var field : NEW_PROVIDER_TEXT_FIELDS) {
+            var value = newProviderText(body, field);
+            if (!value.isEmpty()) rows.put(prefix + field, value);
+        }
+        for (var field : NEW_PROVIDER_FLAG_FIELDS) {
+            if (body.has(field) && !body.get(field).isJsonNull()) rows.put(prefix + field, newProviderFlag(body, field));
+        }
+        var modality = newProviderText(body, "paymentModality");
+        if (!modality.isEmpty()) rows.put(prefix + "paymentModality", newProviderModality(modality));
+        if (body.has("subscriptionMonthlyUsd") && !body.get("subscriptionMonthlyUsd").isJsonNull()) {
+            rows.put(prefix + "subscriptionMonthlyUsd", newProviderFee(body));
+        }
+        rows.put(ProviderModelLists.key(name), gson.toJson(newProviderModels(body)));
+        return rows;
+    }
+
+    private static String newProviderText(JsonObject body, String field) {
+        if (!body.has(field) || body.get(field).isJsonNull()) return "";
+        var el = body.get(field);
+        if (!el.isJsonPrimitive() || el.getAsJsonPrimitive().isBoolean()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field '%s' must be a string".formatted(field));
+        }
+        return el.getAsString().trim();
+    }
+
+    private static String newProviderFlag(JsonObject body, String field) {
+        var el = body.get(field);
+        var text = el.isJsonPrimitive() ? el.getAsString().trim() : "";
+        if (!"true".equalsIgnoreCase(text) && !"false".equalsIgnoreCase(text)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field '%s' must be true or false".formatted(field));
+        }
+        return text.toLowerCase(Locale.ROOT);
+    }
+
+    private static String newProviderModality(String given) {
+        var wanted = given.toUpperCase(Locale.ROOT).replace('-', '_');
+        for (var modality : PaymentModality.values()) {
+            if (modality.name().equals(wanted)) return modality.name();
+        }
+        ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'paymentModality' must be PER_TOKEN or SUBSCRIPTION");
+        throw ApiResponses.unreachable();
+    }
+
+    private static String newProviderFee(JsonObject body) {
+        var el = body.get("subscriptionMonthlyUsd");
+        BigDecimal fee = null;
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber()) fee = el.getAsBigDecimal();
+        if (fee == null || fee.signum() < 0) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "Field 'subscriptionMonthlyUsd' must be a number of US dollars, 0 or more");
+            throw ApiResponses.unreachable();
+        }
+        return fee.toPlainString();
+    }
+
+    private static JsonArray newProviderModels(JsonObject body) {
+        var models = new JsonArray();
+        if (!body.has("models") || body.get("models").isJsonNull()) return models;
+        if (!body.get("models").isJsonArray()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'models' must be an array of models");
+        }
+        var ids = new HashSet<String>();
+        for (var el : body.getAsJsonArray("models")) {
+            var id = el.isJsonObject() ? JsonArgs.optString(el.getAsJsonObject(), KEY_ID, "").trim() : "";
+            if (id.isEmpty()) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Every model in 'models' needs an 'id'");
+            }
+            if (!ids.add(id)) {
+                ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Model '%s' appears twice in 'models'".formatted(id));
+            }
+            models.add(buildModelObject(el.getAsJsonObject(), id));
+        }
+        return models;
     }
 
     /**

@@ -252,6 +252,7 @@ GET     /api/events                             ApiEventsController.stream
 
 # Providers API
 GET     /api/providers                          ApiProvidersController.list
+POST    /api/providers                          ApiProvidersController.create
 GET     /api/router/status                      ApiRouterController.status
 GET     /api/router/usage/ollama-cloud          ApiRouterController.ollamaCloudUsage
 PUT     /api/router/models/{taskClass}          ApiRouterController.updateModels

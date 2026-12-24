@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, type Ref } from 'vue'
 import { useConfirm } from '~/composables/useConfirm'
-import { useProviders, isLocalProvider, type ConfigData } from '~/composables/useProviders'
+import { useProviders, isLocalProvider, isOllamaProvider, type ConfigData } from '~/composables/useProviders'
 
 // ---------------------------------------------------------------------------
 // useConfirm
@@ -337,6 +337,37 @@ describe('useProviders', () => {
 
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// isOllamaProvider
+// ---------------------------------------------------------------------------
+
+describe('isOllamaProvider', () => {
+  it('follows the provider name when no type row is set', () => {
+    const none = { entries: [{ key: 'provider.ollama-cloud.baseUrl', value: 'https://ollama.com/v1' }] } as ConfigData
+    expect(isOllamaProvider('ollama-cloud', none)).toBe(true)
+    expect(isOllamaProvider('Ollama-Local', none)).toBe(true)
+    expect(isOllamaProvider('openrouter', none)).toBe(false)
+  })
+
+  it('follows the type row over the name (JF-1463)', () => {
+    const typed = {
+      entries: [
+        { key: 'provider.ollama-backup.type', value: 'openai-compatible' },
+        { key: 'provider.gpu-box.type', value: ' Ollama ' },
+      ],
+    } as ConfigData
+    expect(isOllamaProvider('ollama-backup', typed)).toBe(false)
+    expect(isOllamaProvider('gpu-box', typed)).toBe(true)
+  })
+
+  it('falls back to the name for a blank type row or absent config', () => {
+    const blank = { entries: [{ key: 'provider.ollama-x.type', value: '' }] } as ConfigData
+    expect(isOllamaProvider('ollama-x', blank)).toBe(true)
+    expect(isOllamaProvider('ollama-x', null)).toBe(true)
+    expect(isOllamaProvider('gpu-box', undefined)).toBe(false)
   })
 })
 

@@ -69,6 +69,21 @@ export function isLocalProvider(
 }
 
 /**
+ * Whether the backend routes this provider to OllamaProvider, so its card offers Ollama's own
+ * settings (keepAlive, the native /api/chat toggle). Reads provider.<name>.type, the protocol a
+ * provider declares (JF-1463), and only with no type row the provider name, as the backend's
+ * LlmProvider.forConfig does: a name decides only for providers that predate the type.
+ */
+export function isOllamaProvider(
+  name: string,
+  configData: ConfigData | null | undefined,
+): boolean {
+  const type = (configData?.entries ?? []).find(e => e.key === `provider.${name}.type`)?.value?.trim().toLowerCase()
+  if (type) return type === 'ollama'
+  return name.toLowerCase().includes('ollama')
+}
+
+/**
  * Whether a model can call tools. Unknown counts as supported, mirroring the
  * backend's {@code toolCallingSupported()}: a model discovered before the
  * capability existed carries no flag, and treating that as "no tools" would

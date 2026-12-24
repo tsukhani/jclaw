@@ -1031,6 +1031,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             POST /api/processes/{pid}/stop
             POST /api/prompts
             POST /api/prompts/generate
+            POST /api/providers
             POST /api/providers/refresh-prices
             POST /api/providers/{name}/discover-models
             POST /api/providers/{name}/embedding-probe

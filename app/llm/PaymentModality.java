@@ -52,17 +52,17 @@ public enum PaymentModality {
     );
 
     /**
-     * Resolve the supported modalities for a configured provider name.
-     * Returns an empty set when the name is unknown — the safer default
-     * since an empty set preserves today's "free-tier" cost treatment rather than silently
-     * inventing per-token charges for an unrecognized provider.
+     * Resolve the supported modalities for a configured provider name. A name the list does not know supports both
+     * unless the operator declared it self-hosted, which leaves it the empty, free-at-point-of-use set: the set
+     * decides which billing choice Settings offers and whether {@code ModelRouter} counts the provider prepaid, while
+     * a turn's cost always follows the selected modality.
      */
     public static Set<PaymentModality> supportedFor(String providerName) {
         if (providerName == null) return Set.of();
         var lower = providerName.toLowerCase(Locale.ROOT);
         var exact = SUPPORTED.get(lower);
         if (exact != null) return exact;
-        return Set.of();
+        return ProviderLocality.isLocal(providerName) ? Set.of() : Set.of(PER_TOKEN, SUBSCRIPTION);
     }
 
     /**
