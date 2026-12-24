@@ -35,6 +35,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -124,7 +125,11 @@ class LoadtestUnreachableProviderTest extends UnitTest {
         try (var silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
             var failure = readStreamFailure(wire, "http://127.0.0.1:" + silent.getLocalPort(), shortTimeouts());
 
-            assertEquals("the turn failed: SocketTimeoutException: timeout", reported(failure));
+            // OkHttp puts an HTTP/1.1 read timeout on the socket (the JDK's "Read timed out") and on Okio's source
+            // ("timeout") alike, so whichever fires first names it, as in JavaRuntimeServiceTest's stall case (JF-595).
+            var reported = reported(failure);
+            assertTrue(Set.of("the turn failed: SocketTimeoutException: timeout",
+                    "the turn failed: SocketTimeoutException: Read timed out").contains(reported), reported);
         }
     }
 
