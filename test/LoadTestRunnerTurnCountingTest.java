@@ -8,6 +8,7 @@ import utils.HttpFactories;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
@@ -88,6 +89,9 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
         assertEquals(0, r.successCount(), r::toString);
         assertEquals(6, r.errorCount(), r::toString);
         assertEquals("the turn ended with an error frame: The provider refused the request.", r.firstFailure());
+        // The warmup turn's frames are scripted as every turn's, so it fails first.
+        assertEquals("the warmup turn", r.firstFailureIn());
+        assertEquals(0, r.breakerRefusedCount(), r::toString);
         assertNotNull(r.turnBuckets());
         assertTrue(r.turnBuckets().stream().allMatch(b -> b.count() == 0),
                 () -> "failed turns must stay out of the per-turn buckets: " + r.turnBuckets());
@@ -100,6 +104,24 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
 
         assertEquals(6, r.errorCount(), r::toString);
         assertEquals("POST /api/chat/stream answered 500 internal_error", r.firstFailure());
+        assertEquals("the warmup turn", r.firstFailureIn());
+    }
+
+    @Test
+    void aFailureOnlyAMeasuredTurnMeetsIsReportedAsThatTurns() {
+        // The warmup's conversation is made after the workers', so it holds the highest id.
+        var warmup = new AtomicLong();
+        var r = run(LoadTestRunner.Path.STREAM, (conversation, n) -> {
+            warmup.accumulateAndGet(conversation, Math::max);
+            return n == 1 && conversation < warmup.get()
+                    ? FakeChatRoutes.Turn.answered(500, "{\"type\":\"error\",\"code\":\"internal_error\"}")
+                    : FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.TOKEN, FakeChatRoutes.COMPLETE);
+        });
+
+        assertEquals(4, r.successCount(), r::toString);
+        assertEquals(2, r.errorCount(), r::toString);
+        assertEquals("POST /api/chat/stream answered 500 internal_error", r.firstFailure());
+        assertEquals("measured turn 2", r.firstFailureIn());
     }
 
     @Test
@@ -200,6 +222,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
 
         assertEquals(6, r.totalRequests(), r::toString);
         assertEquals("the turn ended with an error frame: The provider refused the request.", r.firstFailure());
+        assertEquals("the warmup turn", r.firstFailureIn());
         assertEquals(0, r.successCount(), r::toString);
         assertEquals(6, r.errorCount(), r::toString);
         assertNotNull(r.turnBuckets());

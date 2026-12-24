@@ -276,6 +276,25 @@ class LoadTestTurnClientTest extends UnitTest {
     }
 
     @Test
+    void anErrorFramesTextIsQuotedOnOneLineWithoutControlCharactersAndCutPastTwoHundredCharacters() {
+        var frames = List.of(
+                "{\"type\":\"error\",\"content\":\"Red \\u001b[31malert\\u001b[0m\\nsecond line\"}",
+                "{\"type\":\"error\",\"content\":\"" + "x".repeat(200) + "\"}",
+                "{\"type\":\"error\",\"content\":\"" + "y".repeat(201) + "\"}");
+        try (var client = client((_, n) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, frames.get(n)),
+                Duration.ofSeconds(10))) {
+            var escaped = client.runTurn(BODY);
+            var whole = client.runTurn(BODY);
+            var cut = client.runTurn(BODY);
+
+            // A provider's reply can carry a terminal escape, which jclaw.sh loadtest would print to the operator.
+            assertEquals("the turn ended with an error frame: Red [31malert [0m second line", escaped.failure());
+            assertEquals("the turn ended with an error frame: " + "x".repeat(200), whole.failure());
+            assertEquals("the turn ended with an error frame: " + "y".repeat(200) + "...", cut.failure());
+        }
+    }
+
+    @Test
     void aTurnEndingStoppedFails() {
         try (var client = client((_, _) -> FakeChatRoutes.Turn.started(FakeChatRoutes.INIT, FakeChatRoutes.STOPPED),
                 Duration.ofSeconds(10))) {

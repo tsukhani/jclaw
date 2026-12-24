@@ -165,8 +165,14 @@ public class ApiMetricsController extends Controller {
      * @param totalRequests      total requests issued in the run
      * @param successCount       requests that returned a successful response
      * @param errorCount         requests that errored
-     * @param firstFailure       why the first turn to fail failed, such as
-     *                           {@code GET /api/conversations/12/queue answered 401 password_unset}; absent when none did
+     * @param firstFailure       why the first turn to fail failed, the warmup turn included: the provider and what it
+     *                           answered, such as {@code p failed: HTTP 500: ...}, or the request and its answer, such as
+     *                           {@code GET /api/conversations/12/queue answered 401 password_unset}; a turn an open
+     *                           breaker refused gives way to a later one the provider answered; absent when none failed
+     * @param firstFailureIn     which turn {@code firstFailure} is from: {@code the warmup turn} or
+     *                           {@code measured turn <n>}; absent when none failed
+     * @param breakerRefusedCount measured turns that ended on a refusal by the provider's open circuit breaker rather
+     *                           than on the provider's own answer
      * @param queuedCount        turns whose start was answered {@code queued}, which then ran when they drained
      * @param wallClockMs        end-to-end wall-clock duration in ms
      * @param avgPerRequestMs    average per-request duration in ms
@@ -191,7 +197,8 @@ public class ApiMetricsController extends Controller {
      * @param compareOrder       with {@code "path":"compare"}, the paths in the order they ran
      */
     public record LoadtestResponse(String path, int totalRequests, int successCount, int errorCount,
-                                   @Nullable String firstFailure, int queuedCount,
+                                   @Nullable String firstFailure, @Nullable String firstFailureIn,
+                                   int breakerRefusedCount, int queuedCount,
                                    long wallClockMs, long avgPerRequestMs, long minPerRequestMs,
                                    long maxPerRequestMs, long avgTtftMs, long clientTtftMeanMs,
                                    long clientDurationMeanMs, int avgResponseTokens,
@@ -1130,6 +1137,8 @@ public class ApiMetricsController extends Controller {
         out.addProperty("successCount", result.successCount());
         out.addProperty("errorCount", result.errorCount());
         if (result.firstFailure() != null) out.addProperty("firstFailure", result.firstFailure());
+        if (result.firstFailureIn() != null) out.addProperty("firstFailureIn", result.firstFailureIn());
+        out.addProperty("breakerRefusedCount", result.breakerRefusedCount());
         out.addProperty("queuedCount", result.queuedCount());
         out.addProperty("wallClockMs", result.wallClockMs());
         out.addProperty("avgPerRequestMs", result.avgPerRequestMs());

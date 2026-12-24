@@ -387,10 +387,18 @@ public final class LoadTestTurnClient implements LoadTestRunner.TurnDriver {
     static String endedBy(JsonObject frame) {
         var type = frame.has("type") ? frame.get("type").getAsString() : "";
         var content = frame.get("content");
-        var text = content != null && content.isJsonPrimitive() ? content.getAsString().strip().replaceAll("\\s+", " ") : "";
-        if (text.length() > QUOTED) text = text.substring(0, QUOTED) + "...";
+        var text = content != null && content.isJsonPrimitive() ? quoted(content.getAsString()) : "";
         var frameName = "stopped".equals(type) ? "a stopped frame" : "an error frame";
         return "the turn ended with " + frameName + (text.isEmpty() ? "" : ": " + text);
+    }
+
+    /**
+     * {@code text} as a failure quotes it: on one line, cut at {@link #QUOTED} characters, and with no control
+     * character, since a provider's reply can carry a terminal escape to the operator's {@code jclaw.sh loadtest}.
+     */
+    static String quoted(String text) {
+        var line = text.replaceAll("\\p{Cntrl}", " ").strip().replaceAll("\\s+", " ");
+        return line.length() > QUOTED ? line.substring(0, QUOTED) + "..." : line;
     }
 
     /** One open conversation stream, read on a virtual thread of its own into {@link #events}. */

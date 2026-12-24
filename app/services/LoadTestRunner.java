@@ -88,6 +88,7 @@ public final class LoadTestRunner {
     private static final String STREAM_TURN = "POST /api/chat/stream";
     private static final Duration TURN_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration WARMUP_TIMEOUT = Duration.ofSeconds(60);
+    private static final String WARMUP_TURN = "the warmup turn";
     /** Recorded by every trace that got past its prologue, at its end: one per streamed turn. */
     private static final String TRACE_ENDED = "prologue";
     /**
@@ -259,9 +260,19 @@ public final class LoadTestRunner {
      *                           Combined with {@code turnBuckets}, lets you
      *                           attribute the cold-start cliff to the dominant
      *                           server-side segment.
-     * @param firstFailure       Why the first turn to fail failed, such as
+     * @param firstFailure       Why the run's first failed turn failed, the warmup's included: the
+     *                           provider and what it answered ({@code p failed: HTTP 500: ...}), or
+     *                           the request and its answer, such as
      *                           {@code GET /api/conversations/12/queue answered 401 password_unset};
-     *                           null when none did (JF-1397).
+     *                           null when none failed (JF-1397). A turn that ended on an open breaker's
+     *                           refusal gives way to a later one that ended on the provider's own
+     *                           answer, since the refusal only repeats what earlier failures caused
+     *                           (JF-1450).
+     * @param firstFailureIn     Which turn {@code firstFailure} is from: {@code the warmup turn} or
+     *                           {@code measured turn <n>}, counting each worker's turns from 1; null
+     *                           when none failed.
+     * @param breakerRefusedCount Measured turns that ended on a refusal by the provider's open circuit
+     *                           breaker rather than on the provider's own answer.
      */
     public record Result(
             Path path,
@@ -284,7 +295,9 @@ public final class LoadTestRunner {
             double costUsd,
             @Nullable List<TurnBucket> turnBuckets,
             List<SegmentBreakdown> serverSegments,
-            @Nullable String firstFailure) {}
+            @Nullable String firstFailure,
+            @Nullable String firstFailureIn,
+            int breakerRefusedCount) {}
 
     /**
      * Per-turn-position aggregate across all workers in a run. TTFT is
@@ -423,57 +436,70 @@ public final class LoadTestRunner {
             var metrics = new RunMetrics(req.concurrency(), req.turns());
             var ctx = new WorkerCtx(req, baseUrl, sessionCookie, agentId, messageFor, client, metrics, deadlines);
             var conversationIds = createConversations(agentId, req.concurrency());
-
-            runWarmup(ctx);
-
-            var segmentsBefore = snapshotTrackedSegments();
-            long tracesEndedBefore = readSegmentSnapshot("web", TRACE_ENDED)[0];
-            long persistMarker = AppClock.now().toEpochMilli();
-
-            long startNs = System.nanoTime();
-            runConcurrentWorkers(ctx, conversationIds);
-            long wall = (System.nanoTime() - startNs) / 1_000_000L;
-
-            awaitTracesEnded(tracesEndedBefore, metrics.streamedCompletions.get(), deadlines);
-            var serverSegments = computeSegmentDeltas(segmentsBefore);
-            long avgTtftMs = extractServerTtftMs(serverSegments);
-
-            // Per-row tokens/s averaged across rows — "average generation speed observed", not
-            // the aggregate-throughput ratio (which biases toward longer responses).
-            var tokenStats = perRequestTokenStats(agentId, persistMarker);
-
-            // Per-turn breakdown only when there's something to distribute over.
-            // Single-turn runs collapse to a 1-row table that adds noise, not signal.
-            var turnBuckets = req.turns() > 1
-                    ? buildTurnBuckets(metrics.turnTtftMs, metrics.turnDurationMs)
-                    : null;
-
-            int total = req.concurrency() * req.turns();
-            return new Result(
-                    req.path(),
-                    total,
-                    metrics.success.get(),
-                    metrics.error.get(),
-                    metrics.queued.get(),
-                    wall,
-                    total > 0 ? metrics.totalDuration.get() / total : 0,
-                    metrics.minDur.get() == Long.MAX_VALUE ? 0 : metrics.minDur.get(),
-                    metrics.maxDur.get() == Long.MIN_VALUE ? 0 : metrics.maxDur.get(),
-                    avgTtftMs,
-                    meanOfRecorded(metrics.turnTtftMs),
-                    meanOfRecorded(metrics.turnDurationMs),
-                    tokenStats.avgVisibleTokens(),
-                    tokenStats.avgReasoningTokens(),
-                    tokenStats.avgRate(),
-                    tokenStats.promptTokens(),
-                    tokenStats.completionTokens(),
-                    tokenStats.costUsd(),
-                    turnBuckets,
-                    serverSegments,
-                    metrics.firstFailure.get());
+            for (long id : conversationIds) LoadTestFailures.watch(id);
+            try {
+                return measure(ctx, conversationIds);
+            } finally {
+                for (long id : conversationIds) LoadTestFailures.unwatch(id);
+            }
         } finally {
             deadlines.shutdownNow();
         }
+    }
+
+    private static Result measure(WorkerCtx ctx, long[] conversationIds) throws InterruptedException {
+        var req = ctx.req();
+        var metrics = ctx.metrics();
+        runWarmup(ctx);
+
+        var segmentsBefore = snapshotTrackedSegments();
+        long tracesEndedBefore = readSegmentSnapshot("web", TRACE_ENDED)[0];
+        long persistMarker = AppClock.now().toEpochMilli();
+
+        long startNs = System.nanoTime();
+        runConcurrentWorkers(ctx, conversationIds);
+        long wall = (System.nanoTime() - startNs) / 1_000_000L;
+
+        awaitTracesEnded(tracesEndedBefore, metrics.streamedCompletions.get(), ctx.deadlines());
+        var serverSegments = computeSegmentDeltas(segmentsBefore);
+        long avgTtftMs = extractServerTtftMs(serverSegments);
+
+        // Per-row tokens/s averaged across rows — "average generation speed observed", not
+        // the aggregate-throughput ratio (which biases toward longer responses).
+        var tokenStats = perRequestTokenStats(ctx.agentId(), persistMarker);
+
+        // Per-turn breakdown only when there's something to distribute over.
+        // Single-turn runs collapse to a 1-row table that adds noise, not signal.
+        var turnBuckets = req.turns() > 1
+                ? buildTurnBuckets(metrics.turnTtftMs, metrics.turnDurationMs)
+                : null;
+
+        int total = req.concurrency() * req.turns();
+        var firstFailure = metrics.firstFailure();
+        return new Result(
+                req.path(),
+                total,
+                metrics.success.get(),
+                metrics.error.get(),
+                metrics.queued.get(),
+                wall,
+                total > 0 ? metrics.totalDuration.get() / total : 0,
+                metrics.minDur.get() == Long.MAX_VALUE ? 0 : metrics.minDur.get(),
+                metrics.maxDur.get() == Long.MIN_VALUE ? 0 : metrics.maxDur.get(),
+                avgTtftMs,
+                meanOfRecorded(metrics.turnTtftMs),
+                meanOfRecorded(metrics.turnDurationMs),
+                tokenStats.avgVisibleTokens(),
+                tokenStats.avgReasoningTokens(),
+                tokenStats.avgRate(),
+                tokenStats.promptTokens(),
+                tokenStats.completionTokens(),
+                tokenStats.costUsd(),
+                turnBuckets,
+                serverSegments,
+                firstFailure == null ? null : firstFailure.reason(),
+                firstFailure == null ? null : firstFailure.turn(),
+                metrics.refused.get());
     }
 
     /**
@@ -628,14 +654,27 @@ public final class LoadTestRunner {
         long conversationId = createConversations(ctx.agentId(), 1)[0];
         var resetPoint = LatencyStats.captureResetPoint();
         long endedBefore = readSegmentSnapshot("web", TRACE_ENDED)[0];
-        // A failure here surfaces in the run itself.
+        LoadTestFailures.watch(conversationId);
         LoadTestTurnClient.Outcome outcome;
         try (var driver = openDriver(ctx, conversationId, WARMUP_TIMEOUT)) {
             outcome = driver.runTurn(turnBody(ctx.agentId(), ctx.messageFor().apply(0), conversationId));
+            // Not counted, but reported: a provider failing from the start fails its calls here first, and those
+            // failures can open its breaker before any measured turn reaches it (JF-1450).
+            if (!outcome.completed()) ctx.metrics().failed(WARMUP_TURN, reasonFor(conversationId, outcome));
+        } finally {
+            LoadTestFailures.unwatch(conversationId);
         }
         // Its sample is recorded after the reset otherwise, and counted as the run's.
         awaitTracesEnded(endedBefore, outcome.completed() && !outcome.queued() ? 1 : 0, ctx.deadlines());
         resetPoint.run();
+    }
+
+    /** Why the turn in {@code conversationId} failed: what the server saw it end on, else what its client saw. */
+    private static LoadTestFailures.Reason reasonFor(long conversationId, LoadTestTurnClient.Outcome outcome) {
+        var error = LoadTestFailures.take(conversationId);
+        if (error != null) return LoadTestFailures.reasonOf(error);
+        var failure = outcome.failure();
+        return new LoadTestFailures.Reason(failure != null ? failure : "no reason was recorded", false);
     }
 
     /**
@@ -701,7 +740,10 @@ public final class LoadTestRunner {
     private static final class RunMetrics {
         final AtomicInteger success = new AtomicInteger();
         final AtomicInteger error = new AtomicInteger();
-        final AtomicReference<@Nullable String> firstFailure = new AtomicReference<>();
+        /** Measured turns that ended on an open breaker's refusal. */
+        final AtomicInteger refused = new AtomicInteger();
+        private final AtomicReference<@Nullable Failure> firstAnswered = new AtomicReference<>();
+        private final AtomicReference<@Nullable Failure> firstRefused = new AtomicReference<>();
         final AtomicInteger queued = new AtomicInteger();
         /** Turns that completed after starting at once, each of which records {@link #TRACE_ENDED} when it ends. */
         final AtomicInteger streamedCompletions = new AtomicInteger();
@@ -719,7 +761,20 @@ public final class LoadTestRunner {
                 Arrays.fill(turnDurationMs[w], -1L);
             }
         }
+
+        void failed(String turn, LoadTestFailures.Reason reason) {
+            (reason.refused() ? firstRefused : firstAnswered).compareAndSet(null, new Failure(turn, reason.text()));
+        }
+
+        /** The first failure the provider answered with, else the first refusal: a refusal only repeats earlier ones. */
+        @Nullable Failure firstFailure() {
+            var answered = firstAnswered.get();
+            return answered != null ? answered : firstRefused.get();
+        }
     }
+
+    /** A failed turn's reason, and which turn it was ({@link #WARMUP_TURN} or {@code measured turn <n>}). */
+    private record Failure(String turn, String reason) {}
 
     /**
      * Per-run worker context, created once per run() and passed to every worker so the
@@ -793,6 +848,8 @@ public final class LoadTestRunner {
 
     private static void runTurn(int workerIdx, int t, WorkerCtx ctx, TurnDriver driver, long conversationId) {
         var body = turnBody(ctx.agentId(), ctx.messageFor().apply(t), conversationId);
+        // A failure an earlier turn recorded after its client gave up on it is not this turn's.
+        LoadTestFailures.take(conversationId);
         long t0 = System.nanoTime();
         LoadTestTurnClient.Outcome outcome;
         try {
@@ -813,8 +870,9 @@ public final class LoadTestRunner {
             if (outcome.ttftMs() >= 0 && !outcome.queued()) metrics.turnTtftMs[workerIdx][t] = outcome.ttftMs();
         } else {
             metrics.error.incrementAndGet();
-            var failure = outcome.failure();
-            metrics.firstFailure.compareAndSet(null, failure != null ? failure : "no reason was recorded");
+            var reason = reasonFor(conversationId, outcome);
+            if (reason.refused()) metrics.refused.incrementAndGet();
+            metrics.failed("measured turn " + (t + 1), reason);
         }
     }
 

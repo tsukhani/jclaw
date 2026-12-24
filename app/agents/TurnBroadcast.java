@@ -8,6 +8,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTurnStream;
 import services.EventLogger;
+import services.LoadTestFailures;
 import services.SubagentRegistry;
 import utils.AppClock;
 
@@ -247,6 +248,8 @@ public final class TurnBroadcast {
 
     /** End the turn on {@code error}; a tab gets the frame at {@link Tab#sendTerminal}. */
     public void error(Throwable error) {
+        // Before the frame, which a load-test client takes as its cue to read the failure (JF-1450).
+        LoadTestFailures.record(conversationId, error);
         end(() -> TurnFrames.json(TurnFrames.error(error)), true);
     }
 

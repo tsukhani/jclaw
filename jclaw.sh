@@ -1056,6 +1056,14 @@ Options:
                           --provider and --model: a real model must choose to
                           call the tool.
 
+A run with failed turns prints why its first failed turn failed, the warmup
+turn included: the provider and its HTTP status or error, or the request the
+server refused. Turns an open circuit breaker refused are counted apart.
+
+Exit status: 0 once the run reports, even with some turns failed; 1 when the
+server refused the run, or when every measured turn failed (in either run of
+a compare), so the run measured nothing.
+
 Examples:
   ${INVOKE} loadtest                                                                                # 10 workers x 5-turn conversations, mock
   ${INVOKE} --path compare loadtest                                                                 # what a stream subscriber costs, mock
@@ -4826,6 +4834,13 @@ do_loadtest() {
         exit 1
     fi
 
+    # Each measured turn counts as a success or an error, so a run that reports no success had every one fail and
+    # measured nothing; a compare fails when either of its runs did (JF-1450). A run with some turns failed still
+    # exits 0, since its figures describe the turns that succeeded.
+    local none_succeeded='"successCount":[[:space:]]*0[^0-9]'
+    local every_turn_failed=false
+    if [[ "$json" =~ $none_succeeded ]]; then every_turn_failed=true; fi
+
     # Pretty-print with python if available, otherwise raw JSON. When the
     # response carries a turnBuckets array (turns > 1), render an additional
     # tabular per-turn breakdown below the JSON — TTFT and duration mean/p50/
@@ -4842,14 +4857,21 @@ print(json.dumps(data, indent=2))
 # figure reported by the provider; absent for the mock and unpriced providers.
 # A compare pays for both of its runs, the stream run being its baseline.
 runs = [data] + ([data["baseline"]] if data.get("baseline") else [])
-# JF-1397: a run whose turns failed says why, or a refused password reads as a slow provider.
+# JF-1397: a run whose turns failed says why, or a refused password reads as a slow provider. The warmup turn,
+# which no figure counts, is the first to fail against a provider failing from the start (JF-1450).
 for r in runs:
-    if r.get("errorCount"):
-        print()
-        print("%s of %s turns failed%s. The first failure: %s"
-              % (r["errorCount"], r.get("totalRequests"),
-                 (" (%s run)" % r.get("path")) if len(runs) > 1 else "",
-                 r.get("firstFailure") or "no reason reported"))
+    failed = r.get("errorCount") or 0
+    if not failed and not r.get("firstFailure"):
+        continue
+    where = r.get("firstFailureIn")
+    print()
+    print("%s of %s measured turns failed%s. The first failure%s: %s"
+          % (failed, r.get("totalRequests"), (" (%s run)" % r.get("path")) if len(runs) > 1 else "",
+             (", in %s" % where) if where else "", r.get("firstFailure") or "no reason reported"))
+    # A refused turn reports only that earlier calls failed, so the first failure above is the one to read.
+    if r.get("breakerRefusedCount"):
+        print("%d of them ended on a refusal by an open circuit breaker, not on an answer from the provider."
+              % r["breakerRefusedCount"])
 spent = [(r.get("costUsd") or 0, r.get("promptTokens") or 0, r.get("completionTokens") or 0) for r in runs]
 if len(runs) > 1:
     spent.append(tuple(sum(s[i] for s in spent) for i in range(3)))
@@ -4912,6 +4934,10 @@ if costs:
 
     echo ""
     echo "==> Tip: GET /api/metrics/latency for per-segment histograms"
+    if [[ "$every_turn_failed" == true ]]; then
+        echo "Error: every measured turn failed, so the run measured nothing."
+        exit 1
+    fi
 }
 
 # ─── Eval dataset (JCLAW-875) ───
