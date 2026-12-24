@@ -147,6 +147,8 @@ test.describe('UAT-15 chat', () => {
     // The first model that is not the current one, whatever this install offers; the
     // option's last span carries the model id.
     const options = page.getByRole('dialog').getByRole('button')
+    // The popover renders after the click resolves: counting at once read no options, and the test skipped itself.
+    await expect(options.first()).toBeVisible()
     let picked: string | null = null
     for (let i = 0; i < await options.count(); i++) {
       const id = (await options.nth(i).locator('span').last().textContent())?.trim() ?? ''
