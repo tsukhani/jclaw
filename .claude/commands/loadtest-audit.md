@@ -1,13 +1,13 @@
 ---
-description: Load-test the running JClaw backend through jclaw.sh's harness — two identical mock passes plus one real-provider pass (OpenRouter nemotron-3-nano by default) — while sampling the JVM throughout, then report JClaw-attributable memory leaks, memory bottlenecks and performance bottlenecks, or say plainly that there are none. Provider latency is out of scope.
-argument-hint: "[--provider P --model M] [--concurrency N --turns N]   (sizes the real pass; default openrouter nvidia/nemotron-3-nano-30b-a3b, 10 x 5)"
+description: Load-test the running JClaw backend through jclaw.sh's harness — two identical mock passes plus one real-provider pass (OpenRouter nemotron-3.5-lightning by default) — while sampling the JVM throughout, then report JClaw-attributable memory leaks, memory bottlenecks and performance bottlenecks, or say plainly that there are none. Provider latency is out of scope.
+argument-hint: "[--provider P --model M] [--concurrency N --turns N]   (sizes the real pass; default openrouter nvidia/nemotron-3.5-lightning, 10 x 5)"
 ---
 
 # JClaw load-test audit
 
 Answer one question: **under load, does JClaw leak memory, run short of memory, or add latency of its own?** The evidence comes from `loadtest/audit.sh`, which drives `./jclaw.sh loadtest` against the backend on :9000 and watches that JVM throughout; you judge the digest it writes. Use `/usr/bin/git` for any git invocation.
 
-**Real-pass arguments:** `$ARGUMENTS`. Empty means `openrouter` / `nvidia/nemotron-3-nano-30b-a3b` at concurrency 10 × 5 turns: the smallest and cheapest nemotron chat model there (5 US cents per million tokens in, 20 out), well under a cent per run. The `:free` variants' per-minute and daily caps refuse concurrent calls. The mock passes are always 100 × 50.
+**Real-pass arguments:** `$ARGUMENTS`. Empty means `openrouter` / `nvidia/nemotron-3.5-lightning` at concurrency 10 × 5 turns: the cheapest paid nemotron chat model there (2.5 US cents per million tokens in, 10 out), well under a cent per run. The `:free` variants' per-minute and daily caps refuse concurrent calls. The mock passes are always 100 × 50.
 
 ## The rule that governs this command
 

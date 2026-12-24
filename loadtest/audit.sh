@@ -17,9 +17,9 @@ USAGE="usage: loadtest/audit.sh <new-out-dir> [--provider P] [--model M] [--conc
 [[ $# -ge 1 ]] || { echo "$USAGE" >&2; exit 2; }
 OUT=$1
 shift
-# The smallest and cheapest nemotron chat model; the :free variants' caps refuse concurrent calls.
+# The cheapest paid nemotron chat model; the :free variants' caps refuse concurrent calls.
 PROVIDER=openrouter
-MODEL=nvidia/nemotron-3-nano-30b-a3b
+MODEL=nvidia/nemotron-3.5-lightning
 REAL_C=10
 REAL_T=5
 while [[ $# -gt 0 ]]; do
