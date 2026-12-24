@@ -27,7 +27,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 
@@ -53,6 +55,8 @@ public class SlackChannel implements Channel {
     private static final Map<String, Slack> STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
     /** bot token → what {@link #installFileDownloadsForTest} answers its file downloads with; empty outside a test. */
     private static final Map<String, Function<Request, Response>> FILE_STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
+    /** Every refusal {@link #refuseInTestMode} made, until {@link #drainRefusalsForTest} takes it. */
+    private static final Queue<TestModeRefusal> REFUSALS_FOR_TEST = new ConcurrentLinkedQueue<>();
     /** Slack's snake_case Gson for deserializing inbound event POJOs. */
     private static final Gson SLACK_GSON = GsonFactory.createSnakeCase();
 
@@ -149,14 +153,29 @@ public class SlackChannel implements Channel {
         return production.newBuilder().addInterceptor(answer).build();
     }
 
+    /** A Slack call refused in test mode, and the thread that made it. */
+    public record TestModeRefusal(String message, String thread) {}
+
     /**
-     * Refuses a Slack call made in test mode with no stand-in: logs the refusal as an error and returns the exception
-     * the call fails with. Every such refusal goes through here.
+     * Refuses a Slack call made in test mode with no stand-in: logs the refusal as an error and keeps it, so the
+     * suite's {@code SlackRefusalGuard} fails the test that made it unless the test declares it expects one
+     * (JF-1457). Every such refusal goes through here, so none is only a log line. Returns the exception the call
+     * fails with.
      */
     static IOException refuseInTestMode(String call, String reason) {
         var refusal = "Slack's %s refused in test mode: %s".formatted(call, reason);
         EventLogger.error(CHANNEL, null, CHANNEL_NAME, refusal);
+        REFUSALS_FOR_TEST.add(new TestModeRefusal(refusal, Thread.currentThread().getName()));
         return new IOException(refusal);
+    }
+
+    /** Test-only: the refusals {@link #refuseInTestMode} made since the last call, oldest first. */
+    public static List<TestModeRefusal> drainRefusalsForTest() {
+        var drained = new ArrayList<TestModeRefusal>();
+        for (var refusal = REFUSALS_FOR_TEST.poll(); refusal != null; refusal = REFUSALS_FOR_TEST.poll()) {
+            drained.add(refusal);
+        }
+        return drained;
     }
 
     /** Fails each call at once with an {@link IOException} naming the method, which it also logs as an error. */

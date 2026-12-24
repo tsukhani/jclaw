@@ -295,6 +295,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
             + " no stand-in for its token (SlackChannel.installFileDownloadsForTest)";
 
     @Test
+    @ExpectsSlackRefusals
     void aDownloadWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() throws Exception {
         var agent = AgentService.create("sk-dl-refused", "openrouter", "gpt-4.1");
         var result = new SlackFileDownloader.Result[1];
@@ -307,6 +308,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
+    @ExpectsSlackRefusals
     void aStandInAnswersOnlyTheDownloadsOfTheTokenItWasInstalledFor() throws Exception {
         var agent = AgentService.create("sk-dl-other-token", "openrouter", "gpt-4.1");
         install(req -> ok200(req, "x".getBytes(), "image/png"));

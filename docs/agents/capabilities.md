@@ -145,10 +145,12 @@ whose token has no stand-in, a Socket Mode connection's included, fails before i
 `Slack's <method> refused in test mode` (JF-1456). `SlackChannel.installFileDownloadsForTest` answers every file
 download `SlackFileDownloader` makes with a bot token, its redirect's included, with a stand-in's response once the
 download's URL and host checks pass, until `clearForTest`; in test mode a download whose token has none fails the same
-way, logging `Slack's file download from <host> refused in test mode` (JF-1458). `WhatsAppMediaDownloader` and
-`WhatsAppCloudApiProbe` still call graph.facebook.com under them. `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a
-workspace write reaches fail with an I/O error, so a test sees a create whose own write fails after its folder exists
-(JF-1216; a process-global setter, listed since no hook in `app/` calls it).
+way, logging `Slack's file download from <host> refused in test mode` (JF-1458). `SlackChannel.drainRefusalsForTest`
+hands each refusal to the suite's `SlackRefusalGuard`, which fails the test that made it (JF-1457).
+`WhatsAppMediaDownloader` and `WhatsAppCloudApiProbe` still call graph.facebook.com under them.
+`WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches fail with an I/O
+error, so a test sees a create whose own write fails after its folder exists (JF-1216; a process-global setter, listed
+since no hook in `app/` calls it).
 `SubagentSpawnTool.failChildSetupStepForTest` makes the next n children to reach the named setup
 step fail it in the database, `doomChildSetupForTest` dooms the next n children's setup transactions with a database
 error caught outside every step, and `failChildDiscardForTest` fails the next n deletes of what a spawn whose run row

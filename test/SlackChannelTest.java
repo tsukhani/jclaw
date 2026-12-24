@@ -349,6 +349,7 @@ class SlackChannelTest extends UnitTest {
     }
 
     @Test
+    @ExpectsSlackRefusals
     void aSendWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() {
         var sent = new boolean[] {true};
         var token = unstoodToken();
@@ -361,6 +362,7 @@ class SlackChannelTest extends UnitTest {
     }
 
     @Test
+    @ExpectsSlackRefusals
     void aSlackWebApiCallWhoseTokenHasNoStandInIsRefusedToo() {
         assertEquals(new SlackWebApi.AuthTestResult(false, null, null, null, null, "Slack's auth.test" + REFUSED),
                 SlackWebApi.authTest(unstoodToken()));
@@ -379,6 +381,7 @@ class SlackChannelTest extends UnitTest {
     }
 
     @Test
+    @ExpectsSlackRefusals
     void aSocketModeConnectionIsRefusedInTestModeToo() {
         var agent = Tx.run(() -> AgentService.create("jf1456-socket-" + System.nanoTime(), "openrouter", "gpt-4.1"));
         var bindingId = Tx.run(() -> {

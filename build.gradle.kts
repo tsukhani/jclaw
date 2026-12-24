@@ -195,7 +195,22 @@ tasks.named<Test>("test") {
     // An environment variable is no input of the task, so a run that only turned the
     // live-browser classes on or off would be skipped as up to date.
     inputs.property("JCLAW_PLAYWRIGHT_TEST", providers.environmentVariable("JCLAW_PLAYWRIGHT_TEST").orElse(""))
+    // JF-1457: test/SlackRefusalGuard fails a test in which a Slack call was refused in test mode. Jupiter registers
+    // it for every class through test/META-INF/services (the sourceSets block below); the include keeps an extension
+    // a jar on the classpath registers the same way from joining every class unseen.
+    systemProperty("junit.jupiter.extensions.autodetection.enabled", "true")
+    systemProperty("junit.jupiter.extensions.autodetection.include", "SlackRefusalGuard")
     addTestListener(ClassPlacement(layout.projectDirectory.file("logs/test-class-placement.tsv").asFile))
+}
+
+// JF-1457: Jupiter reads its extensions' service files through the test worker thread's class loader, the system
+// one, which sees test/ only as Gradle's output: so test/META-INF/services is test resources, and nothing else in
+// test/ is (Play reads its fixtures from test/ itself).
+sourceSets.named("test") {
+    resources {
+        setSrcDirs(listOf("test"))
+        include("META-INF/services/**")
+    }
 }
 
 // JF-556: playAutotest, which `play autotest` runs, runs up to 16 test classes at once in one JVM, and the tests
