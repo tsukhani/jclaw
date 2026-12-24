@@ -3,8 +3,10 @@ import llm.LlmProvider.LlmException;
 import llm.LlmTypes.ProviderConfig;
 import llm.ProviderRegistry;
 import llm.routing.SubscriptionUsage;
+import llm.routing.SubscriptionUsage.CachedHistory;
 import llm.routing.SubscriptionUsage.Credit;
 import llm.routing.SubscriptionUsage.Group;
+import llm.routing.SubscriptionUsage.HistoryState;
 import llm.routing.SubscriptionUsage.Range;
 import models.EventLog;
 import okhttp3.Interceptor;
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * JF-1238: reading the windows, their resets and the credit from {@code /api/balance}, and the history by model.
  * JF-1355: a credit plan's used included credit is the guard's pressure.
  * JF-1390: when ollama.com began charging a credit plan's account in dollars, learned from the 24h history and kept.
+ * JF-1460: whether Chat Cost's cached history is at hand, still being read, or not coming.
  */
 class SubscriptionUsageTest extends UnitTest {
 
@@ -142,15 +145,22 @@ class SubscriptionUsageTest extends UnitTest {
                 new SubscriptionUsage.History("24h", 1, List.of(bucket), List.of(), 0), at);
     }
 
+    private static final CachedHistory NONE_COMING = new CachedHistory(null, HistoryState.UNAVAILABLE);
+    private static final CachedHistory COMING = new CachedHistory(null, HistoryState.PENDING);
+
+    private static CachedHistory present(SubscriptionUsage.Snapshot snapshot) {
+        return new CachedHistory(snapshot, HistoryState.PRESENT);
+    }
+
     @Test
     void cachedHistoryServesAReadUpToTenMinutesOldAndNothingOlder() {
         var now = Instant.now();
         var nineMinutesOld = historyReadAt(now.minus(Duration.ofMinutes(9)));
         SubscriptionUsage.putHistoryForTest(provider, Range.DAY, nineMinutesOld);
-        assertEquals(nineMinutesOld, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+        assertEquals(present(nineMinutesOld), SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
 
         SubscriptionUsage.putHistoryForTest(provider, Range.DAY, historyReadAt(now.minus(Duration.ofMinutes(11))));
-        assertNull(SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+        assertEquals(NONE_COMING, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
     }
 
     @Test
@@ -159,16 +169,70 @@ class SubscriptionUsageTest extends UnitTest {
         SubscriptionUsage.putHistoryForTest(provider, Range.DAY, day);
         SubscriptionUsage.putHistoryForTest(provider, Range.WEEK, null);
 
-        assertEquals(day, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
-        assertNull(SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK), "a read that found nothing");
+        assertEquals(present(day), SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+        assertEquals(NONE_COMING, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK), "a read that found nothing");
     }
 
     @Test
-    void cachedHistoryOfAProviderNotOnOllamaComIsNull() {
+    void cachedHistoryOfAProviderNotOnOllamaComHasNoSource() {
         var elsewhere = new ProviderConfig(provider, "https://example.com/v1", "sk-secret", List.of());
         SubscriptionUsage.putHistoryForTest(provider, Range.DAY, historyReadAt(Instant.now()));
 
-        assertNull(SubscriptionUsage.cachedHistory(elsewhere, Range.DAY));
+        assertEquals(new CachedHistory(null, HistoryState.NO_SOURCE), SubscriptionUsage.cachedHistory(elsewhere, Range.DAY));
+    }
+
+    @Test
+    void cachedHistoryIsPendingWhileAReadIsUnderWayWithNoneAtHandUntilItLands() {
+        SubscriptionUsage.putHistoryInFlightForTest(provider, Range.WEEK);
+        assertEquals(COMING, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK), "the first read after a restart");
+
+        SubscriptionUsage.putHistoryForTest(provider, Range.WEEK, historyReadAt(Instant.now().minus(Duration.ofMinutes(11))));
+        SubscriptionUsage.putHistoryInFlightForTest(provider, Range.WEEK);
+        assertEquals(COMING, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK), "a read past ten minutes old");
+
+        var landed = historyReadAt(Instant.now());
+        SubscriptionUsage.putHistoryForTest(provider, Range.WEEK, landed);
+        assertEquals(present(landed), SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK));
+    }
+
+    @Test
+    void aReadUnderWayLeavesAHistoryUnderTenMinutesOldPresent() {
+        var eightMinutesOld = historyReadAt(Instant.now().minus(Duration.ofMinutes(8)));
+        SubscriptionUsage.putHistoryForTest(provider, Range.WEEK, eightMinutesOld);
+        SubscriptionUsage.putHistoryInFlightForTest(provider, Range.WEEK);
+
+        assertEquals(present(eightMinutesOld), SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK));
+    }
+
+    @Test
+    void aWaitedOnReadOfTheSameRangeLeavesCachedHistoryPendingUntilItLands() throws InterruptedException {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Interceptor held = chain -> {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                    .message("canned").body(ResponseBody.create(HISTORY_BODY, null)).build();
+        };
+        var client = new OkHttpClient.Builder().addInterceptor(held).build();
+        var read = new AtomicReference<SubscriptionUsage.Snapshot>();
+        var reader = Thread.ofPlatform().start(() -> read.set(
+                HttpFactories.callWith(client, () -> SubscriptionUsage.history(ollamaCloud(), Range.WEEK))));
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "the read reached the transport");
+
+            assertEquals(COMING, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK));
+        } finally {
+            release.countDown();
+            reader.join(Duration.ofSeconds(10));
+        }
+        assertNotNull(read.get());
+        assertEquals(present(read.get()), SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK));
     }
 
     @Test

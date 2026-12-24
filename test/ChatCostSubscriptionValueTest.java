@@ -737,6 +737,51 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
                 "deepseek-v4.1-flash 0.2772 / -", "deepseek-v4.1-flash:1214 0.0300 / -", "minimax-m3.5 - / -"), rows);
     }
 
+    @Test
+    void whileOllamasHistoryIsStillBeingReadTheShareSaysItIsPendingAndOnceItLandsItIsExact() {
+        seedTurns();
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, weekday.minus(1, ChronoUnit.DAYS), null, null), null,
+                Instant.now()));
+        Tx.run(() -> {
+            for (int i = 0; i < 4; i++) outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0);
+        });
+        for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryInFlightForTest(OLLAMA, range);
+
+        var pending = ollama(cost("")).getAsJsonObject("accountShare");
+
+        assertEquals("pending", pending.get("history").getAsString());
+        assertEquals(List.of(4, 4), List.of(pending.get("searches").getAsInt(), pending.get("unpricedSearches").getAsInt()),
+                "the searches wait for the history's price");
+        assertTrue(pending.get("byModel").isJsonNull());
+
+        var day = new SubscriptionUsage.Bucket(weekday, weekday.plus(1, ChronoUnit.DAYS), 21, false, List.of(
+                new SubscriptionUsage.Group("kimi-k3.1-pro", 1, 1.25),
+                new SubscriptionUsage.Group("web_search", 20, 0.24)));
+        var history = new SubscriptionUsage.Snapshot(Map.of(), Map.of(), null,
+                new SubscriptionUsage.History("7d", 21, List.of(day), List.of(), 0), Instant.now());
+        for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryForTest(OLLAMA, range, history);
+
+        var landed = ollama(cost("")).getAsJsonObject("accountShare");
+
+        assertEquals("present", landed.get("history").getAsString());
+        assertEquals(0, landed.get("unpricedSearches").getAsInt());
+        assertEquals(0.1848 + 0.0924 + 0.03 + 4 * 0.012, landed.get("value").getAsDouble(), CENT,
+                "the three priced turns of the weekday and four searches at $0.24 ÷ 20");
+        assertFalse(landed.get("byModel").isJsonNull());
+    }
+
+    @Test
+    void aShareWithNoHistoryReadComingSaysTheHistoryIsUnavailable() {
+        seedTurns();
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, weekday.minus(1, ChronoUnit.DAYS), null, null), null,
+                Instant.now()));
+
+        assertEquals("unavailable", ollama(cost("")).getAsJsonObject("accountShare").get("history").getAsString(),
+                "every range was read just now and found nothing");
+    }
+
     private static void outOfTurn(Instant at, String model, long prompt, long completion) {
         var call = new OutOfTurnCall();
         call.provider = OLLAMA;

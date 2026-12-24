@@ -94,6 +94,7 @@ const rowsFrom = computed(() => {
 <template>
   <section
     :aria-label="`This instance and the whole ${displayName} account`"
+    :aria-busy="split.pending || undefined"
     data-testid="account-share"
   >
     <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -107,17 +108,32 @@ const rowsFrom = computed(() => {
     </div>
 
     <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+      <!-- A placeholder, not a figure: the share waits on the history read, and a partial one would read as final. -->
       <span
+        v-if="split.pending"
+        class="inline-block h-9 w-20 bg-muted motion-safe:animate-pulse"
+        aria-hidden="true"
+        data-testid="account-share-figure-pending"
+      />
+      <span
+        v-else
         class="font-mono text-4xl font-semibold leading-none"
         :class="split.share === null ? 'text-fg-muted' : 'text-fg-strong'"
         data-testid="account-share-figure"
       >{{ shareText }}</span>
       <span
+        v-if="split.pending"
+        role="status"
+        class="text-sm text-fg-primary"
+        data-testid="account-share-pending"
+      >Reading {{ publisher }}'s usage history…</span>
+      <span
+        v-else
         class="text-sm text-fg-primary"
         data-testid="account-share-caption"
       >{{ split.share === null ? 'no share yet' : 'of the account\'s spend' }}</span>
       <TextTip
-        v-if="split.share !== null"
+        v-if="split.share !== null && !split.pending"
         testid="account-share-about-trigger"
         align="start"
         :content-class="TIP"
@@ -158,7 +174,7 @@ const rowsFrom = computed(() => {
     </div>
 
     <p
-      v-if="split.share === null && split.fromHistory"
+      v-if="split.share === null && split.fromHistory && !split.pending"
       class="mt-2 text-xs text-fg-primary"
       data-testid="account-share-used-up"
     >
@@ -166,18 +182,19 @@ const rowsFrom = computed(() => {
       by model is not read yet, so there is no share to show.
     </p>
     <p
-      v-if="split.share === null && !split.fromHistory"
+      v-if="split.share === null && !split.fromHistory && !split.pending"
       class="mt-2 text-xs text-fg-primary"
       data-testid="account-share-none"
     >
       {{ publisher }} counts no spend for the account since {{ from }}, so there is no share to show.
     </p>
     <ShareBar
-      v-if="split.share === null"
+      v-if="split.pending || split.share === null"
       class="mt-2.5"
+      :class="split.pending ? 'motion-safe:animate-pulse' : ''"
       :share="null"
       :swatch-class="swatchClass"
-      :label="barLabel"
+      :label="split.pending ? undefined : barLabel"
       height-class="h-3.5"
     />
 
@@ -448,6 +465,21 @@ const rowsFrom = computed(() => {
             </tr>
           </tbody>
         </table>
+      </div>
+    </template>
+
+    <template v-if="split.pending">
+      <h4 class="mt-4 text-xs font-medium text-fg-muted uppercase tracking-wide">
+        By model
+      </h4>
+      <div
+        class="mt-1.5 space-y-2 border border-border bg-surface-elevated px-3 py-2.5"
+        aria-hidden="true"
+        data-testid="account-share-models-pending"
+      >
+        <span class="block h-3 w-full bg-muted motion-safe:animate-pulse" />
+        <span class="block h-3 w-5/6 bg-muted motion-safe:animate-pulse" />
+        <span class="block h-3 w-2/3 bg-muted motion-safe:animate-pulse" />
       </div>
     </template>
   </section>

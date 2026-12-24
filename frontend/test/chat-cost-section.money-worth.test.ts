@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus, type H3Event } from 'h3'
@@ -79,7 +79,7 @@ function worthIt(): SubscriptionValue {
     ],
     measureFrom: 'reset',
     verdictWindows: null,
-    accountShare: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null },
+    accountShare: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null, history: 'present' },
   }
 }
 
@@ -176,6 +176,11 @@ function verdict(wrapper: any, key: string) {
 }
 
 const squash = (t: string | null | undefined) => (t ?? '').replace(/\s+/g, ' ').trim()
+
+/** Enough event-loop turns for a refresh a timer started to reach its endpoint, so a count of reads is settled. */
+async function settle() {
+  for (let i = 0; i < 4; i++) await flushPromises()
+}
 
 /** Opens the tip a trigger carries by keyboard focus, reads its content block by block, and closes it with Escape. */
 async function tipOf(trigger: HTMLElement, contentTestid: string): Promise<string> {
@@ -313,7 +318,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
   it('judges a quiet week not worth it and says no Ollama Cloud turn ran in it', async () => {
     const sub = worthIt()
     sub.windows[0] = win('7d', {})
-    sub.accountShare = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
+    sub.accountShare = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null, history: 'present' }
     stub({ subscriptions: [sub], plan: { ...CREDIT_PLAN, credit: { ...CREDIT_PLAN.credit, includedUsd: 295.90 } } })
     const wrapper = await mountPanel()
     try {
@@ -930,7 +935,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
 
   function chargedLate(): SubscriptionValue {
     const sub = worthIt()
-    sub.accountShare = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
+    sub.accountShare = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null, history: 'present' }
     return sub
   }
 
@@ -1214,7 +1219,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
           { model: 'deepseek-v4.1-flash:1214', value: 0.64, unpricedTokens: 0, accountUsd: 1.56 },
           { model: 'web_search', value: 0.09, unpricedTokens: 0, accountUsd: 0.52 },
           { model: 'minimax-m3.5', value: null, unpricedTokens: 1000, accountUsd: null },
-        ] } }
+        ] }, history: 'present' }
     return sub
   }
 
@@ -1339,6 +1344,75 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     }
     finally {
       wrapper.unmount()
+    }
+  })
+
+  // JF-1460: the server answers without waiting on Ollama, so its first answer after a restart can come before the history.
+  it('shows a placeholder for the share, its bar and the rows by model while Ollama\'s history is read, never a floor', async () => {
+    const sub = worthIt()
+    sub.accountShare = { ...sub.accountShare!, calls: 1, searches: 9, unpricedSearches: 9, history: 'pending' }
+    stub({ subscriptions: [sub] })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      const span = s.find('[data-testid="account-share-span"]').text()
+      expect(parts(s.element)).toEqual([`This instance and the whole account ${span}`, 'Reading Ollama\'s usage history…',
+        'By model'])
+      expect(s.attributes('aria-busy')).toBe('true')
+      expect(s.find('[data-testid="account-share-pending"]').attributes('role')).toBe('status')
+      expect(s.find('[data-testid="account-share-figure-pending"]').exists()).toBe(true)
+      expect(s.find('[data-testid="share-bar"]').attributes('aria-hidden')).toBe('true')
+      expect(s.find('[data-testid="share-bar"]').findAll('span')).toHaveLength(0)
+      expect(s.find('[data-testid="account-share-models-pending"]').exists()).toBe(true)
+      expect(['account-share-figure', 'account-share-legend', 'account-share-about-trigger', 'account-share-no-models',
+        'account-share-models'].filter(id => s.find(`[data-testid="${id}"]`).exists())).toEqual([])
+      // The share is 80%, above the tile's 75%: only a share that waits on nothing warns there.
+      expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('asks again 2 s after a pending answer, shows the exact share once the history lands, then leaves the cadence to the dashboard', async () => {
+    let reads = 0
+    stub({ subscriptions: () => {
+      reads += 1
+      const sub = worthIt()
+      sub.accountShare = reads === 1
+        ? { ...sub.accountShare!, searches: 9, unpricedSearches: 9, history: 'pending' }
+        : { ...sub.accountShare!, value: 25.41, searches: 9, unpricedSearches: 0, history: 'present' }
+      return [sub]
+    } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const wrapper = await mountPanel()
+      try {
+        await until(() => wrapper.find('[data-testid="account-share-pending"]').exists())
+        expect(reads).toBe(1)
+
+        vi.advanceTimersByTime(1999)
+        await settle()
+        expect(reads).toBe(1)
+
+        vi.advanceTimersByTime(1)
+        await until(() => wrapper.find('[data-testid="account-share-figure"]').exists())
+        expect(reads).toBe(2)
+        expect(section(wrapper).find('[data-testid="account-share-figure"]').text()).toBe('80%')
+        expect(section(wrapper).find('[data-testid="account-share-pending"]').exists()).toBe(false)
+        expect(section(wrapper).attributes('aria-busy')).toBeUndefined()
+
+        vi.advanceTimersByTime(60_000)
+        await settle()
+        expect(reads).toBe(2)
+      }
+      finally {
+        wrapper.unmount()
+      }
+    }
+    finally {
+      vi.useRealTimers()
     }
   })
 

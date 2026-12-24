@@ -79,6 +79,12 @@ export interface SubscriptionByModel {
 }
 
 /**
+ * Where the server's read of the provider's history stands: `pending` while none is at hand and one is under way, so the
+ * searches it prices and the rows by model it gives are still coming; `unavailable` while none is coming.
+ */
+export type HistoryState = 'present' | 'pending' | 'unavailable' | 'no-source'
+
+/**
  * This instance's turns, and the calls and searches no turn records (JF-1437), since the credit period began, or since the
  * provider began charging in dollars if later (JF-1428). Neither the reset nor the measure-from choice moves it: the
  * provider's count knows of neither.
@@ -98,6 +104,7 @@ export interface SubscriptionAccountShare {
   outOfTurnFrom: string | null
   /** Null while no history read is at hand, or while it shows no dollar charge over the span. */
   byModel: SubscriptionByModel | null
+  history: HistoryState
 }
 
 /** `provider.<name>.subscriptionMeasureFrom`: where the verdicts start. */
@@ -264,7 +271,12 @@ export interface AccountSplit {
   instance: number
   unpricedTokens: number
   unpricedSearches: number
-  /** Some tokens or searches have no price, so `instance` and `share` are at least what they say. */
+  /**
+   * The provider's history is still being read, so `instance`, `share` and the rows by model are not final: neither a
+   * figure nor a floor, until a poll a moment later finds it (JF-1460).
+   */
+  pending: boolean
+  /** Some tokens or searches have no price, so `instance` and `share` are at least what they say; never while pending. */
   floor: boolean
   turns: number
   calls: number
@@ -310,6 +322,7 @@ export function accountSplit(sub: SubscriptionValue, reading: CreditReading | nu
   if (c.includedUsd <= USED_UP_USD) return fromHistory(sub, s, c.allowanceUsd)
   const account = Math.max(0, c.allowanceUsd - c.includedUsd)
   const chargedFrom = reading?.creditChargedFrom ?? null
+  const pending = s.history === 'pending'
   return {
     allowance: c.allowanceUsd,
     fromHistory: false,
@@ -318,7 +331,8 @@ export function accountSplit(sub: SubscriptionValue, reading: CreditReading | nu
     instance: s.value,
     unpricedTokens: s.unpricedTokens,
     unpricedSearches: s.unpricedSearches,
-    floor: s.unpricedTokens > 0 || s.unpricedSearches > 0,
+    pending,
+    floor: !pending && (s.unpricedTokens > 0 || s.unpricedSearches > 0),
     turns: s.turns,
     calls: s.calls,
     searches: s.searches,
@@ -342,12 +356,14 @@ function fromHistory(sub: SubscriptionValue, s: SubscriptionAccountShare, allowa
   const searchesUnpriced = (b?.models ?? []).some(m => m.model === WEB_SEARCH && m.value === null)
   const unpricedSearches = searchesUnpriced ? Math.max(1, s.unpricedSearches) : 0
   const days = b ? Math.max(0, (Date.parse(b.to) - Date.parse(b.from)) / DAY_MS) : 0
+  const pending = s.history === 'pending'
   return {
     from: b?.from ?? s.from,
     instance,
     unpricedTokens,
     unpricedSearches,
-    floor: unpricedTokens > 0 || unpricedSearches > 0,
+    pending,
+    floor: !pending && (unpricedTokens > 0 || unpricedSearches > 0),
     turns: s.turns,
     calls: s.calls,
     searches: s.searches,

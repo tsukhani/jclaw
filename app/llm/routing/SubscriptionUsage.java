@@ -193,6 +193,27 @@ public final class SubscriptionUsage {
         }
     }
 
+    /** Where a read of a provider's history stands, as {@link #cachedHistory} finds it. */
+    public enum HistoryState {
+        /** A read no older than {@link #CACHED_HISTORY_MAX_AGE} is at hand. */
+        PRESENT("present"),
+        /** None is, and a read is under way, so a poll seconds later can find one. */
+        PENDING("pending"),
+        /** None is, and none is under way: the last read found nothing or failed, or a 429 holds the provider off. */
+        UNAVAILABLE("unavailable"),
+        /** The provider is not on ollama.com, so it has no history to read. */
+        NO_SOURCE("no-source");
+
+        public final String value;
+
+        HistoryState(String value) {
+            this.value = value;
+        }
+    }
+
+    /** {@link #cachedHistory}'s answer: {@code snapshot} is set exactly while {@code state} is {@code PRESENT}. */
+    public record CachedHistory(@Nullable Snapshot snapshot, HistoryState state) {}
+
     /** One cache entry: the router's own read of {@code /api/balance} ({@code range} null), or one span of {@code /api/usage}. */
     private record Key(String provider, @Nullable Range range) {}
 
@@ -214,6 +235,8 @@ public final class SubscriptionUsage {
     private static final Map<Key, Snapshot> SNAPSHOTS = new ConcurrentHashMap<>();
     private static final Map<Key, Instant> LAST_ATTEMPT = new ConcurrentHashMap<>();
     private static final Set<Key> IN_FLIGHT = ConcurrentHashMap.newKeySet();
+    /** Reads under way through {@link #fresh}, a caller waiting on them or not; with {@link #IN_FLIGHT}, a read coming. */
+    private static final Set<Key> READING = ConcurrentHashMap.newKeySet();
     private static final Map<Key, Object> FETCH_LOCKS = new ConcurrentHashMap<>();
     private static final Set<Key> WARNED = ConcurrentHashMap.newKeySet();
     private static final Map<String, Instant> UNAVAILABLE_UNTIL = new ConcurrentHashMap<>();
@@ -267,8 +290,13 @@ public final class SubscriptionUsage {
         // A reader arriving mid-fetch would otherwise find the attempt stamped and no new snapshot yet.
         synchronized (FETCH_LOCKS.computeIfAbsent(key, _ -> new Object())) {
             if (!isStale(key)) return SNAPSHOTS.get(key);
-            var fetched = refreshNow(config, range);
-            return fetched != null ? fetched : SNAPSHOTS.get(key);
+            READING.add(key);
+            try {
+                var fetched = refreshNow(config, range);
+                return fetched != null ? fetched : SNAPSHOTS.get(key);
+            } finally {
+                READING.remove(key);
+            }
         }
     }
 
@@ -299,11 +327,11 @@ public final class SubscriptionUsage {
     /**
      * {@code config}'s last request history over {@code range}, starting a read in the background once it is a minute
      * old: for a page that polls, as Chat Cost does, and shows the next read on its next tick rather than wait on
-     * ollama.com. Null before a first read lands, once the last is older than {@link #CACHED_HISTORY_MAX_AGE}, and for
-     * a provider not on ollama.com.
+     * ollama.com. No snapshot before a first read lands, once the last is older than {@link #CACHED_HISTORY_MAX_AGE},
+     * and for a provider not on ollama.com; the state says which, and {@code PENDING} that a read is still coming.
      */
-    public static @Nullable Snapshot cachedHistory(ProviderConfig config, Range range) {
-        if (!hasUsageSource(config)) return null;
+    public static CachedHistory cachedHistory(ProviderConfig config, Range range) {
+        if (!hasUsageSource(config)) return new CachedHistory(null, HistoryState.NO_SOURCE);
         var key = new Key(config.name(), range);
         if (isStale(key) && IN_FLIGHT.add(key)) {
             Thread.ofVirtual().name("router-usage").start(() -> {
@@ -314,9 +342,14 @@ public final class SubscriptionUsage {
                 }
             });
         }
+        // The marks before the snapshot: a read stores its snapshot before it clears them, so no mark and no snapshot
+        // means no read is coming, never that one landed between the two looks.
+        var coming = IN_FLIGHT.contains(key) || READING.contains(key);
         var snapshot = SNAPSHOTS.get(key);
-        return snapshot != null && snapshot.fetchedAt().plus(CACHED_HISTORY_MAX_AGE).isAfter(AppClock.now())
-                ? snapshot : null;
+        if (snapshot != null && snapshot.fetchedAt().plus(CACHED_HISTORY_MAX_AGE).isAfter(AppClock.now())) {
+            return new CachedHistory(snapshot, HistoryState.PRESENT);
+        }
+        return new CachedHistory(null, coming ? HistoryState.PENDING : HistoryState.UNAVAILABLE);
     }
 
     /** Fetch {@code config}'s usage now. Returns the stored snapshot, or null when the source gave nothing usable. */
@@ -753,10 +786,22 @@ public final class SubscriptionUsage {
         if (snapshot != null) SNAPSHOTS.put(key, snapshot);
         else SNAPSHOTS.remove(key);
         LAST_ATTEMPT.put(key, AppClock.now());
+        IN_FLIGHT.remove(key);
+    }
+
+    /**
+     * A read of {@code provider}'s history over {@code range} under way since just now and not landed, as
+     * {@link #cachedHistory} starts one, until {@link #putHistoryForTest} lands it: no test transport reaches its thread.
+     */
+    public static void putHistoryInFlightForTest(String provider, Range range) {
+        var key = new Key(provider, range);
+        LAST_ATTEMPT.put(key, AppClock.now());
+        IN_FLIGHT.add(key);
     }
 
     public static void clearForTest(String provider) {
         SNAPSHOTS.keySet().removeIf(k -> k.provider().equals(provider));
+        IN_FLIGHT.removeIf(k -> k.provider().equals(provider));
         LAST_ATTEMPT.keySet().removeIf(k -> k.provider().equals(provider));
         WARNED.removeIf(k -> k.provider().equals(provider));
         GUARD_OFF.remove(provider);

@@ -1,4 +1,6 @@
 import llm.routing.SubscriptionUsage;
+import llm.routing.SubscriptionUsage.CachedHistory;
+import llm.routing.SubscriptionUsage.HistoryState;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.OllamaCloudRates;
@@ -537,6 +539,12 @@ class SubscriptionValueTest extends UnitTest {
                 new SubscriptionUsage.History("7d", buckets.length, List.of(buckets), List.of(), 0), READ_AT);
     }
 
+    private static final CachedHistory UNREAD = new CachedHistory(null, HistoryState.UNAVAILABLE);
+
+    private static CachedHistory present(SubscriptionUsage.Snapshot history) {
+        return new CachedHistory(history, HistoryState.PRESENT);
+    }
+
     private static ProviderValue compute(Plan plan, List<Turn> turns, SubscriptionUsage.Snapshot history) {
         return compute(plan, turns, history, List.of());
     }
@@ -544,8 +552,8 @@ class SubscriptionValueTest extends UnitTest {
     private static ProviderValue compute(Plan plan, List<Turn> turns, SubscriptionUsage.Snapshot history,
                                          List<OutOfTurnCalls.Call> outOfTurn) {
         return SubscriptionValue.compute(List.of(plan), turns, null, NOW, ZoneOffset.UTC,
-                name -> OLLAMA.equals(name) ? TABLE : null, name -> OLLAMA.equals(name) ? history : null, outOfTurn)
-                .getFirst();
+                name -> OLLAMA.equals(name) ? TABLE : null, name -> OLLAMA.equals(name) ? present(history) : UNREAD,
+                outOfTurn).getFirst();
     }
 
     private static SubscriptionUsage.Group charged(String model, long requests, double usd) {
@@ -691,7 +699,7 @@ class SubscriptionValueTest extends UnitTest {
         var noSearchCharged = compute(plan("2026-03-17"), TURNS, history(
                 day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00))), OUTSIDE_TURNS).accountShare();
         var noHistory = SubscriptionValue.compute(List.of(plan("2026-03-17")), TURNS, null, NOW, ZoneOffset.UTC,
-                name -> TABLE, _ -> null, OUTSIDE_TURNS).getFirst().accountShare();
+                name -> TABLE, _ -> UNREAD, OUTSIDE_TURNS).getFirst().accountShare();
 
         for (var share : List.of(noSearchCharged, noHistory)) {
             assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30, share.value(), CENT, "the call counts, the searches not");
@@ -700,6 +708,26 @@ class SubscriptionValueTest extends UnitTest {
         assertModel(noSearchCharged.byModel().models().stream().filter(m -> m.model().equals("web_search")).findFirst()
                 .orElseThrow(), "web_search", null, 0, null);
         assertNull(noHistory.byModel());
+        assertEquals(List.of("present", "unavailable"), List.of(noSearchCharged.history(), noHistory.history()),
+                "a floor for want of a charged search, and one for want of a history no read is bringing");
+    }
+
+    @Test
+    void whileOllamasHistoryIsStillBeingReadTheShareSaysSoAndItsSearchesArePricedOnceItLands() {
+        var pending = SubscriptionValue.compute(List.of(plan("2026-03-17")), TURNS, null, NOW, ZoneOffset.UTC,
+                name -> TABLE, _ -> new CachedHistory(null, HistoryState.PENDING), OUTSIDE_TURNS).getFirst()
+                .accountShare();
+        var landed = compute(plan("2026-03-17"), TURNS, history(
+                day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00), charged("web_search", 30, 0.30))), OUTSIDE_TURNS)
+                .accountShare();
+
+        assertEquals("pending", pending.history());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30, pending.value(), CENT, "the searches wait for a price");
+        assertEquals(List.of(3, 3), List.of(pending.searches(), pending.unpricedSearches()));
+        assertNull(pending.byModel());
+        assertEquals("present", landed.history());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30 + 3 * 0.01, landed.value(), CENT);
+        assertEquals(List.of(3, 0), List.of(landed.searches(), landed.unpricedSearches()));
     }
 
     @Test

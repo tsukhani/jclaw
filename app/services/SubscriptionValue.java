@@ -171,9 +171,13 @@ public final class SubscriptionValue {
      * @param outOfTurnFrom    when this instance began recording its calls and searches, set only while that is later
      *                         than {@code from}: none before it is counted
      * @param byModel          the span by model beside the provider's history; null while no history read is at hand
+     * @param history          where the read of that history stands, a {@link SubscriptionUsage.HistoryState} value:
+     *                         {@code pending} while none is at hand and one is under way, when the searches and
+     *                         {@code byModel} only wait for it
      */
     public record AccountShare(String from, double value, long unpricedTokens, int turns, int calls, int searches,
-                               int unpricedSearches, @Nullable String outOfTurnFrom, @Nullable ByModel byModel) {}
+                               int unpricedSearches, @Nullable String outOfTurnFrom, @Nullable ByModel byModel,
+                               String history) {}
 
     /**
      * The provider's history by model beside this instance's turns, both from {@code from} to {@code to}, when the
@@ -262,7 +266,7 @@ public final class SubscriptionValue {
         if (resetAt != null && resetAt.isAfter(recentFrom) && plans.stream().noneMatch(Plan::fromStartDate)) {
             recentFrom = resetAt;
         }
-        var histories = new HashMap<String, SubscriptionUsage.Snapshot>();
+        var histories = new HashMap<String, SubscriptionUsage.CachedHistory>();
         for (var plan : plans) {
             var shareFrom = creditFloor(plan, now);
             if (shareFrom == null) continue;
@@ -270,9 +274,8 @@ public final class SubscriptionValue {
             var day = shareFrom.truncatedTo(ChronoUnit.DAYS);
             if (day.isBefore(recentFrom)) recentFrom = day;
             if (ratesFor.apply(plan.provider()) == null) continue;
-            var history = SubscriptionUsage.cachedHistory(Objects.requireNonNull(configs.get(plan.provider())),
-                    historyRange(shareFrom, now));
-            if (history != null) histories.put(plan.provider(), history);
+            histories.put(plan.provider(), SubscriptionUsage.cachedHistory(
+                    Objects.requireNonNull(configs.get(plan.provider())), historyRange(shareFrom, now)));
         }
         var recent = parts(turns(reader.since(recentFrom), names));
         var outOfTurn = OutOfTurnCalls.since(recentFrom);
@@ -280,11 +283,15 @@ public final class SubscriptionValue {
         for (var plan : plans) {
             var rates = ratesFor.apply(plan.provider());
             out.add(value(plan, Objects.requireNonNull(mine.get(plan.provider())), recent, rates,
-                    histories.get(plan.provider()), unrecorded(plan.provider(), outOfTurn, rates, now), resetAt, now,
-                    zone));
+                    histories.getOrDefault(plan.provider(), NOT_READ), unrecorded(plan.provider(), outOfTurn, rates, now),
+                    resetAt, now, zone));
         }
         return out;
     }
+
+    /** For a plan whose share is not drawn, so no history was asked for. */
+    private static final SubscriptionUsage.CachedHistory NOT_READ =
+            new SubscriptionUsage.CachedHistory(null, SubscriptionUsage.HistoryState.UNAVAILABLE);
 
     /**
      * The shortest history whose buckets reach back to {@code from}: a day's, in hours, else 7 or 30 days', in UTC days.
@@ -446,18 +453,18 @@ public final class SubscriptionValue {
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
                                               Function<String, OllamaCloudRates.@Nullable Table> ratesFor) {
-        return compute(plans, turns, resetAt, now, zone, ratesFor, _ -> null, List.of());
+        return compute(plans, turns, resetAt, now, zone, ratesFor, _ -> NOT_READ, List.of());
     }
 
     /**
-     * As {@link #compute(List, List, Instant, Instant, ZoneId, Function)}, with each provider's history read, or null,
-     * and the calls no turn records.
+     * As {@link #compute(List, List, Instant, Instant, ZoneId, Function)}, with where each provider's history read
+     * stands, and the calls no turn records.
      */
     @SuppressWarnings("java:S107") // compute's own arguments and the two the share adds
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
                                               Function<String, OllamaCloudRates.@Nullable Table> ratesFor,
-                                              Function<String, SubscriptionUsage.@Nullable Snapshot> historyFor,
+                                              Function<String, SubscriptionUsage.CachedHistory> historyFor,
                                               List<OutOfTurnCalls.Call> outOfTurn) {
         var parts = parts(turns);
         var earliest = earliestTurn(turns, now);
@@ -529,7 +536,7 @@ public final class SubscriptionValue {
 
     @SuppressWarnings("java:S107") // the windows' arguments and the share's
     private static ProviderValue value(Plan plan, Held held, List<Part> recent, OllamaCloudRates.@Nullable Table table,
-                                       SubscriptionUsage.@Nullable Snapshot history, Unrecorded unrecorded,
+                                       SubscriptionUsage.CachedHistory history, Unrecorded unrecorded,
                                        @Nullable Instant resetAt, Instant now, ZoneId zone) {
         var own = recent.stream()
                 .filter(p -> p.provider().equals(plan.provider()) && !p.at().isAfter(now))
@@ -594,9 +601,10 @@ public final class SubscriptionValue {
 
     private static @Nullable AccountShare accountShare(Plan plan, List<PricedPart> own, Unrecorded unrecorded,
                                                        OllamaCloudRates.@Nullable Table table,
-                                                       SubscriptionUsage.@Nullable Snapshot history, Instant now) {
+                                                       SubscriptionUsage.CachedHistory read, Instant now) {
         var from = creditFloor(plan, now);
         if (from == null || table == null) return null;
+        var history = read.snapshot();
         var span = history != null ? historySpan(plan, history, from, now) : null;
         var perSearch = span != null ? perSearch(span) : null;
         var acc = new Acc();
@@ -608,7 +616,7 @@ public final class SubscriptionValue {
         var since = plan.outOfTurnSince();
         return new AccountShare(from.toString(), value, acc.unpricedTokens, acc.turns, calls.size(), searches,
                 perSearch != null ? 0 : searches, since != null && since.isAfter(from) ? since.toString() : null,
-                span != null ? byModel(span, own, unrecorded, perSearch, table) : null);
+                span != null ? byModel(span, own, unrecorded, perSearch, table) : null, read.state().value);
     }
 
     /**

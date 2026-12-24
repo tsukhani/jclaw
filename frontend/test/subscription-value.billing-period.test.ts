@@ -2,13 +2,15 @@ import { describe, it, expect } from 'vitest'
 import type { RouterProviderCredit } from '~/types/api'
 import {
   accountSplit, billingPeriod, formatAccountShare, formatDays, modelSplits, money, ratio, verdictWindows,
-  type SubscriptionAccountShare, type SubscriptionModelShare, type SubscriptionValue, type SubscriptionWindow,
+  type HistoryState, type SubscriptionAccountShare, type SubscriptionModelShare, type SubscriptionValue,
+  type SubscriptionWindow,
 } from '~/utils/subscription-value'
 
 /**
  * JF-1375: a credit plan's billing period weighs the credit the provider's reading counts as spent against the fee for
  * the days elapsed by that reading, and the operator's "Measure from" choice picks the windows the verdicts weigh.
- * JF-1428: this instance's share of that count, over the span it covers.
+ * JF-1428: this instance's share of that count, over the span it covers. JF-1460: while the provider's history is still
+ * being read, the share waits for it and is no floor.
  */
 
 const FROM = '2026-12-17T12:00:00Z'
@@ -24,7 +26,7 @@ function win(key: '7d' | '30d' | 'all', from: string): SubscriptionWindow {
 
 const CUT = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-12-16T12:00:00Z'), win('all', '2026-12-16T12:00:00Z')]
 const FROM_START = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-11-23T12:00:00Z'), win('all', '2026-03-17T00:00:00Z')]
-const SHARE: SubscriptionAccountShare = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
+const SHARE: SubscriptionAccountShare = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null, history: 'present' }
 
 function sub(overrides: Partial<SubscriptionValue> = {}): SubscriptionValue {
   return {
@@ -109,7 +111,7 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
   const PERIOD_FROM = '2026-12-17T11:15:41Z'
   const PERIOD_UNTIL = '2027-01-17T11:15:41Z'
   const CHARGED_FROM = '2026-12-22T03:00:00Z'
-  const LIVE: SubscriptionAccountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
+  const LIVE: SubscriptionAccountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null, history: 'present' }
 
   function live(creditChargedFrom: string | null | undefined, fetchedAt = '2026-12-22T14:16:20Z') {
     return {
@@ -171,8 +173,8 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
   it('is this instance\'s spend over the provider\'s count, with the rest of the account the difference', () => {
     const split = accountSplit(sub(), reading(268.5))!
     expect(split).toEqual({
-      from: FROM, instance: 7.25, unpricedTokens: 0, unpricedSearches: 0, floor: false, turns: 35, calls: 0, searches: 0,
-      outOfTurnFrom: null, account: 31.5, allowance: 300, fromHistory: false, to: null, rest: 31.5 - 7.25,
+      from: FROM, instance: 7.25, unpricedTokens: 0, unpricedSearches: 0, pending: false, floor: false, turns: 35, calls: 0,
+      searches: 0, outOfTurnFrom: null, account: 31.5, allowance: 300, fromHistory: false, to: null, rest: 31.5 - 7.25,
       share: 7.25 / 31.5, ahead: false, feeSoFar: 20, sinceCharging: false,
     })
     expect(formatAccountShare(split.share!)).toBe('23%')
@@ -182,6 +184,13 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
     const floor = (unpricedTokens: number, unpricedSearches: number) =>
       accountSplit(sub({ accountShare: { ...SHARE, unpricedTokens, unpricedSearches } }), reading(268.5))!.floor
     expect([floor(0, 0), floor(500, 0), floor(0, 3), floor(500, 3)]).toEqual([false, true, true, true])
+  })
+
+  it('is no floor while the provider\'s history is still being read, and is one again once it is not', () => {
+    const split = (history: HistoryState) => accountSplit(sub({ accountShare: { ...SHARE, unpricedTokens: 500,
+      unpricedSearches: 3, history } }), reading(268.5))!
+    expect((['pending', 'present', 'unavailable'] as const).map(h => [split(h).pending, split(h).floor]))
+      .toEqual([[true, false], [false, true], [false, true]])
   })
 
   it('shows 100% and a rest of $0 when this instance\'s estimate is ahead of the provider\'s count', () => {
@@ -260,6 +269,11 @@ describe('the share once the included credit is used up (JF-1438)', () => {
   it('gives no share while no history read is at hand', () => {
     const split = accountSplit(sub(), reading(0))!
     expect([split.fromHistory, split.share, split.account]).toEqual([true, null, 0])
+  })
+
+  it('waits, with no share and no floor, while the history the rows come from is still being read', () => {
+    const split = accountSplit(sub({ accountShare: { ...SHARE, unpricedSearches: 4, history: 'pending' } }), reading(0))!
+    expect([split.fromHistory, split.pending, split.floor, split.share]).toEqual([true, true, false, null])
   })
 
   it('reads the credit as before while a cent of it is left', () => {

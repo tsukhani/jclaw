@@ -227,6 +227,24 @@ watch(pending, (p) => {
   if (!p) hasLoadedOnce.value = true
 })
 
+// The server never waits on the provider's history (JF-1460): a share still waiting on it is asked again in a moment
+// rather than on the dashboard's minute, and the minute takes over once the history has landed.
+const HISTORY_PENDING_RECHECK_MS = 2000
+let historyRecheck: ReturnType<typeof setTimeout> | null = null
+function stopHistoryRecheck() {
+  if (historyRecheck) clearTimeout(historyRecheck)
+  historyRecheck = null
+}
+watch(costData, (data) => {
+  stopHistoryRecheck()
+  if (!(data?.subscriptions ?? []).some(s => s.accountShare?.history === 'pending')) return
+  historyRecheck = setTimeout(() => {
+    historyRecheck = null
+    void refresh()
+  }, HISTORY_PENDING_RECHECK_MS)
+}, { immediate: true })
+onBeforeUnmount(stopHistoryRecheck)
+
 // JCLAW-289 update: the parent dashboard (pages/index.vue) owns the single
 // 5 s tick and drives our refresh() via a template ref, so this component
 // no longer keeps its own setInterval. Centralising the timer aligns all
@@ -910,7 +928,7 @@ const TILE_SHARE_WARNING_PERCENT = 75
 // A tile only warns, to stay narrow (operator, 2026-12-24): its share shows once this instance is most of the account's
 // spend, and the verdicts and any smaller share are the card's alone.
 function tileShareWarning(split: AccountSplit | null): (AccountSplit & { share: number }) | null {
-  return split?.share != null && accountSharePercent(split.share) > TILE_SHARE_WARNING_PERCENT
+  return split?.share != null && !split.pending && accountSharePercent(split.share) > TILE_SHARE_WARNING_PERCENT
     ? { ...split, share: split.share }
     : null
 }

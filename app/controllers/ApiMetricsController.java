@@ -118,7 +118,8 @@ public class ApiMetricsController extends Controller {
      * {@code measureFrom}, the operator's choice of where its verdicts start, and, measured from a start date that is
      * set, {@code verdictWindows}, which ignore the reset; the windows stay cut at the reset either way. A credit plan's
      * {@code accountShare} is this instance's part of its provider's count for the whole account, which neither cuts
-     * (JF-1428).
+     * (JF-1428); its {@code history} is {@code pending} while the provider's history, which prices its searches and
+     * gives its rows by model, is still being read (JF-1460).
      */
     public record CostResponse(String since, @Nullable String resetAt, List<CostRow> rows,
                                List<SubscriptionValue.ProviderValue> subscriptions) {}
