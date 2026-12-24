@@ -143,7 +143,7 @@ public class ApiRouterController extends Controller {
         renderJSON(GSON.toJson(new RouterStatusResponse(policy.available(), policy.downshiftAt(),
                 policy.exhaustedAt(), providers, unavailable,
                 ClassifierHealth.alertFor(classifier != null ? classifier.describe() : null),
-                TimezoneResolver.appZone().getId())));
+                TimezoneResolver.browserId(TimezoneResolver.appZone()))));
     }
 
     /**

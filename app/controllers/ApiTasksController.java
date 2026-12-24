@@ -142,10 +142,10 @@ public class ApiTasksController extends Controller {
                     t.timezone,
                     // JCLAW-261: precomputed effective zone so the UI can
                     // render the actual fire-time zone for each task
-                    // without re-running the resolver client-side. Returns
-                    // a stable IANA id even when t.timezone is null
-                    // (falls back through Config / conf / JVM default).
-                    TimezoneResolver.resolve(t).getId(),
+                    // without re-running the resolver client-side. Set even
+                    // when t.timezone is null (falls back through Config /
+                    // conf / JVM default), in a form Intl takes.
+                    TimezoneResolver.browserId(TimezoneResolver.resolve(t)),
                     runningRunId,
                     t.originChannel,
                     t.failedOccurrences, t.pauseReason);

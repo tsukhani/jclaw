@@ -67,7 +67,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
@@ -538,20 +537,16 @@ public class ConfigService {
         return agent == null || !agent.isMain() ? "Shell exec privileges can only be set for the main agent." : null;
     }
 
-    // Operator timezone must be a valid IANA zone id. Reject typos here so
-    // the system prompt never injects a bad zone — TimezoneResolver.appZone
-    // would silently fall back to the server default, hiding the mistake.
+    // Operator timezone must be an IANA name, one Settings lists. A typo would leave TimezoneResolver.appZone silently
+    // on the server's zone, and ZoneId.of alone also takes offsets such as UTC+8, which follow no daylight saving and
+    // which the browser's Intl refuses (JF-1449).
     private static @Nullable String rejectAppTimezone(String key, String value) {
         if (!key.equals(TimezoneResolver.APP_CONFIG_KEY)) {
             return null;
         }
-        try {
-            ZoneId.of(value == null ? "" : value.trim());
-            return null;
-        } catch (Exception _) {
-            return "Invalid IANA timezone id '" + value
-                    + "'. Use a value from GET /api/timezones (e.g. 'Asia/Kuala_Lumpur').";
-        }
+        return TimezoneResolver.isIanaName(value == null ? "" : value.trim()) ? null
+                : "Invalid timezone '" + value + "'. Use an IANA name from GET /api/timezones, such as "
+                        + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.";
     }
 
     private static @Nullable String rejectProviderKey(String key, String value) {

@@ -102,7 +102,7 @@ class ApiConversationOutlineTest extends FunctionalTest {
         assertEquals(9, outline.get("rows").getAsInt());
         var ids = seeded.messageIds();
         assertEquals((long) ids.getLast(), outline.get("lastId").getAsLong());
-        assertEquals(Tx.run(() -> TimezoneResolver.appZone().getId()), outline.get("timezone").getAsString());
+        assertEquals(Tx.run(() -> TimezoneResolver.browserId(TimezoneResolver.appZone())), outline.get("timezone").getAsString());
         assertEquals(List.of(
                 prompt(ids.get(0), 1, 0, "Why does the Telegram webhook 404?",
                         "Why does the Telegram webhook 404?\nIt started after the renewal.", List.of()),

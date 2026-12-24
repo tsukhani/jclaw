@@ -935,9 +935,13 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
   }
 
   // 03:00 UTC on 22 Dec is 11 am in Kuala Lumpur and 10 pm the day before in New York: one browser zone cannot show both.
+  // The server sends a zone Intl refuses, such as UTC+8, GMT+08:00 or UT, as +08:00 or UTC (JF-1449).
   it.each([
     ['Asia/Kuala_Lumpur', '22 Dec 2026 · 11 am'],
     ['America/New_York', '21 Dec 2026 · 10 pm'],
+    ['+08:00', '22 Dec 2026 · 11 am'],
+    ['-05:30', '21 Dec 2026 · 9:30 pm'],
+    ['UTC', '22 Dec 2026 · 3 am'],
   ])('counts the fee from when Ollama began charging, named in the zone Settings sets (%s) (JF-1390)', async (zone, at) => {
     stub({ subscriptions: [chargedLate()], plan: CHARGED_LATE, timezone: zone })
     const wrapper = await mountPanel()

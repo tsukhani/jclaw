@@ -161,8 +161,9 @@ public final class ConversationOutline {
                     receivedAt == null ? null : receivedAt.toString(), line(words), text, names));
         }
         var unavailable = ConversationTopics.unavailable(conversation.id);
-        return new Outline(all.size(), all.isEmpty() ? 0L : (Long) all.getLast()[0], TimezoneResolver.appZone().getId(),
-                prompts, topics(storedTopics(conversation), all), ConversationTopics.isSummarizing(conversation.id),
+        return new Outline(all.size(), all.isEmpty() ? 0L : (Long) all.getLast()[0],
+                TimezoneResolver.browserId(TimezoneResolver.appZone()), prompts,
+                topics(storedTopics(conversation), all), ConversationTopics.isSummarizing(conversation.id),
                 unavailable != null ? unavailable.wire() : null);
     }
 
@@ -193,7 +194,7 @@ public final class ConversationOutline {
         var unavailable = ConversationTopics.unavailable(conversation.id);
         state.append('|').append(ConversationTopics.isSummarizing(conversation.id))
                 .append('|').append(unavailable != null ? unavailable.wire() : "")
-                .append('|').append(TimezoneResolver.appZone().getId());
+                .append('|').append(TimezoneResolver.browserId(TimezoneResolver.appZone()));
         try {
             var digest = MessageDigest.getInstance("SHA-256").digest(state.toString().getBytes(StandardCharsets.UTF_8));
             return '"' + HexFormat.of().formatHex(digest, 0, 16) + '"';

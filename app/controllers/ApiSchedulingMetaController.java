@@ -51,8 +51,8 @@ public class ApiSchedulingMetaController extends Controller {
         // `default` = effective task-scheduling zone (tasks.defaultTimezone chain).
         // `appDefault` = effective operator wall-clock zone (app.timezone chain,
         // falling back to the server's JVM zone) — used by Settings → Timezone.
-        payload.put("default", TimezoneResolver.currentDefault().getId());
-        payload.put("appDefault", TimezoneResolver.appZone().getId());
+        payload.put("default", TimezoneResolver.browserId(TimezoneResolver.currentDefault()));
+        payload.put("appDefault", TimezoneResolver.browserId(TimezoneResolver.appZone()));
         renderJSON(gson.toJson(payload));
     }
 

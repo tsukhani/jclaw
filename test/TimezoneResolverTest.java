@@ -9,6 +9,8 @@ import services.TimezoneResolver;
 
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-261 coverage for the four-step zone fallback chain:
@@ -164,6 +166,41 @@ class TimezoneResolverTest extends TransactionalUnitTest {
         ConfigService.set(CONFIG_KEY, "UTC");
         assertEquals(ZoneId.systemDefault(), TimezoneResolver.appZone(),
                 "tasks.defaultTimezone must not influence appZone()");
+    }
+
+    // ─────────── browserId(): the id the frontend's Intl takes (JF-1449) ───────────
+
+    @Test
+    void anIanaNameIsGivenToTheBrowserAsItIs() {
+        var names = List.of("Asia/Kuala_Lumpur", "Pacific/Chatham", "UTC", "GMT", "GMT0", "Etc/GMT-8", "EST5EDT");
+        assertEquals(names, browserIds(names));
+    }
+
+    @Test
+    void anOffsetJavaParsesIsGivenToTheBrowserAsItsSignAndHoursAndMinutes() {
+        assertEquals(List.of("+08:00", "+08:00", "+08:00", "+08:00", "-05:30", "-12:00", "+14:00", "+05:45"),
+                browserIds(List.of("UTC+8", "GMT+08:00", "UT+08:00", "+8", "UTC-05:30", "-12:00", "+14:00", "+05:45")));
+    }
+
+    @Test
+    void aZeroOffsetIsGivenToTheBrowserAsUtc() {
+        assertEquals(List.of("UTC", "UTC", "UTC", "UTC"), browserIds(List.of("Z", "UT", "UT+0", "-00:00")));
+    }
+
+    @Test
+    void anOffsetsSecondsAreDroppedForTheBrowser() {
+        assertEquals(List.of("+08:30", "-05:30", "UTC"), browserIds(List.of("+08:30:15", "-05:30:45", "-00:00:30")));
+    }
+
+    @Test
+    void onlyAnIdTheTimezoneListNamesIsAnIanaName() {
+        assertEquals(List.of(true, true, false, false, false, false, false, false),
+                Stream.of("Asia/Kuala_Lumpur", "UTC", "UTC+8", "+08:00", "Z", "UT", "asia/kuala_lumpur", "")
+                        .map(TimezoneResolver::isIanaName).toList());
+    }
+
+    private static List<String> browserIds(List<String> ids) {
+        return ids.stream().map(id -> TimezoneResolver.browserId(ZoneId.of(id))).toList();
     }
 
     // ─────────── helpers ───────────

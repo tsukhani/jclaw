@@ -16,7 +16,7 @@ Operator-wide settings.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `app.timezone` | server JVM zone | The IANA timezone the assistant treats as the current wall-clock time ("now") in its system prompt. It is also the zone `CRON`/`SCHEDULED` tasks follow unless the Tasks `defaultTimezone` is set to a different one. |
+| `app.timezone` | server JVM zone | The IANA timezone the assistant treats as the current wall-clock time ("now") in its system prompt. It is also the zone `CRON`/`SCHEDULED` tasks follow unless the Tasks `defaultTimezone` is set to a different one. It takes a name from the list, such as `Asia/Kuala_Lumpur` or `UTC`. JClaw refuses an offset such as `UTC+8` or `+08:00`. |
 
 ## Logging
 

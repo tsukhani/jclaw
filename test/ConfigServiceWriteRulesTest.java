@@ -89,8 +89,26 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
 
     @Test
     void anUnknownAppTimezoneIsRefused() {
-        assertRefused("Invalid IANA timezone id 'Not/A/Zone'. Use a value from GET /api/timezones "
-                + "(e.g. 'Asia/Kuala_Lumpur').", "app.timezone", "Not/A/Zone");
+        assertRefused("Invalid timezone 'Not/A/Zone'. Use an IANA name from GET /api/timezones, such as "
+                + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.",
+                "app.timezone", "Not/A/Zone");
+    }
+
+    @Test
+    void anAppTimezoneJavaParsesThatNoIanaNameMatchesIsRefused() {
+        // The browser's Intl refuses every one of these, and an offset keeps no daylight saving (JF-1449).
+        for (var zone : List.of("UTC+8", "GMT+08:00", "UT+08:00", "+08:00", "+8", "Z", "UT", "")) {
+            assertRefused("Invalid timezone '" + zone + "'. Use an IANA name from GET /api/timezones, such as "
+                    + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.",
+                    "app.timezone", zone);
+        }
+    }
+
+    @Test
+    void anIanaAppTimezoneIsAccepted() {
+        for (var zone : List.of("Asia/Kuala_Lumpur", "UTC", "GMT", "Etc/GMT-8", " Pacific/Chatham ")) {
+            assertAccepted("app.timezone", zone);
+        }
     }
 
     @Test

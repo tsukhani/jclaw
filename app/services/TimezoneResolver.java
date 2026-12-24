@@ -5,6 +5,8 @@ import org.jspecify.annotations.Nullable;
 import play.Play;
 
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.zone.ZoneRulesProvider;
 
 /**
  * JCLAW-261: resolves the effective IANA timezone for a Task's fire-time
@@ -126,6 +128,29 @@ public final class TimezoneResolver {
         if (zone != null) return zone;
 
         return ZoneId.systemDefault();
+    }
+
+    /**
+     * Whether {@code id} is an IANA name, one of those {@code GET /api/timezones} lists. {@link ZoneId#of} also parses
+     * ids no IANA name matches, such as {@code UTC+8}, {@code +08:00}, {@code UT} and {@code Z}.
+     */
+    public static boolean isIanaName(String id) {
+        return ZoneRulesProvider.getAvailableZoneIds().contains(id);
+    }
+
+    /**
+     * {@code zone}'s id as the browser's {@code Intl.DateTimeFormat} takes it, which every endpoint giving the frontend
+     * a zone to show times in sends (JF-1449). An IANA name is given as it is. The other ids Java parses, which Intl
+     * refuses with {@code RangeError}, are fixed offsets, from a stored {@code app.timezone} or a JVM option such as
+     * {@code -Duser.timezone=GMT+08:00}: a zero one ({@code Z}, {@code UT}) is given as {@code UTC}, any other as its
+     * sign and hh:mm ({@code +08:00} for {@code UTC+08:00} or {@code GMT+08:00}), its seconds dropped, as Intl takes
+     * none.
+     */
+    public static String browserId(ZoneId zone) {
+        if (isIanaName(zone.getId()) || !(zone.normalized() instanceof ZoneOffset offset)) return zone.getId();
+        int minutes = Math.abs(offset.getTotalSeconds()) / 60;
+        if (minutes == 0) return "UTC";
+        return "%s%02d:%02d".formatted(offset.getTotalSeconds() < 0 ? "-" : "+", minutes / 60, minutes % 60);
     }
 
     private static @Nullable ZoneId tryParse(@Nullable String raw, String source) {
