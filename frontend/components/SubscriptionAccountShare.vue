@@ -39,7 +39,16 @@ const barLabel = computed(() => (props.split.share === null
     + `${formatShare(restShare.value ?? 0)}, ${money(props.split.rest)}`))
 
 const rows = computed(() => (props.byModel ? modelSplits(props.byModel) : []))
-const rowsFromElsewhere = computed(() => !!props.byModel && props.byModel.from !== props.split.from)
+// The rows start before the share where a day bucket holds a renewal, and after it where the provider's days carry no
+// dollars, as its day of first charges does.
+const rowsFrom = computed(() => {
+  const b = props.byModel
+  if (!b || b.from === props.split.from) return null
+  const at = formatDateTime(b.from, props.zone)
+  return Date.parse(b.from) < Date.parse(props.split.from)
+    ? `; from ${at}, where ${props.publisher}'s history starts the day`
+    : `; from ${at}, as ${props.publisher}'s history by model has no dollar figures before then`
+})
 const anyUnpriced = computed(() => rows.value.some(r => r.instance === null))
 const anyUncharged = computed(() => rows.value.some(r => r.account === null))
 </script>
@@ -248,9 +257,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
         <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
           By model
         </h4>
-        <span class="text-xs text-fg-muted">How much of each model's spend is this instance, the most spent first<template
-          v-if="byModel && rowsFromElsewhere"
-        >; from {{ formatDateTime(byModel.from, zone) }}, where {{ publisher }}'s history starts the day</template></span>
+        <span class="text-xs text-fg-muted">How much of each model's spend is this instance, the most spent first{{ rowsFrom ?? '' }}</span>
       </div>
       <p
         v-if="!byModel"

@@ -1330,7 +1330,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     }
   })
 
-  it('names where the rows by model start when the history\'s day does, and says when there are none yet', async () => {
+  it('names where the rows by model start when that is not where the share does, and says when there are none yet', async () => {
     const earlier = worthIt()
     earlier.accountShare = { ...earlier.accountShare!, byModel: { from: '2026-12-17T00:00:00Z', to: '2026-12-22T09:00:00Z',
       models: [{ model: 'kimi-k3.1-pro', value: 25.30, unpricedTokens: 0, accountUsd: 31.80 }] } }
@@ -1344,6 +1344,22 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     }
     finally {
       from.unmount()
+    }
+
+    clearNuxtData()
+    // Ollama's day buckets carry no dollars for the day charging began (seen live 2026-12-24), so the rows start after it.
+    const later = worthIt()
+    later.accountShare = { ...later.accountShare!, byModel: { from: '2026-12-18T00:00:00Z', to: '2026-12-22T09:00:00Z',
+      models: [{ model: 'kimi-k3.1-pro', value: 20.10, unpricedTokens: 0, accountUsd: 26.00 }] } }
+    stub({ subscriptions: [later], timezone: 'Asia/Kuala_Lumpur' })
+    const after = await mountPanel()
+    try {
+      await until(() => section(after).exists())
+      expect(squash(section(after).text())).toContain('How much of each model\'s spend is this instance, the most spent '
+        + 'first; from 18 Dec 2026 · 8 am, as Ollama\'s history by model has no dollar figures before then')
+    }
+    finally {
+      after.unmount()
     }
 
     clearNuxtData()
