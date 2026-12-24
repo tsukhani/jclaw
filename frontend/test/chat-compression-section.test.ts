@@ -129,6 +129,27 @@ describe('ChatCompressionSection', () => {
     await vi.waitFor(() => expect(tile()).toEqual(['—', 'no turns']))
   })
 
+  it('leaves the model calls no turn records out of its cache share and its filters (JF-1439)', async () => {
+    registerEndpoint('/api/metrics/compression', () => totals(WINDOW))
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-01-01T00:00:00Z',
+      rows: [
+        { timestamp: '2026-06-01T12:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: costUsage({ prompt: 1000, cached: 250, firstPrompt: 1000, firstCached: 250 }) },
+        { timestamp: '2026-06-01T12:05:00Z', agentId: 0, channelType: 'outside-turn',
+          usageJson: JSON.stringify({ ...JSON.parse(costUsage({ prompt: 49000, cached: 48000 })), outsideTurn: true }) },
+      ],
+    }))
+    const wrapper = await mountSuspended(ChatCompressionSection, { props: { agents: AGENTS as never } })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="cache-share-all"]').text()).toBe('25% over all calls')
+    const values = (label: string) => wrapper.find(`select[aria-label="${label}"]`).findAll('option')
+      .map(o => o.attributes('value'))
+    expect(values('Filter by agent')).not.toContain('0')
+    expect(values('Filter by channel')).not.toContain('outside-turn')
+  })
+
   it('says it is loading, not zero, while the compression totals are still on their way', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => {

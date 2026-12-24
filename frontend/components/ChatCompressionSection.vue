@@ -9,7 +9,9 @@
  */
 import { ChartBarIcon, ExclamationTriangleIcon, TableCellsIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import type { Agent, CompressionTotals } from '~/types/api'
-import { cacheShare, computeFleetCost, formatShare, splitFailoverRows, type FleetCostRow } from '~/utils/usage-cost'
+import {
+  cacheShare, computeFleetCost, formatShare, OUTSIDE_TURN_CHANNEL, splitFailoverRows, type FleetCostRow,
+} from '~/utils/usage-cost'
 
 const props = defineProps<{ agents: Agent[] | null | undefined }>()
 
@@ -75,7 +77,9 @@ const bodyHeight = computed(() => reservedHeight.value ?? reloadHeight.value)
 
 const totals = computed<CompressionTotals>(() => data.value ?? NO_TOTALS)
 const totalsError = computed(() => (error.value ? apiErrorDetails(error.value) : null))
-const costRows = computed<FleetCostRow[]>(() => costData.value?.rows ?? [])
+// A call no turn records (JF-1439) is no turn's call, so the cache share and the filters, which are about turns, leave it out.
+const costRows = computed<FleetCostRow[]>(() =>
+  (costData.value?.rows ?? []).filter(r => r.channelType !== OUTSIDE_TURN_CHANNEL))
 
 const agentNameById = computed(() => {
   const m = new Map<string, string>()
