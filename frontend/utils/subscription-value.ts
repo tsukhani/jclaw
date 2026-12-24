@@ -391,9 +391,14 @@ export function modelSplits(byModel: SubscriptionByModel): ModelSplit[] {
   })
 }
 
+/** A share in whole percent, rounded as {@link formatAccountShare} shows it, so a threshold agrees with the figure shown. */
+export function accountSharePercent(share: number): number {
+  return Math.round(share * 100)
+}
+
 /** A share as a percentage: "41%", "<1%" for a sliver above 0 that would round to none, "≥ 41%" for a floor. */
 export function formatAccountShare(share: number, floor = false): string {
-  const shown = share > 0 && share < 0.005 ? '<1%' : `${Math.round(share * 100)}%`
+  const shown = share > 0 && share < 0.005 ? '<1%' : `${accountSharePercent(share)}%`
   return `${floor ? '≥ ' : ''}${shown}`
 }
 

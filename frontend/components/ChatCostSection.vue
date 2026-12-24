@@ -43,6 +43,7 @@ import {
   type MessageUsage,
 } from '~/utils/usage-cost'
 import {
+  accountSharePercent,
   accountSplit,
   FIGURE_TRIGGER,
   formatAccountShare,
@@ -53,13 +54,8 @@ import {
   planLine,
   providerReading,
   subscriptionPlan,
-  VERDICT_LOOK,
-  verdictKind,
-  verdictRatio,
-  verdictWindows,
-  WINDOW_ORDER,
+  type AccountSplit,
   type SubscriptionValue,
-  type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
 
 // A provider chip's filter. Its ::after stretches its click area and focus ring over the chip's `relative` box, and
@@ -910,17 +906,14 @@ const subscriptionBreakEvenByProvider = computed(() => {
   return out
 })
 
-const TILE_WINDOW: Record<SubscriptionWindowKey, string> = { '7d': '7d', '30d': '30d', 'all': 'All' }
+const TILE_SHARE_WARNING_PERCENT = 75
 
-// A tile's verdicts are its card's, every window at once whatever window is selected, as JF-1353 shows them (operator,
-// 2026-12-23), so a week not worth it shows while the card is closed; the net is left to the card.
-function tileVerdicts(sub: SubscriptionValue) {
-  if (sub.monthlyUsd <= 0) return []
-  const windows = verdictWindows(sub)
-  return WINDOW_ORDER.flatMap((key) => {
-    const w = windows.find(v => v.key === key)
-    return w ? [{ key, window: TILE_WINDOW[key], look: VERDICT_LOOK[verdictKind(w)], ratio: verdictRatio(w) }] : []
-  })
+// A tile only warns, to stay narrow (operator, 2026-12-24): its share shows once this instance is most of the account's
+// spend, and the verdicts and any smaller share are the card's alone.
+function tileShareWarning(split: AccountSplit | null): (AccountSplit & { share: number }) | null {
+  return split?.share != null && accountSharePercent(split.share) > TILE_SHARE_WARNING_PERCENT
+    ? { ...split, share: split.share }
+    : null
 }
 
 // View model for the subscription tiles — each provider's pro-rated
@@ -938,8 +931,7 @@ const subscriptionCards = computed(() =>
       ...p,
       value,
       plan: value ? planLine(subscriptionPlan(providerReading(routerStatus.value, p.name)), value.monthlyUsd) : null,
-      verdicts: value ? tileVerdicts(value) : [],
-      split: value ? accountSplit(value, providerReading(routerStatus.value, p.name)) : null,
+      shareWarning: value ? tileShareWarning(accountSplit(value, providerReading(routerStatus.value, p.name))) : null,
       publisher: RATE_PUBLISHERS[p.name] ?? p.displayName,
       effectivePerMillion,
       // Only surface break-even alongside an effective rate — a break-even
@@ -1438,40 +1430,18 @@ defineExpose({ refresh })
                           :data-testid="`subscription-tile-plan-${p.name}`"
                         >{{ p.plan }}</span>
                         <span
-                          v-if="p.verdicts.length > 0"
-                          class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs"
-                        >
-                          <span
-                            class="text-fg-muted"
-                            :data-testid="`subscription-tile-scope-${p.name}`"
-                          >This instance</span>
-                          <span
-                            v-for="v in p.verdicts"
-                            :key="v.key"
-                            class="inline-flex items-center gap-1 font-semibold"
-                            :class="v.look.text"
-                            :data-testid="`subscription-tile-verdict-${p.name}-${v.key}`"
-                          >
-                            <component
-                              :is="v.look.icon"
-                              class="size-4 shrink-0"
-                              aria-hidden="true"
-                            />{{ v.window }}<span class="sr-only">{{ `: ${v.look.label}, ` }}</span><span class="font-mono font-normal">{{ v.ratio }}</span>
-                          </span>
-                        </span>
-                        <span
-                          v-if="p.split && p.split.share !== null"
+                          v-if="p.shareWarning"
                           class="mt-1.5 flex items-center gap-2 text-xs text-fg-primary"
                           :data-testid="`subscription-tile-share-${p.name}`"
                         >
                           <ShareBar
                             class="w-28 shrink-0"
-                            :share="p.split.share"
+                            :share="p.shareWarning.share"
                             :swatch-class="providerSwatchColor(p.name)"
                           />
-                          <span><span class="font-mono text-fg-strong">{{ formatAccountShare(p.split.share, p.split.floor) }}</span>
-                            of the account's spend {{ p.split.fromHistory ? `from ${p.publisher}'s history`
-                              : p.split.sinceCharging ? 'since charging began' : 'this billing period' }}</span>
+                          <span><span class="font-mono text-fg-strong">{{ formatAccountShare(p.shareWarning.share, p.shareWarning.floor) }}</span>
+                            of the account's spend {{ p.shareWarning.fromHistory ? `from ${p.publisher}'s history`
+                              : p.shareWarning.sinceCharging ? 'since charging began' : 'this billing period' }}</span>
                         </span>
                       </template>
                       <span

@@ -1024,30 +1024,30 @@ describe('Chat Cost — subscription tiles and their cards (JF-1400)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
   const tile = (wrapper: any, name: string) => wrapper.find(`[data-testid="subscription-provider-${name}"]`)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
-  const badges = (wrapper: any, name: string) => tile(wrapper, name).findAll(`[data-testid^="subscription-tile-verdict-${name}-"]`)
-    .map((b: { text: () => string }) => squash(b.text()))
+  const tileLines = (wrapper: any, name: string) => [...tile(wrapper, name).find(`[data-testid="subscription-filter-${name}"]`)
+    .element.children].map(line => squash(line.textContent))
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
   const toggleOf = (wrapper: any, name: string) => wrapper.find(`[data-testid="subscription-details-toggle-${name}"]`)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
   const total = (wrapper: any) => wrapper.find('[data-testid="subscription-table"] tfoot').findAll('td').at(-1)!.text()
 
-  it('shows each tile\'s plan and its card\'s three verdicts whatever window is selected, and today\'s figures without rates', async () => {
+  it('shows each tile\'s plan and no verdict, which only its card shows, and today\'s figures without rates', async () => {
     stubThree()
     const wrapper = await mountPanel({ open: false })
     try {
       await until(() => tile(wrapper, 'ollama-cloud').find('[data-testid="subscription-tile-plan-ollama-cloud"]').text().startsWith('Credit'))
-      expect(tile(wrapper, 'ollama-cloud').find('[data-testid="subscription-tile-plan-ollama-cloud"]').text()).toBe('Credit plan · $100.00/mo')
-      expect(badges(wrapper, 'ollama-cloud')).toEqual(['7d: Worth it, 1.52×', '30d: Worth it, 1.40×', 'All: Worth it, 1.30×'])
-      expect(tile(wrapper, 'second-plan').find('[data-testid="subscription-tile-plan-second-plan"]').text()).toBe('$20.00/mo')
-      expect(badges(wrapper, 'second-plan')).toEqual(['7d: Not worth it, 0.43×', '30d: Worth it, 1.25×', 'All: Can\'t tell, ≥ 0.16×'])
+      expect(tileLines(wrapper, 'ollama-cloud'))
+        .toEqual(['Ollama Cloud', 'Credit plan · $100.00/mo', '80% of the account\'s spend this billing period'])
+      expect(tileLines(wrapper, 'second-plan')).toEqual(['second-plan', '$20.00/mo'])
       expect(tile(wrapper, 'custom-compat').find('[data-testid="subscription-filter-custom-compat"]').findAll('span')
         .map((s: { text: () => string }) => s.text())).toEqual(['custom-compat', '$20'])
 
       await wrapper.findAll('button').find((b: { text: () => string }) => b.text() === '7d')!.trigger('click')
       await flushPromises()
       expect(total(wrapper)).toBe('$32.67')
-      expect(badges(wrapper, 'ollama-cloud')).toEqual(['7d: Worth it, 1.52×', '30d: Worth it, 1.40×', 'All: Worth it, 1.30×'])
-      expect(badges(wrapper, 'second-plan')).toEqual(['7d: Not worth it, 0.43×', '30d: Worth it, 1.25×', 'All: Can\'t tell, ≥ 0.16×'])
+      expect(tileLines(wrapper, 'ollama-cloud'))
+        .toEqual(['Ollama Cloud', 'Credit plan · $100.00/mo', '80% of the account\'s spend this billing period'])
+      expect(tileLines(wrapper, 'second-plan')).toEqual(['second-plan', '$20.00/mo'])
     }
     finally {
       wrapper.unmount()
@@ -1265,10 +1265,8 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
         .toEqual(['This instance', 'This instance', 'This instance'])
       expect(card.findAll('[data-testid="scope-chip-account"]').map(c => c.text())).toEqual(['Whole account', 'Whole account'])
 
-      const tile = wrapper.find('[data-testid="subscription-provider-ollama-cloud"]')
-      expect(tile.find('[data-testid="subscription-tile-scope-ollama-cloud"]').text()).toBe('This instance')
-      expect(squash(tile.find('[data-testid="subscription-tile-share-ollama-cloud"]').text()))
-        .toBe('43% of the account\'s spend since charging began')
+      expect([...wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').element.children].map(line => squash(line.textContent)))
+        .toEqual(['Ollama Cloud', 'Credit plan · $100.00/mo'])
 
       expect(squash(wrapper.find('[data-testid="subscription-table-scope"]').text())).toBe('This instance Turns since Nov 22, 2026')
       const header = wrapper.find('[data-testid="subscription-table"] thead').findAll('th').map(th => squash(th.text()))
@@ -1421,8 +1419,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       expect(cells(s.find('[data-testid="account-share-ledger"]'))[3]).toEqual(
         ['Whole account', 'Ollama\'s history by model, every key', '$8.03', '100%', '5.13×'])
       expect(s.find('[data-testid="account-share-counted"]').exists()).toBe(false)
-      expect(squash(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').text()))
-        .toBe('≥ 44% of the account\'s spend from Ollama\'s history')
+      expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
     }
     finally {
       wrapper.unmount()
@@ -1445,6 +1442,41 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     finally {
       none.unmount()
     }
+  })
+
+  it('warns on the tile only once the share it shows is above 75%, naming the span the share covers', async () => {
+    async function tileShare(sub: SubscriptionValue, plan: object): Promise<string | null> {
+      clearNuxtData()
+      stub({ subscriptions: [sub], plan })
+      const wrapper = await mountPanel({ open: false })
+      try {
+        await until(() => wrapper.find('[data-testid="subscription-tile-plan-ollama-cloud"]').text().startsWith('Credit'))
+        const line = wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]')
+        return line.exists() ? squash(line.text()) : null
+      }
+      finally {
+        wrapper.unmount()
+      }
+    }
+    const share = (value: number) => {
+      const sub = worthIt()
+      sub.accountShare = { ...sub.accountShare!, value }
+      return sub
+    }
+    const sinceCharging = live()
+    sinceCharging.accountShare = { ...sinceCharging.accountShare!, value: 6.50 }
+    const history = live()
+    history.accountShare = { ...history.accountShare!, byModel: { ...history.accountShare!.byModel!, models: [
+      { model: 'kimi-k3.1-pro', value: 3.40, unpricedTokens: 0, accountUsd: 4.20 },
+      { model: 'minimax-m3.5', value: null, unpricedTokens: 1000, accountUsd: null },
+    ] } }
+    const usedUp = { ...LIVE_READING, credit: { ...LIVE_READING.credit, includedUsd: 0 } }
+
+    // $31.80 of the account's credit spent: $23.95 is 75.3%, shown as 75%.
+    expect(await tileShare(share(23.95), CREDIT_PLAN)).toBeNull()
+    expect(await tileShare(share(24.17), CREDIT_PLAN)).toBe('76% of the account\'s spend this billing period')
+    expect(await tileShare(sinceCharging, LIVE_READING)).toBe('81% of the account\'s spend since charging began')
+    expect(await tileShare(history, usedUp)).toBe('≥ 81% of the account\'s spend from Ollama\'s history')
   })
 
   it('leaves the fee out of the share without a monthly fee', async () => {
