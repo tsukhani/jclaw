@@ -1,6 +1,9 @@
 package services;
 
+import com.google.gson.JsonObject;
 import llm.LlmTypes.Usage;
+import llm.PaymentModality;
+import llm.ProviderRegistry;
 import models.OutOfTurnCall;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
@@ -23,11 +26,14 @@ public final class OutOfTurnCalls {
     /** When the first call was recorded: nothing before it is, so a share that starts earlier counts them from then. */
     public static final String SINCE_KEY = "usage.outOfTurn.since";
 
+    /** The channel Chat Cost lists these calls under: they belong to no conversation's channel (JF-1439). */
+    public static final String CHANNEL = "outside-turn";
+
     private OutOfTurnCalls() {}
 
-    /** One recorded call. A search has no tokens. */
+    /** One recorded call. A search has no tokens; {@code costUsd} is the provider's bill, null when it reported none. */
     public record Call(Instant at, String provider, String modelId, long promptTokens, long cachedTokens,
-                       long completionTokens) {
+                       long completionTokens, @Nullable Double costUsd) {
 
         public boolean search() {
             return WEB_SEARCH.equals(modelId);
@@ -38,15 +44,16 @@ public final class OutOfTurnCalls {
     public static void recordChat(String provider, String modelId, @Nullable Usage usage) {
         if (usage == null) return;
         record(provider, modelId, usage.promptTokens(), Math.min(usage.cachedTokens(), usage.promptTokens()),
-                usage.completionTokens());
+                usage.completionTokens(), usage.costUsd() > 0 ? usage.costUsd() : null);
     }
 
     /** One web search that {@code provider}'s account is billed for. */
     public static void recordWebSearch(String provider) {
-        record(provider, WEB_SEARCH, 0, 0, 0);
+        record(provider, WEB_SEARCH, 0, 0, 0, null);
     }
 
-    private static void record(String provider, String modelId, long prompt, long cached, long completion) {
+    private static void record(String provider, String modelId, long prompt, long cached, long completion,
+                               @Nullable Double costUsd) {
         try {
             Tx.inOwnTransaction(() -> {
                 var call = new OutOfTurnCall();
@@ -55,6 +62,7 @@ public final class OutOfTurnCalls {
                 call.promptTokens = Math.max(0, prompt);
                 call.cachedTokens = Math.max(0, cached);
                 call.completionTokens = Math.max(0, completion);
+                call.costUsd = costUsd;
                 call.save();
                 if (ConfigService.get(SINCE_KEY) == null) ConfigService.set(SINCE_KEY, call.createdAt.toString());
             });
@@ -79,13 +87,56 @@ public final class OutOfTurnCalls {
     /** Every call recorded at or after {@code from}, oldest first; the caller holds a transaction. */
     public static List<Call> since(Instant from) {
         var rows = JPA.em().createQuery("SELECT c.createdAt, c.provider, c.modelId, c.promptTokens, c.cachedTokens, "
-                        + "c.completionTokens FROM OutOfTurnCall c WHERE c.createdAt >= :from ORDER BY c.createdAt, c.id",
-                        Object[].class)
+                        + "c.completionTokens, c.costUsd FROM OutOfTurnCall c WHERE c.createdAt >= :from "
+                        + "ORDER BY c.createdAt, c.id", Object[].class)
                 .setParameter("from", from)
                 .getResultList();
         var out = new ArrayList<Call>(rows.size());
         for (var r : rows) {
-            out.add(new Call((Instant) r[0], (String) r[1], (String) r[2], (Long) r[3], (Long) r[4], (Long) r[5]));
+            out.add(new Call((Instant) r[0], (String) r[1], (String) r[2], (Long) r[3], (Long) r[4], (Long) r[5],
+                    (Double) r[6]));
+        }
+        return out;
+    }
+
+    /** One call as Chat Cost reads a turn: when it ran, the provider it counts under, and a usage record to price. */
+    public record CostRow(Instant at, String provider, String usageJson) {}
+
+    /**
+     * Every call since {@code from} on a provider that is not a subscription, as a usage record Chat Cost prices as it
+     * prices a turn's (JF-1439): the tokens, the provider's bill when it reported one, and the model's list prices as its
+     * provider lists them now, a negative one being unknown. {@code outsideTurn} keeps it from counting as a turn. A
+     * subscription's calls are left to its account share. The caller holds a transaction.
+     */
+    public static List<CostRow> costRows(Instant from) {
+        var out = new ArrayList<CostRow>();
+        for (var c : since(from)) {
+            if (c.search()) continue;
+            var registered = ProviderRegistry.get(c.provider());
+            var config = registered != null ? registered.config() : null;
+            if (config != null && config.paymentModality() == PaymentModality.SUBSCRIPTION) continue;
+            var usage = new JsonObject();
+            usage.addProperty("prompt", c.promptTokens());
+            usage.addProperty("cached", c.cachedTokens());
+            usage.addProperty("completion", c.completionTokens());
+            usage.addProperty("total", c.promptTokens() + c.completionTokens());
+            usage.addProperty("reasoning", 0);
+            usage.addProperty("durationMs", 0);
+            usage.addProperty("calls", 1);
+            usage.addProperty("modelProvider", c.provider());
+            usage.addProperty("modelId", c.modelId());
+            usage.addProperty("outsideTurn", true);
+            var cost = c.costUsd();
+            if (cost != null && cost > 0) usage.addProperty("costUsd", cost);
+            if (config != null) {
+                config.models().stream().filter(m -> c.modelId().equals(m.id())).findFirst().ifPresent(m -> {
+                    if (m.promptPrice() >= 0) usage.addProperty("promptPrice", m.promptPrice());
+                    if (m.completionPrice() >= 0) usage.addProperty("completionPrice", m.completionPrice());
+                    if (m.cachedReadPrice() >= 0) usage.addProperty("cachedReadPrice", m.cachedReadPrice());
+                    if (m.cacheWritePrice() >= 0) usage.addProperty("cacheWritePrice", m.cacheWritePrice());
+                });
+            }
+            out.add(new CostRow(c.at(), c.provider(), usage.toString()));
         }
         return out;
     }

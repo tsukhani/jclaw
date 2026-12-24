@@ -21,6 +21,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
+import services.OutOfTurnCalls;
 import services.SubscriptionValue;
 import services.Tx;
 import services.UsageTurns;
@@ -105,6 +106,9 @@ public class ApiMetricsController extends Controller {
 
     public record CostRow(String timestamp, Long agentId, String channelType, String usageJson,
                           String modelProvider) {}
+
+    /** No agent has id 0: the calls no turn records belong to none, and Chat Cost names them by it (JF-1439). */
+    static final Long OUTSIDE_TURN_AGENT_ID = 0L;
 
     /**
      * {@code resetAt} is the Chat Cost reset point, absent until the first reset; {@code since} never precedes it.
@@ -727,7 +731,9 @@ public class ApiMetricsController extends Controller {
      * conversion; carries every pricing/token field the cost helpers need.
      * A scheduled task run's replies (TaskRunMessage) come back too, with
      * {@code channelType} {@code task} (JF-150); {@code channelType=task}
-     * returns only those. A {@code /btw} answer's usage comes back under its
+     * returns only those. A model call no turn records, on a provider that is not a subscription, comes back under
+     * agent 0 and {@code channelType} {@code outside-turn}, its usage marked {@code outsideTurn} (JF-1439); an agent
+     * filter leaves those out. A {@code /btw} answer's usage comes back under its
      * conversation's agent and channel (JF-213).
      *
      * <p>Only rows with non-null {@code usageJson} are returned — user and
@@ -750,9 +756,16 @@ public class ApiMetricsController extends Controller {
                 ? channelTypeParam : null;
 
         var read = UsageTurns.since(since, agentId, channelType);
-        var rows = read.stream()
+        var rows = new ArrayList<>(read.stream()
                 .map(r -> new CostRow(r.at().toString(), r.agentId(), r.channelType(), r.usageJson(), r.provider()))
-                .toList();
+                .toList());
+        // They belong to no agent, so an agent's view leaves them out (JF-1439).
+        if (agentId == null && (channelType == null || OutOfTurnCalls.CHANNEL.equals(channelType))) {
+            for (var c : OutOfTurnCalls.costRows(since)) {
+                rows.add(new CostRow(c.at().toString(), OUTSIDE_TURN_AGENT_ID, OutOfTurnCalls.CHANNEL, c.usageJson(),
+                        c.provider()));
+            }
+        }
         var fleetWide = agentId == null && channelType == null;
         var subscriptions = List.<SubscriptionValue.ProviderValue>of();
         if ("true".equals(params.get("subscriptions")) && RequestPrincipal.isOperatorOrMainAgent()) {

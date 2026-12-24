@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
@@ -170,6 +171,17 @@ class OutOfTurnCallsTest extends UnitTest {
         var calls = recorded(name);
         assertEquals(1, calls.size());
         assertEquals(100, calls.getFirst().cachedTokens());
+    }
+
+    @Test
+    void aBilledCostIsKeptAndNoBillIsNone() {
+        var name = name();
+
+        OutOfTurnCalls.recordChat(name, "cheap-1", new Usage(100, 10, 110, 0, 0, 0, 0.0042, null, null));
+        OutOfTurnCalls.recordChat(name, "cheap-1", new Usage(100, 10, 110, 0, 0, 0, 0, null, null));
+
+        assertEquals(Arrays.asList(0.0042, null),
+                recorded(name).stream().map(OutOfTurnCalls.Call::costUsd).toList());
     }
 
     private static void seed(String provider, Instant at) {

@@ -26,11 +26,14 @@ import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
+  channelLabel,
   computeFleetCost,
   formatBilledSplit,
   formatCostUsd,
   formatStatCurrency,
   listChannelsInRows,
+  OUTSIDE_TURN_AGENT_ID,
+  OUTSIDE_TURN_LABEL,
   splitFailoverRows,
   usagePricing,
   type FleetCostBreakdown,
@@ -673,7 +676,8 @@ const combinedCompletion = computed(() => perTokenBreakdown.value.completion + s
 const combinedReasoning = computed(() => perTokenBreakdown.value.reasoning + subscriptionBreakdown.value.reasoning + freeBreakdown.value.reasoning)
 const combinedCached = computed(() => perTokenBreakdown.value.cached + subscriptionBreakdown.value.cached + freeBreakdown.value.cached)
 
-const hasData = computed(() => breakdown.value.turnCount > 0)
+// Any row in view, not any turn: the calls no turn records count no turn and still cost (JF-1439).
+const hasData = computed(() => breakdown.value.perModel.length > 0)
 
 // Resolve agent display names — operator sees "main" not "agent #7" in the
 // per-agent table. Falls back to the id when the agent has been deleted
@@ -685,6 +689,7 @@ const agentNameById = computed(() => {
 })
 
 function agentLabel(id: number): string {
+  if (id === OUTSIDE_TURN_AGENT_ID) return OUTSIDE_TURN_LABEL
   return agentNameById.value.get(id) ?? `agent #${id}`
 }
 
@@ -1288,7 +1293,7 @@ defineExpose({ refresh })
             :key="ch"
             :value="ch"
           >
-            {{ ch }}
+            {{ channelLabel(ch) }}
           </option>
         </select>
       </div>

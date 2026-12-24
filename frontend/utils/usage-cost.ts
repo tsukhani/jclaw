@@ -17,6 +17,11 @@
  */
 
 export interface MessageUsage {
+  /**
+   * JF-1439: a model call no turn records (compaction, topics, memory capture and the like), sent by the cost endpoint
+   * under agent 0 and channel `outside-turn`. Its tokens and cost count; it is never a turn.
+   */
+  outsideTurn?: boolean
   prompt: number
   /**
    * JCLAW-1201: prompt tokens of the turn's final model call, whoever answered it, the context actually occupied.
@@ -988,6 +993,7 @@ function parseUsage(usageJson: string): MessageUsage | null {
 export function splitFailoverRows(rows: FleetCostRow[]): FleetCostRow[] {
   return rows.flatMap((row) => {
     const usage = parseUsage(row.usageJson)
+    if (usage?.outsideTurn) return [{ ...row, turns: 0 }]
     if (!usage?.failover) return [row]
     return usageParts(usage).map((part, i) => ({ ...row, usageJson: JSON.stringify(part), turns: i === 0 ? 1 : 0 }))
   })
@@ -1067,6 +1073,16 @@ export function formatShare(share: number | null): string {
 }
 
 /** Distinct channel types present in the row set, sorted alphabetically. */
+/** The agent id and channel the cost endpoint sends the calls no turn records under (JF-1439). */
+export const OUTSIDE_TURN_AGENT_ID = 0
+export const OUTSIDE_TURN_CHANNEL = 'outside-turn'
+export const OUTSIDE_TURN_LABEL = 'Outside turns'
+
+/** A channel as the filter names it: the calls no turn records under their own label, any other as sent. */
+export function channelLabel(channel: string): string {
+  return channel === OUTSIDE_TURN_CHANNEL ? OUTSIDE_TURN_LABEL : channel
+}
+
 export function listChannelsInRows(rows: FleetCostRow[]): string[] {
   const set = new Set<string>()
   for (const r of rows) set.add(r.channelType)

@@ -553,11 +553,11 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     private static OutOfTurnCalls.Call call(String at, String provider, String model, long prompt, long completion) {
-        return new OutOfTurnCalls.Call(Instant.parse(at), provider, model, prompt, 0, completion);
+        return new OutOfTurnCalls.Call(Instant.parse(at), provider, model, prompt, 0, completion, null);
     }
 
     private static OutOfTurnCalls.Call search(String at) {
-        return new OutOfTurnCalls.Call(Instant.parse(at), OLLAMA, OutOfTurnCalls.WEB_SEARCH, 0, 0, 0);
+        return new OutOfTurnCalls.Call(Instant.parse(at), OLLAMA, OutOfTurnCalls.WEB_SEARCH, 0, 0, 0, null);
     }
 
     // Monday 10:00 UTC: kimi has no off-peak price, 100k × $2 + 10k × $10 = $0.30.

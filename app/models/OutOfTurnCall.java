@@ -38,6 +38,10 @@ public class OutOfTurnCall extends Model {
     @Column(name = "completion_tokens", nullable = false)
     public long completionTokens;
 
+    /** What the provider billed for the call, when it reported a bill; Chat Cost uses it as it uses a turn's (JF-1439). */
+    @Column(name = "cost_usd")
+    public Double costUsd;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;
 

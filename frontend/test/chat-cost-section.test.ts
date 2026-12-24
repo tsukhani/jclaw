@@ -172,6 +172,38 @@ describe('ChatCostSection (JCLAW-28)', () => {
     expect(combined().slice(0, 3)).toEqual(['1', '200', '100'])
   })
 
+  it('counts the model calls no turn records in the totals but not the turns, under Outside turns (JF-1439)', async () => {
+    const outside = JSON.stringify({ ...JSON.parse(makeUsage({ prompt: 200, completion: 100 })), outsideTurn: true, calls: 1 })
+    registerEndpoint('/api/metrics/cost', () => ({
+      since: '2026-04-10T00:00:00Z',
+      rows: [
+        { timestamp: '2026-05-09T12:00:00Z', agentId: 1, channelType: 'web',
+          usageJson: makeUsage({ prompt: 100, completion: 50 }) },
+        { timestamp: '2026-05-09T13:00:00Z', agentId: 0, channelType: 'outside-turn', usageJson: outside },
+      ],
+    }))
+    const wrapper = await mountSuspended(ChatCostSection, {
+      props: { agents: STUB_AGENTS },
+    })
+    await flushPromises()
+    const combined = () => wrapper.findAll('tr').find(r => r.text().includes('Combined total'))!
+      .findAll('td').map(c => c.text().trim())
+
+    expect(combined().slice(0, 3)).toEqual(['1', '300', '150'])
+    const channelSelect = wrapper.find<HTMLSelectElement>('select[aria-label="Filter by channel"]')
+    const option = channelSelect.findAll('option').find(o => o.attributes('value') === 'outside-turn')!
+    expect(option.text()).toBe('Outside turns')
+
+    await channelSelect.setValue('outside-turn')
+    await flushPromises()
+    expect(combined().slice(0, 3)).toEqual(['0', '200', '100'])
+
+    await channelSelect.setValue('')
+    await wrapper.find<HTMLSelectElement>('select[aria-label="Filter by agent"]').setValue('1')
+    await flushPromises()
+    expect(combined().slice(0, 3)).toEqual(['1', '100', '50'])
+  })
+
   it('renders per-model breakdown table by default', async () => {
     registerEndpoint('/api/metrics/cost', () => ({
       since: '2026-04-10T00:00:00Z',

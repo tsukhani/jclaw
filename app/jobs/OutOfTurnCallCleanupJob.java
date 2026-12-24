@@ -21,8 +21,8 @@ public class OutOfTurnCallCleanupJob extends PeriodicJob {
     private static final String EVENT_CATEGORY = "USAGE_CLEANUP";
     public static final String CONFIG_KEY = "usage.outOfTurn.retentionDays";
 
-    /** The account share reads back at most one credit period, 31 days, and a day more for its rows by model. */
-    public static final int DEFAULT_RETENTION_DAYS = 40;
+    /** Kept by default: Chat Cost's All window totals them as it totals turns, so a window would shrink it (JF-1439). */
+    public static final int DEFAULT_RETENTION_DAYS = RetentionDays.DISABLED;
 
     public static final int MAX_RETENTION_DAYS = 3650;
 
