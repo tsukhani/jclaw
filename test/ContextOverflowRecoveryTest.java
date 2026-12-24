@@ -2493,8 +2493,11 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
                 ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class);
         m.setAccessible(true);
         try {
-            return onVirtualThread(() -> ((ToolCallLoopRunner.LoopOutcome) m.invoke(null, ctx, question.history(),
-                    List.of(call("tc1")), "", 0)).content());
+            return onVirtualThread(() -> {
+                var outcome = (ToolCallLoopRunner.LoopOutcome) m.invoke(null, ctx, question.history(),
+                        List.of(call("tc1")), "", 0);
+                return outcome.content();
+            });
         } finally {
             delete(question.picture());
         }

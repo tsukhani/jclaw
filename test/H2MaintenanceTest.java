@@ -854,4 +854,27 @@ class H2MaintenanceTest extends UnitTest {
                         + "they need into services.database or out to a caller jclaw.sh does not run");
         rule.check(ArchitectureTest.APP_CLASSES);
     }
+
+    /** A short table reads against its reference count, or against its staged rows when no reference was read. */
+    @Test
+    void theRepairReportCountsAShortTableAgainstItsReferenceOrElseItsStagedRows() throws Exception {
+        var manifest = new H2Maintenance.Manifest("20261224-000000", false, "2 of 3 tables short", "jclaw.mv.db", null,
+                List.of(), List.of(
+                        new H2Maintenance.TableResult("AGENT", 5L, 5, 5),
+                        new H2Maintenance.TableResult("MESSAGE", 10L, 9, 7),
+                        new H2Maintenance.TableResult("EVENT_LOG", null, 9, 7)),
+                true, null, 0, 0, List.of(), 0);
+        var printReport = H2Maintenance.class.getDeclaredMethod("printReport", H2Maintenance.Manifest.class,
+                PrintStream.class);
+        printReport.setAccessible(true);
+        var out = new ByteArrayOutputStream();
+
+        printReport.invoke(null, manifest, new PrintStream(out, true, StandardCharsets.UTF_8));
+
+        assertEquals(List.of("repair incomplete: 2 of 3 tables short",
+                        "  ok    AGENT  5 rows",
+                        "  SHORT MESSAGE  7 of 10 rows",
+                        "  SHORT EVENT_LOG  7 of 9 rows"),
+                out.toString(StandardCharsets.UTF_8).lines().limit(4).toList());
+    }
 }

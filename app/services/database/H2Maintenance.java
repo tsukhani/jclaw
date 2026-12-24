@@ -1212,8 +1212,10 @@ public final class H2Maintenance {
     static void printReport(Manifest m, PrintStream out) {
         out.println((m.ok() ? "repaired: " : "repair incomplete: ") + m.summary());
         for (var t : m.tables()) {
+            Long expected = t.expected();
+            long of = expected != null ? expected : t.staged();
             out.println("  " + (t.matches() ? "ok   " : "SHORT") + " " + t.name() + "  " + t.restored()
-                    + (t.matches() ? "" : " of " + (t.expected() != null ? t.expected() : t.staged())) + " rows");
+                    + (t.matches() ? "" : " of " + of) + " rows");
         }
         if (!m.referenceAvailable()) {
             out.println("  no reference counts: " + m.referenceError()

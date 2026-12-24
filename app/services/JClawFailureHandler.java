@@ -193,12 +193,12 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         }
 
         switch (outcome.decision()) {
-            case Decision.Reschedule r ->
+            case Decision.Reschedule(Instant nextRunAt, int newRetryCount) ->
                     EventLogger.warn("task", outcome.agentName(), null,
                             "Task '%s' transient failure %d/%d, retry in %ds%s: %s"
-                                    .formatted(outcome.taskName(), r.newRetryCount(), outcome.budget(),
+                                    .formatted(outcome.taskName(), newRetryCount, outcome.budget(),
                                             outcome.waitSecs(),
-                                            r.nextRunAt().equals(refusedUntil)
+                                            nextRunAt.equals(refusedUntil)
                                                     ? ", when its provider's circuit breaker admits calls again"
                                                     : "",
                                             errorMessage));

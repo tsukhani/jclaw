@@ -108,7 +108,7 @@ const rowsFrom = computed(() => {
     </div>
 
     <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-      <!-- A placeholder, not a figure: the share waits on the history read, and a partial one would read as final. -->
+      <!-- A placeholder, not a figure: the share waits on the history read, and a partial one would read as final. Its "Reading…" line is a span with role="status", not <output>, which is form-associated and marks a calculation's result. -->
       <span
         v-if="split.pending"
         class="inline-block h-9 w-20 bg-muted motion-safe:animate-pulse"

@@ -3226,12 +3226,24 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     /** A channel's sink, as the turn drives it: every call, in order, then passed on to the sink it wraps, if any. */
     static final class RecordingSink implements ChannelStreamingSink {
         private static final ChannelStreamingSink NOTHING = new ChannelStreamingSink() {
-            @Override public void startTypingHeartbeat() { }
-            @Override public void update(String token) { }
-            @Override public void seal(String fullText) { }
-            @Override public void errorFallback(Exception e) { }
-            @Override public void cancel() { }
-            @Override public void stop(@Nullable String notice) { }
+            @Override public void startTypingHeartbeat() {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
+            @Override public void update(String token) {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
+            @Override public void seal(String fullText) {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
+            @Override public void errorFallback(Exception e) {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
+            @Override public void cancel() {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
+            @Override public void stop(@Nullable String notice) {
+                // No sink is wrapped: the recording is the whole of what the call does.
+            }
         };
 
         private final List<String> events = new ArrayList<>(); // guarded by this

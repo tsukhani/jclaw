@@ -104,7 +104,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void slackAudioVideoMimeRemappedToAudio() throws Exception {
+    void slackAudioVideoMimeRemappedToAudio() {
         var agent = AgentService.create("sk-dl-audio", "openrouter", "gpt-4.1");
         var payload = "voice".getBytes();
         // Slack serves voice clips as a video/* container; the downloader uses the
@@ -122,7 +122,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void rejectsOversizeFromReportedSize() throws Exception {
+    void rejectsOversizeFromReportedSize() {
         var agent = AgentService.create("sk-dl-size", "openrouter", "gpt-4.1");
         install(req -> { throw new AssertionError("must reject before any request"); });
 
@@ -136,7 +136,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void refusesNonSlackHost() throws Exception {
+    void refusesNonSlackHost() {
         var agent = AgentService.create("sk-dl-host", "openrouter", "gpt-4.1");
         install(req -> { throw new AssertionError("must refuse before any request"); });
 
@@ -149,7 +149,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSlackEdgeUrlDownloadsWithTheBearer() throws Exception {
+    void aSlackEdgeUrlDownloadsWithTheBearer() {
         var agent = AgentService.create("sk-dl-edge", "openrouter", "gpt-4.1");
         var payload = "edge-bytes".getBytes();
         install(req -> ok200(req, payload, "image/png"));
@@ -164,7 +164,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void theWebApiOriginIsRefusedWithNoRequestSent() throws Exception {
+    void theWebApiOriginIsRefusedWithNoRequestSent() {
         var agent = AgentService.create("sk-dl-webapi", "openrouter", "gpt-4.1");
         install(req -> ok200(req, "{\"ok\":true}".getBytes(), "image/png"));
 
@@ -176,7 +176,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aWorkspaceSubdomainIsRefusedWithNoRequestSent() throws Exception {
+    void aWorkspaceSubdomainIsRefusedWithNoRequestSent() {
         var agent = AgentService.create("sk-dl-workspace", "openrouter", "gpt-4.1");
         install(req -> ok200(req, "{\"ok\":true}".getBytes(), "image/png"));
 
@@ -188,7 +188,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aLookAlikeOfAFileHostIsRefusedWithNoRequestSent() throws Exception {
+    void aLookAlikeOfAFileHostIsRefusedWithNoRequestSent() {
         var agent = AgentService.create("sk-dl-lookalike", "openrouter", "gpt-4.1");
         install(req -> ok200(req, "x".getBytes(), "image/png"));
 
@@ -202,7 +202,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRedirectToTheWebApiOriginIsRefusedWithoutASecondRequest() throws Exception {
+    void aRedirectToTheWebApiOriginIsRefusedWithoutASecondRequest() {
         var agent = AgentService.create("sk-dl-redir-api", "openrouter", "gpt-4.1");
         install(req -> req.url().host().equals("files.slack.com")
                 ? redirect(req, "https://slack.com/api/users.list")
@@ -216,7 +216,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aSameOriginRedirectKeepsTheBearer() throws Exception {
+    void aSameOriginRedirectKeepsTheBearer() {
         var agent = AgentService.create("sk-dl-redir-same", "openrouter", "gpt-4.1");
         var payload = "moved".getBytes();
         install(req -> req.url().encodedPath().endsWith("/old.png")
@@ -234,7 +234,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aRedirectThatDowngradesToHttpDropsTheBearer() throws Exception {
+    void aRedirectThatDowngradesToHttpDropsTheBearer() {
         var agent = AgentService.create("sk-dl-redir-http", "openrouter", "gpt-4.1");
         var payload = "plain".getBytes();
         install(req -> req.url().isHttps()
@@ -252,7 +252,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void rejectsHtmlLoginPage() throws Exception {
+    void rejectsHtmlLoginPage() {
         var agent = AgentService.create("sk-dl-html", "openrouter", "gpt-4.1");
         // files:read missing → Slack serves an HTML login page instead of bytes.
         install(req -> ok200(req, "<!doctype html><html>login</html>".getBytes(), "text/html; charset=utf-8"));
@@ -265,7 +265,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
     }
 
     @Test
-    void followsSlackCdnRedirectOnceDroppingAuth() throws Exception {
+    void followsSlackCdnRedirectOnceDroppingAuth() {
         var agent = AgentService.create("sk-dl-redir", "openrouter", "gpt-4.1");
         var payload = "cdn-bytes".getBytes();
         install(req -> {
@@ -296,7 +296,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
 
     @Test
     @ExpectsSlackRefusals
-    void aDownloadWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() throws Exception {
+    void aDownloadWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() {
         var agent = AgentService.create("sk-dl-refused", "openrouter", "gpt-4.1");
         var result = new SlackFileDownloader.Result[1];
 
@@ -309,7 +309,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
 
     @Test
     @ExpectsSlackRefusals
-    void aStandInAnswersOnlyTheDownloadsOfTheTokenItWasInstalledFor() throws Exception {
+    void aStandInAnswersOnlyTheDownloadsOfTheTokenItWasInstalledFor() {
         var agent = AgentService.create("sk-dl-other-token", "openrouter", "gpt-4.1");
         install(req -> ok200(req, "x".getBytes(), "image/png"));
         var result = new SlackFileDownloader.Result[1];
