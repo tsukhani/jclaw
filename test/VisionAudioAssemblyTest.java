@@ -270,13 +270,13 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
         // Exactly one of each expected structured kind, plus one text part.
         var textCount = parts.stream()
-                .filter(p -> p instanceof Map && "text".equals(((Map<?, ?>) p).get("type")))
+                .filter(p -> p instanceof Map<?, ?> map && "text".equals(map.get("type")))
                 .count();
         var imageCount = parts.stream()
-                .filter(p -> p instanceof Map && "image_url".equals(((Map<?, ?>) p).get("type")))
+                .filter(p -> p instanceof Map<?, ?> map && "image_url".equals(map.get("type")))
                 .count();
         var audioCount = parts.stream()
-                .filter(p -> p instanceof Map && "input_audio".equals(((Map<?, ?>) p).get("type")))
+                .filter(p -> p instanceof Map<?, ?> map && "input_audio".equals(map.get("type")))
                 .count();
         assertEquals(1, textCount);
         assertEquals(1, imageCount);
@@ -657,7 +657,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
     private static Map<?, ?> firstPartOfType(List<?> parts, String type) {
         return parts.stream()
-                .filter(p -> p instanceof Map && type.equals(((Map<?, ?>) p).get("type")))
+                .filter(p -> p instanceof Map<?, ?> map && type.equals(map.get("type")))
                 .map(p -> (Map<?, ?>) p)
                 .findFirst()
                 .orElse(null);

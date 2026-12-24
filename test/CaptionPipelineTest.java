@@ -424,7 +424,7 @@ class CaptionPipelineTest extends TransactionalUnitTest {
 
     private static Map<?, ?> firstPartOfType(List<?> parts, String type) {
         return parts.stream()
-                .filter(p -> p instanceof Map && type.equals(((Map<?, ?>) p).get("type")))
+                .filter(p -> p instanceof Map<?, ?> map && type.equals(map.get("type")))
                 .map(p -> (Map<?, ?>) p)
                 .findFirst().orElse(null);
     }
