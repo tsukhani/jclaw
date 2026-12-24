@@ -4,6 +4,7 @@ import agents.AgentExecutionSink;
 import agents.AgentRunner;
 import agents.GeneratedAttachment;
 import agents.SteerJoin;
+import agents.ToolCallLoopRunner;
 import agents.ToolRegistry;
 import com.google.gson.JsonParser;
 import mcp.McpGrants;
@@ -192,12 +193,17 @@ public final class EvalCapture {
      * <p>A case whose turn throws is recorded with its reason rather than dropped,
      * so the scorer can report "the agent errored" distinctly from "the agent
      * answered wrongly" — a sweep during a provider outage should read as
-     * unmeasured, not as a quality collapse.
+     * unmeasured, not as a quality collapse. A turn whose model call failed outright
+     * ends in an apology standing in for the answer, so its failure is thrown here.
      */
     public static Capture run(EvalSuite suite, Agent agent, int maxConcurrency) {
         calibrate(suite, agent);
-        return run(suite, agent, maxConcurrency,
-                (a, prompt, sink, steer) -> AgentRunner.runForTask(a, prompt, sink, steer).content());
+        return run(suite, agent, maxConcurrency, (a, prompt, sink, steer) -> {
+            ToolCallLoopRunner.LoopOutcome outcome = AgentRunner.runForTask(a, prompt, sink, steer);
+            Exception failure = outcome.failure();
+            if (failure != null) throw failure;
+            return outcome.content();
+        });
     }
 
     /**
