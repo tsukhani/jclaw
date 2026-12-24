@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { RouterProviderCredit } from '~/types/api'
 import {
-  accountSplit, billingPeriod, formatDays, formatShare, modelSplits, money, ratio, verdictWindows,
+  accountSplit, billingPeriod, formatAccountShare, formatDays, modelSplits, money, ratio, verdictWindows,
   type SubscriptionAccountShare, type SubscriptionModelShare, type SubscriptionValue, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 
@@ -129,7 +129,7 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
 
   it('splits the live reading: this instance\'s $3.42 of Ollama\'s $8.04 since charging began', () => {
     const split = accountSplit(sub({ accountShare: LIVE }), live(CHARGED_FROM))!
-    expect([money(split.instance), money(split.rest), money(split.account), formatShare(split.share!)])
+    expect([money(split.instance), money(split.rest), money(split.account), formatAccountShare(split.share!)])
       .toEqual(['$3.42', '$4.62', '$8.04', '43%'])
     expect([split.from, split.sinceCharging, split.ahead, money(split.feeSoFar!)]).toEqual([CHARGED_FROM, true, false, '$1.57'])
   })
@@ -175,7 +175,7 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
       outOfTurnFrom: null, account: 31.5, allowance: 300, fromHistory: false, to: null, rest: 31.5 - 7.25,
       share: 7.25 / 31.5, ahead: false, feeSoFar: 20, sinceCharging: false,
     })
-    expect(formatShare(split.share!)).toBe('23%')
+    expect(formatAccountShare(split.share!)).toBe('23%')
   })
 
   it('is a floor while some tokens or some searches have no price', () => {
@@ -209,9 +209,9 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
   })
 
   it('prints a sliver as <1%, a floor with ≥ and whole percentages otherwise', () => {
-    expect([formatShare(0), formatShare(0.004), formatShare(0.005), formatShare(0.414), formatShare(1)])
+    expect([formatAccountShare(0), formatAccountShare(0.004), formatAccountShare(0.005), formatAccountShare(0.414), formatAccountShare(1)])
       .toEqual(['0%', '<1%', '1%', '41%', '100%'])
-    expect(formatShare(0.414, true)).toBe('≥ 41%')
+    expect(formatAccountShare(0.414, true)).toBe('≥ 41%')
   })
 })
 
@@ -226,7 +226,7 @@ describe('the share by model (JF-1428)', () => {
       { model: 'clef', value: 0.10, unpricedTokens: 0, accountUsd: null },
       { model: 'free-model', value: 0, unpricedTokens: 0, accountUsd: 0 },
     ] })
-    expect(rows.map(r => [r.model, r.share === null ? null : formatShare(r.share, r.unpricedTokens > 0), r.ahead])).toEqual([
+    expect(rows.map(r => [r.model, r.share === null ? null : formatAccountShare(r.share, r.unpricedTokens > 0), r.ahead])).toEqual([
       ['glm-5.3-flash', '1%', false],
       ['deepseek-v4.1-flash:1214', '100%', true],
       ['kimi-k3.1-pro', '≥ 32%', false],

@@ -45,9 +45,9 @@ import {
 import {
   accountSplit,
   FIGURE_TRIGGER,
+  formatAccountShare,
   formatDay,
   formatRatePerMillion,
-  formatShare,
   formatTokensCompact,
   hasPublishedRates,
   planLine,
@@ -1469,7 +1469,7 @@ defineExpose({ refresh })
                             :share="p.split.share"
                             :swatch-class="providerSwatchColor(p.name)"
                           />
-                          <span><span class="font-mono text-fg-strong">{{ formatShare(p.split.share, p.split.floor) }}</span>
+                          <span><span class="font-mono text-fg-strong">{{ formatAccountShare(p.split.share, p.split.floor) }}</span>
                             of the account's spend {{ p.split.fromHistory ? `from ${p.publisher}'s history`
                               : p.split.sinceCharging ? 'since charging began' : 'this billing period' }}</span>
                         </span>

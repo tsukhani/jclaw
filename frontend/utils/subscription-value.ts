@@ -392,7 +392,7 @@ export function modelSplits(byModel: SubscriptionByModel): ModelSplit[] {
 }
 
 /** A share as a percentage: "41%", "<1%" for a sliver above 0 that would round to none, "≥ 41%" for a floor. */
-export function formatShare(share: number, floor = false): string {
+export function formatAccountShare(share: number, floor = false): string {
   const shown = share > 0 && share < 0.005 ? '<1%' : `${Math.round(share * 100)}%`
   return `${floor ? '≥ ' : ''}${shown}`
 }

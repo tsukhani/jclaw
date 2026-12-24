@@ -4,7 +4,7 @@
 import ShareBar from '~/components/ShareBar.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
-  formatDays, formatShare, formatTokensCompact, modelSplits, money, ratio,
+  formatAccountShare, formatDays, formatTokensCompact, modelSplits, money, ratio,
   type AccountSplit, type SubscriptionByModel,
 } from '~/utils/subscription-value'
 
@@ -50,12 +50,12 @@ const counted = computed(() => {
     + `${plural(props.split.calls, 'other model call', 'other model calls')} and `
     + plural(props.split.searches, search, `${search}es`)
 })
-const shareText = computed(() => (props.split.share === null ? '—' : formatShare(props.split.share, floor.value)))
+const shareText = computed(() => (props.split.share === null ? '—' : formatAccountShare(props.split.share, floor.value)))
 const restShare = computed(() => (props.split.share === null ? null : 1 - props.split.share))
 const barLabel = computed(() => (props.split.share === null
   ? 'No share yet'
-  : `This instance ${formatShare(props.split.share, floor.value)}, ${money(props.split.instance)}; rest of the account `
-    + `${formatShare(restShare.value ?? 0)}, ${money(props.split.rest)}`))
+  : `This instance ${formatAccountShare(props.split.share, floor.value)}, ${money(props.split.instance)}; rest of the account `
+    + `${formatAccountShare(restShare.value ?? 0)}, ${money(props.split.rest)}`))
 
 const rows = computed(() => (props.byModel ? modelSplits(props.byModel) : []))
 // The rows start before the share where a day bucket holds a renewal, and after it where the provider's days carry no
@@ -219,7 +219,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                 {{ money(split.rest) }}
               </td>
               <td class="px-3 py-1.5 text-right font-mono">
-                {{ formatShare(restShare ?? 0) }}
+                {{ formatAccountShare(restShare ?? 0) }}
               </td>
               <td
                 v-if="split.feeSoFar !== null"
@@ -373,9 +373,9 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                     class="flex-1"
                     :share="r.share"
                     :swatch-class="swatchClass"
-                    :label="`This instance ${formatShare(r.share, r.unpricedTokens > 0)} of ${r.model}`"
+                    :label="`This instance ${formatAccountShare(r.share, r.unpricedTokens > 0)} of ${r.model}`"
                   />
-                  <span class="w-12 text-right font-mono">{{ formatShare(r.share, r.unpricedTokens > 0) }}</span>
+                  <span class="w-12 text-right font-mono">{{ formatAccountShare(r.share, r.unpricedTokens > 0) }}</span>
                 </span>
                 <span
                   v-else
