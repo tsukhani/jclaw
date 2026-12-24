@@ -57,6 +57,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1142,8 +1143,22 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      */
     public record Fallback(LlmProvider provider, String modelId, @Nullable UnaryOperator<List<ChatMessage>> reshape) {
 
+        /** What {@link #observeRequestBuildsForTest} registered; empty outside a test. */
+        private static final List<Consumer<Fallback>> REQUEST_BUILD_OBSERVERS = new CopyOnWriteArrayList<>();
+
         public Fallback(LlmProvider provider, String modelId) {
             this(provider, modelId, null);
+        }
+
+        /**
+         * Test-only: call {@code observer} with the fallback each time its request is about to be built, on the thread
+         * building it, so a test can fail one build by throwing, as a passing cause such as a database error fails one
+         * (JF-1445). Process-global: it hears every build, so it must keep to the caller's own fallback. Returns the
+         * handle that removes it.
+         */
+        public static Runnable observeRequestBuildsForTest(Consumer<Fallback> observer) {
+            REQUEST_BUILD_OBSERVERS.add(observer);
+            return () -> REQUEST_BUILD_OBSERVERS.remove(observer);
         }
 
         /** This fallback, sent each request as {@code reshape} makes it from the one built for the primary. */
@@ -1157,9 +1172,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
          * fallback was never asked.
          */
         public @Nullable List<ChatMessage> request(List<ChatMessage> messages) {
-            if (reshape == null) return messages;
             try {
-                return reshape.apply(messages);
+                for (var observer : REQUEST_BUILD_OBSERVERS) observer.accept(this);
+                return reshape == null ? messages : reshape.apply(messages);
             } catch (RuntimeException e) {
                 EventLogger.warn("llm", "The request for %s could not be built, so it is not asked: %s"
                         .formatted(describe(), e.getMessage()));

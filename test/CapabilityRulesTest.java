@@ -729,6 +729,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("services.voice.VoiceTurnSpeaker", Set.of("callWithBackstopForTest")),
             Map.entry("services.BackgroundProcesses", Set.of("callWithLsofForTest")),
             Map.entry("llm.LlmResilience", Set.of("setSweepPeriodForTest")),
+            Map.entry("llm.LlmProvider$Fallback", Set.of("observeRequestBuildsForTest")),
             Map.entry("services.CompressionMetrics", Set.of("callWithRebuildProbeForTest")),
             Map.entry("services.search.DirectLuceneMessageSearchRepository", Set.of("callWithBackfillPagesForTest")),
             Map.entry("services.transcription.FfmpegProcess", Set.of("callWithStandInsForTest")),

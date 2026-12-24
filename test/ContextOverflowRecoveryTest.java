@@ -3,6 +3,8 @@ import agents.AgentRunner;
 import agents.ContextWindowManager;
 import agents.ConversationSink;
 import agents.CurrentTimeInjector;
+import agents.MediaAccess;
+import agents.StreamedMediaRetry;
 import agents.ToolCallLoopRunner;
 import agents.ToolResultPruner;
 import agents.TurnFrames;
@@ -882,6 +884,24 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aStreamedContinuationWhoseFallbackRefusesThePictureAfterThePrimaryRefusedWithNothingToTrimLeavesLaterRoundsUntrimmed()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), toolCall("tc2"), text("Answer after two tool rounds."));
+        var secondary = serve("fallback", calls, pictureRefused(), text("never sent"));
+
+        var result = runContinuationOnAPictureQuestion(provider("primary", primary), provider("fallback", secondary));
+
+        assertEquals("Answer after two tool rounds.", result);
+        assertEquals(List.of("primary", "fallback", "primary", "primary"), calls);
+        assertEquals(List.of("text", "image_url"), firstQuestionParts(primary.bodies.get(0)));
+        assertEquals(List.of("text"), firstQuestionParts(primary.bodies.get(1)),
+                "the fallback refused the picture, so the continuation is sent again with its caption");
+        assertEquals(List.of("system:" + SYSTEM, "user:", "assistant->tc1", "tool<-tc1", "assistant->tc2", "tool<-tc2"),
+                sent(primary.bodies.get(2)), "no trim spent the turn's budget, so no round is left out");
+    }
+
+    @Test
     void aStreamedEmptyContinuationAfterARecoveryIsRetriedWithinTheBudget() throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text(""), text("Answer within the budget."));
@@ -1410,6 +1430,49 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         assertEquals(List.of("primary", "primary"), calls, "the fallback is never asked");
         assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
                 sentAfterSystem(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseFallbackAskedAloneFailsWithA5xxIsResentTrimmedToThePrimary() throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = seededConversation(persistAgent(primaryName, fallbackName));
+        var builds = new AtomicInteger();
+
+        var harness = streamFailingTheFirstBuildOf(fallbackName, builds, convo);
+
+        assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
+        assertEquals("Answer after the fallback failed.", harness.completed.get());
+        assertEquals(2, builds.get(), "the failover's build, then the recovery's");
+        assertEquals(List.of("primary", "fallback", "primary"), calls);
+        assertEquals(sent(primary.bodies.get(0)), sent(secondary.bodies.get(0)),
+                "the fallback asked alone is sent the list the primary refused, untrimmed");
+        assertEquals(List.of("assistant:" + SHORT_ANSWER, "user:" + CURRENT, CLOCK),
+                sentAfterSystem(primary.bodies.get(1)));
+    }
+
+    @Test
+    void aFirstStreamedRoundWhoseFallbackAskedAloneFailsWithNothingToTrimEndsOnThatFailureWithNoResend()
+            throws Exception {
+        var calls = new CopyOnWriteArrayList<String>();
+        var primary = serve("primary", calls, refusal(), text("never sent"));
+        var secondary = serve("fallback", calls, serverError(), text("never sent"));
+        var primaryName = register("primary", primary);
+        var fallbackName = register("fallback", secondary);
+        var convo = conversation(persistAgent(primaryName, fallbackName), "web");
+        var builds = new AtomicInteger();
+
+        var harness = streamFailingTheFirstBuildOf(fallbackName, builds, convo);
+
+        assertNull(harness.completed.get());
+        assertEquals("HTTP 500: " + serverError().body(), harness.error.get().getMessage());
+        assertEquals(2, builds.get(), "the failover's build, then the recovery's");
+        assertEquals(List.of("primary", "fallback"), calls,
+                "the question alone leaves the trim nothing to drop, so no resend follows the fallback's failure");
+        assertEquals(List.of("user:" + CURRENT, CLOCK), sentAfterSystem(secondary.bodies.get(0)));
     }
 
     // ─── a window the provider reported, on later turns (JF-1275) ──────────
@@ -2395,7 +2458,54 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
      */
     private ToolCallLoopRunner.LoopOutcome runSyncLoopOnAPictureQuestion(LlmProvider primary, LlmProvider secondary)
             throws Exception {
-        var agent = persistAgent(primary.config().name(), null);
+        var question = pictureQuestion(persistAgent(primary.config().name(), null));
+        Method m = ToolCallLoopRunner.class.getDeclaredMethod("callWithToolLoop",
+                Agent.class, Conversation.class, Long.class, List.class, List.class, LlmProvider.class,
+                LlmProvider.Fallback.class, List.class, List.class, AgentExecutionSink.class, Long.class);
+        m.setAccessible(true);
+        var convo = question.conversation();
+        try {
+            return onVirtualThread(() -> (ToolCallLoopRunner.LoopOutcome) m.invoke(null, convo.agent, convo, convo.id,
+                    new ArrayList<>(question.history()), List.<ToolDef>of(), primary,
+                    new LlmProvider.Fallback(secondary, MODEL), List.of(), question.bearers(),
+                    new ConversationSink(convo), null));
+        } finally {
+            delete(question.picture());
+        }
+    }
+
+    /**
+     * The reply of a streamed turn's continuation after one tool round on the question alone, stored with a captioned
+     * picture its request carries as an image part, as the turn's one image bearer.
+     */
+    private String runContinuationOnAPictureQuestion(LlmProvider primary, LlmProvider secondary) throws Exception {
+        var question = pictureQuestion(persistAgent(primary.config().name(), null));
+        var convo = question.conversation();
+        var media = StreamedMediaRetry.class.getDeclaredConstructor(List.class, List.class, boolean.class,
+                boolean.class, MediaAccess.class);
+        media.setAccessible(true);
+        var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, List.of(), primary,
+                new LlmProvider.Fallback(secondary, MODEL), callbacks(), null, new AtomicBoolean(false),
+                new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web", new ConversationSink(convo),
+                new ContextWindowManager.OverflowBudget(), new AtomicBoolean(),
+                media.newInstance(List.of(), question.bearers(), false, true, MediaAccess.forTurn(convo.agent, List.of())));
+        Method m = ToolCallLoopRunner.class.getDeclaredMethod("handleToolCallsStreaming",
+                ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class);
+        m.setAccessible(true);
+        try {
+            return onVirtualThread(() -> ((ToolCallLoopRunner.LoopOutcome) m.invoke(null, ctx, question.history(),
+                    List.of(call("tc1")), "", 0)).content());
+        } finally {
+            delete(question.picture());
+        }
+    }
+
+    /** A question whose request carries its picture as an image part, the image bearer naming it, and its file. */
+    private record PictureQuestion(Conversation conversation, List<ChatMessage> history,
+                                   List<VisionAudioAssembler.ImageBearer> bearers, Path picture) {}
+
+    /** {@link #CURRENT} on a new web conversation of {@code agent}, stored with a captioned picture. */
+    private static PictureQuestion pictureQuestion(Agent agent) throws IOException {
         var convo = conversation(agent, "web");
         var question = new Message();
         question.conversation = convo;
@@ -2407,18 +2517,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         JPA.em().getTransaction().begin();
         var pictureIds = MessageAttachment.findByMessage(question).stream().map(a -> a.id).toList();
         var history = List.of(ChatMessage.system(SYSTEM), VisionAudioAssembler.userMessageFor(question, false, true));
-        var bearers = List.of(new VisionAudioAssembler.ImageBearer(1, question.id, pictureIds));
-        Method m = ToolCallLoopRunner.class.getDeclaredMethod("callWithToolLoop",
-                Agent.class, Conversation.class, Long.class, List.class, List.class, LlmProvider.class,
-                LlmProvider.Fallback.class, List.class, List.class, AgentExecutionSink.class, Long.class);
-        m.setAccessible(true);
-        try {
-            return onVirtualThread(() -> (ToolCallLoopRunner.LoopOutcome) m.invoke(null, agent, convo, convo.id,
-                    new ArrayList<>(history), List.<ToolDef>of(), primary, new LlmProvider.Fallback(secondary, MODEL),
-                    List.of(), bearers, new ConversationSink(convo), null));
-        } finally {
-            delete(picture);
-        }
+        return new PictureQuestion(convo, history,
+                List.of(new VisionAudioAssembler.ImageBearer(1, question.id, pictureIds)), picture);
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider secondary) throws Exception {
@@ -2505,6 +2605,26 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private static Harness stream(Conversation convo) {
         return stream(convo, CURRENT);
+    }
+
+    /**
+     * A streamed turn asking {@link #CURRENT} on {@code convo}, once it has ended, whose first build of the request for
+     * {@code fallback} fails, as a passing cause such as a database error fails one; {@code builds} counts its builds.
+     */
+    private static Harness streamFailingTheFirstBuildOf(String fallback, AtomicInteger builds, Conversation convo)
+            throws InterruptedException {
+        var stopObserving = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
+            if (built.provider().config().name().equals(fallback) && builds.incrementAndGet() == 1) {
+                throw new IllegalStateException("no captions");
+            }
+        });
+        try {
+            var harness = stream(convo);
+            assertTrue(harness.terminated.await(60, TimeUnit.SECONDS), "the turn must end");
+            return harness;
+        } finally {
+            stopObserving.run();
+        }
     }
 
     private static Harness stream(Conversation convo, String message) {

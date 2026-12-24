@@ -123,6 +123,9 @@ conversation in between (JF-952; listener-based, since the turn runs on a thread
 settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one
 each time a turn that did not save its request has settled that request's files, before it releases the conversation,
 so a test stops the turn in between (JF-951), a drain whose read of its conversation failed included (JF-1017).
+`LlmProvider.Fallback.observeRequestBuildsForTest` runs a hook each time a fallback's request is about to be built, so a
+test fails one build by throwing, as a passing cause such as a database error fails one (JF-1445; listener-based, since
+a streamed turn builds it on a thread of its own).
 `TurnBroadcast.observeStopMarkerCommitsForTest` runs a hook on a frame's thread each time the frame found its canceled
 turn open and is about to take the queue's lock to commit the turn's stop marker, so a test stops the turn and hands
 its conversation on in between (JF-763; listener-based, since the frame arrives on the model stream's thread).
