@@ -12,6 +12,10 @@ import com.slack.api.methods.request.chat.ChatPostMessageRequest;
 import com.slack.api.model.event.MessageEvent;
 import com.slack.api.util.http.SlackHttpClient;
 import com.slack.api.util.json.GsonFactory;
+import okhttp3.Interceptor;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import services.EventLogger;
@@ -25,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 
 /**
  * Slack Web API + Events API client, on the official Slack SDK (com.slack.api).
@@ -46,6 +51,8 @@ public class SlackChannel implements Channel {
     private static final Slack slack = Slack.getInstance();
     /** bot token → the SDK instance {@link #installForTest} pointed at a stand-in Web API; empty outside a test. */
     private static final Map<String, Slack> STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
+    /** bot token → what {@link #installFileDownloadsForTest} answers its file downloads with; empty outside a test. */
+    private static final Map<String, Function<Request, Response>> FILE_STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
     /** Slack's snake_case Gson for deserializing inbound event POJOs. */
     private static final Gson SLACK_GSON = GsonFactory.createSnakeCase();
 
@@ -90,8 +97,18 @@ public class SlackChannel implements Channel {
         STAND_INS_FOR_TEST.put(botToken, Slack.getInstance(config));
     }
 
-    /** Test-only: undo {@link #installForTest}. */
+    /**
+     * Test-only: every file download {@link SlackFileDownloader} makes with {@code botToken}, a redirect's included, is
+     * answered by {@code files} in place of Slack, from any thread, once the download's own URL and host checks pass, and
+     * opens no socket. {@link #clearForTest} undoes it.
+     */
+    public static void installFileDownloadsForTest(String botToken, Function<Request, Response> files) {
+        FILE_STAND_INS_FOR_TEST.put(botToken, files);
+    }
+
+    /** Test-only: undo {@link #installForTest} and {@link #installFileDownloadsForTest}. */
     public static void clearForTest(String botToken) throws Exception {
+        FILE_STAND_INS_FOR_TEST.remove(botToken);
         var standIn = STAND_INS_FOR_TEST.remove(botToken);
         if (standIn != null) standIn.close();
     }
@@ -114,6 +131,34 @@ public class SlackChannel implements Channel {
         return Play.runningInTestMode() ? RefusedInTestMode.SLACK : slack;
     }
 
+    /**
+     * The client a file download made with {@code botToken} goes through: {@code production} itself outside test mode.
+     * In test mode it is {@code production} answered by the token's {@link #installFileDownloadsForTest} stand-in, or
+     * refusing each request before it leaves the JVM, as {@link #sdk} refuses a Web API call: the download fetches
+     * {@code url_private} on a client of its own, which the SDK's refusal never reaches (JF-1458).
+     */
+    static OkHttpClient fileDownloads(String botToken, OkHttpClient production) {
+        if (!Play.runningInTestMode()) return production;
+        var standIn = FILE_STAND_INS_FOR_TEST.get(botToken);
+        Interceptor answer = standIn != null
+                ? chain -> standIn.apply(chain.request())
+                : chain -> {
+                    throw refuseInTestMode("file download from " + chain.request().url().host(),
+                            "no stand-in for its token (SlackChannel.installFileDownloadsForTest)");
+                };
+        return production.newBuilder().addInterceptor(answer).build();
+    }
+
+    /**
+     * Refuses a Slack call made in test mode with no stand-in: logs the refusal as an error and returns the exception
+     * the call fails with. Every such refusal goes through here.
+     */
+    static IOException refuseInTestMode(String call, String reason) {
+        var refusal = "Slack's %s refused in test mode: %s".formatted(call, reason);
+        EventLogger.error(CHANNEL, null, CHANNEL_NAME, refusal);
+        return new IOException(refusal);
+    }
+
     /** Fails each call at once with an {@link IOException} naming the method, which it also logs as an error. */
     private static final class RefusedInTestMode {
         static final Slack SLACK = build();
@@ -123,11 +168,8 @@ public class SlackChannel implements Channel {
             // On, each new token would first ask auth.test for its team, and log that refusal a second time.
             config.setStatsEnabled(false);
             var refusing = HttpFactories.general().newBuilder().addInterceptor(chain -> {
-                var method = chain.request().url().pathSegments().getLast();
-                var refusal = ("Slack's %s refused in test mode: no stand-in for its token"
-                        + " (SlackChannel.installForTest)").formatted(method);
-                EventLogger.error(CHANNEL, null, CHANNEL_NAME, refusal);
-                throw new IOException(refusal);
+                throw refuseInTestMode(chain.request().url().pathSegments().getLast(),
+                        "no stand-in for its token (SlackChannel.installForTest)");
             }).build();
             return Slack.getInstance(config, new SlackHttpClient(refusing));
         }

@@ -24,7 +24,7 @@ import java.util.List;
  * completeUploadExternal), the target resolution it now delegates to
  * {@link SlackWebApi#resolveChannel} (JCLAW-1060), and the short-circuits — against an
  * injected {@link Uploader} (swapped via the package-private {@code IMPL} seam by
- * reflection, mirroring {@code SlackFileDownloaderTest}) so nothing hits the network.
+ * reflection, mirroring {@code TelegramFileDownloaderTest}) so nothing hits the network.
  *
  * <p>The DM open is {@code SlackWebApi}'s single seam rather than the uploader's own, so
  * this class swaps it as {@code SlackWebApiResolveTest} does and puts it back after each

@@ -62,10 +62,10 @@ public final class SlackFileDownloader {
     /**
      * SSRF-hardened client — the shared recipe from {@link StagedDownload#newSsrfClient()}
      * ({@link SsrfGuard#SAFE_DNS} + redirect-following disabled so we hop manually past
-     * the host allowlist). Package-private non-final so tests can swap a socket-free
-     * interceptor client in (mirrors {@code WebFetchTool.CLIENT}).
+     * the host allowlist). A test answers a download through
+     * {@link SlackChannel#installFileDownloadsForTest} instead.
      */
-    static OkHttpClient DOWNLOAD_CLIENT = StagedDownload.newSsrfClient();
+    private static final OkHttpClient DOWNLOAD_CLIENT = StagedDownload.newSsrfClient();
 
     /** Visible for testing: assert the download client carries the SSRF DNS gate. */
     public static OkHttpClient downloadClient() {
@@ -109,7 +109,8 @@ public final class SlackFileDownloader {
         }
         Path stagedPath = WorkspacePathGuard.acquireContained(stagingDir, leaf);
 
-        var fetched = fetchToStaging(url, botToken, stagedPath, true, 1);
+        var client = SlackChannel.fileDownloads(botToken, DOWNLOAD_CLIENT);
+        var fetched = fetchToStaging(client, url, botToken, stagedPath, true, 1);
         if (fetched instanceof FetchFailed(String reason)) {
             StagedDownload.bestEffortDelete(stagedPath);
             return new DownloadFailed(reason);
@@ -143,7 +144,7 @@ public final class SlackFileDownloader {
      * Returns {@link FetchOk} with the response content-type + on-disk size, else a
      * failure / size variant.
      */
-    private static FetchResult fetchToStaging(String url, String botToken,
+    private static FetchResult fetchToStaging(OkHttpClient client, String url, String botToken,
                                               Path stagedPath, boolean withAuth, int redirectsLeft) {
         var parsed = HttpUrl.parse(url);
         if (parsed == null) {
@@ -161,9 +162,9 @@ public final class SlackFileDownloader {
         if (withAuth) {
             builder.header("Authorization", "Bearer " + botToken);
         }
-        return switch (StagedDownload.fetch(DOWNLOAD_CLIENT, builder.build(), stagedPath)) {
+        return switch (StagedDownload.fetch(client, builder.build(), stagedPath)) {
             case StagedDownload.Redirect(_, String loc) ->
-                    followRedirect(parsed, loc, botToken, stagedPath, withAuth, redirectsLeft);
+                    followRedirect(client, parsed, loc, botToken, stagedPath, withAuth, redirectsLeft);
             case StagedDownload.HttpError(int code) -> new FetchFailed("download HTTP " + code);
             case StagedDownload.Failed(String message) -> new FetchFailed("download: " + message);
             case StagedDownload.TooBig(long size) -> new FetchSize(size);
@@ -185,7 +186,7 @@ public final class SlackFileDownloader {
      * host, scheme or port, e.g. files.slack.com → *.slack-edge.com), where the CDN URL
      * is pre-signed.
      */
-    private static FetchResult followRedirect(HttpUrl from, String loc, String botToken,
+    private static FetchResult followRedirect(OkHttpClient client, HttpUrl from, String loc, String botToken,
                                               Path stagedPath, boolean withAuth, int redirectsLeft) {
         if (redirectsLeft <= 0) {
             return new FetchFailed("too many redirects");
@@ -198,7 +199,7 @@ public final class SlackFileDownloader {
                 && to.scheme().equals(from.scheme())
                 && to.host().equals(from.host())
                 && to.port() == from.port();
-        return fetchToStaging(loc, botToken, stagedPath, sameOrigin && withAuth, redirectsLeft - 1);
+        return fetchToStaging(client, loc, botToken, stagedPath, sameOrigin && withAuth, redirectsLeft - 1);
     }
 
     /**

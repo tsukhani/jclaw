@@ -1,9 +1,8 @@
+import channels.SlackChannel;
 import channels.SlackFileDownloader;
 import channels.SlackPendingFile;
 import models.MessageAttachment;
-import okhttp3.Interceptor;
 import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -13,9 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
+import services.EventLogger;
 import utils.SsrfGuard;
 
-import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -25,55 +24,37 @@ import java.util.function.Function;
 /**
  * Unit tests for {@link SlackFileDownloader} (JCLAW-344). Slack's
  * {@code url_private_download} is a direct byte URL (no getFile indirection), so
- * the download is a single GET with a Bearer token. As with
- * {@code TelegramFileDownloaderTest}, the SSRF-hardened {@code DOWNLOAD_CLIENT} is
- * swapped for an interceptor client that returns canned responses without a
- * socket — so {@link SsrfGuard#SAFE_DNS} never fires and a non-literal Slack host
- * (e.g. {@code files.slack.com}) makes {@link SsrfGuard#assertSafeScheme} pass.
+ * the download is a single GET with a Bearer token. Each test answers the token's
+ * downloads through {@link SlackChannel#installFileDownloadsForTest}, which returns
+ * canned responses without a socket — so {@link SsrfGuard#SAFE_DNS} never fires and a
+ * non-literal Slack host (e.g. {@code files.slack.com}) makes
+ * {@link SsrfGuard#assertSafeScheme} pass.
  * Covers the happy path, the {@code slack_audio} MIME remap, size + host + HTML
  * rejections, and the CDN redirect (auth dropped cross-origin).
  */
 class SlackFileDownloaderTest extends TransactionalUnitTest {
 
-    private static final Field DOWNLOAD_CLIENT_FIELD;
-    static {
-        try {
-            // Package-private, non-final test seam (mirrors WebFetchTool.CLIENT).
-            DOWNLOAD_CLIENT_FIELD = SlackFileDownloader.class.getDeclaredField("DOWNLOAD_CLIENT");
-            DOWNLOAD_CLIENT_FIELD.setAccessible(true);
-        } catch (NoSuchFieldException e) {
-            throw new RuntimeException(e);
-        }
-    }
-
-    private OkHttpClient original;
     private final List<Request> seen = new ArrayList<>();
 
     @BeforeEach
-    void setup() throws Exception {
+    void setup() {
         Fixtures.deleteDatabase();
         seen.clear();
-        original = (OkHttpClient) DOWNLOAD_CLIENT_FIELD.get(null);
     }
 
     @AfterEach
     void teardown() throws Exception {
-        DOWNLOAD_CLIENT_FIELD.set(null, original);
+        SlackChannel.clearForTest("xoxb-t");
     }
 
-    /** Swap DOWNLOAD_CLIENT for an interceptor client that records each request and
-     *  returns the responder's canned response — no socket, so SAFE_DNS never
-     *  fires. followRedirects(false) so a 302 reaches the downloader's manual hop. */
-    private void install(Function<Request, Response> responder) throws Exception {
-        Interceptor stub = chain -> {
-            seen.add(chain.request());
-            return responder.apply(chain.request());
-        };
-        DOWNLOAD_CLIENT_FIELD.set(null, new OkHttpClient.Builder()
-                .addInterceptor(stub)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build());
+    /** Answer {@code xoxb-t}'s downloads with the responder's canned response, recording
+     *  each request: no socket, so SAFE_DNS never fires, and a 302 reaches the
+     *  downloader's manual hop. */
+    private void install(Function<Request, Response> responder) {
+        SlackChannel.installFileDownloadsForTest("xoxb-t", req -> {
+            seen.add(req);
+            return responder.apply(req);
+        });
     }
 
     private static Response ok200(Request req, byte[] body, String contentType) {
@@ -119,7 +100,7 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
         var staging = AgentService.acquireWorkspacePath(agent.name, "attachments/staging");
         Path staged = staging.resolve(ok.input().attachmentId() + ".png");
         assertTrue(Files.exists(staged), "bytes must land at staging/UUID.png: " + staged);
-        assertEquals(payload.length, Files.size(staged));
+        assertArrayEquals(payload, Files.readAllBytes(staged));
     }
 
     @Test
@@ -308,10 +289,41 @@ class SlackFileDownloaderTest extends TransactionalUnitTest {
         assertNull(seen.get(1).header("Authorization"), "auth dropped on the cross-origin CDN leg");
     }
 
+    // ── JF-1458: in test mode no Slack file download leaves the JVM ──
+
+    private static final String REFUSED = "Slack's file download from files.slack.com refused in test mode:"
+            + " no stand-in for its token (SlackChannel.installFileDownloadsForTest)";
+
+    @Test
+    void aDownloadWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() throws Exception {
+        var agent = AgentService.create("sk-dl-refused", "openrouter", "gpt-4.1");
+        var result = new SlackFileDownloader.Result[1];
+
+        var events = EventLogger.captureForTest(() -> result[0] = SlackFileDownloader.download("xoxb-" + "jf1458-none",
+                file("https://files.slack.com/files-pri/T0/F11/x.png", "x.png", "image/png", 10, null), agent.name));
+
+        assertEquals(new SlackFileDownloader.DownloadFailed("download: " + REFUSED), result[0]);
+        assertEquals(List.of("ERROR " + REFUSED), events.stream().map(e -> e.level() + " " + e.message()).toList());
+    }
+
+    @Test
+    void aStandInAnswersOnlyTheDownloadsOfTheTokenItWasInstalledFor() throws Exception {
+        var agent = AgentService.create("sk-dl-other-token", "openrouter", "gpt-4.1");
+        install(req -> ok200(req, "x".getBytes(), "image/png"));
+        var result = new SlackFileDownloader.Result[1];
+
+        var events = EventLogger.captureForTest(() -> result[0] = SlackFileDownloader.download("xoxb-" + "jf1458-other",
+                file("https://files.slack.com/files-pri/T0/F12/x.png", "x.png", "image/png", 1, null), agent.name));
+
+        assertEquals(new SlackFileDownloader.DownloadFailed("download: " + REFUSED), result[0]);
+        assertEquals(List.of("ERROR " + REFUSED), events.stream().map(e -> e.level() + " " + e.message()).toList());
+        assertEquals(List.of(), urlsSeen());
+    }
+
     @Test
     void downloadClientWiresSafeDnsAndDisablesRedirects() {
-        // The production client (restored in teardown) must carry the SSRF DNS gate
-        // and not auto-follow redirects (we hop manually past the host allowlist).
+        // The production client must carry the SSRF DNS gate and not auto-follow
+        // redirects (we hop manually past the host allowlist).
         var client = SlackFileDownloader.downloadClient();
         assertSame(SsrfGuard.SAFE_DNS, client.dns(), "download client must use SAFE_DNS");
         assertFalse(client.followRedirects(), "auto-redirect must be disabled");

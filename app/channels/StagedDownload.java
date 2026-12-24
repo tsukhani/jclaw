@@ -27,13 +27,14 @@ import java.util.concurrent.TimeUnit;
  * {@link #fetch byte transfer with cap}, and {@link #bestEffortDelete cleanup} each
  * exist exactly once. A caller supplies only the channel-specific bits — URL
  * construction, scheme/host validation, and auth headers — building the
- * {@link Request} and handing it (with its own swappable client field) to
+ * {@link Request} and handing it (with its own client) to
  * {@link #fetch}.
  *
- * <p>The per-channel {@code DOWNLOAD_CLIENT} field survives as a test seam (each
- * downloader's tests reflectively swap in a socket-free interceptor client);
- * {@link #fetch} takes the client as a parameter so those swaps are honored, while
- * the recipe that builds the production client lives here alone.
+ * <p>{@link #fetch} takes the client as a parameter, so a test's socket-free stand-in
+ * is honored (Telegram's and WhatsApp's tests reflectively swap their downloader's
+ * {@code DOWNLOAD_CLIENT}; Slack's install one through
+ * {@link SlackChannel#installFileDownloadsForTest}), while the recipe that builds the
+ * production client lives here alone.
  */
 final class StagedDownload {
 
@@ -51,8 +52,7 @@ final class StagedDownload {
      * listener carry over, then layered with {@link SsrfGuard#SAFE_DNS} (every hostname
      * resolution is gated — any unsafe resolved address throws before a socket opens)
      * and redirect-following disabled so a 302 can't bounce the GET past that gate to a
-     * blocked target. Callers hold the result in a package-private, non-final field so
-     * tests can swap a socket-free interceptor client in (mirrors {@code WebFetchTool.CLIENT}).
+     * blocked target.
      */
     static OkHttpClient newSsrfClient() {
         return HttpFactories.general().newBuilder()

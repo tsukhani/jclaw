@@ -38,7 +38,7 @@ import java.util.function.Supplier;
  * {@code GET <cdn>} (bytes). The metadata leg uses the shared general client and is
  * driven here against a {@link MockWebServer} via the {@code apiBase} overload; the
  * byte leg goes through the SSRF-hardened {@code DOWNLOAD_CLIENT}, swapped (as in
- * {@link SlackFileDownloaderTest}) for a socket-free interceptor so
+ * {@link TelegramFileDownloaderTest}) for a socket-free interceptor so
  * {@link SsrfGuard#SAFE_DNS} never fires and a real-looking {@code *.whatsapp.net}
  * host passes the allowlist. Also covers the CDN-host allowlist refusal and the
  * pure host/wiring helpers.
