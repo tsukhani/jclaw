@@ -91,7 +91,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.googlecode.libphonenumber:libphonenumber | 9.0.4 | Apache-2.0 | below | https://github.com/google/libphonenumber/ |
 | com.googlecode.plist:dd-plist | 1.31 | MIT | below | http://www.github.com/3breadt/dd-plist |
 | com.grack:nanojson | 1.7 | MIT OR Apache-2.0 | below | https://github.com/mmastrac/nanojson |
-| com.h2database:h2 | 2.5.252 | MPL-2.0 / EPL-1.0 | below | https://h2database.com |
+| com.h2database:h2 | 2.6.260 | MPL-2.0 / EPL-1.0 | below | https://h2database.com |
 | com.hp.jipp:jipp-core | 0.7.18 | MIT | below | https://github.com/hpinc/jipp |
 | com.jamonapi:jamon | 2.82 | JAMon License (BSD) | below | http://jamonapi.sourceforge.net/ |
 | com.k2fsa.sherpa.onnx:sherpa-onnx | 1.13.4 | Apache-2.0 | below | https://github.com/k2-fsa/sherpa-onnx |
@@ -109,7 +109,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.squareup.okhttp3:okhttp-sse | 5.5.1 | Apache-2.0 | below | https://lysine.dev/okhttp/ |
 | com.squareup.okio:okio | 3.18.2 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
 | com.squareup.okio:okio-jvm | 3.18.2 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
-| com.sun.istack:istack-commons-runtime | 4.2.0 | BSD-3-Clause | below | https://github.com/eclipse-ee4j/jaxb-istack-commons |
+| com.sun.istack:istack-commons-runtime | 4.2.1 | BSD-3-Clause | below | https://github.com/eclipse-ee4j/jaxb-istack-commons |
 | com.sun.mail:jakarta.mail | 2.0.2 | EPL-2.0 / GPL-2.0-with-classpath-exception / BSD-3-Clause | in the jar | http://eclipse-ee4j.github.io/mail |
 | com.twelvemonkeys.common:common-image | 3.15.3 | BSD | below | https://github.com/haraldk/TwelveMonkeys |
 | com.twelvemonkeys.common:common-io | 3.15.3 | BSD | below | https://github.com/haraldk/TwelveMonkeys |
@@ -151,26 +151,26 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | commons-logging:commons-logging | 1.4.0 | Apache-2.0 | in the jar | https://commons.apache.org/proper/commons-logging/ |
 | Eclipse Mylyn WikiText core, repackaged by Play under jj.play | - | EPL-1.0 | below | https://projects.eclipse.org/projects/mylyn.docs |
 | Eclipse Mylyn WikiText Textile, repackaged by Play under jj.play | - | EPL-1.0 | below | https://projects.eclipse.org/projects/mylyn.docs |
-| io.micrometer:micrometer-commons | 1.18.0 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
-| io.micrometer:micrometer-core | 1.18.0 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
-| io.micrometer:micrometer-observation | 1.18.0 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
-| io.micrometer:micrometer-registry-otlp | 1.18.0 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
-| io.micrometer:micrometer-registry-prometheus | 1.18.0 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
-| io.netty:netty-buffer | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-base | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-classes-quic | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-compression | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-http | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-http2 | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-codec-http3 | 4.2.21.Final | Apache-2.0 | below | https://netty.io/netty-codec-http3/ |
-| io.netty:netty-codec-native-quic | 4.2.21.Final | Apache-2.0 | in the jar | https://netty.io/netty-codec-native-quic/ |
-| io.netty:netty-common | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-handler | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-resolver | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-tcnative-boringssl-static | 2.0.86.Final | Apache-2.0 | in the jar | https://github.com/netty/netty-tcnative/netty-tcnative-boringssl-static/ |
-| io.netty:netty-tcnative-classes | 2.0.86.Final | Apache-2.0 | below | https://github.com/netty/netty-tcnative/ |
-| io.netty:netty-transport | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
-| io.netty:netty-transport-native-unix-common | 4.2.21.Final | Apache-2.0 | below | https://netty.io/ |
+| io.micrometer:micrometer-commons | 1.18.1 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
+| io.micrometer:micrometer-core | 1.18.1 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
+| io.micrometer:micrometer-observation | 1.18.1 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
+| io.micrometer:micrometer-registry-otlp | 1.18.1 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
+| io.micrometer:micrometer-registry-prometheus | 1.18.1 | Apache-2.0 | in the jar | https://github.com/micrometer-metrics/micrometer |
+| io.netty:netty-buffer | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-base | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-classes-quic | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-compression | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-http | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-http2 | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-codec-http3 | 4.2.22.Final | Apache-2.0 | below | https://netty.io/netty-codec-http3/ |
+| io.netty:netty-codec-native-quic | 4.2.22.Final | Apache-2.0 | in the jar | https://netty.io/netty-codec-native-quic/ |
+| io.netty:netty-common | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-handler | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-resolver | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-tcnative-boringssl-static | 2.0.87.Final | Apache-2.0 | in the jar | https://github.com/netty/netty-tcnative/netty-tcnative-boringssl-static/ |
+| io.netty:netty-tcnative-classes | 2.0.87.Final | Apache-2.0 | below | https://github.com/netty/netty-tcnative/ |
+| io.netty:netty-transport | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
+| io.netty:netty-transport-native-unix-common | 4.2.22.Final | Apache-2.0 | below | https://netty.io/ |
 | io.opentelemetry.instrumentation:opentelemetry-instrumentation-api | 2.34.0 | Apache-2.0 | below | https://github.com/open-telemetry/opentelemetry-java-instrumentation |
 | io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator | 2.34.0-alpha | Apache-2.0 | below | https://github.com/open-telemetry/opentelemetry-java-instrumentation |
 | io.opentelemetry.instrumentation:opentelemetry-jdbc | 2.34.0-alpha | Apache-2.0 | below | https://github.com/open-telemetry/opentelemetry-java-instrumentation |
@@ -207,7 +207,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | jakarta.persistence:jakarta.persistence-api | 3.2.0 | EPL-2.0 / BSD-3-Clause | in the jar | https://github.com/jakartaee/persistence |
 | jakarta.transaction:jakarta.transaction-api | 2.0.1 | EPL-2.0 / GPL-2.0-with-classpath-exception | in the jar | https://projects.eclipse.org/projects/ee4j.jta |
 | jakarta.validation:jakarta.validation-api | 3.1.1 | Apache-2.0 | below | https://beanvalidation.org |
-| jakarta.xml.bind:jakarta.xml.bind-api | 4.0.5 | BSD-3-Clause | in the jar | https://github.com/jakartaee/jaxb-api |
+| jakarta.xml.bind:jakarta.xml.bind-api | 4.0.6 | BSD-3-Clause | in the jar | https://github.com/jakartaee/jaxb-api |
 | javax.cache:cache-api | 1.1.1 | Apache-2.0 | below | https://github.com/jsr107/jsr107spec |
 | jaxen:jaxen | 2.1.0 | BSD-2-Clause | below | https://jaxen-xpath.github.io/jaxen/ |
 | jregex | 1.2_01 | BSD-3-Clause | in the jar | https://jregex.sourceforge.net |
@@ -286,14 +286,14 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.eclipse.angus:angus-activation | 2.0.3 | BSD-3-Clause | in the jar | https://github.com/eclipse-ee4j/angus-activation |
 | org.freemarker:freemarker | 2.3.32 | Apache-2.0 | in the jar | https://freemarker.apache.org/ |
 | org.gagravarr:vorbis-java-core | 0.10 | Apache-2.0 | in the jar | https://github.com/Gagravarr/VorbisJava |
-| org.glassfish.jaxb:jaxb-core | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
-| org.glassfish.jaxb:jaxb-runtime | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
-| org.glassfish.jaxb:txw2 | 4.0.9 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
+| org.glassfish.jaxb:jaxb-core | 4.0.10 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
+| org.glassfish.jaxb:jaxb-runtime | 4.0.10 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
+| org.glassfish.jaxb:txw2 | 4.0.10 | BSD-3-Clause | in the jar | https://eclipse-ee4j.github.io/jaxb-ri/ |
 | org.hdrhistogram:HdrHistogram | 2.2.2 | Public Domain / BSD-2-Clause | in the jar | http://hdrhistogram.github.io/HdrHistogram/ |
 | org.hibernate.accessor:hibernate-accessor | 0.1.0 | Apache-2.0 | in the jar | https://github.com/hibernate/hibernate-accessor |
 | org.hibernate.models:hibernate-models | 1.3.5 | Apache-2.0 | in the jar | https://github.com/hibernate/hibernate-models |
-| org.hibernate.orm:hibernate-core | 7.4.17.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
-| org.hibernate.orm:hibernate-jcache | 7.4.17.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
+| org.hibernate.orm:hibernate-core | 7.4.18.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
+| org.hibernate.orm:hibernate-jcache | 7.4.18.Final | Apache-2.0 | in the jar | https://hibernate.org/orm |
 | org.hibernate.validator:hibernate-validator | 9.2.0.Final | Apache-2.0 | in the jar | https://hibernate.org/validator |
 | org.java-websocket:Java-WebSocket | 1.6.0 | MIT | below | https://github.com/TooTallNate/Java-WebSocket |
 | org.javassist:javassist | 3.33.0-GA | MPL-1.1 / LGPL-2.1 / Apache-2.0 | below | https://www.javassist.org/ |
@@ -318,12 +318,12 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
-| Play Framework 1.x (tsukhani/play1 fork) | 1.13.138 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
-| tools.jackson.core:jackson-core | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
-| tools.jackson.core:jackson-databind | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
-| tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
-| tools.jackson.dataformat:jackson-dataformat-xml | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformat-xml |
-| tools.jackson.dataformat:jackson-dataformat-yaml | 3.3.0 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-text |
+| Play Framework 1.x (tsukhani/play1 fork) | 1.13.140 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
+| tools.jackson.core:jackson-core | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
+| tools.jackson.core:jackson-databind | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
+| tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
+| tools.jackson.dataformat:jackson-dataformat-xml | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformat-xml |
+| tools.jackson.dataformat:jackson-dataformat-yaml | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-text |
 
 ## Web interface packages
 
@@ -3260,7 +3260,7 @@ project.
 
 ## Trademarks
 
-Eclipse Implementation of JAXB is a trademark of the Eclipse Foundation.
+Eclipse Implementation of JAXB™ is a trademark of the Eclipse Foundation.
 
 ## Copyright
 
@@ -3271,8 +3271,8 @@ source code repository logs.
 ## Declared Project Licenses
 
 This program and the accompanying materials are made available under the terms
-of the Eclipse Distribution License v. 1.0 which is available at
-http://www.eclipse.org/org/documents/edl-v10.php.
+of the Eclipse Distribution License v1.0 which is available at
+https://www.eclipse.org/org/documents/edl-v10.php.
 
 SPDX-License-Identifier: BSD-3-Clause
 
@@ -3280,158 +3280,11 @@ SPDX-License-Identifier: BSD-3-Clause
 
 The project maintains the following source code repositories:
 
-* https://github.com/eclipse-ee4j/jaxb-ri
-* https://github.com/eclipse-ee4j/jaxb-istack-commons
 * https://github.com/eclipse-ee4j/jaxb-dtd-parser
 * https://github.com/eclipse-ee4j/jaxb-fi
+* https://github.com/eclipse-ee4j/jaxb-istack-commons
+* https://github.com/eclipse-ee4j/jaxb-ri
 * https://github.com/eclipse-ee4j/jaxb-stax-ex
-* https://github.com/eclipse-ee4j/jax-rpc-ri
-
-## Third-party Content
-
-This project leverages the following third party content.
-
-Apache Ant (1.10.2)
-
-* License: Apache-2.0 AND W3C AND LicenseRef-Public-Domain
-
-Apache Ant (1.10.2)
-
-* License: Apache-2.0 AND W3C AND LicenseRef-Public-Domain
-
-Apache Felix (1.2.0)
-
-* License: Apache License, 2.0
-
-args4j (2.33)
-
-* License: MIT License
-
-dom4j (1.6.1)
-
-* License: Custom license based on Apache 1.1
-
-file-management (3.0.0)
-
-* License: Apache-2.0
-* Project: https://maven.apache.org/shared/file-management/
-* Source:
-   https://svn.apache.org/viewvc/maven/shared/tags/file-management-3.0.0/
-
-JUnit (4.12)
-
-* License: Eclipse Public License
-
-JUnit (4.12)
-
-* License: Eclipse Public License
-
-maven-compat (3.5.2)
-
-* License: Apache-2.0
-* Project: https://maven.apache.org/ref/3.5.2/maven-compat/
-* Source:
-   https://mvnrepository.com/artifact/org.apache.maven/maven-compat/3.5.2
-
-maven-core (3.5.2)
-
-* License: Apache-2.0
-* Project: https://maven.apache.org/ref/3.5.2/maven-core/index.html
-* Source: https://mvnrepository.com/artifact/org.apache.maven/maven-core/3.5.2
-
-maven-plugin-annotations (3.5)
-
-* License: Apache-2.0
-* Project: https://maven.apache.org/plugin-tools/maven-plugin-annotations/
-* Source:
-   https://github.com/apache/maven-plugin-tools/tree/master/maven-plugin-annotations
-
-maven-plugin-api (3.5.2)
-
-* License: Apache-2.0
-
-maven-resolver-api (1.1.1)
-
-* License: Apache-2.0
-
-maven-resolver-api (1.1.1)
-
-* License: Apache-2.0
-
-maven-resolver-connector-basic (1.1.1)
-
-* License: Apache-2.0
-
-maven-resolver-impl (1.1.1)
-
-* License: Apache-2.0
-
-maven-resolver-spi (1.1.1)
-
-* License: Apache-2.0
-
-maven-resolver-transport-file (1.1.1)
-
-* License: Apache-2.0
-* Project: https://maven.apache.org/resolver/maven-resolver-transport-file/
-* Source:
-   https://github.com/apache/maven-resolver/tree/master/maven-resolver-transport-file
-
-maven-resolver-util (1.1.1)
-
-* License: Apache-2.0
-
-maven-settings (3.5.2)
-
-* License: Apache-2.0
-* Source:
-   https://mvnrepository.com/artifact/org.apache.maven/maven-settings/3.5.2
-
-OSGi Service Platform Core Companion Code (6.0)
-
-* License: Apache License, 2.0
-
-plexus-archiver (3.5)
-
-* License: Apache-2.0
-* Project: https://codehaus-plexus.github.io/plexus-archiver/
-* Source: https://github.com/codehaus-plexus/plexus-archiver
-
-plexus-io (3.0.0)
-
-* License: Apache-2.0
-
-plexus-utils (3.1.0)
-
-* License: Apache- 2.0 or Apache- 1.1 or BSD or Public Domain or Indiana
-   University Extreme! Lab Software License V1.1.1 (Apache 1.1 style)
-
-relaxng-datatype (1.0)
-
-* License: New BSD license
-
-Sax (0.2)
-
-* License: SAX-PD
-* Project: http://www.megginson.com/downloads/SAX/
-* Source: http://sourceforge.net/project/showfiles.php?group_id=29449
-
-testng (6.14.2)
-
-* License: Apache-2.0 AND (MIT OR GPL-1.0+)
-* Project: https://testng.org/doc/index.html
-* Source: https://github.com/cbeust/testng
-
-wagon-http-lightweight (3.0.0)
-
-* License: Pending
-* Project: https://maven.apache.org/wagon/
-* Source:
-   https://mvnrepository.com/artifact/org.apache.maven.wagon/wagon-http-lightweight/3.0.0
-
-xz for java (1.8)
-
-* License: LicenseRef-Public-Domain
 
 ## Cryptography
 
