@@ -1,15 +1,23 @@
 import channels.Channel;
+import channels.ChannelTransport;
 import channels.SlackChannel;
 import channels.SlackChannel.DeliveryOutcome;
+import channels.SlackSocketModeRunner;
 import channels.SlackWebApi;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.slack.api.methods.response.auth.AuthTestResponse;
+import models.Agent;
+import models.SlackBinding;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.AgentService;
+import services.EventLogger;
+import services.Tx;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -21,12 +29,9 @@ import java.util.Objects;
  * header parsing, and the Events API inbound parsing branches (envelope guards,
  * own-bot drop, mention detection, files[] extraction with URL fallback).
  *
- * <p>Paths that put bytes on the wire to slack.com ({@code postOnce}, the happy
- * paths of {@code startStream}/{@code appendStream}/{@code stopStream}/
- * {@code postText}/{@code editMessage}/{@code setAssistantStatus}, and the
- * post-resolution leg of {@code sendForDeliveryLive}) are intentionally not
- * exercised — {@code SlackChannel.slack} is a static final SDK client with no
- * injectable seam, so those need a live workspace.
+ * <p>Paths that put bytes on the wire go to a stand-in a test installs with
+ * {@link SlackChannel#installForTest}; in test mode one whose token has none is
+ * refused before it leaves the JVM, which the JF-1456 tests at the end pin.
  */
 class SlackChannelTest extends UnitTest {
 
@@ -332,5 +337,76 @@ class SlackChannelTest extends UnitTest {
                 "url_private_download wins over url_private");
         assertEquals(2048L, direct.sizeBytes());
         assertEquals("slack_audio", direct.subtype());
+    }
+
+    // ── JF-1456: in test mode no Slack call leaves the JVM ──
+
+    private static final String REFUSED =
+            " refused in test mode: no stand-in for its token (SlackChannel.installForTest)";
+
+    private static String unstoodToken() {
+        return "xoxb-" + "jf1456-" + System.nanoTime();
+    }
+
+    @Test
+    void aSendWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() {
+        var sent = new boolean[] {true};
+        var token = unstoodToken();
+        var events = EventLogger.captureForTest(() -> sent[0] = SlackChannel.sendMessage("C1456", "hi", null, token));
+
+        assertFalse(sent[0]);
+        assertEquals(List.of("ERROR Slack's chat.postMessage" + REFUSED,
+                        "WARN Send failed: Slack's chat.postMessage" + REFUSED),
+                events.stream().map(e -> e.level() + " " + e.message()).toList());
+    }
+
+    @Test
+    void aSlackWebApiCallWhoseTokenHasNoStandInIsRefusedToo() {
+        assertEquals(new SlackWebApi.AuthTestResult(false, null, null, null, null, "Slack's auth.test" + REFUSED),
+                SlackWebApi.authTest(unstoodToken()));
+    }
+
+    @Test
+    void aSlackWebApiCallGoesToTheStandInInstalledForItsToken() throws Exception {
+        try (var slackApi = new SlackWebApiStandIn()) {
+            var token = slackApi.install(unstoodToken());
+
+            assertEquals("1700.000300", SlackWebApi.postMessageWithBlocks(token, "C1456", null, "Approve?", List.of()));
+            // The stand-in's SDK first asks auth.test for the token's team.
+            assertEquals(List.of("chat.postMessage"),
+                    slackApi.methods().stream().filter(m -> !m.equals("auth.test")).toList());
+        }
+    }
+
+    @Test
+    void aSocketModeConnectionIsRefusedInTestModeToo() {
+        var agent = Tx.run(() -> AgentService.create("jf1456-socket-" + System.nanoTime(), "openrouter", "gpt-4.1"));
+        var bindingId = Tx.run(() -> {
+            var b = new SlackBinding();
+            b.agent = Agent.findById(agent.id);
+            b.botToken = unstoodToken();
+            b.appToken = "xapp-" + "jf1456-" + System.nanoTime();
+            b.signingSecret = "jf1456-signing-secret";
+            b.transport = ChannelTransport.SOCKET;
+            b.enabled = true;
+            b.save();
+            return b.id;
+        });
+        try {
+            var failure = "Socket Mode connect failed for binding " + bindingId + ": ";
+            var events = EventLogger.captureForTest(SlackSocketModeRunner::reconcile);
+
+            assertEquals(List.of(failure + "Slack's apps.connections.open" + REFUSED),
+                    events.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith(failure)).toList());
+            assertFalse(SlackSocketModeRunner.activeBindingIds().contains(bindingId));
+        } finally {
+            Tx.run(() -> {
+                SlackBinding b = SlackBinding.findById(bindingId);
+                if (b != null) b.delete();
+                Agent a = Agent.findById(agent.id);
+                if (a != null) AgentService.delete(a);
+                return null;
+            });
+        }
     }
 }

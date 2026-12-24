@@ -3,7 +3,6 @@ import channels.QuotedReply;
 import channels.SlackChannel;
 import channels.SlackInbound;
 import com.google.gson.JsonObject;
-import com.sun.net.httpserver.HttpServer;
 import models.Agent;
 import models.Conversation;
 import models.DeliveredMessage;
@@ -16,15 +15,8 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.Tx;
 
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import static org.awaitility.Awaitility.await;
 
@@ -184,7 +176,7 @@ class SlackThreadReplyTest extends UnitTest {
             var binding = Tx.run(() -> {
                 var b = new SlackBinding();
                 b.agent = Agent.findById(agent.id);
-                b.botToken = slack.token;
+                b.botToken = slack.install("jf726-bot-token-" + System.nanoTime());
                 b.signingSecret = "jf726-signing-secret";
                 b.transport = ChannelTransport.HTTP;
                 b.webhookBaseUrl = "https://example.com";
@@ -250,53 +242,5 @@ class SlackThreadReplyTest extends UnitTest {
     private static boolean storedReadOutsideContent(long conversationId) {
         return Tx.run(() -> JPA.em().createQuery("SELECT c.readOutsideContent FROM Conversation c WHERE c.id = :id",
                 Boolean.class).setParameter("id", conversationId).getSingleResult());
-    }
-
-    /**
-     * Slack's Web API on 127.0.0.1, where {@link SlackChannel#installForTest} points every call made with
-     * {@link #token}: it answers each one {@code ok} and records the {@code text} or {@code markdown_text} it carried.
-     */
-    private static final class SlackWebApiStandIn implements AutoCloseable {
-        final String token = "jf726-bot-token-" + System.nanoTime();
-        private final HttpServer server;
-        private final ExecutorService threads = Executors.newCachedThreadPool();
-        private final List<String> texts = new CopyOnWriteArrayList<>();
-
-        SlackWebApiStandIn() throws IOException {
-            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.setExecutor(threads);
-            server.createContext("/", exchange -> {
-                try {
-                    var form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                    for (var field : form.split("&")) {
-                        if (field.startsWith("text=") || field.startsWith("markdown_text=")) {
-                            texts.add(URLDecoder.decode(field.substring(field.indexOf('=') + 1), StandardCharsets.UTF_8));
-                        }
-                    }
-                    var body = "{\"ok\":true,\"ts\":\"1700.000300\"}".getBytes(StandardCharsets.UTF_8);
-                    exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    exchange.sendResponseHeaders(200, body.length);
-                    exchange.getResponseBody().write(body);
-                } finally {
-                    exchange.close();
-                }
-            });
-            server.start();
-            SlackChannel.installForTest(token, "http://127.0.0.1:" + server.getAddress().getPort() + "/api/");
-        }
-
-        List<String> texts() {
-            return List.copyOf(texts);
-        }
-
-        @Override
-        public void close() throws Exception {
-            try {
-                SlackChannel.clearForTest(token);
-            } finally {
-                server.stop(0);
-                threads.shutdownNow();
-            }
-        }
     }
 }

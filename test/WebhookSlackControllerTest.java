@@ -43,6 +43,9 @@ class WebhookSlackControllerTest extends FunctionalTest {
     private static final String SIGNING_SECRET = "slack-signing-secret-fixture";
     private static final String BOT_USER_ID = "UBOT0001";
 
+    /** Slack's Web API for every binding a test seeds. */
+    private final SlackWebApiStandIn slackApi = new SlackWebApiStandIn();
+
     /** A served message without a {@code user_profile} looks up its sender's name. */
     private SlackUserInfoFixture slackUsers;
 
@@ -57,8 +60,22 @@ class WebhookSlackControllerTest extends FunctionalTest {
     }
 
     @AfterEach
-    void putBackUsersInfo() {
-        slackUsers.close();
+    void putBackSlack() throws Exception {
+        try {
+            slackUsers.close();
+        } finally {
+            slackApi.close();
+        }
+    }
+
+    /**
+     * A served message's turn posts its reply after the request has returned: wait for it, so nothing reaches Slack's
+     * Web API once the test has put the stand-in back.
+     */
+    private void awaitPosts(int count) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(count,
+                slackApi.methods().stream().filter("chat.postMessage"::equals).count(),
+                "the served messages' replies reached Slack"));
     }
 
     /** Seed an enabled binding (with a cached bot user id) and return its id. */
@@ -76,7 +93,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
             agent.save();
             var b = new SlackBinding();
             b.agent = agent;
-            b.botToken = "xoxb-test-" + System.nanoTime();
+            b.botToken = slackApi.install("xoxb-test-" + System.nanoTime());
             b.signingSecret = SIGNING_SECRET;
             b.botUserId = botUserId;
             b.transport = ChannelTransport.HTTP;
@@ -97,7 +114,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
             agent.save();
             var b = new SlackBinding();
             b.agent = agent;
-            b.botToken = "xoxb-main-" + System.nanoTime();
+            b.botToken = slackApi.install("xoxb-main-" + System.nanoTime());
             b.signingSecret = SIGNING_SECRET;
             b.botUserId = BOT_USER_ID;
             b.ownerUserId = ownerUserId;
@@ -212,25 +229,27 @@ class WebhookSlackControllerTest extends FunctionalTest {
      * Every well-signed event yields a synchronous 200 — whether it's processed
      * (message, slash, file_share) or dropped at parse time (non-message subtype,
      * bot message). The parse + dispatch decision runs on the dispatch virtual
-     * thread; here we pin only the 200 contract Slack relies on. The self-loop
-     * guard (own bot user id) is covered separately below — it depends on the
-     * seeded {@code botUserId}.
+     * thread; here we pin only the 200 contract Slack relies on, then wait for the
+     * {@code posts} a processed event makes: its turn's reply, and a refused file's
+     * notice. The self-loop guard (own bot user id) is covered separately below — it
+     * depends on the seeded {@code botUserId}.
      */
     @ParameterizedTest(name = "signedEventReturns200[{0}]")
     @CsvSource(delimiter = '|', value = {
-            "non-message event   | {\"type\":\"event_callback\",\"event\":{\"type\":\"reaction_added\"}}",
-            "plain message       | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"hi\"}}",
-            "slash command       | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"/new\"}}",
+            "non-message event   | 0 | {\"type\":\"event_callback\",\"event\":{\"type\":\"reaction_added\"}}",
+            "plain message       | 1 | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"hi\"}}",
+            "slash command       | 1 | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"/new\"}}",
             // A non-Slack file host is refused before a socket opens; files.slack.com made the inbound thread call Slack.
-            "file_share          | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"subtype\":\"file_share\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"pic\",\"files\":[{\"id\":\"F1\",\"name\":\"p.png\",\"mimetype\":\"image/png\",\"size\":10,\"url_private_download\":\"https://127.0.0.1/files-pri/T/F1/p.png\"}]}}",
-            "bot message dropped | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"bot_id\":\"B789\",\"text\":\"echo\"}}"
+            "file_share          | 2 | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"subtype\":\"file_share\",\"channel\":\"C123\",\"user\":\"U456\",\"text\":\"pic\",\"files\":[{\"id\":\"F1\",\"name\":\"p.png\",\"mimetype\":\"image/png\",\"size\":10,\"url_private_download\":\"https://127.0.0.1/files-pri/T/F1/p.png\"}]}}",
+            "bot message dropped | 0 | {\"type\":\"event_callback\",\"event\":{\"type\":\"message\",\"channel\":\"C123\",\"bot_id\":\"B789\",\"text\":\"echo\"}}"
     })
-    void signedEventReturns200(String label, String body) {
+    void signedEventReturns200(String label, int posts, String body) {
         var id = seedBinding();
         var ts = String.valueOf(Instant.now().getEpochSecond());
         var sig = hmac(body, ts);
         var response = postWithSlackHeaders(id, body, ts, sig);
         assertEquals(200, response.status.intValue(), "event '" + label + "' must return 200");
+        awaitPosts(posts);
     }
 
     @Test
@@ -400,6 +419,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
 
         assertEquals(List.of("Message received from U456 in C123"),
                 accessLines("U456", () -> assertEquals(200, postWithSlackHeaders(id, body, ts, sig).status.intValue())));
+        awaitPosts(1);
     }
 
     @Test
@@ -435,6 +455,7 @@ class WebhookSlackControllerTest extends FunctionalTest {
                     assertEquals(200, postWithSlackHeaders(id, body, ts, sig).status.intValue());
                 });
         assertEquals(1, duplicates.size(), () -> "the redelivered event must be logged as one duplicate drop: " + duplicates);
+        awaitPosts(1);
     }
 
     // ── JCLAW-783: pre-auth ingress gate (rate-limit + body cap before DB/parse) ──

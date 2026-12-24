@@ -16,6 +16,7 @@ import models.SlackBinding;
 import models.WhatsAppBinding;
 import models.WhatsAppTransport;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.AgentService;
@@ -39,6 +40,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 class ChannelQueueSenderNameTest extends UnitTest {
 
     private static final String SLACK_BOT = "B0889";
+
+    /** Slack's Web API for every bot token {@link #botToken} mints. */
+    private final SlackWebApiStandIn slackApi = new SlackWebApiStandIn();
+
+    @AfterEach
+    void putBackSlack() throws Exception {
+        slackApi.close();
+    }
 
     @Test
     void aSlackMessageThatWaitsKeepsItsSendersDisplayNameElseRealNameElseNone() {
@@ -76,6 +85,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
             assertEquals(Arrays.asList(null, "Mei Lin"), waitingSenderNames(convo, "slack", 2));
             assertEquals(List.of("U601"), slack.asked());
             assertEquals(Arrays.asList(null, "Mei Lin"), restoredSenderNames(convo, 2));
+            awaitQueuedNotices(2);
         } finally {
             forget(convo, binding);
         }
@@ -104,6 +114,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
 
             assertEquals(Arrays.asList(null, null, "Arjun Nair"), waitingSenderNames(convo, "slack", 3));
             assertEquals(List.of("U602"), slack.asked());
+            awaitQueuedNotices(3);
         } finally {
             forget(convo, binding);
         }
@@ -121,6 +132,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
             assertEquals(List.of("Mei Lin"), waitingSenderNames(convo, "slack", 1));
             assertEquals(List.of(), slack.asked());
             assertNull(SlackMemberNames.held(binding.id, binding.teamId, "U603"));
+            awaitQueuedNotices(1);
         } finally {
             forget(convo, binding);
         }
@@ -153,6 +165,7 @@ class ChannelQueueSenderNameTest extends UnitTest {
                             + "is missing the users:read scope. Add it under OAuth & Permissions → Bot Token Scopes, "
                             + "then reinstall the app to the workspace."),
                     warnings.stream().map(EventLogger.Captured::message).toList());
+            awaitQueuedNotices(3);
         } finally {
             forget(convo, binding);
         }
@@ -296,8 +309,8 @@ class ChannelQueueSenderNameTest extends UnitTest {
     }
 
     /**
-     * A message that waits sends nothing to Slack, since a send needs a turn or a thread, so a token here only lets the
-     * member-name lookup run, against {@link SlackUserInfoFixture}.
+     * A token here lets the member-name lookup run, against {@link SlackUserInfoFixture}, and sends each waiting
+     * message's queued notice to {@link #slackApi}.
      */
     private static SlackBinding slackBinding(Agent agent, String botToken) {
         return Tx.run(() -> {
@@ -316,8 +329,15 @@ class ChannelQueueSenderNameTest extends UnitTest {
         });
     }
 
-    private static String botToken() {
-        return "xoxb-" + "jf1246-" + System.nanoTime();
+    private String botToken() {
+        return slackApi.install("xoxb-" + "jf1246-" + System.nanoTime());
+    }
+
+    /** Each waiting message posts its queued notice once it has queued, after the queue shows it. */
+    private void awaitQueuedNotices(int count) {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(count,
+                slackApi.methods().stream().filter("chat.postMessage"::equals).count(),
+                "each waiting message's queued notice reached Slack"));
     }
 
     /** Waits until the member's lookup has left its answer, a failure's included. */

@@ -10,9 +10,12 @@ import com.slack.api.methods.MethodsClient;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.request.chat.ChatPostMessageRequest;
 import com.slack.api.model.event.MessageEvent;
+import com.slack.api.util.http.SlackHttpClient;
 import com.slack.api.util.json.GsonFactory;
 import org.jspecify.annotations.Nullable;
+import play.Play;
 import services.EventLogger;
+import utils.HttpFactories;
 import utils.RetryScheduler;
 
 import java.io.File;
@@ -76,10 +79,10 @@ public class SlackChannel implements Channel {
     }
 
     /**
-     * Test-only: every Web API call this class makes with {@code botToken} goes to {@code methodsUrlPrefix}, as
-     * {@code http://127.0.0.1:<port>/api/}, in place of Slack, from any thread, as
-     * {@code TelegramChannel.installForTest} does for the Bot API. {@link #clearForTest} undoes it. The calls
-     * {@link SlackWebApi} and {@link SlackFileUploader} make with the token still go to slack.com.
+     * Test-only: every Web API call made with {@code botToken}, by this class, {@link SlackWebApi} or
+     * {@link SlackFileUploader}, goes to {@code methodsUrlPrefix}, as {@code http://127.0.0.1:<port>/api/}, in place
+     * of Slack, from any thread, as {@code TelegramChannel.installForTest} does for the Bot API.
+     * {@link #clearForTest} undoes it.
      */
     public static void installForTest(String botToken, String methodsUrlPrefix) {
         var config = new SlackConfig();
@@ -93,8 +96,41 @@ public class SlackChannel implements Channel {
         if (standIn != null) standIn.close();
     }
 
-    private static MethodsClient methods(String botToken) {
-        return STAND_INS_FOR_TEST.getOrDefault(botToken, slack).methods(botToken);
+    /**
+     * The Web API client every Slack call made with {@code botToken} goes through: its stand-in's, if a test installed
+     * one, else {@link #sdk}'s.
+     */
+    static MethodsClient methods(@Nullable String botToken) {
+        var standIn = botToken == null ? null : STAND_INS_FOR_TEST.get(botToken);
+        return (standIn != null ? standIn : sdk()).methods(botToken);
+    }
+
+    /**
+     * The SDK every Slack call goes through, a Socket Mode connection's included. In test mode it is
+     * {@link RefusedInTestMode}'s, so a test that forgot {@link #installForTest} reaches no Slack server, as made-up
+     * tokens did on every run, logging Slack's {@code invalid_auth} (JF-1456).
+     */
+    static Slack sdk() {
+        return Play.runningInTestMode() ? RefusedInTestMode.SLACK : slack;
+    }
+
+    /** Fails each call at once with an {@link IOException} naming the method, which it also logs as an error. */
+    private static final class RefusedInTestMode {
+        static final Slack SLACK = build();
+
+        private static Slack build() {
+            var config = new SlackConfig();
+            // On, each new token would first ask auth.test for its team, and log that refusal a second time.
+            config.setStatsEnabled(false);
+            var refusing = HttpFactories.general().newBuilder().addInterceptor(chain -> {
+                var method = chain.request().url().pathSegments().getLast();
+                var refusal = ("Slack's %s refused in test mode: no stand-in for its token"
+                        + " (SlackChannel.installForTest)").formatted(method);
+                EventLogger.error(CHANNEL, null, CHANNEL_NAME, refusal);
+                throw new IOException(refusal);
+            }).build();
+            return Slack.getInstance(config, new SlackHttpClient(refusing));
+        }
     }
 
     @Override

@@ -1,6 +1,5 @@
 package channels;
 
-import com.slack.api.Slack;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.request.files.FilesCompleteUploadExternalRequest;
 import okhttp3.MediaType;
@@ -45,8 +44,6 @@ public final class SlackFileUploader {
     private static final String CHANNEL_NAME = "slack";
     private static final List<String> SLACK_HOST_SUFFIXES =
             List.of(".slack.com", ".slack-edge.com", ".slack-files.com");
-
-    private static final Slack slack = Slack.getInstance();
 
     /** SSRF-hardened client for the presigned-URL POST (60s write window for large
      *  uploads, matching the Telegram upload timeout). */
@@ -134,7 +131,7 @@ public final class SlackFileUploader {
             @Override
             public @Nullable UploadUrl getUploadUrl(String botToken, String filename, long length) {
                 try {
-                    var resp = slack.methods(botToken)
+                    var resp = SlackChannel.methods(botToken)
                             .filesGetUploadURLExternal(r -> r.filename(filename).length((int) length));
                     if (resp.isOk()) return new UploadUrl(resp.getUploadUrl(), resp.getFileId());
                     warn("getUploadURLExternal: " + resp.getError());
@@ -171,7 +168,7 @@ public final class SlackFileUploader {
                 try {
                     var detail = FilesCompleteUploadExternalRequest.FileDetails.builder()
                             .id(fileId).title(title).build();
-                    var resp = slack.methods(botToken).filesCompleteUploadExternal(r -> r
+                    var resp = SlackChannel.methods(botToken).filesCompleteUploadExternal(r -> r
                             .files(List.of(detail))
                             .channelId(channelId)
                             .initialComment(initialComment)

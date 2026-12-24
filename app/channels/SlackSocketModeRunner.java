@@ -2,7 +2,6 @@ package channels;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.slack.api.Slack;
 import com.slack.api.socket_mode.SocketModeClient;
 import models.SlackBinding;
 import services.EventLogger;
@@ -103,7 +102,7 @@ public final class SlackSocketModeRunner {
         }
         var bindingId = binding.id;
         try {
-            var client = Slack.getInstance().socketMode(binding.appToken, SocketModeClient.Backend.JavaWebSocket);
+            var client = SlackChannel.sdk().socketMode(binding.appToken, SocketModeClient.Backend.JavaWebSocket);
             client.setAutoReconnectEnabled(true);
             client.addWebSocketMessageListener(message ->
                     routeMessage(bindingId, client::sendSocketModeResponse, message));

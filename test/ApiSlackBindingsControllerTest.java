@@ -4,6 +4,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.SlackBinding;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,12 +30,10 @@ import java.util.stream.Collectors;
  * companion to {@code WebhookSlackControllerTest} (the webhook side).
  *
  * <p>The controller probes Slack's {@code auth.test} on create (and on a
- * token-changing update) to cache the bot's user id. That probe is best-effort:
- * a fixture token yields {@code ok=false} (or an IOException offline), so the
- * binding still saves — we just don't assert the cached {@code botUserId}.
- * Validation/conflict cases short-circuit before the probe (no network); only the
- * single create-success test below exercises it, so the suite touches the network
- * at most once.
+ * token-changing update) to cache the bot's user id, and {@code conversations.list}
+ * for the delivery-scope warning. Both are stubbed for every test to answer as Slack
+ * answers a made-up token, {@code invalid_auth}, so no request reaches Slack; a test
+ * that needs another answer swaps in its own.
  */
 class ApiSlackBindingsControllerTest extends FunctionalTest {
 
@@ -51,10 +50,22 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
         }
     }
 
+    private SlackWebApi.AuthTester liveAuthTester;
+    private SlackWebApi.ScopeProber liveScopeProber;
+
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
+        liveAuthTester = swapAuthTester(_ -> new SlackWebApi.AuthTestResult(false, null, null, null, null,
+                "invalid_auth"));
+        liveScopeProber = swapScopeProber(_ -> "invalid_auth");
+    }
+
+    @AfterEach
+    void putBackSlack() {
+        swapAuthTester(liveAuthTester);
+        swapScopeProber(liveScopeProber);
     }
 
     private void login() {

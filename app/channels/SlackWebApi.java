@@ -2,7 +2,6 @@ package channels;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.slack.api.Slack;
 import com.slack.api.methods.SlackApiException;
 import com.slack.api.methods.response.auth.AuthTestResponse;
 import com.slack.api.methods.response.users.UsersInfoResponse;
@@ -24,14 +23,11 @@ import java.util.stream.Stream;
 
 /**
  * Thin Slack Web API helper shared across the Slack epic (JCLAW-441 foundation).
- * Uses the same shared {@link Slack} instance as {@link SlackChannel}; each call
- * is per-token via {@code methods(token)}. The action-tool and resolution stories
+ * Each call goes through {@link SlackChannel#methods} for its token, as
+ * {@link SlackChannel}'s own do. The action-tool and resolution stories
  * (JCLAW-347/355) extend this with reactions/pins/users.info etc.
  */
 public final class SlackWebApi {
-
-    /** Shared SDK entry point; {@code methods(token)} yields a per-token client. */
-    private static final Slack slack = Slack.getInstance();
 
     private SlackWebApi() {}
 
@@ -154,7 +150,7 @@ public final class SlackWebApi {
      *  callers don't confuse it with the name path's {@code channels:read} gap. Never throws. */
     private static ChannelResolution openDmLive(String botToken, String userId) {
         try {
-            var resp = slack.methods(botToken).conversationsOpen(r -> r.users(List.of(userId)));
+            var resp = SlackChannel.methods(botToken).conversationsOpen(r -> r.users(List.of(userId)));
             if (resp.isOk() && resp.getChannel() != null) {
                 return new ChannelResolution(resp.getChannel().getId(), null);
             }
@@ -179,7 +175,7 @@ public final class SlackWebApi {
             String cursor = null;
             do {
                 final String c = cursor;
-                var resp = slack.methods(botToken).conversationsList(r -> r
+                var resp = SlackChannel.methods(botToken).conversationsList(r -> r
                         .types(List.of(ConversationType.PUBLIC_CHANNEL, ConversationType.PRIVATE_CHANNEL))
                         .excludeArchived(true)
                         .limit(1000)
@@ -229,7 +225,7 @@ public final class SlackWebApi {
 
     private static @Nullable String probeListScopeLive(String botToken) {
         try {
-            var resp = slack.methods(botToken).conversationsList(r -> r
+            var resp = SlackChannel.methods(botToken).conversationsList(r -> r
                     .types(List.of(ConversationType.PUBLIC_CHANNEL, ConversationType.PRIVATE_CHANNEL))
                     .limit(1));
             return resp.isOk() ? null : resp.getError();
@@ -357,7 +353,7 @@ public final class SlackWebApi {
                                                          String fallbackText, List<LayoutBlock> blocks) {
         if (botToken == null || botToken.isBlank()) return null;
         try {
-            var resp = slack.methods(botToken).chatPostMessage(r -> r
+            var resp = SlackChannel.methods(botToken).chatPostMessage(r -> r
                     .channel(channelId).threadTs(threadTs).text(fallbackText).blocks(blocks));
             return resp.isOk() ? resp.getTs() : null;
         } catch (IOException | SlackApiException _) {
@@ -374,7 +370,7 @@ public final class SlackWebApi {
                                                   String fallbackText, List<LayoutBlock> blocks) {
         if (botToken == null || botToken.isBlank()) return false;
         try {
-            return slack.methods(botToken).chatUpdate(r -> r
+            return SlackChannel.methods(botToken).chatUpdate(r -> r
                     .channel(channelId).ts(ts).text(fallbackText).blocks(blocks)).isOk();
         } catch (IOException | SlackApiException _) {
             return false;
@@ -417,7 +413,7 @@ public final class SlackWebApi {
 
     private static AuthTestResult authTestLive(String botToken) {
         try {
-            return authTestResult(slack.methods(botToken).authTest(r -> r));
+            return authTestResult(SlackChannel.methods(botToken).authTest(r -> r));
         } catch (IOException | SlackApiException e) {
             return new AuthTestResult(false, null, null, null, null, e.getMessage());
         }
@@ -448,7 +444,7 @@ public final class SlackWebApi {
 
     private static UserNameLookup userInfoLive(String botToken, String userId) {
         try {
-            return userNameResult(slack.methods(botToken).usersInfo(r -> r.user(userId)));
+            return userNameResult(SlackChannel.methods(botToken).usersInfo(r -> r.user(userId)));
         } catch (IOException | SlackApiException e) {
             return failed(e);
         }
