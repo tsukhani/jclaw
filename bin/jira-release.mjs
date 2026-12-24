@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Records a release in Jira for /deploy: the tickets a range of commits ships, the release as their Fix Version, and
 // Done for those still in Review (JF-462). Closes a ticket no commit names, with its reason, drops one that delivered
-// nothing out of what Jira counts as delivered (JF-555), and audits which tickets are out of step with main (JF-504).
+// nothing out of what Jira counts as delivered (JF-555), audits which tickets are out of step with main (JF-504), and
+// gives tickets their story points (JF-1415).
 // Contract and exit codes: bin/README.md.
 
 import { spawnSync } from "node:child_process";
@@ -17,8 +18,11 @@ const TIMEOUT_MS = 30_000;
 const VERSION = /^v\d+\.\d+\.\d+$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const KEY = /^JF-\d+$/;
+const ESTIMATE = /^(JF-\d+)=(\d+)$/;
+/** The scale the project's estimates use, as /backlog-grooming sizes a story. */
+const SCALE = new Set([1, 2, 3, 5, 8, 13]);
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
-  + "close <key> <reason>, drop <key> <reason>, or audit [<from>]";
+  + "close <key> <reason>, drop <key> <reason>, audit [<from>], or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13";
 const PAGE = 100;
 
 /**
@@ -218,6 +222,46 @@ async function drop(call, [key, reason]) {
   return { code: 0, lines: [cleared.length > 0 ? report() : `${head} Nothing to clear.`] };
 }
 
+const pointsOf = (n) => `${n} point${n === 1 ? "" : "s"}`;
+
+/** Jira's own words for a refusal, after a colon, or nothing when its body names none. */
+function refusalOf(answer) {
+  try {
+    const { errorMessages = [], errors = {} } = answer.json() ?? {};
+    const said = [...errorMessages, ...Object.values(errors)].filter((m) => typeof m === "string" && m.trim() !== "");
+    return said.length > 0 ? `: ${said.join("; ")}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Gives each ticket its story points through the board's estimation endpoint, the one write of a field on no edit
+ * screen. It leaves an estimate already there, since re-estimating is the operator's call, and an epic, whose stories
+ * carry its points and would count them twice in a sprint's sum.
+ */
+async function estimate(call, pairs) {
+  const lines = [];
+  let left = false;
+  for (const [key, points] of pairs) {
+    const issue = await call("GET", `/rest/agile/1.0/issue/${key}?fields=issuetype,${POINTS}`);
+    if (issue.status !== 200) return { code: 2, lines: [...lines, `Jira answered ${issue.status} for ${key}`] };
+    const fields = issue.json().fields ?? {};
+    if (fields.issuetype?.name === "Epic") {
+      lines.push(`${key}: an epic, left without points, since its stories carry them.`);
+      left = true;
+    } else if (typeof fields[POINTS] === "number") {
+      lines.push(`${key}: left at ${pointsOf(fields[POINTS])}, since it is already estimated.`);
+      left = true;
+    } else {
+      const put = await call("PUT", `/rest/agile/1.0/issue/${key}/estimation?boardId=${BOARD}`, { value: points });
+      if (put.status !== 200) return { code: 2, lines: [...lines, `Jira answered ${put.status} to estimating ${key}${refusalOf(put)}`] };
+      lines.push(`${key}: ${pointsOf(points)}.`);
+    }
+  }
+  return { code: left ? 1 : 0, lines };
+}
+
 const releasedIn = (fields) => (fields?.fixVersions ?? []).filter((v) => v.released).map((v) => v.name);
 
 /**
@@ -291,8 +335,8 @@ function fromGit(command, rest, cwd) {
 }
 
 /**
- * 0 when everything asked was done or audit found everything in step, 1 when close or drop refused or audit listed a
- * ticket, 2 when an argument was malformed or git or Jira refused or could not be asked.
+ * 0 when everything asked was done or audit found everything in step, 1 when close or drop refused, audit listed a
+ * ticket or estimate left one as it was, 2 when an argument was malformed or git or Jira refused or could not be asked.
  */
 export async function run(args, { configPath, cwd }) {
   const [command, ...rest] = args;
@@ -308,7 +352,9 @@ export async function run(args, { configPath, cwd }) {
   const closeArgs = command === "close" && keyAndReason;
   const dropArgs = command === "drop" && keyAndReason;
   const auditArgs = command === "audit" && rest.length <= 1;
-  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs) return { code: 2, lines: [USAGE] };
+  const pairs = rest.map((arg) => ESTIMATE.exec(arg)).map((m) => m && [m[1], Number(m[2])]);
+  const estimateArgs = command === "estimate" && pairs.length > 0 && pairs.every((p) => p && SCALE.has(p[1]));
+  if (!recordArgs && !doneArgs && !closeArgs && !dropArgs && !auditArgs && !estimateArgs) return { code: 2, lines: [USAGE] };
   const { result, range } = closeArgs || dropArgs || auditArgs ? fromGit(command, rest, cwd) : {};
   if (result) return result;
   let jira;
@@ -323,6 +369,7 @@ export async function run(args, { configPath, cwd }) {
     if (recordArgs) return await record(call, rest);
     if (doneArgs) return await done(call, rest);
     if (closeArgs) return await close(call, rest);
+    if (estimateArgs) return await estimate(call, pairs);
     return await (dropArgs ? drop(call, rest) : audit(call, range));
   } catch (error) {
     return { code: 2, lines: [`Jira could not be asked: ${error.message}`] };

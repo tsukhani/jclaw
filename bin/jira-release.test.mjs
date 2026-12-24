@@ -15,7 +15,7 @@ import { jiraFrom, ticketKeys } from "./jira-release.mjs";
 const SCRIPT = join(resolve(dirname(fileURLToPath(import.meta.url))), "jira-release.mjs");
 const TOKEN = "stand-in-token-123";
 const USAGE = "give tickets <from> <to>, record <vX.Y.Z> <YYYY-MM-DD> <description> [<key>…], done <vX.Y.Z> <key>…, "
-  + "close <key> <reason>, drop <key> <reason>, or audit [<from>]\n";
+  + "close <key> <reason>, drop <key> <reason>, audit [<from>], or estimate <key>=<points>… on 1, 2, 3, 5, 8 or 13\n";
 
 test("the keys are the JF tickets the subjects name, each once, in number order", () => {
   deepStrictEqual(ticketKeys([
@@ -616,4 +616,68 @@ test("audit answers 2 when no version tag precedes HEAD, git cannot read the ran
       deepStrictEqual(await cli(["audit"], config, repo), { code: 2, stdout: "", stderr: "Jira answered 500 for JF-450\n" });
     });
   });
+});
+
+const ESTIMATE_READ = "?fields=issuetype,customfield_10006";
+
+/** A Jira stub for estimate: each ticket's type and points, and a refusal for the estimation PUTs it names. */
+const estimateJira = (tickets, refusals = {}) => (method, url) => {
+  const key = url.match(/\/issue\/(JF-\d+)/)?.[1];
+  const held = tickets[key];
+  if (method === "GET") {
+    return held ? [200, { fields: { issuetype: { name: held.type ?? "Story" }, customfield_10006: held.points ?? null } }] : [404];
+  }
+  return refusals[key] ?? [200, {}];
+};
+
+test("estimate writes each ticket's points through the board's estimation endpoint", async () => {
+  await withJira(estimateJira({ "JF-1": {}, "JF-2": { type: "Bug" } }), async ({ config, seen }) => {
+    deepStrictEqual(await cli(["estimate", "JF-1=1", "JF-2=13"], config), { code: 0, stderr: "",
+      stdout: "JF-1: 1 point.\nJF-2: 13 points.\n" });
+    deepStrictEqual(calls(seen), [
+      `GET /rest/agile/1.0/issue/JF-1${ESTIMATE_READ}`,
+      ["PUT /rest/agile/1.0/issue/JF-1/estimation?boardId=31", { value: 1 }],
+      `GET /rest/agile/1.0/issue/JF-2${ESTIMATE_READ}`,
+      ["PUT /rest/agile/1.0/issue/JF-2/estimation?boardId=31", { value: 13 }],
+    ]);
+    strictEqual(seen.every((s) => s.auth === `Bearer ${TOKEN}`), true);
+  });
+});
+
+test("estimate leaves a ticket already estimated and an epic as they were, with exit 1, and estimates the rest", async () => {
+  await withJira(estimateJira({ "JF-3": { points: 5 }, "JF-4": { type: "Epic" }, "JF-5": { type: "Task" } }),
+    async ({ config, seen }) => {
+      deepStrictEqual(await cli(["estimate", "JF-3=2", "JF-4=8", "JF-5=3"], config), { code: 1, stderr: "",
+        stdout: "JF-3: left at 5 points, since it is already estimated.\n"
+          + "JF-4: an epic, left without points, since its stories carry them.\nJF-5: 3 points.\n" });
+      deepStrictEqual(seen.filter((s) => s.method === "PUT").map((s) => [s.url, s.body]),
+        [["/rest/agile/1.0/issue/JF-5/estimation?boardId=31", { value: 3 }]]);
+    });
+});
+
+test("estimate refuses a pair off the scale or malformed with exit 2, asking Jira nothing", async () => {
+  await withJira(estimateJira({ "JF-1": {} }), async ({ config, seen }) => {
+    for (const args of [[], ["JF-1=4"], ["JF-1=0"], ["JF-1=21"], ["JF-1=3.5"], ["JF-1"], ["JF-1=three"], ["JCLAW-1=3"],
+      ["JF-1=3", "JF-2=20"]]) {
+      deepStrictEqual(await cli(["estimate", ...args], config), { code: 2, stdout: "", stderr: USAGE }, args.join(" "));
+    }
+    deepStrictEqual(seen, []);
+  });
+});
+
+test("estimate stops with exit 2 at Jira's first refusal, naming its answer, after the lines for what it did", async () => {
+  const refusal = [400, { errorMessages: ["Field 'Story Points' is not editable due to its issue type"], errors: {} }];
+  for (const [args, stderr, writes] of [
+    [["JF-1=2", "JF-9=3", "JF-1=5"], "JF-1: 2 points.\n"
+      + "Jira answered 400 to estimating JF-9: Field 'Story Points' is not editable due to its issue type\n", 2],
+    [["JF-1=2", "JF-404=3"], "JF-1: 2 points.\nJira answered 404 for JF-404\n", 1],
+    [["JF-8=2"], "Jira answered 500 to estimating JF-8\n", 1],
+  ]) {
+    const jira = estimateJira({ "JF-1": {}, "JF-8": {}, "JF-9": { type: "Bug" } }, { "JF-9": refusal, "JF-8": [500] });
+    await withJira(jira, async ({ config, seen }) => {
+      deepStrictEqual(await cli(["estimate", ...args], config), { code: 2, stdout: "", stderr }, stderr);
+      strictEqual(seen.filter((s) => s.method === "PUT").length, writes, stderr);
+      strictEqual(seen.some((s) => s.url.startsWith("/rest/agile/1.0/issue/JF-1/") && s.body?.value === 5), false, stderr);
+    });
+  }
 });
