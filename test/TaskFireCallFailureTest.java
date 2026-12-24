@@ -413,7 +413,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     /** The production fire body, as db-scheduler runs it, on a thread of its own; returns what it threw. */
-    private static Fired fire(Seeded seeded) throws InterruptedException {
+    private static Fired fire(Seeded seeded) {
         var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, Long.toString(seeded.taskId()));
         var ctx = new ExecutionContext(null, new Execution(Instant.now(), instance), null, null);
         var thrown = new AtomicReference<Throwable>();
@@ -428,7 +428,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
             });
             try {
                 joined.set(thread.join(Duration.ofSeconds(60)));
-            } catch (InterruptedException e) {
+            } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 joined.set(false);
             }

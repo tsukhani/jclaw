@@ -178,6 +178,10 @@ public final class SlackApprovalService {
             }
             if (line != null) swapToStatic(botToken, channelId, postedTs, line);
         }
+
+        private static void swapToStatic(String botToken, String channelId, String messageTs, String text) {
+            wire(botToken).update(channelId, messageTs, text, List.of(section(text)));
+        }
     }
 
     /**
@@ -237,10 +241,6 @@ public final class SlackApprovalService {
     }
 
     // ── Internals ──────────────────────────────────────────────────────
-
-    private static void swapToStatic(String botToken, String channelId, String messageTs, String text) {
-        wire(botToken).update(channelId, messageTs, text, List.of(section(text)));
-    }
 
     /**
      * The two Slack calls a prompt makes. A test installs its own for one bot token, as

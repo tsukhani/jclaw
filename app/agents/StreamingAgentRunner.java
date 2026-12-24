@@ -707,9 +707,6 @@ final class StreamingAgentRunner {
             TurnRequest turn, AtomicBoolean isCancelled, AgentRunner.StreamingCallbacks cb,
             Long[] conversationIdRef, long[] generationRef, ConversationSink[] sinkRef, TurnBroadcast broadcast,
             TurnTerminal terminal) {
-        var agent = turn.agent();
-        var conversationId = turn.conversationId();
-        var channelType = turn.channelType();
         var admission = turn.admission();
         if (turn.ownership() instanceof TurnOwnership.Owned owned) {
             conversationIdRef[0] = ownedConversation(turn);
@@ -718,15 +715,7 @@ final class StreamingAgentRunner {
 
         Conversation conversation;
         try {
-            conversation = Tx.run(() -> {
-                if (conversationId != null) {
-                    return ConversationService.findById(conversationId);
-                } else if (ChannelType.WEB.value.equals(channelType)) {
-                    return ConversationService.create(agent, channelType, turn.peerId());
-                } else {
-                    return ConversationService.findOrCreate(agent, channelType, turn.peerId());
-                }
-            });
+            conversation = Tx.run(() -> conversationFor(turn));
         } catch (RuntimeException e) {
             discardUnsaved(turn, conversationIdRef[0], generationRef[0]);
             throw e;
@@ -789,6 +778,16 @@ final class StreamingAgentRunner {
         cb.onInit().accept(conversation);
         if (admission != null) admission.complete(AgentRunner.TurnStart.started(conversation.id));
         return Optional.of(conversation);
+    }
+
+    /** The conversation the turn names, else a new web chat, else its channel's conversation with its sender. */
+    private static @Nullable Conversation conversationFor(TurnRequest turn) {
+        var conversationId = turn.conversationId();
+        if (conversationId != null) return ConversationService.findById(conversationId);
+        if (ChannelType.WEB.value.equals(turn.channelType())) {
+            return ConversationService.create(turn.agent(), turn.channelType(), turn.peerId());
+        }
+        return ConversationService.findOrCreate(turn.agent(), turn.channelType(), turn.peerId());
     }
 
     /** What the caller of a request left waiting hears: that it waits on an interrupt, or its place in the queue. */

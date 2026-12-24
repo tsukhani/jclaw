@@ -66,6 +66,7 @@ public final class ReportedWindows {
      * Ignored when the model has reported no window, or either count or the multiplier is not positive.
      */
     public static void counted(String provider, String model, int estimate, int counted, double multiplier) {
+        // !(multiplier > 0) rather than multiplier <= 0, so a NaN multiplier is refused too.
         if (estimate <= 0 || counted <= 0 || !(multiplier > 0)) return;
         WINDOWS.computeIfPresent(new Key(provider, model),
                 (_, report) -> new Report(report.window(), (double) estimate / counted, multiplier));

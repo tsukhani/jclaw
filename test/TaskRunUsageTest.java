@@ -111,7 +111,7 @@ class TaskRunUsageTest extends FunctionalTest {
     }
 
     @Test
-    void aTaskRunWhoseCallFailsSavesNoUsage() throws Exception {
+    void aTaskRunWhoseCallFailsSavesNoUsage() {
         refuseCalls.set(true);
         var ids = seedAgentAndTask("task-usage-failing-agent");
 

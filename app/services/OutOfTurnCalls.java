@@ -1,6 +1,7 @@
 package services;
 
 import com.google.gson.JsonObject;
+import llm.LlmTypes.ProviderConfig;
 import llm.LlmTypes.Usage;
 import llm.PaymentModality;
 import llm.ProviderRegistry;
@@ -115,30 +116,36 @@ public final class OutOfTurnCalls {
             var registered = ProviderRegistry.get(c.provider());
             var config = registered != null ? registered.config() : null;
             if (config != null && config.paymentModality() == PaymentModality.SUBSCRIPTION) continue;
-            var usage = new JsonObject();
-            usage.addProperty("prompt", c.promptTokens());
-            usage.addProperty("cached", c.cachedTokens());
-            usage.addProperty("completion", c.completionTokens());
-            usage.addProperty("total", c.promptTokens() + c.completionTokens());
-            usage.addProperty("reasoning", 0);
-            usage.addProperty("durationMs", 0);
-            usage.addProperty("calls", 1);
-            usage.addProperty("modelProvider", c.provider());
-            usage.addProperty("modelId", c.modelId());
-            usage.addProperty("outsideTurn", true);
-            var cost = c.costUsd();
-            if (cost != null && cost > 0) usage.addProperty("costUsd", cost);
-            if (config != null) {
-                config.models().stream().filter(m -> c.modelId().equals(m.id())).findFirst().ifPresent(m -> {
-                    if (m.promptPrice() >= 0) usage.addProperty("promptPrice", m.promptPrice());
-                    if (m.completionPrice() >= 0) usage.addProperty("completionPrice", m.completionPrice());
-                    if (m.cachedReadPrice() >= 0) usage.addProperty("cachedReadPrice", m.cachedReadPrice());
-                    if (m.cacheWritePrice() >= 0) usage.addProperty("cacheWritePrice", m.cacheWritePrice());
-                });
-            }
-            out.add(new CostRow(c.at(), c.provider(), usage.toString()));
+            out.add(new CostRow(c.at(), c.provider(), usageJson(c, config)));
         }
         return out;
+    }
+
+    private static String usageJson(Call c, @Nullable ProviderConfig config) {
+        var usage = new JsonObject();
+        usage.addProperty("prompt", c.promptTokens());
+        usage.addProperty("cached", c.cachedTokens());
+        usage.addProperty("completion", c.completionTokens());
+        usage.addProperty("total", c.promptTokens() + c.completionTokens());
+        usage.addProperty("reasoning", 0);
+        usage.addProperty("durationMs", 0);
+        usage.addProperty("calls", 1);
+        usage.addProperty("modelProvider", c.provider());
+        usage.addProperty("modelId", c.modelId());
+        usage.addProperty("outsideTurn", true);
+        var cost = c.costUsd();
+        if (cost != null && cost > 0) usage.addProperty("costUsd", cost);
+        if (config != null) addListPrices(usage, config, c.modelId());
+        return usage.toString();
+    }
+
+    private static void addListPrices(JsonObject usage, ProviderConfig config, String modelId) {
+        config.models().stream().filter(m -> modelId.equals(m.id())).findFirst().ifPresent(m -> {
+            if (m.promptPrice() >= 0) usage.addProperty("promptPrice", m.promptPrice());
+            if (m.completionPrice() >= 0) usage.addProperty("completionPrice", m.completionPrice());
+            if (m.cachedReadPrice() >= 0) usage.addProperty("cachedReadPrice", m.cachedReadPrice());
+            if (m.cacheWritePrice() >= 0) usage.addProperty("cacheWritePrice", m.cacheWritePrice());
+        });
     }
 
     /** Deletes every call recorded before {@code cutoff}, in a transaction of its own, and returns how many went. */

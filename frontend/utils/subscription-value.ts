@@ -192,8 +192,11 @@ export function subscriptionPlan(reading: RouterProviderUsage | null): Subscript
 
 /** "Credit plan · $100.00/mo"; the fee alone while the plan is not known. */
 export function planLine(plan: SubscriptionPlan | null, monthlyUsd: number): string {
-  const label = plan === 'credit' ? 'Credit plan · ' : plan === 'session' ? 'Session and weekly plan · ' : ''
-  return `${label}${monthlyUsd > 0 ? `${money(monthlyUsd)}/mo` : 'no monthly fee set'}`
+  let label = ''
+  if (plan === 'credit') label = 'Credit plan · '
+  else if (plan === 'session') label = 'Session and weekly plan · '
+  const fee = monthlyUsd > 0 ? `${money(monthlyUsd)}/mo` : 'no monthly fee set'
+  return label + fee
 }
 
 const DAY_MS = 86_400_000
@@ -303,7 +306,7 @@ const USED_UP_USD = 0.005
 export function accountSplit(sub: SubscriptionValue, reading: CreditReading | null): AccountSplit | null {
   const s = sub.accountShare
   const c = reading?.credit
-  if (!s || !c || c.allowanceUsd === null || c.includedUsd === null || !c.periodFrom) return null
+  if (!s || !c?.periodFrom || c.allowanceUsd === null || c.includedUsd === null) return null
   if (c.includedUsd <= USED_UP_USD) return fromHistory(sub, s, c.allowanceUsd)
   const account = Math.max(0, c.allowanceUsd - c.includedUsd)
   const chargedFrom = reading?.creditChargedFrom ?? null

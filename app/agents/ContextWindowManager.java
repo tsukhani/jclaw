@@ -647,6 +647,20 @@ public final class ContextWindowManager {
             int budget = overflowBudget(additions.to(refused), agent, conv, provider, tools, refusal);
             return fit(refused, agent, conv, provider, tools, budget, additions).changes();
         }
+
+        /**
+         * Keeps {@code refusal}'s count of a request the estimate scaled by {@code multiplier} puts at {@code estimate}
+         * beside the window it reported, so later turns convert that window as {@link #reportedCeiling} converts it here;
+         * nothing when {@code provider} did not refuse it or gave no count.
+         */
+        private static void noteCount(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider, int estimate,
+                                      double multiplier) {
+            if (refusal == null || refusal.model() == null || refusal.promptTokens() == null
+                    || !refusal.provider().equals(providerNameFor(provider))) {
+                return;
+            }
+            ReportedWindows.counted(refusal.provider(), refusal.model(), estimate, refusal.promptTokens(), multiplier);
+        }
     }
 
     /**
@@ -722,20 +736,6 @@ public final class ContextWindowManager {
         int estimate = adjustedPromptTokens(providerNameFor(provider), modelIdFor(agent, conv, provider),
                 estimateProviderPromptTokens(agent, conv, provider, refused, tools));
         return overflowBudget(estimate, agent, conv, provider, refusal);
-    }
-
-    /**
-     * Keeps {@code refusal}'s count of a request the estimate scaled by {@code multiplier} puts at {@code estimate}
-     * beside the window it reported, so later turns convert that window as {@link #reportedCeiling} converts it here;
-     * nothing when {@code provider} did not refuse it or gave no count.
-     */
-    private static void noteCount(LlmErrorTemplates.@Nullable Failure refusal, LlmProvider provider, int estimate,
-                                  double multiplier) {
-        if (refusal == null || refusal.model() == null || refusal.promptTokens() == null
-                || !refusal.provider().equals(providerNameFor(provider))) {
-            return;
-        }
-        ReportedWindows.counted(refusal.provider(), refusal.model(), estimate, refusal.promptTokens(), multiplier);
     }
 
     private static int overflowBudget(int estimate, Agent agent, Conversation conv, LlmProvider provider,

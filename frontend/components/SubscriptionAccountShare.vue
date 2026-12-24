@@ -30,9 +30,9 @@ const length = computed(() => (days.value < 1
   ? `${formatDays(days.value * 24)} hours`
   : `${formatDays(days.value)} days`))
 const spanLine = computed(() => {
-  const what = props.split.fromHistory
-    ? `From ${props.publisher}'s history`
-    : props.split.sinceCharging ? 'Since charging began' : 'This billing period'
+  let what = 'This billing period'
+  if (props.split.fromHistory) what = `From ${props.publisher}'s history`
+  else if (props.split.sinceCharging) what = 'Since charging began'
   return `${what} · ${from.value} · ${length.value}`
 })
 const floor = computed(() => props.split.floor)
@@ -44,9 +44,12 @@ const unpricedSearchesLine = computed(() => {
     + `${n === 1 ? 'it' : 'them'} by, so its spend and its share are at least these.`
 })
 // A turn's own calls are in its record; the others are compaction, topics, the Chrome bridge's finder and the like.
-const counted = computed(() => `${plural(props.split.turns, 'turn', 'turns')}, `
-  + `${plural(props.split.calls, 'other model call', 'other model calls')} and `
-  + `${plural(props.split.searches, `${props.publisher} web search`, `${props.publisher} web searches`)}`)
+const counted = computed(() => {
+  const search = `${props.publisher} web search`
+  return `${plural(props.split.turns, 'turn', 'turns')}, `
+    + `${plural(props.split.calls, 'other model call', 'other model calls')} and `
+    + plural(props.split.searches, search, `${search}es`)
+})
 const shareText = computed(() => (props.split.share === null ? '—' : formatShare(props.split.share, floor.value)))
 const restShare = computed(() => (props.split.share === null ? null : 1 - props.split.share))
 const barLabel = computed(() => (props.split.share === null

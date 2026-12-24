@@ -200,7 +200,7 @@ class ConfirmationRequestToolTest extends UnitTest {
     }
 
     @Test
-    void aForumTopicsQuestionGoesToThatTopic() throws Exception {
+    void aForumTopicsQuestionGoesToThatTopic() {
         ask(GROUP + ":topic:7", ASKER, "Ada", QUESTION, null);
         var prompt = awaitPrompt();
 

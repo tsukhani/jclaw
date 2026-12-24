@@ -223,8 +223,9 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
     private int outputCap(List<ChatMessage> messages, List<ToolDef> tools) {
         var room = ownRoom(messages, tools);
         if (room == null) return maxOutput;
-        return Math.min(maxOutput,
-                Math.max(ContextWindowManager.MIN_OUTPUT_TOKENS, room - ContextWindowManager.OUTPUT_SAFETY_MARGIN_TOKENS));
+        // The floor yields to a configured cap below it, where Math.clamp would throw.
+        return Math.clamp(room - ContextWindowManager.OUTPUT_SAFETY_MARGIN_TOKENS,
+                Math.min(ContextWindowManager.MIN_OUTPUT_TOKENS, maxOutput), maxOutput);
     }
 
     /**

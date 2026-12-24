@@ -1292,7 +1292,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       expect(s.find('[data-testid="account-share-caption"]').text()).toBe('no share yet')
       expect(squash(s.find('[data-testid="account-share-none"]').text()))
         .toBe('Ollama counts no spend for the account since 17 Dec 2026 · 8 pm, so there is no share to show.')
-      expect(s.find('[data-testid="share-bar"]').findAll('span').length).toBe(0)
+      expect(s.find('[data-testid="share-bar"]').findAll('span')).toHaveLength(0)
       expect(s.find('[data-testid="account-share-ledger"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
     }

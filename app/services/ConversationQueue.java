@@ -711,19 +711,7 @@ public class ConversationQueue {
         announceBusy(conversationId, true);
         if (decided.outcome() != NOT_ACQUIRED) return decided.outcome();
         var interrupt = decided.interrupt();
-        if (interrupt != null) {
-            storeLine(conversationId, interrupt.state(), interrupt.line());
-            var stopped = interrupt.stopped();
-            if (stopped != null && interrupt.ownTurn()) {
-                // As the sender's own /stop of that turn, unless it no longer answers them, but with its reply taken back
-                // and no notice: the message that stopped it is answered in its place (the operator's ruling, 2026-12-23).
-                stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
-                        ChannelStop.RETRACTED, stopped, new OwnMessageOnly(message.senderId()), message);
-            } else if (stopped != null) {
-                stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
-                        stopped, null, message);
-            }
-        }
+        if (interrupt != null) applyInterrupt(conversationId, conversationChannel, message, interrupt);
 
         var storeFailure = decided.storeFailure();
         if (storeFailure != null) {
@@ -748,6 +736,22 @@ public class ConversationQueue {
                         .formatted(conversationId, getQueueSize(conversationId)));
 
         return interrupt != null ? INTERRUPTING : NOT_ACQUIRED;
+    }
+
+    /** {@link #tryAcquireOwnership}'s message put at the front, after the lock: it stops the turn it interrupts. */
+    private static void applyInterrupt(Long conversationId, String conversationChannel, QueuedMessage message,
+                                       Interrupt interrupt) {
+        storeLine(conversationId, interrupt.state(), interrupt.line());
+        var stopped = interrupt.stopped();
+        if (stopped != null && interrupt.ownTurn()) {
+            // As the sender's own /stop of that turn, unless it no longer answers them, but with its reply taken back
+            // and no notice: the message that stopped it is answered in its place (the operator's ruling, 2026-12-23).
+            stopWhen(conversationId, conversationChannel, s -> operatorStoppable(s, conversationChannel),
+                    ChannelStop.RETRACTED, stopped, new OwnMessageOnly(message.senderId()), message);
+        } else if (stopped != null) {
+            stopWhen(conversationId, ChannelType.WEB.value, s -> operatorStoppable(s, ChannelType.WEB.value), null,
+                    stopped, null, message);
+        }
     }
 
     /** {@link #tryAcquireOwnership}'s send takes the idle conversation; called under the state's lock. */

@@ -363,10 +363,16 @@ public final class ToolResultPruner {
         if (stored <= Math.max(thresholdChars, USER_PREVIEW_HEAD_CHARS + USER_PREVIEW_TAIL_CHARS)) return null;
         var handle = ContentHash.handle(stored == body.length() ? body : body.substring(0, stored));
         return Strings.cutMiddle(body, USER_PREVIEW_HEAD_CHARS, stored - USER_PREVIEW_TAIL_CHARS, _ -> retrievable
-                ? String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
-                        + "call ccr_retrieve(\"%s\") for the full text]\n", stored, handle)
-                : String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
-                        + "the full text cannot be fetched again in this conversation]\n", stored));
+                ? String.format(Locale.ROOT, """
+
+                        [message shortened: %,d characters, the middle left out; \
+                        call ccr_retrieve("%s") for the full text]
+                        """, stored, handle)
+                : String.format(Locale.ROOT, """
+
+                        [message shortened: %,d characters, the middle left out; \
+                        the full text cannot be fetched again in this conversation]
+                        """, stored));
     }
 
     private static boolean isUser(ChatMessage m) {

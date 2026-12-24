@@ -844,28 +844,36 @@ public final class Commands {
         } else if (current == null) {
             reply = "Send a message first: %sinterrupt applies to a conversation once it has started.".formatted(prefix);
         } else {
-            boolean on;
-            if (form.isEmpty()) {
-                var stored = Tx.run(() -> ConversationService.findById(current.id));
-                on = stored != null && (channel ? ConversationService.newMessageInterrupts(stored)
-                        : stored.alwaysInterrupt);
-            } else {
-                on = form.equals("on");
-                if (channel) {
-                    ConversationService.setNewMessageInterrupts(current.id, on);
-                } else {
-                    ConversationService.setAlwaysInterrupt(current.id, on);
-                    ConversationQueue.cueReread(current.id);
-                }
-            }
-            if (web) reply = on ? INTERRUPT_ON_WEB : INTERRUPT_OFF_WEB;
-            else if (slack) reply = on ? INTERRUPT_ON_SLACK : INTERRUPT_OFF_SLACK;
-            else reply = on ? INTERRUPT_ON_TELEGRAM : INTERRUPT_OFF_TELEGRAM;
+            boolean on = form.isEmpty() ? interruptsNow(current, channel)
+                    : setInterrupts(current, form.equals("on"), channel);
+            reply = interruptReply(on, web, slack);
         }
         EventLogger.info(EVENT_CATEGORY_SLASH, Agent.nameOf(agent), channelType,
                 "/interrupt" + (form.isEmpty() ? "" : " " + form)
                         + (current != null ? FOR_CONVERSATION_SUFFIX + current.id : "") + ": " + reply);
         return new Result(current, reply, Command.INTERRUPT);
+    }
+
+    /** A channel's own setting, or web chat's Always interrupt, as {@code current} stores it. */
+    private static boolean interruptsNow(Conversation current, boolean channel) {
+        var stored = Tx.run(() -> ConversationService.findById(current.id));
+        return stored != null && (channel ? ConversationService.newMessageInterrupts(stored) : stored.alwaysInterrupt);
+    }
+
+    private static boolean setInterrupts(Conversation current, boolean on, boolean channel) {
+        if (channel) {
+            ConversationService.setNewMessageInterrupts(current.id, on);
+        } else {
+            ConversationService.setAlwaysInterrupt(current.id, on);
+            ConversationQueue.cueReread(current.id);
+        }
+        return on;
+    }
+
+    private static String interruptReply(boolean on, boolean web, boolean slack) {
+        if (web) return on ? INTERRUPT_ON_WEB : INTERRUPT_OFF_WEB;
+        if (slack) return on ? INTERRUPT_ON_SLACK : INTERRUPT_OFF_SLACK;
+        return on ? INTERRUPT_ON_TELEGRAM : INTERRUPT_OFF_TELEGRAM;
     }
 
     /**

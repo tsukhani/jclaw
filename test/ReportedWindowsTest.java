@@ -1,6 +1,7 @@
 import agents.ContextWindowManager;
 import agents.ModelResolver;
 import agents.SummaryModels;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import com.sun.net.httpserver.HttpServer;
@@ -277,7 +278,7 @@ class ReportedWindowsTest extends TransactionalUnitTest {
         learn(provider, MODEL, REPORTED);
 
         try {
-            var written = ProviderModelLists.update(provider, models -> models.size());
+            var written = ProviderModelLists.update(provider, JsonArray::size);
 
             assertNull(written.rejection());
             assertNull(ReportedWindows.of(provider, MODEL));
