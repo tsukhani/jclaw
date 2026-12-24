@@ -571,6 +571,69 @@ class SlackStreamingSinkTest extends TransactionalUnitTest {
         assertEquals(List.of("postMessage Hel", "editMessage Hello"), f.calls);
     }
 
+    // JF-1454: Slack keeps one status line per thread, and the sinks of a reply taken back, of the message that took
+    // it back, and of the turn answering that message all write it at once.
+
+    @Test
+    void anOlderSinksEndLeavesTheStatusLineANewerSinkInTheThreadShows() {
+        var f = new FakeSlacker();
+        var older = new SlackStreamingSink("C-owner", "1700.1", "U1", f, 0L);
+        var newer = new SlackStreamingSink("C-owner", "1700.1", "U1", f, 0L);
+        older.begin();
+        older.update("Hel");
+        newer.begin();
+
+        older.retract();
+        assertEquals(List.of("is typing...", "is typing..."), f.statuses, "the newer sink's status still shows");
+        assertEquals(List.of("startStream Hel", "stopStream " + f.startResult, "deleteMessage " + f.startResult),
+                f.calls, "the older reply is still taken back");
+
+        newer.seal("Hello");
+        assertEquals(List.of("is typing...", "is typing...", ""), f.statuses, "the newer sink's own end clears it");
+    }
+
+    @Test
+    void anOlderSinksCompactionNoticeLeavesTheStatusLineANewerSinkInTheThreadShows() {
+        var f = new FakeSlacker();
+        var older = new SlackStreamingSink("C-owner-compact", "1700.1", "U1", f, 0L);
+        var newer = new SlackStreamingSink("C-owner-compact", "1700.1", "U1", f, 0L);
+        older.begin();
+        newer.begin();
+
+        older.compacting("Compacting this conversation (~182k tokens)…");
+
+        assertEquals(List.of("is typing...", "is typing..."), f.statuses);
+        assertTrue(f.posted.isEmpty(), "nor does it post the notice as a draft");
+    }
+
+    @Test
+    void aSinkThatEndsBeforeTheNextInTheThreadBeginsClearsTheStatusAndTheNextShowsItAgain() {
+        var f = new FakeSlacker();
+        var first = new SlackStreamingSink("C-owner-turns", "1700.1", "U1", f, 0L);
+        var second = new SlackStreamingSink("C-owner-turns", "1700.1", "U1", f, 0L);
+        first.begin();
+        first.seal("Hello");
+        second.begin();
+        second.seal("Again");
+
+        assertEquals(List.of("is typing...", "", "is typing...", ""), f.statuses);
+    }
+
+    @Test
+    void aSinkInAnotherThreadOfTheChannelClearsOnlyItsOwnThreadsStatus() {
+        var here = new FakeSlacker();
+        var there = new FakeSlacker();
+        var sinkHere = new SlackStreamingSink("C-owner-threads", "1700.1", "U1", here, 0L);
+        var sinkThere = new SlackStreamingSink("C-owner-threads", "1700.2", "U1", there, 0L);
+        sinkHere.begin();
+        sinkThere.begin();
+
+        sinkHere.seal("Hello");
+
+        assertEquals(List.of("is typing...", ""), here.statuses);
+        assertEquals(List.of("is typing..."), there.statuses, "the other thread's status line is its own");
+    }
+
     @Test
     void aBlankSealWithNothingPostedPostsNothing() {
         var f = new FakeSlacker();

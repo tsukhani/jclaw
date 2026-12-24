@@ -11,8 +11,11 @@ import utils.ErrorRendering;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-341: streams an LLM response into Slack using the native streaming API
@@ -52,6 +55,18 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     private static final String STATUS_TYPING = "is typing...";
     /** What a stop the person's own {@code /stop} answered leaves in a draft that showed only tool progress. */
     private static final String STOPPED_TEXT = "Stopped.";
+
+    /**
+     * The sink each thread's status line is shown for (JF-1454). Slack keeps one per thread, and several sinks of a
+     * thread write it at once: a reply a newer message of the same person's took back, that message's own sink, and the
+     * turn answering it. The newest to show the status owns it and only its owner clears it, so an older sink's end
+     * never blanks a newer one's status.
+     */
+    private static final Map<String, SlackStreamingSink> STATUS_OWNERS = new ConcurrentHashMap<>();
+    /** A thread's status writes go out one at a time under its stripe's lock, so Slack gets them in the order ownership
+     *  changed; striped, so a slow call holds up only the threads sharing that lock. */
+    private static final ReentrantLock[] STATUS_LOCKS =
+            Stream.generate(ReentrantLock::new).limit(64).toArray(ReentrantLock[]::new);
 
     /** Slack streaming + fallback operations, injectable so tests don't hit the API. */
     public interface Slacker {
@@ -169,7 +184,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             boolean thread = threadTs != null && !threadTs.isBlank();
             if (thread) {
                 // Status line cue, set before the LLM runs so it shows during "thinking".
-                slacker.setStatus(channelId, threadTs, STATUS_TYPING);
+                showStatus(STATUS_TYPING, true);
                 statusSet = true;
                 canStream = recipientUserId != null && !recipientUserId.isBlank();
             }
@@ -425,8 +440,8 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
             if (turnStopped || draftStopped) return;
             if (statusSet) {
                 EventLogger.info(LOG_CATEGORY, agentName, LOG_SOURCE, "Compaction notice set as the assistant status");
-                attempt("setStatus", () -> slacker.setStatus(channelId, threadTs, "is "
-                        + Character.toLowerCase(notice.charAt(0)) + notice.substring(1).replace("…", "...")));
+                attempt("setStatus", () -> showStatus("is " + Character.toLowerCase(notice.charAt(0))
+                        + notice.substring(1).replace("…", "..."), false));
                 return;
             }
         } finally {
@@ -541,8 +556,45 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     private void clearStatus() {
         if (statusSet) {
             statusSet = false;
-            attempt("setStatus", () -> slacker.setStatus(channelId, threadTs, ""));
+            attempt("setStatus", this::releaseStatus);
         }
+    }
+
+    /** Sets the thread's status line to {@code status}: taken over when {@code claim}, else only while it is ours. */
+    private void showStatus(String status, boolean claim) {
+        var key = statusKey();
+        var threadLock = statusLock(key);
+        threadLock.lock();
+        try {
+            if (claim) {
+                STATUS_OWNERS.put(key, this);
+            } else if (STATUS_OWNERS.get(key) != this) {
+                return;
+            }
+            slacker.setStatus(channelId, threadTs, status);
+        } finally {
+            threadLock.unlock();
+        }
+    }
+
+    /** Clears the thread's status line if this sink still owns it; a newer sink's status is left as it shows. */
+    private void releaseStatus() {
+        var key = statusKey();
+        var threadLock = statusLock(key);
+        threadLock.lock();
+        try {
+            if (STATUS_OWNERS.remove(key, this)) slacker.setStatus(channelId, threadTs, "");
+        } finally {
+            threadLock.unlock();
+        }
+    }
+
+    private String statusKey() {
+        return channelId + " " + threadTs;
+    }
+
+    private static ReentrantLock statusLock(String key) {
+        return STATUS_LOCKS[Math.floorMod(key.hashCode(), STATUS_LOCKS.length)];
     }
 
     /**

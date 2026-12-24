@@ -5,6 +5,7 @@ import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnCancellation;
 import channels.ChannelStreamingSink;
+import channels.SlackStreamingSink;
 import channels.TelegramApprovalService;
 import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
@@ -57,6 +58,7 @@ import tools.SubagentYieldTool;
 import utils.CircuitBreakers;
 import utils.LatencyStats;
 
+import java.io.File;
 import java.lang.ScopedValue.CallableOp;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -73,6 +75,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -115,6 +118,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     private volatile Responder first;
+    /** Answers every model call after the first. */
+    private volatile Responder rest;
     private final AtomicBoolean firstTaken = new AtomicBoolean();
     private final AtomicInteger calls = new AtomicInteger();
     private HttpServer llmServer;
@@ -125,6 +130,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     void setUp() throws Exception {
         ToolRegistryFixture.canonicalForTest();
         first = exchange -> LlmReplyFixture.send(exchange, FINAL_REPLY);
+        rest = exchange -> LlmReplyFixture.send(exchange, FINAL_REPLY);
         provider = "channel-stop-" + UUID.randomUUID().toString().substring(0, 8);
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", exchange -> {
@@ -132,7 +138,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
             try {
                 exchange.getRequestBody().readAllBytes();
                 if (firstTaken.compareAndSet(false, true)) first.respond(exchange);
-                else LlmReplyFixture.send(exchange, FINAL_REPLY);
+                else rest.respond(exchange);
             } catch (Exception _) {
                 exchange.close();
             }
@@ -2507,6 +2513,53 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertTrue(answer.typing);
     }
 
+    @Test
+    void theTurnAnsweringASlackInterruptShowsTheThreadsStatusWhileItsToolRunsAndOnlyItsOwnEndClearsIt()
+            throws Exception {
+        // Every sink of the thread writes its one status line, and the reply taken back clears it only once the answer
+        // has shown its own: the order in which, live, the answer's status was gone before its tools ran (JF-1454).
+        var convo = seedConversation("slack");
+        var thread = "1700.0001";
+        var slack = new SlackThread("turn", "answer");
+        var release = new CountDownLatch(1);
+        first = heldAfterFirstToken(release);
+        var later = new AtomicInteger();
+        rest = exchange -> LlmReplyFixture.send(exchange,
+                later.getAndIncrement() == 0 ? oneCall("lookup") : FINAL_REPLY);
+        var turn = new RecordingSink(slack.sink("turn", thread));
+        var next = new RecordingSink(slack.sink("next", thread));
+        var answer = new RecordingSink(slack.sink("answer", thread));
+        var statusWhileTheToolRan = new AtomicReference<String>();
+        ToolRegistry.publish(List.of(tool("lookup", () -> {
+            await(turn.ended);
+            await(next.ended);
+            statusWhileTheToolRan.set(slack.statuses().getLast());
+        })));
+        try {
+            streamInThread(convo, ASK, turn, "U42", thread);
+            turn.awaitEvent("update Hel");
+            streamInThread(convo, NEXT, next, answer, "U42", thread);
+            answer.awaitEnd();
+        } finally {
+            release.countDown();
+        }
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(List.of("update Hel", "retract"), turn.events());
+        assertEquals(List.of("seal "), next.events());
+        assertEquals(List.of("tool lookup", "update " + REPLY, "seal " + REPLY), answer.events(),
+                "the tool's progress reaches the answer's sink");
+        assertEquals("answer is typing...", statusWhileTheToolRan.get(),
+                "the answer's status shows while its tool runs, the reply taken back and the message's own sink ended");
+        var statuses = slack.statuses();
+        assertEquals(List.of("answer is typing...", "answer "),
+                statuses.subList(statuses.indexOf("answer is typing..."), statuses.size()),
+                "only the answer's end clears its status");
+        assertEquals(List.of("status is typing...", "start Hel", "end stream", "delete ts-turn"), slack.of("turn"),
+                "the reply is taken back without touching the status the newer sinks own");
+        assertEquals(List.of("status is typing...", "start " + REPLY, "end stream", "status "), slack.of("answer"));
+    }
+
     // --- a waiting message's live reply (JF-1404) ---
 
     @Test
@@ -3152,6 +3205,11 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     static ToolRegistry.Tool noop(String name) {
+        return tool(name, () -> { });
+    }
+
+    /** A tool that runs {@code whenCalled} on the turn's thread and answers "done". */
+    private static ToolRegistry.Tool tool(String name, Runnable whenCalled) {
         return new ToolRegistry.Tool() {
             @Override public String name() { return name; }
             @Override public String description() { return "Does nothing, for the test."; }
@@ -3159,15 +3217,26 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) {
+                whenCalled.run();
                 return "done";
             }
         };
     }
 
-    /** A channel's sink, as the turn drives it: every call, in order. */
+    /** A channel's sink, as the turn drives it: every call, in order, then passed on to the sink it wraps, if any. */
     static final class RecordingSink implements ChannelStreamingSink {
+        private static final ChannelStreamingSink NOTHING = new ChannelStreamingSink() {
+            @Override public void startTypingHeartbeat() { }
+            @Override public void update(String token) { }
+            @Override public void seal(String fullText) { }
+            @Override public void errorFallback(Exception e) { }
+            @Override public void cancel() { }
+            @Override public void stop(@Nullable String notice) { }
+        };
+
         private final List<String> events = new ArrayList<>(); // guarded by this
         private final CountDownLatch ended = new CountDownLatch(1);
+        private final ChannelStreamingSink passOn;
         /** Run once, on the turn's thread, at the first tool progress the sink is shown. */
         volatile @Nullable Runnable onFirstToolProgress;
         /** When set, a stop of the sink holds until it opens, as a slow channel send does. */
@@ -3175,31 +3244,46 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         /** Whether the turn started the channel's typing cue, which no event records: every turn's sink starts it. */
         volatile boolean typing;
 
+        RecordingSink() {
+            this(NOTHING);
+        }
+
+        /** Records each call, then makes it on {@code passOn}, a channel's real sink; ended once that returns. */
+        RecordingSink(ChannelStreamingSink passOn) {
+            this.passOn = passOn;
+        }
+
         @Override public void startTypingHeartbeat() {
             typing = true;
+            passOn.startTypingHeartbeat();
         }
 
         @Override public void update(String token) {
             record("update " + token);
+            passOn.update(token);
         }
 
         @Override public void seal(String fullText) {
             record("seal " + fullText);
+            passOn.seal(fullText);
             ended.countDown();
         }
 
         @Override public void errorFallback(Exception e) {
             record("error " + e.getMessage());
+            passOn.errorFallback(e);
             ended.countDown();
         }
 
         @Override public void cancel() {
             record("cancel");
+            passOn.cancel();
             ended.countDown();
         }
 
         @Override public void stop(@Nullable String notice) {
             record("stop " + notice);
+            passOn.stop(notice);
             var hold = holdStop;
             if (hold != null) await(hold);
             ended.countDown();
@@ -3207,18 +3291,25 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         @Override public void retract() {
             record("retract");
+            passOn.retract();
             ended.countDown();
         }
 
         @Override public void toolProgress(@Nullable String toolName) {
             record("tool " + toolName);
+            passOn.toolProgress(toolName);
             var action = onFirstToolProgress;
             onFirstToolProgress = null;
             if (action != null) action.run();
         }
 
+        @Override public void compacting(String notice) {
+            passOn.compacting(notice);
+        }
+
         @Override public void collectGeneratedAttachments(List<String> attachmentUuids) {
             record("media " + attachmentUuids);
+            passOn.collectGeneratedAttachments(attachmentUuids);
         }
 
         private synchronized void record(String event) {
@@ -3241,6 +3332,82 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         void awaitEnd() throws InterruptedException {
             assertTrue(ended.await(30, TimeUnit.SECONDS), "the turn never ended its sink; heard " + events());
+        }
+    }
+
+    /**
+     * One Slack assistant thread as the calls of every sink replying in it reach Slack: each call in order, named for
+     * its sink. {@code older}'s status clear waits until {@code newer} has shown its status, the order in which an
+     * older sink's end would blank a newer one's status line.
+     */
+    static final class SlackThread {
+        private final String channel = "C-" + UUID.randomUUID();
+        private final List<String> calls = new CopyOnWriteArrayList<>();
+        private final CountDownLatch newerShown = new CountDownLatch(1);
+        private final String older;
+        private final String newer;
+
+        SlackThread(String older, String newer) {
+            this.older = older;
+            this.newer = newer;
+        }
+
+        /** A sink streaming natively into {@code thread}, as in an assistant thread, its calls named {@code who}. */
+        SlackStreamingSink sink(String who, String thread) {
+            return new SlackStreamingSink(channel, thread, "U42", slacker(who), 0L);
+        }
+
+        /** {@code who}'s calls, in order. */
+        List<String> of(String who) {
+            return calls.stream().filter(c -> c.startsWith(who + " ")).map(c -> c.substring(who.length() + 1)).toList();
+        }
+
+        /** Every status the thread was set to, in order, each as its sink's name and the status ("" clears it). */
+        List<String> statuses() {
+            return calls.stream().filter(c -> c.contains(" status ")).map(c -> c.replaceFirst(" status ", " "))
+                    .toList();
+        }
+
+        private SlackStreamingSink.Slacker slacker(String who) {
+            return new SlackStreamingSink.Slacker() {
+                @Override public String startStream(String c, @Nullable String th, @Nullable String u, String init) {
+                    calls.add(who + " start " + init);
+                    return "ts-" + who;
+                }
+                @Override public boolean appendStream(String c, String ts, String delta) {
+                    calls.add(who + " append " + delta);
+                    return true;
+                }
+                @Override public boolean stopStream(String c, String ts) {
+                    calls.add(who + " end stream");
+                    return true;
+                }
+                @Override public void setStatus(String c, @Nullable String th, String status) {
+                    if (who.equals(older) && status.isEmpty()) await(newerShown);
+                    calls.add(who + " status " + status);
+                    if (who.equals(newer) && !status.isEmpty()) newerShown.countDown();
+                }
+                @Override public void postFallback(String c, String text, @Nullable String th) {
+                    calls.add(who + " post " + text);
+                }
+                @Override public String postMessage(String c, String text, @Nullable String th) {
+                    calls.add(who + " draft " + text);
+                    return "draft-" + who;
+                }
+                @Override public boolean editMessage(String c, String ts, String text) {
+                    calls.add(who + " edit " + text);
+                    return true;
+                }
+                @Override public boolean deleteMessage(String c, String ts) {
+                    calls.add(who + " delete " + ts);
+                    return true;
+                }
+                @Override public boolean uploadFile(String peer, @Nullable String th, File file, String name,
+                                                    @Nullable String caption) {
+                    calls.add(who + " upload " + name);
+                    return true;
+                }
+            };
         }
     }
 
