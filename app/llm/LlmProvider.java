@@ -46,7 +46,11 @@ import utils.Strings;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1649,10 +1653,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 if (last == null) return attempts.settled(stream);
                 throw callFailure(last, site);
             }
-            last = error instanceof IOException io
-                    ? new LlmException.Transport("Transport failure calling %s: %s".formatted(config.name(),
-                            io.getMessage()), io, site.failure(Remedy.UNCLASSIFIED, null))
-                    : error;
+            last = error instanceof IOException io ? LlmException.Transport.calling(site, io) : error;
             if (!retriedOnStream(last) || attempts.shown()) throw callFailure(last, site);
             if (timeoutEndsCall && timedOut(last)) {
                 throw exhausted("%s timed out, so it was not retried".formatted(config.name()), last, site);
@@ -2015,9 +2016,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         try {
             reply = OkHttpLlmHttpDriver.send(uri, auth, json, timeout, channel);
         } catch (IOException e) {
-            return new AttemptOutcome(null, new LlmException.Transport(
-                    "Transport failure calling %s: %s".formatted(config.name(), e.getMessage()), e,
-                    site.failure(Remedy.UNCLASSIFIED, null)), false);
+            return new AttemptOutcome(null, LlmException.Transport.calling(site, e), false);
         }
 
         if (reply.statusCode() == 200) return new AttemptOutcome(reply.body(), null, false);
@@ -2314,6 +2313,31 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             public Transport(String message, @Nullable Throwable cause,
                              LlmErrorTemplates.@Nullable Failure failure) {
                 super(message, cause, failure);
+            }
+
+            /** {@code e} on a call to {@code site}, under the failure that names its provider and model. */
+            static Transport calling(LlmFailureClassifier.CallSite site, IOException e) {
+                return new Transport("Transport failure calling %s: %s".formatted(site.provider(), e.getMessage()), e,
+                        site.failure(Remedy.UNCLASSIFIED, null));
+            }
+
+            /**
+             * What kept the call from reaching its provider at all, or null when it was reached, as a read that timed
+             * out or a reply cut short was.
+             */
+            public @Nullable IOException unreachable() {
+                for (Throwable c = getCause(); c != null; c = c.getCause() == c ? null : c.getCause()) {
+                    if (c instanceof IOException io && isUnreachable(io)) return io;
+                }
+                return null;
+            }
+
+            /** A refused connection, a connect that timed out, or a host with no address or no route. */
+            static boolean isUnreachable(IOException e) {
+                return e instanceof ConnectException || e instanceof NoRouteToHostException
+                        || e instanceof UnknownHostException
+                        // The JDK's Socket.connect timeout; a read's says "Read timed out", and OkHttp's own "timeout".
+                        || e instanceof SocketTimeoutException && "Connect timed out".equals(e.getMessage());
             }
         }
     }

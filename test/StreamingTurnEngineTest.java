@@ -792,8 +792,8 @@ class StreamingTurnEngineTest extends UnitTest {
                 null, false), outcome.get());
         assertEquals(List.of(FALLBACK_MODEL), bodies.stream().map(StreamingTurnEngineTest::model).toList());
         assertEquals(1, events.size(), () -> "failover events: " + events);
-        assertEquals("Failing over from %s to %s / %s: Failed to connect to /127.0.0.1:%d"
-                .formatted(provider, fallbackProvider, FALLBACK_MODEL, deadPort), events.getFirst().message());
+        assertEquals("Failing over from %s to %s / %s: Transport failure calling %s: Failed to connect to /127.0.0.1:%d"
+                .formatted(provider, fallbackProvider, FALLBACK_MODEL, provider, deadPort), events.getFirst().message());
     }
 
     @Test

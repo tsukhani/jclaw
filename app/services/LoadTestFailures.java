@@ -4,6 +4,8 @@ import llm.LlmProvider.LlmException;
 import org.jspecify.annotations.Nullable;
 import utils.SecretRedactor;
 
+import java.io.IOException;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -49,7 +51,7 @@ public final class LoadTestFailures {
 
     /**
      * {@code error} as a run reports it: the provider and what it answered, which for an HTTP failure starts with its
-     * status ({@code HTTP 500: ...}), or that its breaker refused the call.
+     * status ({@code HTTP 500: ...}), that it could not be reached and why, or that its breaker refused the call.
      */
     static Reason reasonOf(Throwable error) {
         var llm = llmException(error);
@@ -67,9 +69,19 @@ public final class LoadTestFailures {
         if (llm instanceof LlmException.BreakerOpen) {
             return new Reason(provider + " was not called: its circuit breaker was open", true);
         }
+        var unreached = llm instanceof LlmException.Transport transport ? transport.unreachable() : null;
+        if (unreached != null) return new Reason(provider + " could not be reached: " + quoted(why(unreached)), false);
         var message = llm.getMessage();
         return new Reason(provider + " failed" + (message == null || message.isBlank() ? "" : ": " + quoted(message)),
                 false);
+    }
+
+    /** {@code e}'s message, then its cause's where that says more, as OkHttp's "Failed to connect to" leaves why. */
+    private static String why(IOException e) {
+        var message = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+        var underlying = e.getCause();
+        var cause = underlying == null ? null : underlying.getMessage();
+        return cause == null || cause.isBlank() || message.contains(cause) ? message : message + ": " + cause;
     }
 
     /** The provider's message is the sanitized body the log entry carries; masked again, as the log masks it. */

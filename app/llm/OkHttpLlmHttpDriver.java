@@ -151,7 +151,7 @@ final class OkHttpLlmHttpDriver {
                         catch (IOException _) { /* body already consumed or absent */ }
                         onError.accept(classify(resp.code(), body, authHeader, site));
                     } else {
-                        onError.accept(t != null ? t
+                        onError.accept(t != null ? reachingFailure(t, site)
                                 : new LlmProvider.LlmException("SSE failed without cause"));
                     }
                 } finally {
@@ -214,8 +214,18 @@ final class OkHttpLlmHttpDriver {
             }
             onComplete.run();
         } catch (IOException | RuntimeException e) {
-            onError.accept(e);
+            onError.accept(reachingFailure(e, site));
         }
+    }
+
+    /**
+     * A provider that could not be reached fails as the sync path reports it, naming the provider as a non-200 answer's
+     * failure does, rather than as a bare I/O error that names none; any other failure passes as it came.
+     */
+    private static Throwable reachingFailure(Throwable t, CallSite site) {
+        return t instanceof IOException io && LlmProvider.LlmException.Transport.isUnreachable(io)
+                ? LlmProvider.LlmException.Transport.calling(site, io)
+                : t;
     }
 
     /**

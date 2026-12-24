@@ -24,8 +24,8 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A load test against a provider that answers 500 (JF-1450), through POST /api/metrics/loadtest and this JVM's own chat
- * routes, with the provider stood in for by a local HTTP server. At the default breaker settings the provider's
+ * A load test against a provider that answers 500 (JF-1450), or that refuses connections (JF-1453), through POST
+ * /api/metrics/loadtest and this JVM's own chat routes, with the provider stood in for by a local HTTP server. At the default breaker settings the provider's
  * failures open its breaker within the first turns, so the turns after are refused without a call: the run reports the
  * first failure the provider answered, the provider's status in it, which turn it was, and how many turns ended on the
  * breaker's refusal instead. Only a run no turn of which reached the provider reports a refusal as its first failure.
@@ -52,7 +52,10 @@ class LoadtestFailingProviderTest extends FunctionalTest {
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", this::answer);
         llmServer.start();
-        var baseUrl = "http://127.0.0.1:" + llmServer.getAddress().getPort();
+        pointProviderAt("http://127.0.0.1:" + llmServer.getAddress().getPort());
+    }
+
+    private void pointProviderAt(String baseUrl) {
         Tx.run(() -> {
             ConfigService.set("provider." + provider + ".baseUrl", baseUrl);
             ConfigService.set("provider." + provider + ".apiKey", "sk-test");
@@ -63,7 +66,9 @@ class LoadtestFailingProviderTest extends FunctionalTest {
         // refresh() returns at once while another thread's refresh runs, and that one may predate this commit.
         AwaitFixture.await().untilAsserted(() -> {
             ProviderRegistry.refresh();
-            assertNotNull(ProviderRegistry.get(provider), "test precondition: the stub provider must register");
+            var registered = ProviderRegistry.get(provider);
+            assertNotNull(registered, "test precondition: the stub provider must register");
+            assertEquals(baseUrl, registered.config().baseUrl(), "test precondition: the provider's address");
         });
     }
 
@@ -129,6 +134,22 @@ class LoadtestFailingProviderTest extends FunctionalTest {
         assertEquals("the warmup turn", run.get("firstFailureIn").getAsString());
         assertEquals(3, run.get("breakerRefusedCount").getAsInt(), run.toString());
         assertEquals(0, calls.get());
+    }
+
+    @Test
+    void aProviderRefusingConnectionsIsReportedFromTheWarmupAsNotReachedNamingTheProvider() throws IOException {
+        var closedPort = LoadtestUnreachableProviderTest.closedPort();
+        pointProviderAt("http://127.0.0.1:" + closedPort);
+
+        var run = loadtest();
+
+        assertEquals(0, run.get("successCount").getAsInt(), run.toString());
+        assertEquals(3, run.get("errorCount").getAsInt(), run.toString());
+        assertEquals(provider + " could not be reached: Failed to connect to /127.0.0.1:" + closedPort + ": "
+                + LoadtestUnreachableProviderTest.refusalAt(closedPort), run.get("firstFailure").getAsString());
+        assertEquals("the warmup turn", run.get("firstFailureIn").getAsString());
+        // The warmup's call and the first two measured turns' open the breaker at its third failure.
+        assertEquals(1, run.get("breakerRefusedCount").getAsInt(), run.toString());
     }
 
     /** One worker of three turns, after the run's warmup turn, on the stub provider. */
