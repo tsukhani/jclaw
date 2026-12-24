@@ -14,6 +14,7 @@ import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -306,9 +307,60 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
                 decideAtNow(persistTask(agent, 0, 3), refused));
     }
 
+    // === JF-1461: the wait a retry's log line names ===
+
+    @Test
+    void aRetryAtTheBreakersReopenTimeLogsItsWaitRoundedToTheNearestSecond() {
+        var task = persistTask(agent, 0, 3);
+        var refused = refusalInMillis("p", 59_970);
+
+        var decision = new AtomicReference<Decision>();
+        var events = EventLogger.captureForTest(() -> decision.set(decideAtNow(task, refused)));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusMillis(59_970), 1), decision.get());
+        assertEquals(List.of("Task '%s' transient failure 1/3, retry in 60s, when its provider's circuit breaker "
+                .formatted(task.name) + "admits calls again: " + refused.getMessage()), taskWarnings(events));
+    }
+
+    @Test
+    void aRetryAtTheBreakersReopenTimeLogsItsWaitRoundedHalfUpOnEitherSideOfTheHalfSecond() {
+        var expected = new LinkedHashMap<Long, Long>();
+        expected.put(30_003L, 30L);
+        expected.put(59_499L, 59L);
+        expected.put(59_500L, 60L);
+        expected.forEach((reopensInMillis, loggedSecs) -> {
+            var task = persistTask(agent, 0, 3);
+            var refused = refusalInMillis("p", reopensInMillis);
+
+            var events = EventLogger.captureForTest(() -> decideAtNow(task, refused));
+
+            assertEquals(List.of("Task '%s' transient failure 1/3, retry in %ds, when its provider's circuit breaker "
+                    .formatted(task.name, loggedSecs) + "admits calls again: " + refused.getMessage()),
+                    taskWarnings(events), () -> "a breaker admitting calls in " + reopensInMillis + " ms");
+        });
+    }
+
+    @Test
+    void aRetryOnThePlainBackoffLogsTheBackoffsWholeSeconds() {
+        var first = persistTask(agent, 0, 3);
+        var third = persistTask(agent, 2, 3);
+
+        var firstEvents = EventLogger.captureForTest(() -> decideAtNow(first, new SocketTimeoutException("read")));
+        var thirdEvents = EventLogger.captureForTest(() -> decideAtNow(third, new SocketTimeoutException("read")));
+
+        assertEquals(List.of("Task '%s' transient failure 1/3, retry in 30s: read".formatted(first.name)),
+                taskWarnings(firstEvents));
+        assertEquals(List.of("Task '%s' transient failure 3/3, retry in 300s: read".formatted(third.name)),
+                taskWarnings(thirdEvents));
+    }
+
     private static LlmException.BreakerOpen refusal(String provider, long reopensInSeconds) {
+        return refusalInMillis(provider, reopensInSeconds * 1000);
+    }
+
+    private static LlmException.BreakerOpen refusalInMillis(String provider, long reopensInMillis) {
         return new LlmException.BreakerOpen("Circuit breaker open for " + provider + ": not calling it until it "
-                + "recovers", null, NOW.instant().plusSeconds(reopensInSeconds));
+                + "recovers", null, NOW.instant().plusMillis(reopensInMillis));
     }
 
     private static <E extends Exception> E carrying(E fallbackFailure, Exception primaryFailure) {

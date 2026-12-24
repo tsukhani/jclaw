@@ -266,7 +266,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
             Instant backoffAt = now.plusSeconds(BACKOFF_SECONDS[currentRetry]);
             // JF-1448: a retry inside the breaker's open window is refused again, spending a retry on no call at all.
             Instant nextRunAt = refusedUntil != null && refusedUntil.isAfter(backoffAt) ? refusedUntil : backoffAt;
-            long waitSecs = Duration.between(now, nextRunAt).toSeconds();
+            long waitSecs = roundedSeconds(Duration.between(now, nextRunAt));
             int newRetryCount = currentRetry + 1;
             task.retryCount = newRetryCount;
             task.lastError = errorMessage;
@@ -309,6 +309,11 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         task.save();
         return new DecideOutcome(new Decision.Fail(reason), task, runForLifecycle,
                 task.name, agentName, budget, 0L, currentRetry + 1, task.failedOccurrences, false);
+    }
+
+    /** Half up to the nearest second: a breaker's reopen time falls between seconds, and truncation read 59.97 s as 59. */
+    private static long roundedSeconds(Duration wait) {
+        return wait.plusMillis(500).toSeconds();
     }
 
     /** What the Tasks page shows for a task this handler paused. */
