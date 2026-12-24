@@ -20,7 +20,6 @@ import {
 import type { Agent, RouterStatus } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
-import ScopeChip from '~/components/ScopeChip.vue'
 import ShareBar from '~/components/ShareBar.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import TextTip from '~/components/TextTip.vue'
@@ -1056,12 +1055,6 @@ const providerPaletteByName = computed<Map<string, typeof PROVIDER_PALETTE[numbe
   return map
 })
 
-// The table's scope chip wears its provider's color while one subscription shows, and a neutral one beside several.
-const subscriptionTableSwatch = computed(() => {
-  const only = subscriptionCards.value.length === 1 ? subscriptionCards.value[0] : undefined
-  return only ? providerSwatchColor(only.name) : 'bg-fg-muted'
-})
-
 function providerSwatchColor(provider: string | undefined): string {
   if (!provider) return 'bg-fg-muted'
   return providerPaletteByName.value.get(provider)?.swatch ?? 'bg-fg-muted'
@@ -1538,13 +1531,9 @@ defineExpose({ refresh })
             class="overflow-x-auto border-t border-border"
           >
             <p
-              class="flex flex-wrap items-center gap-2 px-4 pt-2.5 pb-2 text-xs text-fg-muted"
+              class="px-4 pt-2.5 pb-2 text-xs text-fg-muted"
               data-testid="subscription-table-scope"
             >
-              <ScopeChip
-                scope="instance"
-                :swatch-class="subscriptionTableSwatch"
-              />
               {{ subscriptionTableSpan }}
             </p>
             <table class="w-full min-w-[42rem] text-xs table-fixed">

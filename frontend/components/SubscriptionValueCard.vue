@@ -182,12 +182,8 @@ const filterNote = computed(() => {
       />
 
       <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h4 class="inline-flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
+        <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
           Money's worth
-          <ScopeChip
-            scope="instance"
-            :swatch-class="swatchClass"
-          />
         </h4>
         <div
           v-if="canChooseMeasureFrom"
@@ -319,12 +315,11 @@ const filterNote = computed(() => {
         Rates read from {{ publisher }}'s pricing page {{ formatDay(sub.ratesFetchedAt) }}.
       </p>
 
-      <h4 class="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
-        <span data-testid="subscription-window-heading">{{ heading }}</span>
-        <ScopeChip
-          scope="instance"
-          :swatch-class="swatchClass"
-        />
+      <h4
+        class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide"
+        data-testid="subscription-window-heading"
+      >
+        {{ heading }}
       </h4>
       <dl
         class="mt-1.5 grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2"
@@ -451,7 +446,6 @@ const filterNote = computed(() => {
       >
         <ScopeChip
           class="mr-1.5"
-          scope="account"
           :swatch-class="swatchClass"
         />{{ ' ' }}<span class="text-fg-muted">Credits used</span>{{ ' ' }}
         <TextTip
@@ -485,12 +479,8 @@ const filterNote = computed(() => {
         > · {{ formatSpan(credits.from, credits.until) }}</span>
       </p>
 
-      <h4 class="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
+      <h4 class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide">
         By model, at {{ publisher }}'s rates
-        <ScopeChip
-          scope="instance"
-          :swatch-class="swatchClass"
-        />
       </h4>
       <p
         v-if="byModel.length === 0"

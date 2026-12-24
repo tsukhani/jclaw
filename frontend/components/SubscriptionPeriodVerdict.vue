@@ -56,10 +56,7 @@ const charged = computed(() => {
           class="text-xs font-medium text-fg-primary"
           data-testid="verdict-label"
         >{{ label }}</span>
-        <ScopeChip
-          scope="account"
-          :swatch-class="swatchClass"
-        />
+        <ScopeChip :swatch-class="swatchClass" />
       </span>
       <span
         class="inline-flex items-center gap-1 text-xs font-semibold"

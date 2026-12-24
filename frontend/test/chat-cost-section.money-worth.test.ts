@@ -1217,7 +1217,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
   const cells = (table: any) => table.findAll('tr').map((r: any) => r.findAll('th, td').map((c: any) => squash(c.text())))
 
-  it('shows this instance\'s share of the account since charging began, split by model, each block naming its scope', async () => {
+  it('shows this instance\'s share of the account since charging began, split by model, marking only the whole account\'s blocks', async () => {
     stub({ subscriptions: [live()], plan: LIVE_READING, timezone: 'Asia/Kuala_Lumpur' })
     const wrapper = await mountPanel()
     try {
@@ -1261,14 +1261,14 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       expect(s.find('[data-testid="account-share-unpriced-searches"]').exists()).toBe(false)
 
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
-      expect(card.findAll('[data-testid="scope-chip-instance"]').map(c => c.text()))
-        .toEqual(['This instance', 'This instance', 'This instance'])
+      expect(card.findAll('h4').map(h => squash(h.text())))
+        .toEqual(['This instance and the whole account', 'By model', 'Money\'s worth', 'Last 30 days', 'By model, at Ollama\'s rates'])
       expect(card.findAll('[data-testid="scope-chip-account"]').map(c => c.text())).toEqual(['Whole account', 'Whole account'])
 
       expect([...wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').element.children].map(line => squash(line.textContent)))
         .toEqual(['Ollama Cloud', 'Credit plan · $100.00/mo'])
 
-      expect(squash(wrapper.find('[data-testid="subscription-table-scope"]').text())).toBe('This instance Turns since Nov 22, 2026')
+      expect(squash(wrapper.find('[data-testid="subscription-table-scope"]').text())).toBe('Turns since Nov 22, 2026')
       const header = wrapper.find('[data-testid="subscription-table"] thead').findAll('th').map(th => squash(th.text()))
       expect(header.at(-1)).toBe('Fee share')
       expect(wrapper.find('button[aria-label="Fee share column information"]').exists()).toBe(true)
