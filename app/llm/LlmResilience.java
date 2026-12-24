@@ -5,12 +5,16 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.BreakerAlarms;
 import services.ConfigService;
+import utils.AppClock;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 import utils.LlmErrorTemplates;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -191,18 +195,45 @@ public final class LlmResilience {
      * turn that failed because somebody pulled the handle never reads as the provider breaking.
      * The distinction lasts only as long as the manual trip does: once the cooldown elapses and a
      * probe fails, the breaker is open on evidence and reports the ordinary failure.
+     *
+     * <p>Either carries when the breaker admits calls again, the end of its cooldown: now when no
+     * cooldown is running, as for a HALF_OPEN breaker whose probes are all out.
      */
     public static LlmException.BreakerOpen openBreakerFailure(String providerName) {
-        if (breakerFor(providerName).stats().reason() == CircuitBreaker.Reason.MANUAL_TRIP) {
+        var breaker = breakerFor(providerName);
+        // Up to the millisecond: the task row and the scheduler's row keep microseconds, and H2 rounds a finer value,
+        // which could store a retry a moment before the breaker admits it.
+        var reopensAt = AppClock.now().plus(breaker.cooldownRemaining())
+                .plusNanos(999_999).truncatedTo(ChronoUnit.MILLIS);
+        if (breaker.stats().reason() == CircuitBreaker.Reason.MANUAL_TRIP) {
             return new LlmException.ManuallyIsolated("Circuit breaker for " + providerName
                     + " was opened by the operator: not calling it until it is restored",
                     new LlmErrorTemplates.Failure(LlmErrorTemplates.Remedy.PROVIDER_ISOLATED, providerName, null,
-                            null, null));
+                            null, null), reopensAt);
         }
         return new LlmException.BreakerOpen(
                 "Circuit breaker open for " + providerName + ": not calling it until it recovers",
                 new LlmErrorTemplates.Failure(LlmErrorTemplates.Remedy.PROVIDER_PAUSED, providerName, null, null,
-                        null));
+                        null), reopensAt);
+    }
+
+    /**
+     * When a call that every provider it asked refused at an open breaker can next get through: the earliest
+     * {@link LlmException.BreakerOpen#reopensAt} among those refusals. A failed failover is the fallback's failure
+     * carrying the primary's as a suppressed exception, as {@link LlmProvider} throws it. Empty when {@code failure} is
+     * no refusal, when a provider it asked failed otherwise, since that one may answer at once, or when a refusal does
+     * not say.
+     */
+    public static Optional<Instant> refusedUntil(@Nullable Throwable failure) {
+        if (!(failure instanceof LlmException.BreakerOpen refusal)) return Optional.empty();
+        var earliest = refusal.reopensAt();
+        if (earliest == null) return Optional.empty();
+        for (var other : failure.getSuppressed()) {
+            var otherReopens = refusedUntil(other);
+            if (otherReopens.isEmpty()) return Optional.empty();
+            if (otherReopens.get().isBefore(earliest)) earliest = otherReopens.get();
+        }
+        return Optional.of(earliest);
     }
 
     /**

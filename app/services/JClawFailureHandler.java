@@ -3,6 +3,7 @@ package services;
 import com.github.kagkarlsson.scheduler.task.ExecutionComplete;
 import com.github.kagkarlsson.scheduler.task.ExecutionOperations;
 import com.github.kagkarlsson.scheduler.task.FailureHandler;
+import llm.LlmResilience;
 import models.Task;
 import models.TaskRun;
 import org.jspecify.annotations.Nullable;
@@ -10,6 +11,7 @@ import play.Logger;
 import utils.AppClock;
 import utils.TransientErrorClassifier;
 
+import java.time.Duration;
 import java.time.Instant;
 
 /**
@@ -21,7 +23,10 @@ import java.time.Instant;
  *   {@link TransientErrorClassifier}), other than a {@link NotRetried},
  *   reschedule on the
  *   {@link #BACKOFF_SECONDS backoff schedule} provided
- *   {@code retryCount &lt; min(maxRetries, backoff schedule length)}.</li>
+ *   {@code retryCount &lt; min(maxRetries, backoff schedule length)}. A fire that every
+ *   provider it asked refused at an open breaker retries no earlier than one of those
+ *   breakers admits calls again ({@link LlmResilience#refusedUntil}), and the refusal
+ *   still spends a retry, so a provider that stays down still ends the task.</li>
  *   <li>Permanent failures, or transients with retries exhausted,
  *   mark the Task {@link Task.Status#FAILED} and stop the
  *   db-scheduler row — except on a recurring Task, where they end only
@@ -176,8 +181,10 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         boolean isTransient = !(throwable instanceof NotRetried) && TransientErrorClassifier.isTransient(throwable);
         String errorMessage = describeError(throwable);
         int pauseAfter = ConfigService.getInt(PAUSE_AFTER_KEY, 0);
+        @Nullable Instant refusedUntil = LlmResilience.refusedUntil(throwable).orElse(null);
 
-        var outcome = Tx.run(() -> mutateAndDecide(jclawTaskId, isTransient, errorMessage, pauseAfter, due));
+        var outcome = Tx.run(() -> mutateAndDecide(jclawTaskId, isTransient, errorMessage, pauseAfter, due,
+                refusedUntil));
         if (outcome == null) {
             EventLogger.warn("task", null, null,
                     "JClawFailureHandler: Task id %d disappeared mid-fire; failing"
@@ -188,9 +195,13 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         switch (outcome.decision()) {
             case Decision.Reschedule r ->
                     EventLogger.warn("task", outcome.agentName(), null,
-                            "Task '%s' transient failure %d/%d, retry in %ds: %s"
-                                    .formatted(outcome.taskName(), r.newRetryCount(),
-                                            outcome.budget(), outcome.backoffSecs(), errorMessage));
+                            "Task '%s' transient failure %d/%d, retry in %ds%s: %s"
+                                    .formatted(outcome.taskName(), r.newRetryCount(), outcome.budget(),
+                                            outcome.waitSecs(),
+                                            r.nextRunAt().equals(refusedUntil)
+                                                    ? ", when its provider's circuit breaker admits calls again"
+                                                    : "",
+                                            errorMessage));
             case Decision.NextOccurrence(_, String reason) when outcome.paused() -> {
                 recordFailure(outcome, reason, errorMessage,
                         "; paused after %d failed runs in a row".formatted(outcome.failedOccurrences()));
@@ -222,12 +233,12 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
      * transaction. The {@link Task} and {@link TaskRun} are loaded inside the
      * transaction; logging and {@link TaskLifecycleEvents#recordFailed} run
      * after it commits, off the detached entities. {@code budget},
-     * {@code backoffSecs}, and {@code attempts} carry the precomputed values
+     * {@code waitSecs}, and {@code attempts} carry the precomputed values
      * the log lines need so the post-commit code doesn't re-read the row.
      */
     private record DecideOutcome(Decision decision, Task task, @Nullable TaskRun runForLifecycle,
                                  String taskName, @Nullable String agentName,
-                                 int budget, long backoffSecs, int attempts,
+                                 int budget, long waitSecs, int attempts,
                                  int failedOccurrences, boolean paused) {}
 
     /**
@@ -237,9 +248,12 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
      * and on the terminal path also load the latest TaskRun for the lifecycle
      * event — all against the same persistence context. Returns {@code null}
      * when the Task row is gone.
+     *
+     * @param refusedUntil when the open breaker that refused every provider of the fire admits calls again, or null
      */
     private static @Nullable DecideOutcome mutateAndDecide(Long jclawTaskId, boolean isTransient, String errorMessage,
-                                                           int pauseAfter, @Nullable Instant due) {
+                                                           int pauseAfter, @Nullable Instant due,
+                                                           @Nullable Instant refusedUntil) {
         var task = (Task) Task.findById(jclawTaskId);
         if (task == null) return null;
 
@@ -248,8 +262,11 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
         String agentName = task.agent != null ? task.agent.name : null;
 
         if (isTransient && currentRetry < budget) {
-            long backoffSecs = BACKOFF_SECONDS[currentRetry];
-            Instant nextRunAt = AppClock.now().plusSeconds(backoffSecs);
+            Instant now = AppClock.now();
+            Instant backoffAt = now.plusSeconds(BACKOFF_SECONDS[currentRetry]);
+            // JF-1448: a retry inside the breaker's open window is refused again, spending a retry on no call at all.
+            Instant nextRunAt = refusedUntil != null && refusedUntil.isAfter(backoffAt) ? refusedUntil : backoffAt;
+            long waitSecs = Duration.between(now, nextRunAt).toSeconds();
             int newRetryCount = currentRetry + 1;
             task.retryCount = newRetryCount;
             task.lastError = errorMessage;
@@ -264,7 +281,7 @@ public final class JClawFailureHandler implements FailureHandler<Void> {
             }
             task.save();
             return new DecideOutcome(new Decision.Reschedule(nextRunAt, newRetryCount),
-                    task, null, task.name, agentName, budget, backoffSecs, newRetryCount, task.failedOccurrences, false);
+                    task, null, task.name, agentName, budget, waitSecs, newRetryCount, task.failedOccurrences, false);
         }
 
         // Permanent OR transient-but-exhausted

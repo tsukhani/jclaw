@@ -4,6 +4,7 @@ import services.EventLogger;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -608,6 +609,42 @@ class CircuitBreakerTest extends UnitTest {
         assertFalse(cb.allowRequest(), "the isolation gets a full cooldown of its own");
         nanos.advanceMillis(1);
         assertTrue(cb.allowRequest());
+    }
+
+    // --- the cooldown left (JF-1448) ------------------------------------------
+
+    @Test
+    void theCooldownLeftCountsDownWhileOpenAndIsZeroOnceItElapsesAndInEveryOtherState() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000), nanos);
+        assertEquals(Duration.ZERO, cb.cooldownRemaining(), "closed");
+
+        cb.recordFailure();
+        assertEquals(Duration.ofSeconds(60), cb.cooldownRemaining());
+        nanos.advanceMillis(15_000);
+        assertEquals(Duration.ofSeconds(45), cb.cooldownRemaining());
+        nanos.advanceMillis(44_999);
+        assertEquals(Duration.ofMillis(1), cb.cooldownRemaining());
+        nanos.advanceMillis(1);
+        assertEquals(Duration.ZERO, cb.cooldownRemaining(), "elapsed, though no call has moved it to HALF_OPEN yet");
+        assertEquals(CircuitBreaker.State.OPEN, cb.state());
+
+        assertTrue(cb.allowRequest());
+        assertFalse(cb.allowRequest(), "test precondition: HALF_OPEN with its one probe out refuses");
+        assertEquals(Duration.ZERO, cb.cooldownRemaining(), "half-open");
+    }
+
+    @Test
+    void theOperatorsTripGivesTheCooldownLeftAFullCooldownFromTheTrip() {
+        var nanos = new FakeNanos();
+        var cb = new CircuitBreaker(CircuitBreaker.Config.of(1, 1.0, 1, 60_000), nanos);
+        cb.recordFailure();
+        nanos.advanceMillis(50_000);
+
+        cb.trip();
+        assertEquals(Duration.ofSeconds(60), cb.cooldownRemaining());
+        nanos.advanceMillis(20_000);
+        assertEquals(Duration.ofSeconds(40), cb.cooldownRemaining());
     }
 
     // --- generations (JF-1083) -----------------------------------------------

@@ -54,7 +54,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * provider's error and goes to the task's retry policy, rather than COMPLETED with the chat's apology as its answer.
  * Nothing is delivered. The apology is still the run's last row, carrying the usage of any round billed before the
  * failure, and a chat turn keeps it as its reply. A fire that already ran a tool is not retried, and a cancel that
- * lands during the failing call still ends the run CANCELLED.
+ * lands during the failing call still ends the run CANCELLED. A fire that every provider's open breaker refused retries
+ * no earlier than one of those breakers admits calls again.
  */
 class TaskFireCallFailureTest extends FunctionalTest {
 
@@ -80,6 +81,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     private volatile Long cancelFireOfTask;
     private final AtomicBoolean cancelReachedAFire = new AtomicBoolean();
     private final AtomicInteger primaryCalls = new AtomicInteger();
+    private final AtomicInteger fallbackCalls = new AtomicInteger();
     private HttpServer primaryServer;
     private HttpServer fallbackServer;
     private String primary;
@@ -104,6 +106,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
             }
         });
         fallbackServer = server((exchange, _) -> {
+            fallbackCalls.incrementAndGet();
             if (fallbackAnswers) LlmReplyFixture.send(exchange, answer(FALLBACK_ANSWER));
             else refuse(exchange);
         });
@@ -284,16 +287,66 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireAnOpenBreakerRefusesRetriesOnTheBackoffWithoutCallingTheProvider() {
-        var breaker = LlmResilience.breakerFor(primary);
-        for (var i = 0; i < 20 && breaker.state() != CircuitBreaker.State.OPEN; i++) breaker.recordFailure();
-        assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: the primary's breaker is open");
+    void aFireAnOpenBreakerRefusesRetriesWhenTheBreakerAdmitsCallsAgainWithoutCallingTheProvider() {
+        var breaker = openBreaker(primary, 600);
         var seeded = seed(false, 0, Task.Type.IMMEDIATE);
 
-        var fired = fire(seeded);
+        var fired = fireAtFixedNow(seeded);
 
         var error = "Circuit breaker open for " + primary + ": not calling it until it recovers";
         assertEquals(error, fired.thrown().getMessage());
+        assertEquals(0, primaryCalls.get());
+        var reopens = reopensAt(fired.thrown(), breaker, 600);
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        assertEquals(new JClawFailureHandler.Decision.Reschedule(reopens, 1), decide(seeded, fired.thrown(), events));
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
+        assertEquals(1, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(error, task.get("lastError").getAsString(), task::toString);
+        assertEquals(reopens.toString(), task.get("nextRunAt").getAsString(), task::toString);
+        assertNeitherCompletedNorDelivered(seeded, events);
+    }
+
+    @Test
+    void aFireBothBreakersRefuseRetriesWhenTheEarlierOfTheTwoAdmitsCallsAgain() {
+        var primaryBreaker = openBreaker(primary, 300);
+        var fallbackBreaker = openBreaker(fallback, 600);
+        var seeded = seed(true, 0, Task.Type.IMMEDIATE);
+
+        var fired = fireAtFixedNow(seeded);
+
+        var error = "Circuit breaker open for " + fallback + ": not calling it until it recovers";
+        assertEquals(error, fired.thrown().getMessage());
+        var suppressed = fired.thrown().getSuppressed();
+        assertEquals(List.of("Circuit breaker open for " + primary + ": not calling it until it recovers"),
+                Arrays.stream(suppressed).map(Throwable::getMessage).toList());
+        assertEquals(List.of(0, 0), List.of(primaryCalls.get(), fallbackCalls.get()));
+        reopensAt(fired.thrown(), fallbackBreaker, 600);
+        var primaryReopens = reopensAt(suppressed[0], primaryBreaker, 300);
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        assertEquals(new JClawFailureHandler.Decision.Reschedule(primaryReopens, 1),
+                decide(seeded, fired.thrown(), events));
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals(1, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(primaryReopens.toString(), task.get("nextRunAt").getAsString(), task::toString);
+        assertNeitherCompletedNorDelivered(seeded, events);
+    }
+
+    @Test
+    void aFireThePrimarysBreakerRefusesWhoseFallbackFailsRetriesOnTheBackoff() {
+        openBreaker(primary, 600);
+        var seeded = seed(true, 0, Task.Type.IMMEDIATE);
+
+        var fired = fire(seeded);
+
+        var error = "All retries exhausted for " + fallback;
+        assertEquals(error, fired.thrown().getMessage());
+        assertEquals(List.of("Circuit breaker open for " + primary + ": not calling it until it recovers"),
+                Arrays.stream(fired.thrown().getSuppressed()).map(Throwable::getMessage).toList());
         assertEquals(0, primaryCalls.get());
         var events = new ArrayList<EventLogger.Captured>(fired.events());
         assertEquals(new JClawFailureHandler.Decision.Reschedule(FIXED_NOW.instant().plusSeconds(30), 1),
@@ -301,11 +354,33 @@ class TaskFireCallFailureTest extends FunctionalTest {
         login();
         assertRunFailed(seeded, error);
         var task = task(seeded);
-        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
         assertEquals(1, task.get("retryCount").getAsInt(), task::toString);
-        assertEquals(error, task.get("lastError").getAsString(), task::toString);
         assertEquals(FIXED_NOW.instant().plusSeconds(30).toString(), task.get("nextRunAt").getAsString(),
                 task::toString);
+        assertNeitherCompletedNorDelivered(seeded, events);
+    }
+
+    @Test
+    void aFireTheOperatorsIsolationRefusesRetriesWhenTheIsolationsCooldownEnds() {
+        var breaker = breakerWithWait(primary, 600);
+        breaker.trip();
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+
+        var fired = fireAtFixedNow(seeded);
+
+        var error = "Circuit breaker for " + primary + " was opened by the operator: not calling it until it is restored";
+        assertInstanceOf(LlmProvider.LlmException.ManuallyIsolated.class, fired.thrown());
+        assertEquals(error, fired.thrown().getMessage());
+        assertEquals(0, primaryCalls.get());
+        var reopens = reopensAt(fired.thrown(), breaker, 600);
+        var events = new ArrayList<EventLogger.Captured>(fired.events());
+        assertEquals(new JClawFailureHandler.Decision.Reschedule(reopens, 1), decide(seeded, fired.thrown(), events));
+        login();
+        assertRunFailed(seeded, error);
+        var task = task(seeded);
+        assertEquals("PENDING", task.get("status").getAsString(), task::toString);
+        assertEquals(1, task.get("retryCount").getAsInt(), task::toString);
+        assertEquals(reopens.toString(), task.get("nextRunAt").getAsString(), task::toString);
         assertNeitherCompletedNorDelivered(seeded, events);
     }
 
@@ -414,6 +489,15 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     /** The production fire body, as db-scheduler runs it, on a thread of its own; returns what it threw. */
     private static Fired fire(Seeded seeded) {
+        return fire(seeded, Clock.systemUTC());
+    }
+
+    /** {@link #fire} reading the wall clock at {@link #FIXED_NOW}, as {@link #decide} does. */
+    private static Fired fireAtFixedNow(Seeded seeded) {
+        return fire(seeded, FIXED_NOW);
+    }
+
+    private static Fired fire(Seeded seeded, Clock clock) {
         var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, Long.toString(seeded.taskId()));
         var ctx = new ExecutionContext(null, new Execution(Instant.now(), instance), null, null);
         var thrown = new AtomicReference<Throwable>();
@@ -421,7 +505,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
         var events = EventLogger.captureMatchingForTest(e -> seeded.agentName().equals(e.agentId()), _ -> {
             var thread = Thread.ofVirtual().start(() -> {
                 try {
-                    TaskExecutionHandler.buildTask().execute(instance, ctx);
+                    AppClock.runWith(clock, () -> TaskExecutionHandler.buildTask().execute(instance, ctx));
                 } catch (Exception e) {
                     thrown.set(e);
                 }
@@ -445,6 +529,40 @@ class TaskFireCallFailureTest extends FunctionalTest {
         events.addAll(EventLogger.captureForTest(() -> decision.set(
                 AppClock.callWith(FIXED_NOW, () -> JClawFailureHandler.decide(seeded.taskId(), thrown, null)))));
         return decision.get();
+    }
+
+    /** {@code provider}'s breaker, minted with a {@code waitSeconds} cooldown and opened by failures. */
+    private static CircuitBreaker openBreaker(String provider, int waitSeconds) {
+        var breaker = breakerWithWait(provider, waitSeconds);
+        for (var i = 0; i < 20 && breaker.state() != CircuitBreaker.State.OPEN; i++) breaker.recordFailure();
+        assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: " + provider + "'s breaker is open");
+        return breaker;
+    }
+
+    /** {@code provider}'s breaker, minted with a {@code waitSeconds} cooldown; the key is set only while it is minted. */
+    private static CircuitBreaker breakerWithWait(String provider, int waitSeconds) {
+        CircuitBreakers.remove(LlmResilience.breakerName(provider));
+        ConfigService.set("llm.breaker.wait-seconds", Integer.toString(waitSeconds));
+        try {
+            var breaker = LlmResilience.breakerFor(provider);
+            assertEquals(waitSeconds * 1000L, breaker.config().cooldownMillis(), "test precondition: the breaker's wait");
+            return breaker;
+        } finally {
+            ConfigService.delete("llm.breaker.wait-seconds");
+        }
+    }
+
+    /**
+     * When {@code refusal}'s breaker admits calls again: {@code waitSeconds} after {@link #FIXED_NOW}, at which the fire
+     * read the wall clock, less the moments since the breaker opened, and no earlier than what it has left now.
+     */
+    private static Instant reopensAt(Throwable refusal, CircuitBreaker breaker, int waitSeconds) {
+        var reopens = assertInstanceOf(LlmProvider.LlmException.BreakerOpen.class, refusal).reopensAt();
+        assertNotNull(reopens, refusal::toString);
+        var leftNow = FIXED_NOW.instant().plus(breaker.cooldownRemaining());
+        assertFalse(reopens.isAfter(FIXED_NOW.instant().plusSeconds(waitSeconds)), reopens::toString);
+        assertFalse(reopens.isBefore(leftNow), () -> reopens + " is before " + leftNow);
+        return reopens;
     }
 
     // === What the operator sees ===

@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import services.BreakerAlarms;
 import services.EventLogger;
 
+import java.time.Duration;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -385,6 +386,17 @@ public final class CircuitBreaker {
      */
     public synchronized boolean isCoolingDown() {
         return state == State.OPEN && nanoTime.getAsLong() - openedAtNanos < cooldownNanos;
+    }
+
+    /**
+     * How long until {@link #admit()} would let a call through an OPEN breaker; zero once its cooldown has elapsed, and
+     * in every other state. A HALF_OPEN breaker with no permit left also refuses, but its probes' outcomes, not the
+     * clock, decide when it admits again.
+     */
+    public synchronized Duration cooldownRemaining() {
+        if (state != State.OPEN) return Duration.ZERO;
+        long left = cooldownNanos - (nanoTime.getAsLong() - openedAtNanos);
+        return left > 0L ? Duration.ofNanos(left) : Duration.ZERO;
     }
 
     public synchronized @NonNull Stats stats() {

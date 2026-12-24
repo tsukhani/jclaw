@@ -11,10 +11,15 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
+import utils.AppClock;
 import utils.CircuitBreaker;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -202,6 +207,74 @@ class LlmBreakerTest extends UnitTest {
         } finally {
             forget(name);
         }
+    }
+
+    // === JF-1448: when a refusal says its breaker admits calls again ===
+
+    private static final Clock FIXED = Clock.fixed(Instant.parse("2026-12-24T03:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void aRefusalCarriesTheEndOfItsBreakersCooldown() {
+        var name = "jf1448-open";
+        try {
+            var breaker = breakerWith(name, Map.of("llm.breaker.wait-seconds", "600"));
+            for (var i = 0; i < 3; i++) breaker.recordFailure();
+            assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: three failures open it");
+
+            var refusal = AppClock.callWith(FIXED, () -> LlmResilience.openBreakerFailure(name));
+
+            assertFalse(refusal instanceof LlmException.ManuallyIsolated, refusal::toString);
+            assertReopensAtTheEndOfTheCooldown(refusal, breaker, 600);
+        } finally {
+            forget(name);
+        }
+    }
+
+    @Test
+    void anIsolationsRefusalCarriesTheEndOfTheCooldownItsTripStarted() {
+        var name = "jf1448-isolated";
+        try {
+            var breaker = breakerWith(name, Map.of("llm.breaker.wait-seconds", "600"));
+            breaker.trip();
+
+            var refusal = AppClock.callWith(FIXED, () -> LlmResilience.openBreakerFailure(name));
+
+            assertInstanceOf(LlmException.ManuallyIsolated.class, refusal);
+            assertReopensAtTheEndOfTheCooldown(refusal, breaker, 600);
+        } finally {
+            forget(name);
+        }
+    }
+
+    @Test
+    void aHalfOpenBreakerWithEveryProbeOutRefusesWithNoCooldownToWaitFor() {
+        var name = "jf1448-probing";
+        try {
+            var breaker = breakerWith(name, Map.of("llm.breaker.wait-seconds", "0"));
+            breaker.trip();
+            for (var i = 0; i < 3; i++) assertTrue(breaker.allowRequest(), "test precondition: a probe is admitted");
+            assertFalse(breaker.allowRequest(), "test precondition: every probe is out");
+
+            var refusal = AppClock.callWith(FIXED, () -> LlmResilience.openBreakerFailure(name));
+
+            assertEquals(FIXED.instant(), refusal.reopensAt());
+        } finally {
+            forget(name);
+        }
+    }
+
+    /**
+     * The breaker opened on the monotonic clock just before the refusal, so the refusal waits {@code waitSeconds} from
+     * {@link #FIXED} less the moments since, and no less than what the breaker has left now.
+     */
+    private static void assertReopensAtTheEndOfTheCooldown(LlmException.BreakerOpen refusal, CircuitBreaker breaker,
+                                                           int waitSeconds) {
+        var leftNow = FIXED.instant().plus(breaker.cooldownRemaining());
+        var reopensAt = refusal.reopensAt();
+        assertNotNull(reopensAt);
+        assertFalse(reopensAt.isAfter(FIXED.instant().plusSeconds(waitSeconds)), reopensAt::toString);
+        assertFalse(reopensAt.isBefore(leftNow), () -> reopensAt + " is before " + leftNow);
+        assertEquals(reopensAt.truncatedTo(ChronoUnit.MILLIS), reopensAt, "a whole millisecond");
     }
 
     @Test

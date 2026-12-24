@@ -1,8 +1,10 @@
+import llm.LlmProvider.LlmException;
 import models.Agent;
 import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
+import services.EventLogger;
 import services.JClawFailureHandler;
 import services.JClawFailureHandler.Decision;
 import services.Tx;
@@ -12,6 +14,9 @@ import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Coverage for {@link JClawFailureHandler#decide}. Drives the retry
@@ -197,6 +202,126 @@ class JClawFailureHandlerTest extends TransactionalUnitTest {
 
         var next = assertInstanceOf(Decision.NextOccurrence.class, decision);
         assertEquals(Instant.parse("2026-11-01T06:30:00Z"), next.nextRunAt());
+    }
+
+    // === JF-1448: a fire an open breaker refused ===
+
+    private static final Clock NOW = Clock.fixed(Instant.parse("2026-12-24T03:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void aRefusalWhoseBreakerAdmitsCallsAfterTheBackoffRetriesWhenItDoes() {
+        var task = persistTask(agent, 0, 3);
+        var refused = refusal("p", 600);
+
+        var decision = new AtomicReference<Decision>();
+        var events = EventLogger.captureForTest(() -> decision.set(decideAtNow(task, refused)));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(600), 1), decision.get());
+        var fresh = (Task) Tx.run(() -> Task.findById(task.id));
+        assertEquals(NOW.instant().plusSeconds(600), fresh.nextRunAt);
+        assertEquals(1, fresh.retryCount);
+        assertEquals(List.of("Task '%s' transient failure 1/3, retry in 600s, when its provider's circuit breaker "
+                .formatted(task.name) + "admits calls again: " + refused.getMessage()), taskWarnings(events));
+    }
+
+    @Test
+    void aRefusalWhoseBreakerAdmitsCallsBeforeTheBackoffRetriesOnTheBackoff() {
+        var task = persistTask(agent, 0, 3);
+        var refused = refusal("p", 10);
+
+        var decision = new AtomicReference<Decision>();
+        var events = EventLogger.captureForTest(() -> decision.set(decideAtNow(task, refused)));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(30), 1), decision.get());
+        assertEquals(List.of("Task '%s' transient failure 1/3, retry in 30s: %s".formatted(task.name,
+                refused.getMessage())), taskWarnings(events));
+    }
+
+    /** With the default 60 s wait, a fire refused 15 s, 30 s or 31 s after the breaker opened. */
+    @Test
+    void aRefusalRetriesAtTheLaterOfTheBackoffAndTheBreakersReopenToTheSecond() {
+        var expected = Map.of(45L, 45L, 30L, 30L, 29L, 30L);
+        expected.forEach((reopensIn, retryIn) -> assertEquals(
+                new Decision.Reschedule(NOW.instant().plusSeconds(retryIn), 1),
+                decideAtNow(persistTask(agent, 0, 3), refusal("p", reopensIn)),
+                () -> "a breaker admitting calls in " + reopensIn + " s"));
+    }
+
+    @Test
+    void aRefusalSpendsARetryAndEndsTheTaskOnceTheyAreSpent() {
+        var task = persistTask(agent, 2, 3);
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(600), 3), decideAtNow(task, refusal("p", 600)));
+        assertEquals(new Decision.Fail("retries exhausted"), decideAtNow(task, refusal("p", 600)));
+        var fresh = (Task) Tx.run(() -> Task.findById(task.id));
+        assertEquals(Task.Status.FAILED, fresh.status);
+        assertEquals(3, fresh.retryCount);
+    }
+
+    /** A failed failover throws the fallback's failure carrying the primary's, so either may reopen first. */
+    @Test
+    void aFireBothProvidersRefusedRetriesWhenTheEarlierOfTheirBreakersAdmitsCalls() {
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(400), 1),
+                decideAtNow(persistTask(agent, 0, 3), carrying(refusal("fallback", 900), refusal("primary", 400))));
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(400), 1),
+                decideAtNow(persistTask(agent, 0, 3), carrying(refusal("fallback", 400), refusal("primary", 900))));
+    }
+
+    @Test
+    void aFireBothProvidersRefusedRetriesOnTheBackoffWhenTheEarlierBreakerAdmitsCallsBeforeIt() {
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(30), 1),
+                decideAtNow(persistTask(agent, 0, 3), carrying(refusal("fallback", 900), refusal("primary", 10))));
+    }
+
+    @Test
+    void aFireWhosePrimaryWasRefusedAndWhoseFallbackFailedOtherwiseRetriesOnTheBackoff() {
+        var failure = carrying(new LlmException.ServerError("HTTP 503: overloaded"), refusal("primary", 600));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(30), 1),
+                decideAtNow(persistTask(agent, 0, 3), failure));
+    }
+
+    @Test
+    void aFireWhosePrimaryFailedOtherwiseAndWhoseFallbackWasRefusedRetriesOnTheBackoff() {
+        var failure = carrying(refusal("fallback", 600), new LlmException.ServerError("HTTP 503: overloaded"));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(30), 1),
+                decideAtNow(persistTask(agent, 0, 3), failure));
+    }
+
+    @Test
+    void aFireTheOperatorsIsolationRefusedRetriesWhenTheIsolationsCooldownEnds() {
+        var isolated = new LlmException.ManuallyIsolated("Circuit breaker for p was opened by the operator: not "
+                + "calling it until it is restored", null, NOW.instant().plusSeconds(600));
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(600), 1),
+                decideAtNow(persistTask(agent, 0, 3), isolated));
+    }
+
+    @Test
+    void aRefusalThatDoesNotSayWhenItsBreakerAdmitsCallsRetriesOnTheBackoff() {
+        var refused = new LlmException.BreakerOpen("Circuit breaker open for p: not calling it until it recovers");
+
+        assertEquals(new Decision.Reschedule(NOW.instant().plusSeconds(30), 1),
+                decideAtNow(persistTask(agent, 0, 3), refused));
+    }
+
+    private static LlmException.BreakerOpen refusal(String provider, long reopensInSeconds) {
+        return new LlmException.BreakerOpen("Circuit breaker open for " + provider + ": not calling it until it "
+                + "recovers", null, NOW.instant().plusSeconds(reopensInSeconds));
+    }
+
+    private static <E extends Exception> E carrying(E fallbackFailure, Exception primaryFailure) {
+        fallbackFailure.addSuppressed(primaryFailure);
+        return fallbackFailure;
+    }
+
+    private static Decision decideAtNow(Task task, Throwable failure) {
+        return AppClock.callWith(NOW, () -> JClawFailureHandler.decide(task.id, failure, null));
+    }
+
+    private static List<String> taskWarnings(List<EventLogger.Captured> events) {
+        return events.stream().filter(e -> "task".equals(e.category())).map(EventLogger.Captured::message).toList();
     }
 
     private Task persistCronTask(Agent agent, String cron, String timezone) {

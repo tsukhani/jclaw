@@ -124,7 +124,7 @@ class TransientErrorClassifierTest extends UnitTest {
         }
     }
 
-    /** The operator's isolation lasts one cooldown, so a retry on the backoff can reach the provider again. */
+    /** The operator's isolation lasts one cooldown, so a retry once it ends can reach the provider again. */
     @Test
     void aCallTheOperatorsIsolationRefusedIsTransient() {
         var provider = "jf1374-isolated-" + System.nanoTime();

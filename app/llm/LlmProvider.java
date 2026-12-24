@@ -48,6 +48,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -2267,21 +2268,33 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
          * retrying a refusal re-enters the same open breaker and can spend a HALF_OPEN permit.
          */
         public static class BreakerOpen extends ServerError {
-            public BreakerOpen(String message) { super(message); }
-            public BreakerOpen(String message, LlmErrorTemplates.@Nullable Failure failure) {
+            private final @Nullable Instant reopensAt;
+
+            public BreakerOpen(String message) { this(message, null, null); }
+            /** @param reopensAt when the breaker admits calls again, or null when the refusal does not say */
+            public BreakerOpen(String message, LlmErrorTemplates.@Nullable Failure failure,
+                               @Nullable Instant reopensAt) {
                 super(message, null, failure);
+                this.reopensAt = reopensAt;
             }
+
+            /**
+             * When the breaker that refused the call admits calls again, which a task fire's retry waits for (JF-1448);
+             * null when the refusal does not say.
+             */
+            public @Nullable Instant reopensAt() { return reopensAt; }
         }
 
         /**
          * The operator opened this provider's breaker by hand (JCLAW-1170): a refusal, and a
          * distinct class so an operator's decision is never read back as the provider having
-         * failed.
+         * failed. Its {@link #reopensAt} is the end of the isolation's cooldown.
          */
         public static final class ManuallyIsolated extends BreakerOpen {
             public ManuallyIsolated(String message) { super(message); }
-            public ManuallyIsolated(String message, LlmErrorTemplates.@Nullable Failure failure) {
-                super(message, failure);
+            public ManuallyIsolated(String message, LlmErrorTemplates.@Nullable Failure failure,
+                                    @Nullable Instant reopensAt) {
+                super(message, failure, reopensAt);
             }
         }
 
