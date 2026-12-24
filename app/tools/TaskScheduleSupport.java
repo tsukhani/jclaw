@@ -6,9 +6,6 @@ import services.ScheduleShorthandParser;
 import services.TimezoneResolver;
 import utils.AppClock;
 
-import java.time.DateTimeException;
-import java.time.ZoneId;
-
 /**
  * JCLAW-726: the schedule-parsing concern lifted out of {@link TaskTool} —
  * turning the LLM's {@code schedule} shorthand + optional {@code timezone}
@@ -35,20 +32,16 @@ final class TaskScheduleSupport {
     }
 
     /**
-     * JCLAW-261: validate an IANA zone id. Returns the trimmed value when
-     * valid, null when absent or blank. Throws {@link IllegalArgumentException}
-     * on an invalid value so the caller can surface a clear tool error.
+     * JCLAW-261: validate a zone the model passed. Returns the trimmed value when
+     * {@link TimezoneResolver#rejectionFor} lets it through, null when absent or blank. Throws
+     * {@link IllegalArgumentException} with that refusal, which tells the model to use an IANA name, so the
+     * caller can surface it as the tool's error.
      */
     static @Nullable String parseTimezone(@Nullable String raw) {
         if (raw == null || raw.isBlank()) return null;
         var trimmed = raw.trim();
-        try {
-            ZoneId.of(trimmed);
-        } catch (DateTimeException e) {
-            throw new IllegalArgumentException(
-                    "Invalid IANA timezone '" + trimmed + "': " + e.getMessage()
-                            + ". Use a value like 'America/New_York' or 'Asia/Tokyo'.");
-        }
+        var rejection = TimezoneResolver.rejectionFor(trimmed);
+        if (rejection != null) throw new IllegalArgumentException(rejection);
         return trimmed;
     }
 

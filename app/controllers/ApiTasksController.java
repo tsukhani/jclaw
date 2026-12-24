@@ -35,9 +35,7 @@ import utils.AppClock;
 import utils.ChannelOriginTrust;
 import utils.Strings;
 
-import java.time.DateTimeException;
 import java.time.Instant;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 
@@ -410,22 +408,16 @@ public class ApiTasksController extends Controller {
     }
 
     /**
-     * JCLAW-261: reject an invalid IANA {@code timezone} at the create boundary
-     * with a 400. Kept a controller guard (not folded into the persist service)
+     * JCLAW-261: reject a {@code timezone} {@link TimezoneResolver#rejectionFor} refuses, such as an offset, with a 400
+     * at the create and update boundary. Kept a controller guard (not folded into the persist service)
      * so the halt stays at the HTTP boundary; a null/blank value is a no-op
      * (the task inherits the effective default zone at fire time).
      */
-    @SuppressWarnings("java:S2259")
     private static void rejectInvalidTimezone(JsonObject body) {
         var tzRaw = TaskWriteService.readOptionalString(body, KEY_TIMEZONE);
         if (tzRaw == null) return;
-        try {
-            ZoneId.of(tzRaw.trim());
-        } catch (DateTimeException e) {
-            response.status = 400;
-            renderText("Invalid IANA timezone '" + tzRaw + "': " + e.getMessage()
-                    + ". Use a value from GET /api/timezones (e.g. 'America/New_York', 'Asia/Tokyo').");
-        }
+        var rejection = TimezoneResolver.rejectionFor(tzRaw);
+        if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
     }
 
     @SuppressWarnings("java:S2259")

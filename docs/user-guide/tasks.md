@@ -205,7 +205,7 @@ When in doubt, ask the agent. `task_manager` knows Spring cron and can translate
 
 `CRON` and `SCHEDULED` tasks need a wall-clock interpretation. The effective zone resolves through this chain:
 
-1. Per-task `timezone` (set by the agent or `updateTask`, validated as IANA: `America/New_York`, `Asia/Tokyo`, etc.).
+1. Per-task `timezone`, set on this page, by the agent, or through the API. It takes an IANA name, such as `Asia/Kuala_Lumpur` or `America/New_York`. JClaw refuses an offset such as `UTC+8` or `+08:00`, which follows no daylight saving.
 2. Operator default at **Settings → Tasks → defaultTimezone**.
 3. The `tasks.defaultTimezone` line in `application.conf` (shipped commented-out; uncomment to pin a zone).
 4. The app timezone at **Settings → Timezone** (`app.timezone`), which itself defaults to the server's JVM zone.

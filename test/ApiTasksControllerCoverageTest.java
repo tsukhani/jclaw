@@ -127,8 +127,9 @@ class ApiTasksControllerCoverageTest extends FunctionalTest {
                 {"agentId": %d, "name": "cov-bad-tz", "schedule": "@daily", "timezone": "Mars/Phobos"}
                 """.formatted(agent));
         assertStatus(400, resp);
-        assertTrue(getContent(resp).contains("Invalid IANA timezone"),
-                "400 body should name the invalid timezone: " + getContent(resp));
+        assertEquals("Invalid timezone 'Mars/Phobos'. Use an IANA name from GET /api/timezones, such as "
+                        + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.",
+                JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString());
     }
 
     @Test

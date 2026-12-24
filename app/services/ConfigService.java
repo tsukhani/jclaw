@@ -403,7 +403,7 @@ public class ConfigService {
             ConfigService::rejectShellPrivilege,
             // JCLAW-1279: a destination that cannot be dispatched would only surface when an alert fails.
             (key, value) -> key.equals(OperatorAlerts.KEY) ? OperatorAlerts.rejectionFor(value) : null,
-            ConfigService::rejectAppTimezone,
+            ConfigService::rejectTimezone,
             ConfigService::rejectProviderKey,
             ConfigService::rejectMemoryProvider,
             // JCLAW-970: both keys are writable through POST /api/config, and a bad value is silent
@@ -537,16 +537,12 @@ public class ConfigService {
         return agent == null || !agent.isMain() ? "Shell exec privileges can only be set for the main agent." : null;
     }
 
-    // Operator timezone must be an IANA name, one Settings lists. A typo would leave TimezoneResolver.appZone silently
-    // on the server's zone, and ZoneId.of alone also takes offsets such as UTC+8, which follow no daylight saving and
-    // which the browser's Intl refuses (JF-1449).
-    private static @Nullable String rejectAppTimezone(String key, String value) {
-        if (!key.equals(TimezoneResolver.APP_CONFIG_KEY)) {
-            return null;
-        }
-        return TimezoneResolver.isIanaName(value == null ? "" : value.trim()) ? null
-                : "Invalid timezone '" + value + "'. Use an IANA name from GET /api/timezones, such as "
-                        + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.";
+    // The operator's zone and the tasks' default zone must be IANA names, ones Settings lists. A typo would leave
+    // TimezoneResolver silently on the next zone in its chain, and ZoneId.of alone also takes offsets such as UTC+8,
+    // which follow no daylight saving and which the browser's Intl refuses (JF-1449, JF-1451).
+    private static @Nullable String rejectTimezone(String key, String value) {
+        return key.equals(TimezoneResolver.APP_CONFIG_KEY) || key.equals(TimezoneResolver.CONFIG_KEY)
+                ? TimezoneResolver.rejectionFor(value) : null;
     }
 
     private static @Nullable String rejectProviderKey(String key, String value) {

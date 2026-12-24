@@ -274,6 +274,58 @@ class TaskToolTest extends TransactionalUnitTest {
                 "Tokyo's fixed +09:00 offset must surface; got: " + result);
     }
 
+    // JF-1451: the tool stores what app.timezone takes, an IANA name, and its refusal tells the model to use one.
+
+    private static final String OFFSET_REFUSED = "Error: Invalid timezone 'UTC+8'. Use an IANA name from "
+            + "GET /api/timezones, such as 'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not "
+            + "accepted.";
+
+    @Test
+    void createTaskRefusesAnOffsetZoneAndTellsTheModelToUseAnIanaName() {
+        var result = execute("""
+                {"action":"createTask","name":"tz-offset","schedule":"0 0 9 * * *","timezone":"UTC+8"}""");
+        commitAndReopen();
+
+        assertEquals(OFFSET_REFUSED, result);
+        assertEquals(0L, countTasksWithName("tz-offset"));
+        assertEquals(0, stub.schedules.size());
+    }
+
+    @Test
+    void createTaskStoresAnIanaZone() {
+        execute("""
+                {"action":"createTask","name":"tz-iana","schedule":"0 0 9 * * *","timezone":"Asia/Kuala_Lumpur"}""");
+
+        assertEquals("Asia/Kuala_Lumpur", findTaskByName("tz-iana").timezone);
+    }
+
+    @Test
+    void updateTaskRefusesAnOffsetZoneAndKeepsTheStoredOne() {
+        execute("""
+                {"action":"createTask","name":"tz-patch","schedule":"0 0 9 * * *","timezone":"Asia/Tokyo"}""");
+
+        var result = execute("""
+                {"action":"updateTask","name":"tz-patch","timezone":"UTC+8"}""");
+
+        assertEquals(OFFSET_REFUSED, result);
+        assertEquals("Asia/Tokyo", findTaskByName("tz-patch").timezone);
+    }
+
+    @Test
+    void updateTaskStoresAnIanaZone() {
+        execute("""
+                {"action":"createTask","name":"tz-patch-iana","schedule":"0 0 9 * * *","timezone":"Asia/Tokyo"}""");
+
+        var result = execute("""
+                {"action":"updateTask","name":"tz-patch-iana","timezone":"Asia/Kuala_Lumpur"}""");
+
+        commitAndReopen();
+        JPA.em().clear();
+
+        assertEquals("Task 'tz-patch-iana' updated.", result);
+        assertEquals("Asia/Kuala_Lumpur", findTaskByName("tz-patch-iana").timezone);
+    }
+
     @Test
     void createTaskIntervalEveryDuration() {
         var result = tool.execute("""

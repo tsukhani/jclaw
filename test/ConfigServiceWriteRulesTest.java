@@ -112,6 +112,23 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aTasksDefaultTimezoneThatIsNoIanaNameIsRefusedAsAnAppTimezoneIs() {
+        // Settings > Tasks offers only the names GET /api/timezones lists (JF-1451).
+        for (var zone : List.of("UTC+8", "GMT+08:00", "+08:00", "Z", "Not/A/Zone", "")) {
+            assertRefused("Invalid timezone '" + zone + "'. Use an IANA name from GET /api/timezones, such as "
+                    + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.",
+                    "tasks.defaultTimezone", zone);
+        }
+    }
+
+    @Test
+    void anIanaTasksDefaultTimezoneIsAccepted() {
+        for (var zone : List.of("Asia/Kuala_Lumpur", "UTC", "Etc/GMT-8", " Pacific/Chatham ")) {
+            assertAccepted("tasks.defaultTimezone", zone);
+        }
+    }
+
+    @Test
     void aProviderBooleanMustBeTrueOrFalseAndThatOutranksAReservedName() {
         assertRefused("provider.*.local must be 'true' or 'false'.", "provider.jclaw1402.local", "maybe");
         assertRefused("provider.*.useNativeApi must be 'true' or 'false'.",

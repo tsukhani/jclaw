@@ -1,9 +1,13 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import models.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.Tx;
 
 import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
@@ -168,7 +172,81 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
         // Assert the REASON, not just the status: before this fix an unknown
         // timezone was ignored, so the request fell through to "No patchable
         // fields in body" — also a 400. Status alone cannot tell the two apart.
-        assertTrue(getContent(resp).contains("Invalid IANA timezone"),
-                "should be rejected as a bad zone, not as an empty patch: " + getContent(resp));
+        assertEquals(refusalOf("Not/AZone"), json(resp).get("message").getAsString());
+    }
+
+    // JF-1451: a task's zone takes what app.timezone takes, an IANA name. ZoneId.of also parses offsets such as UTC+8,
+    // which no zone list offers and which keep no daylight saving.
+
+    @Test
+    void creatingATaskWithAnOffsetZoneIsRefusedAndNamesWhatIsAccepted() {
+        var agent = seedAgent();
+
+        var resp = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "tz-offset", "schedule": "0 0 9 * * *", "timezone": "UTC+8"}
+                """.formatted(agent));
+
+        assertStatus(400, resp);
+        var body = json(resp);
+        assertEquals("invalid_request", body.get("code").getAsString());
+        assertEquals(refusalOf("UTC+8"), body.get("message").getAsString());
+        assertEquals(0L, (long) Tx.run(() -> Task.count("name = ?1", "tz-offset")));
+    }
+
+    @Test
+    void creatingATaskWithAnIanaZoneStoresIt() {
+        var agent = seedAgent();
+
+        var resp = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "tz-iana", "schedule": "0 0 9 * * *", "timezone": "Asia/Kuala_Lumpur"}
+                """.formatted(agent));
+
+        assertIsOk(resp);
+        var body = json(resp);
+        assertEquals("Asia/Kuala_Lumpur", body.get("timezone").getAsString());
+        assertEquals("Asia/Kuala_Lumpur", body.get("effectiveTimezone").getAsString());
+    }
+
+    @Test
+    void patchingAnOffsetZoneIsRefusedAndTheStoredZoneStays() {
+        var taskId = seedTaskIn("Asia/Tokyo");
+
+        var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                {"timezone": "UTC+8"}
+                """);
+
+        assertStatus(400, resp);
+        assertEquals(refusalOf("UTC+8"), json(resp).get("message").getAsString());
+        assertEquals("Asia/Tokyo", Tx.run(() -> Task.<Task>findById(Long.valueOf(taskId)).timezone));
+    }
+
+    @Test
+    void patchingAnIanaZoneStoresIt() {
+        var taskId = seedTaskIn("Asia/Tokyo");
+
+        var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                {"timezone": "Asia/Kuala_Lumpur"}
+                """);
+
+        assertIsOk(resp);
+        assertEquals("Asia/Kuala_Lumpur", json(resp).get("timezone").getAsString());
+        assertEquals("Asia/Kuala_Lumpur", Tx.run(() -> Task.<Task>findById(Long.valueOf(taskId)).timezone));
+    }
+
+    private String seedTaskIn(String zone) {
+        var created = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "tz-seed", "schedule": "0 0 9 * * *", "timezone": "%s"}
+                """.formatted(seedAgent(), zone));
+        assertIsOk(created);
+        return extractId(getContent(created));
+    }
+
+    private static String refusalOf(String zone) {
+        return "Invalid timezone '" + zone + "'. Use an IANA name from GET /api/timezones, such as "
+                + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.";
+    }
+
+    private static JsonObject json(Response resp) {
+        return JsonParser.parseString(getContent(resp)).getAsJsonObject();
     }
 }

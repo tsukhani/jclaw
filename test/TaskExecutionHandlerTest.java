@@ -226,6 +226,36 @@ class TaskExecutionHandlerTest extends TransactionalUnitTest {
                 stub.schedules.stream().map(s -> s.when).toList());
     }
 
+    @Test
+    void aCronTaskWhoseZoneWasStoredAsAnOffsetFiresAndSchedulesItsNextFireAtThatOffset() throws Exception {
+        startLlmServer(simpleResponse("cron-done"));
+        configureProvider();
+
+        var agent = createAgent("cron-offset-zone-agent");
+        var task = persistTask(agent, "OffsetZoneTask", "Tick.",
+                Task.Type.CRON, null, "0 0 9 * * *", null);
+        // What a write saved before every write path took IANA names only (JF-1451); reading still takes it.
+        task.timezone = "UTC+08:00";
+        task.save();
+        commitAndReopen();
+
+        var handler = driveFireCaptureHandler(task.id);
+        JPA.em().clear();
+
+        var runs = listRunsForTask(task.id);
+        assertEquals(1, runs.size(), "the fire ran");
+        assertEquals(TaskRun.Status.COMPLETED, runs.getFirst().status);
+
+        // 09:00 at +08:00 is 01:00Z, so the fire due on 24 Dec schedules the 25th's.
+        var due = Instant.parse("2026-12-24T01:00:00Z");
+        var ops = new RecordingExecutionOperations(new Execution(due, instance(task.id)));
+        var complete = ExecutionComplete.success(ops.execution(), due, due.plusSeconds(5));
+        AppClock.runWith(Clock.fixed(due.plusSeconds(5), ZoneOffset.UTC), () -> handler.complete(complete, ops));
+
+        assertEquals(List.of(Instant.parse("2026-12-25T01:00:00Z")),
+                stub.schedules.stream().map(s -> s.when).toList());
+    }
+
     // === CRON canceled-skip ===
 
     @Test

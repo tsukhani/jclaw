@@ -36,8 +36,9 @@ import java.time.zone.ZoneRulesProvider;
  * those types.
  *
  * <p>Invalid IANA strings at any layer fall through to the next step
- * with a one-time warn. Validation belongs at the write boundary
- * (controller / TaskTool); this resolver is read-time and never throws.
+ * with a one-time warn. Validation belongs at the write boundary, which
+ * takes only what {@link #rejectionFor} lets through; this resolver is
+ * read-time, takes any id {@link ZoneId#of} parses and never throws.
  */
 public final class TimezoneResolver {
 
@@ -136,6 +137,18 @@ public final class TimezoneResolver {
      */
     public static boolean isIanaName(String id) {
         return ZoneRulesProvider.getAvailableZoneIds().contains(id);
+    }
+
+    /**
+     * The refusal for storing {@code id} as a zone, or null when, trimmed, it is an IANA name ({@link #isIanaName}).
+     * The one check every write of a zone runs: {@code app.timezone}, {@code tasks.defaultTimezone} and a task's own
+     * zone, whether the API or an agent's tool writes it (JF-1449, JF-1451). An offset {@link ZoneId#of} parses, such
+     * as {@code UTC+8}, follows no daylight saving and is no name Settings or the Tasks page offers.
+     */
+    public static @Nullable String rejectionFor(@Nullable String id) {
+        return id != null && isIanaName(id.trim()) ? null
+                : "Invalid timezone '" + id + "'. Use an IANA name from GET /api/timezones, such as "
+                        + "'Asia/Kuala_Lumpur' or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.";
     }
 
     /**

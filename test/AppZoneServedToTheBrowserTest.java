@@ -147,6 +147,59 @@ class AppZoneServedToTheBrowserTest extends FunctionalTest {
         assertEquals("Asia/Kuala_Lumpur", Tx.run(() -> ConfigService.get(APP_ZONE)));
     }
 
+    @Test
+    void anOffsetTasksDefaultTimezoneSavedBeforeTheWriteCheckIsServedAsItsSignAndHoursAndMinutes() {
+        Tx.run(() -> {
+            ConfigService.set(APP_ZONE, "Pacific/Chatham");
+            ConfigService.set(TASKS_ZONE, "UTC+8");
+        });
+
+        var expected = everyEndpointServing("Pacific/Chatham");
+        expected.put("GET /api/timezones default", "+08:00");
+        expected.put("GET /api/tasks/{id} effectiveTimezone", "+08:00");
+        assertEquals(expected, servedZones());
+    }
+
+    @Test
+    void aTaskZoneSavedAsAnOffsetBeforeTheWriteCheckIsServedAsItsSignAndHoursAndMinutes() {
+        Tx.run(() -> {
+            ConfigService.set(APP_ZONE, "Pacific/Chatham");
+            Task task = Task.findById(taskId);
+            task.timezone = "UTC+08:00";
+            task.save();
+        });
+
+        var view = JsonParser.parseString(getContent(GET("/api/tasks/" + taskId))).getAsJsonObject();
+        assertEquals("UTC+08:00", view.get("timezone").getAsString());
+        assertEquals("+08:00", view.get("effectiveTimezone").getAsString());
+    }
+
+    @Test
+    void savingAnOffsetTasksDefaultTimezoneIsRefusedAndTheZoneInForceStays() {
+        Tx.run(() -> ConfigService.set(TASKS_ZONE, "Asia/Tokyo"));
+
+        var response = POST("/api/config", "application/json",
+                "{\"key\":\"tasks.defaultTimezone\",\"value\":\"UTC+8\"}");
+
+        assertStatus(403, response);
+        assertEquals("Invalid timezone 'UTC+8'. Use an IANA name from GET /api/timezones, such as 'Asia/Kuala_Lumpur' "
+                        + "or 'UTC'. An offset such as 'UTC+8' or '+08:00' is not accepted.",
+                JsonParser.parseString(getContent(response)).getAsJsonObject().get("message").getAsString());
+        assertEquals("Asia/Tokyo", Tx.run(() -> ConfigService.get(TASKS_ZONE)));
+    }
+
+    @Test
+    void savingAnIanaTasksDefaultTimezoneStoresIt() {
+        Tx.run(() -> ConfigService.set(TASKS_ZONE, "Asia/Tokyo"));
+
+        var response = POST("/api/config", "application/json",
+                "{\"key\":\"tasks.defaultTimezone\",\"value\":\"Asia/Kuala_Lumpur\"}");
+
+        assertIsOk(response);
+        assertEquals("Asia/Kuala_Lumpur", Tx.run(() -> ConfigService.get(TASKS_ZONE)));
+        assertEquals("Asia/Kuala_Lumpur", field("/api/timezones", "default"));
+    }
+
     private static Map<String, String> everyEndpointServing(String id) {
         var served = new LinkedHashMap<String, String>();
         for (var field : FIELDS) served.put(field, id);
