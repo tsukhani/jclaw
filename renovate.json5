@@ -105,12 +105,20 @@
     // range is a misleading `>=5.0.0` that claims a TS7 support it lacks, so
     // only the typecheck gate catches it — invisible to Renovate and pnpm,
     // which is why the lone `renovate/typescript-7.x` branch recurred weekly
-    // and never merged. Tracking: vuejs/language-tools#5381 (waiting on a
-    // Volar port, likely gated on TS 7.1). TS 6.x minors/patches still flow.
-    // Lift to <8 (or drop) once vue-tsc/index.js no longer resolves
-    // `typescript/lib/tsc`, and bump typescript + vue-tsc + @vue/language-core
-    // together. Its `@typescript/typescript6` alias branch runs TS 6 under the
-    // `typescript` name; it is not native-compiler support.
+    // and never merged. TS 6.x minors/patches still flow.
+    // vue-tsc 3.x will never run on TS 7: Vue Language Tools v4
+    // (vuejs/language-tools#6170) replaces it with `@vue/content-mapper`, a
+    // plugin TS 7.1's own tsc loads to check .vue files, for TS >=7.1 only.
+    // Neither vue-tsc's `@typescript/typescript6` alias branch nor
+    // typescript-native-bridge (which vuejs/language-tools#5381 closed on) is
+    // TS 7: both keep TS 6's JS API under the `typescript` name.
+    // Drop this rule once `pnpm view @vue/content-mapper dist-tags.latest`
+    // prints a version with no `-` suffix: `latest` already exists as
+    // 4.0.0-alpha.0, npm's first-publish default. Lifting is a migration, one
+    // commit: typescript ^7.1, vue-tsc swapped for @vue/content-mapper, a
+    // `contentMappers` entry in frontend/tsconfig.json, and the `typecheck`
+    // script moved off `nuxi typecheck` (it runs vue-tsc) to
+    // `tsc --runExternalCode --noEmit`. v4 always checks templates strictly.
     // Frontend only: the factory runs plain tsc, which passes on TS 7.
     {
       matchFileNames: ["frontend/package.json"],
