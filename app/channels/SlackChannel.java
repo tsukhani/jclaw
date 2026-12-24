@@ -54,7 +54,11 @@ public class SlackChannel implements Channel {
     /** bot token → the SDK instance {@link #installForTest} pointed at a stand-in Web API; empty outside a test. */
     private static final Map<String, Slack> STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
     /** bot token → what {@link #installFileDownloadsForTest} answers its file downloads with; empty outside a test. */
-    private static final Map<String, Function<Request, Response>> FILE_STAND_INS_FOR_TEST = new ConcurrentHashMap<>();
+    private static final Map<String, Function<Request, Response>> FILE_DOWNLOAD_STAND_INS_FOR_TEST =
+            new ConcurrentHashMap<>();
+    /** bot token → what {@link #installFileUploadsForTest} answers its file uploads' bytes with; empty outside a test. */
+    private static final Map<String, Function<Request, Response>> FILE_UPLOAD_STAND_INS_FOR_TEST =
+            new ConcurrentHashMap<>();
     /** Every refusal {@link #refuseInTestMode} made, until {@link #drainRefusalsForTest} takes it. */
     private static final Queue<TestModeRefusal> REFUSALS_FOR_TEST = new ConcurrentLinkedQueue<>();
     /** Slack's snake_case Gson for deserializing inbound event POJOs. */
@@ -107,12 +111,25 @@ public class SlackChannel implements Channel {
      * opens no socket. {@link #clearForTest} undoes it.
      */
     public static void installFileDownloadsForTest(String botToken, Function<Request, Response> files) {
-        FILE_STAND_INS_FOR_TEST.put(botToken, files);
+        FILE_DOWNLOAD_STAND_INS_FOR_TEST.put(botToken, files);
     }
 
-    /** Test-only: undo {@link #installForTest} and {@link #installFileDownloadsForTest}. */
+    /**
+     * Test-only: every file's bytes {@link SlackFileUploader} sends to its presigned upload URL with {@code botToken}
+     * are answered by {@code uploads} in place of Slack, from any thread, once the uploader's host check passes, and
+     * open no socket. {@link #clearForTest} undoes it.
+     */
+    public static void installFileUploadsForTest(String botToken, Function<Request, Response> uploads) {
+        FILE_UPLOAD_STAND_INS_FOR_TEST.put(botToken, uploads);
+    }
+
+    /**
+     * Test-only: undo {@link #installForTest}, {@link #installFileDownloadsForTest} and
+     * {@link #installFileUploadsForTest}.
+     */
     public static void clearForTest(String botToken) throws Exception {
-        FILE_STAND_INS_FOR_TEST.remove(botToken);
+        FILE_DOWNLOAD_STAND_INS_FOR_TEST.remove(botToken);
+        FILE_UPLOAD_STAND_INS_FOR_TEST.remove(botToken);
         var standIn = STAND_INS_FOR_TEST.remove(botToken);
         if (standIn != null) standIn.close();
     }
@@ -142,13 +159,31 @@ public class SlackChannel implements Channel {
      * {@code url_private} on a client of its own, which the SDK's refusal never reaches (JF-1458).
      */
     static OkHttpClient fileDownloads(String botToken, OkHttpClient production) {
+        return answeredInTestMode(production, FILE_DOWNLOAD_STAND_INS_FOR_TEST.get(botToken), "file download from",
+                "installFileDownloadsForTest");
+    }
+
+    /**
+     * The client a file's bytes uploaded with {@code botToken} go through, to the presigned URL
+     * {@code files.getUploadURLExternal} returned: {@code production} itself outside test mode, and in test mode
+     * answered by the token's {@link #installFileUploadsForTest} stand-in or refused, as {@link #fileDownloads} is.
+     * The two Web API calls around it go through {@link #methods}, but the bytes go on a client of the uploader's own
+     * (JF-1459).
+     */
+    static OkHttpClient fileUploads(String botToken, OkHttpClient production) {
+        return answeredInTestMode(production, FILE_UPLOAD_STAND_INS_FOR_TEST.get(botToken), "file upload to",
+                "installFileUploadsForTest");
+    }
+
+    private static OkHttpClient answeredInTestMode(OkHttpClient production,
+                                                   @Nullable Function<Request, Response> standIn,
+                                                   String call, String seam) {
         if (!Play.runningInTestMode()) return production;
-        var standIn = FILE_STAND_INS_FOR_TEST.get(botToken);
         Interceptor answer = standIn != null
                 ? chain -> standIn.apply(chain.request())
                 : chain -> {
-                    throw refuseInTestMode("file download from " + chain.request().url().host(),
-                            "no stand-in for its token (SlackChannel.installFileDownloadsForTest)");
+                    throw refuseInTestMode(call + " " + chain.request().url().host(),
+                            "no stand-in for its token (SlackChannel." + seam + ")");
                 };
         return production.newBuilder().addInterceptor(answer).build();
     }

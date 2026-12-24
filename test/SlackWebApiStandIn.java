@@ -7,14 +7,17 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
  * Slack's Web API on 127.0.0.1, where {@link SlackChannel#installForTest} points every call made with a token it
- * {@link #install}s: it answers each call {@code ok} and records the method and the {@code text} or
- * {@code markdown_text} it carried. {@code close} puts each token back and stops the server.
+ * {@link #install}s: it answers each call {@code ok}, or with what {@link #answering} set for its method, and records
+ * the method and the {@code text} or {@code markdown_text} it carried. {@code close} puts each token back and stops
+ * the server.
  */
 public final class SlackWebApiStandIn implements AutoCloseable {
 
@@ -23,6 +26,7 @@ public final class SlackWebApiStandIn implements AutoCloseable {
     private final List<String> tokens = new CopyOnWriteArrayList<>();
     private final List<String> methods = new CopyOnWriteArrayList<>();
     private final List<String> texts = new CopyOnWriteArrayList<>();
+    private final Map<String, String> answers = new ConcurrentHashMap<>();
 
     public SlackWebApiStandIn() {
         try {
@@ -34,14 +38,16 @@ public final class SlackWebApiStandIn implements AutoCloseable {
         server.createContext("/", exchange -> {
             try {
                 var path = exchange.getRequestURI().getPath();
-                methods.add(path.substring(path.lastIndexOf('/') + 1));
+                var method = path.substring(path.lastIndexOf('/') + 1);
+                methods.add(method);
                 var form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 for (var field : form.split("&")) {
                     if (field.startsWith("text=") || field.startsWith("markdown_text=")) {
                         texts.add(URLDecoder.decode(field.substring(field.indexOf('=') + 1), StandardCharsets.UTF_8));
                     }
                 }
-                var body = "{\"ok\":true,\"ts\":\"1700.000300\"}".getBytes(StandardCharsets.UTF_8);
+                var body = answers.getOrDefault(method, "{\"ok\":true,\"ts\":\"1700.000300\"}")
+                        .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
                 exchange.getResponseBody().write(body);
@@ -57,6 +63,12 @@ public final class SlackWebApiStandIn implements AutoCloseable {
         SlackChannel.installForTest(token, "http://127.0.0.1:" + server.getAddress().getPort() + "/api/");
         tokens.add(token);
         return token;
+    }
+
+    /** Answers each call of {@code method}, as {@code files.getUploadURLExternal}, with {@code json}; returns this. */
+    public SlackWebApiStandIn answering(String method, String json) {
+        answers.put(method, json);
+        return this;
     }
 
     /** The Web API methods called, as {@code chat.postMessage}, in the order they arrived. */

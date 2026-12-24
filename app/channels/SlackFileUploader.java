@@ -46,8 +46,9 @@ public final class SlackFileUploader {
             List.of(".slack.com", ".slack-edge.com", ".slack-files.com");
 
     /** SSRF-hardened client for the presigned-URL POST (60s write window for large
-     *  uploads, matching the Telegram upload timeout). */
-    static OkHttpClient UPLOAD_CLIENT = HttpFactories.general().newBuilder()
+     *  uploads, matching the Telegram upload timeout). A test answers the POST through
+     *  {@link SlackChannel#installFileUploadsForTest} instead. */
+    private static final OkHttpClient UPLOAD_CLIENT = HttpFactories.general().newBuilder()
             .dns(SsrfGuard.SAFE_DNS)
             .writeTimeout(Duration.ofSeconds(60))
             .followRedirects(false)
@@ -61,7 +62,7 @@ public final class SlackFileUploader {
      *  the default-package test can supply a fake; swapped via the {@code IMPL} seam. */
     public interface Uploader {
         @Nullable UploadUrl getUploadUrl(String botToken, String filename, long length);
-        boolean postBytes(String uploadUrl, File file, String contentType);
+        boolean postBytes(String botToken, String uploadUrl, File file, String contentType);
         boolean completeUpload(@Nullable String botToken, String fileId, String title,
                                String channelId, @Nullable String initialComment,
                                @Nullable String threadTs);
@@ -92,7 +93,7 @@ public final class SlackFileUploader {
         if (slot == null) {
             return false; // getUploadUrl logged
         }
-        if (!IMPL.postBytes(slot.uploadUrl(), file, mimeOf(file))) {
+        if (!IMPL.postBytes(botToken, slot.uploadUrl(), file, mimeOf(file))) {
             return false;
         }
         return IMPL.completeUpload(botToken, slot.fileId(), title, channelId, caption, threadTs);
@@ -143,7 +144,7 @@ public final class SlackFileUploader {
             }
 
             @Override
-            public boolean postBytes(String uploadUrl, File file, String contentType) {
+            public boolean postBytes(String botToken, String uploadUrl, File file, String contentType) {
                 if (!isSlackHost(uploadUrl)) {
                     warn("refusing non-Slack upload host");
                     return false;
@@ -152,7 +153,7 @@ public final class SlackFileUploader {
                     var body = RequestBody.create(file,
                             contentType != null ? MediaType.parse(contentType) : null);
                     var req = new Request.Builder().url(uploadUrl).post(body).build();
-                    try (var resp = UPLOAD_CLIENT.newCall(req).execute()) {
+                    try (var resp = SlackChannel.fileUploads(botToken, UPLOAD_CLIENT).newCall(req).execute()) {
                         return resp.isSuccessful();
                     }
                 } catch (Exception e) {

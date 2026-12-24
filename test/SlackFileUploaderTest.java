@@ -1,3 +1,4 @@
+import channels.SlackChannel;
 import channels.SlackFileUploader;
 import channels.SlackFileUploader.UploadUrl;
 import channels.SlackFileUploader.Uploader;
@@ -7,16 +8,26 @@ import channels.SlackWebApi.ChannelLister;
 import channels.SlackWebApi.ChannelLookup;
 import channels.SlackWebApi.ChannelResolution;
 import channels.SlackWebApi.DmOpener;
+import okhttp3.MediaType;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Unit tests for {@link SlackFileUploader} (JCLAW-345). Exercises the 3-step
@@ -25,6 +36,8 @@ import java.util.List;
  * {@link SlackWebApi#resolveChannel} (JCLAW-1060), and the short-circuits — against an
  * injected {@link Uploader} (swapped via the package-private {@code IMPL} seam by
  * reflection, mirroring {@code TelegramFileDownloaderTest}) so nothing hits the network.
+ * The JF-1459 tests run the live uploader instead, its two Web API calls answered by a
+ * {@link SlackWebApiStandIn} and its byte POST by {@link SlackChannel#installFileUploadsForTest}.
  *
  * <p>The DM open is {@code SlackWebApi}'s single seam rather than the uploader's own, so
  * this class swaps it as {@code SlackWebApiResolveTest} does and puts it back after each
@@ -63,7 +76,7 @@ class SlackFileUploaderTest extends UnitTest {
             getUploadFor.add(filename);
             return uploadUrl;
         }
-        @Override public boolean postBytes(String url, File file, String contentType) {
+        @Override public boolean postBytes(String botToken, String url, File file, String contentType) {
             postedTo.add(url);
             return postOk;
         }
@@ -200,5 +213,149 @@ class SlackFileUploaderTest extends UnitTest {
     void missingFileReturnsFalse() {
         assertFalse(SlackFileUploader.upload("xoxb-up-nofile", "C0CHAN123", null,
                 new File("/no/such/file.png"), "x.png", null));
+    }
+
+    // ── JF-1459: in test mode no Slack file upload's bytes leave the JVM ──
+
+    private static final String UPLOAD_URL = "https://files.slack.com/upload/v1/JF1459";
+    private static final String REFUSED = "Slack's file upload to files.slack.com refused in test mode:"
+            + " no stand-in for its token (SlackChannel.installFileUploadsForTest)";
+
+    /** The live uploader, with its two Web API calls answered by {@code api}, which reserves {@link #UPLOAD_URL}. */
+    private String liveUploaderOn(SlackWebApiStandIn api, String token) throws Exception {
+        IMPL_FIELD.set(null, originalImpl);
+        api.answering("files.getUploadURLExternal",
+                "{\"ok\":true,\"upload_url\":\"" + UPLOAD_URL + "\",\"file_id\":\"F0JF1459\"}");
+        return api.install(token);
+    }
+
+    /** The upload's Web API calls, in order: the stand-in's SDK also asks {@code auth.test} for a new token's team. */
+    private static List<String> filesCalls(SlackWebApiStandIn api) {
+        return api.methods().stream().filter(m -> m.startsWith("files.")).toList();
+    }
+
+    private static List<String> levelsAndMessages(List<EventLogger.Captured> events) {
+        return events.stream().map(e -> e.level() + " " + e.message()).toList();
+    }
+
+    @Test
+    @ExpectsSlackRefusals
+    void aByteUploadWhoseTokenHasNoStandInIsRefusedBeforeItLeavesTheJvm() throws Exception {
+        try (var api = new SlackWebApiStandIn()) {
+            var token = liveUploaderOn(api, "xoxb-" + "jf1459-none");
+            var ok = new boolean[1];
+
+            var events = EventLogger.captureForTest(() ->
+                    ok[0] = SlackFileUploader.upload(token, "C0CHAN123", null, tmp, "chart.png", null));
+
+            assertFalse(ok[0]);
+            assertEquals(List.of("ERROR " + REFUSED, "WARN Slack upload: upload POST: " + REFUSED),
+                    levelsAndMessages(events));
+            assertEquals(List.of("files.getUploadURLExternal"), filesCalls(api), "a refused upload is never completed");
+        }
+    }
+
+    /** One POST an upload stand-in received: its URL, content type and bytes, and the Web API calls made before it. */
+    @SuppressWarnings("java:S6218") // never compared or printed: the tests read its fields
+    private record Posted(String url, String contentType, byte[] bytes, List<String> methodsBefore) {}
+
+    private static Response answer(Request req, int code) {
+        return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("stand-in")
+                .body(ResponseBody.create("", MediaType.parse("text/plain"))).build();
+    }
+
+    /** Answers {@code token}'s uploads with {@code code}, recording each POST into {@code posted}. */
+    private static void standInUploads(String token, SlackWebApiStandIn api, int code, List<Posted> posted) {
+        SlackChannel.installFileUploadsForTest(token, req -> {
+            var bytes = new Buffer();
+            try {
+                req.body().writeTo(bytes);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            posted.add(new Posted(req.url().toString(), String.valueOf(req.body().contentType()),
+                    bytes.readByteArray(), filesCalls(api)));
+            return answer(req, code);
+        });
+    }
+
+    @Test
+    void aStandInReceivesTheFilesExactBytesBetweenReservingTheSlotAndCompletingTheUpload() throws Exception {
+        byte[] content = {(byte) 0x89, 'P', 'N', 'G', 0, (byte) 0xff, 'j', 'f'};
+        Files.write(tmp.toPath(), content);
+        var posted = new CopyOnWriteArrayList<Posted>();
+        try (var api = new SlackWebApiStandIn()) {
+            var token = liveUploaderOn(api, "xoxb-" + "jf1459-standin");
+            standInUploads(token, api, 200, posted);
+
+            var ok = SlackFileUploader.upload(token, "C0CHAN123", "1700.0", tmp, "chart.png", "the chart");
+
+            assertTrue(ok);
+            assertEquals(1, posted.size());
+            var post = posted.getFirst();
+            assertEquals(UPLOAD_URL, post.url());
+            assertEquals("image/png", post.contentType());
+            assertArrayEquals(content, post.bytes());
+            assertEquals(List.of("files.getUploadURLExternal"), post.methodsBefore());
+            assertEquals(List.of("files.getUploadURLExternal", "files.completeUploadExternal"), filesCalls(api));
+        }
+    }
+
+    @Test
+    void aByteUploadTheStandInRejectsIsNotCompleted() throws Exception {
+        var posted = new CopyOnWriteArrayList<Posted>();
+        try (var api = new SlackWebApiStandIn()) {
+            var token = liveUploaderOn(api, "xoxb-" + "jf1459-rejected");
+            standInUploads(token, api, 500, posted);
+
+            var ok = SlackFileUploader.upload(token, "C0CHAN123", null, tmp, "chart.png", null);
+
+            assertFalse(ok);
+            assertEquals(1, posted.size());
+            assertEquals(List.of("files.getUploadURLExternal"), filesCalls(api));
+        }
+    }
+
+    @Test
+    void anUploadUrlOffSlacksHostsIsRefusedWithNoRequestSent() throws Exception {
+        var posted = new CopyOnWriteArrayList<Posted>();
+        try (var api = new SlackWebApiStandIn()) {
+            var token = liveUploaderOn(api, "xoxb-" + "jf1459-offhost");
+            api.answering("files.getUploadURLExternal",
+                    "{\"ok\":true,\"upload_url\":\"https://files.example.com/upload/v1/JF1459\",\"file_id\":\"F0X\"}");
+            standInUploads(token, api, 200, posted);
+            var ok = new boolean[1];
+
+            var events = EventLogger.captureForTest(() ->
+                    ok[0] = SlackFileUploader.upload(token, "C0CHAN123", null, tmp, "chart.png", null));
+
+            assertFalse(ok[0]);
+            assertEquals(List.of("WARN Slack upload: refusing non-Slack upload host"), levelsAndMessages(events));
+            assertEquals(List.of(), posted);
+            assertEquals(List.of("files.getUploadURLExternal"), filesCalls(api));
+        }
+    }
+
+    @Test
+    @ExpectsSlackRefusals
+    void aStandInAnswersOnlyTheUploadsOfTheTokenItWasInstalledFor() throws Exception {
+        var posted = new CopyOnWriteArrayList<Posted>();
+        try (var api = new SlackWebApiStandIn()) {
+            var token = liveUploaderOn(api, "xoxb-" + "jf1459-other");
+            standInUploads("xoxb-" + "jf1459-installed", api, 200, posted);
+            var ok = new boolean[1];
+
+            try {
+                var events = EventLogger.captureForTest(() ->
+                        ok[0] = SlackFileUploader.upload(token, "C0CHAN123", null, tmp, "chart.png", null));
+
+                assertFalse(ok[0]);
+                assertEquals(List.of("ERROR " + REFUSED, "WARN Slack upload: upload POST: " + REFUSED),
+                        levelsAndMessages(events));
+                assertEquals(List.of(), posted);
+            } finally {
+                SlackChannel.clearForTest("xoxb-" + "jf1459-installed");
+            }
+        }
     }
 }
