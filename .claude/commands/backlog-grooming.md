@@ -64,7 +64,7 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
 | Sprint / Epic Link / Epic Name / Story Points | `customfield_10001` / `customfield_10002` / `customfield_10004` / `customfield_10006` |
 | Epic issue type id | `10000` |
 | An epic's children | `"Epic Link" = JF-N` — `parent = …` matches nothing on this Server instance |
-| Story Points write | only `PUT /rest/agile/1.0/issue/{key}/estimation?boardId=31`; the field is on no edit screen. Bug and Task issues do not have the field at all: the PUT answers 400 "not editable due to its issue type", and `"Story Points" is EMPTY` never matches them |
+| Story Points write | `node bin/jira-release.mjs estimate <key>=<points>…` (JF-1415), which calls `PUT /rest/agile/1.0/issue/{key}/estimation?boardId=31`, the only write: the field is on no edit screen, so the Jira MCP's update refuses it. Since 2026-12-24 the field's context covers Story, Bug, Task and Epic; an issue type outside it answers 400 "not editable due to its issue type" |
 | Link types | `Duplicate` (duplicates / is duplicated by), `Relates`, `Blocks`, `Cloners`, `Problem/Incident` |
 | Closing | transitions are To Do 11, In Progress 21, Done 31, Review 41; there is no Won't Do or Duplicate resolution that can be applied — 31 stamps Done |
 | Epic Status | `customfield_10003`, separate from the workflow status and on no edit screen. Write it with `POST /rest/agile/1.0/epic/{key}` and `{"done": true}` (or `false`). The backlog's Epics panel is `GET /rest/agile/1.0/board/31/epic?done=false`, so an epic closed without it stays listed |
@@ -130,7 +130,7 @@ Facts of this instance (verified 2026-09-26; if a call fails on one, re-read it 
 
 **Phase 4 — Estimates**
 
-15. Estimate every open Story and Bug that has no Story Points, and every merge survivor from step 10. Keep all other existing estimates — re-estimating is the operator's call, not a grooming side effect. Epics get no points: their stories carry them, and epic points would be counted twice in a sprint's sum.
+15. Estimate every open Story, Bug and Task that has no Story Points, and every merge survivor from step 10. Keep all other existing estimates — re-estimating is the operator's call, not a grooming side effect. Epics get no points: their stories carry them, and epic points would be counted twice in a sprint's sum.
 16. Use the Fibonacci scale the project's existing estimates use, `1, 2, 3, 5, 8, 13`, and anchor by comparison: pull Done stories from the same epic or theme with their points (`"Epic Link" = JF-N AND statusCategory = Done AND "Story Points" is not EMPTY`) and size relative to them. Size against the code, not the title — `graphify query "<subject>"` first, then `git grep -P` for the classes and files the description names — counting subsystems touched, test surface (a backend change pays the test suite, `./gradlew test`, a frontend one `pnpm test` and typecheck) and open unknowns.
     - **1** — one file, an obvious change, an existing test pattern.
     - **2** — two or three files, or one change that needs a new test.
@@ -185,7 +185,7 @@ In this order, since each step uses the one before. Stop at the first unexpected
     Then the distinct pairs: `Relates` links (or `Blocks`, blocker as inwardIssue).
 28. **Epics**: `POST /rest/api/2/issue` with `{"fields":{"project":{"key":"JF"},"issuetype":{"id":"10000"},"summary":…,"customfield_10004":<Epic Name>,"description":…}}` → 201; record each new key, then give it a colour with `POST /rest/agile/1.0/epic/{key}` and `{"color": {"key": "color_N"}}` so its stories show a pill. REST stores the description verbatim, so write **Jira wiki markup** (`*bold*`, `{{code}}`, `*` bullets) — Markdown would show literal `**` — and keep every `{{…}}` span on one line.
 29. **Epic links**: `PUT /rest/api/2/issue/{key}` with `{"fields":{"customfield_10002":"JF-N"}}` → 204.
-30. **Estimates**: `PUT /rest/agile/1.0/issue/{key}/estimation?boardId=31` with `{"value":N}` → 200. A Bug's estimate answers 400 "not editable due to its issue type": record it and continue. The plan still counts it toward capacity, because the work is real, so that sprint's sum in Jira reads lower by that much.
+30. **Estimates**: `node bin/jira-release.mjs estimate <key>=<points>…`, which leaves an existing estimate and an epic as they were (exit 1) and stops at Jira's first refusal (exit 2). An issue type the field's context does not cover answers 400 "not editable due to its issue type": record it and continue. The plan still counts it toward capacity, because the work is real, so that sprint's sum in Jira reads lower by that much.
 31. **Sprints and versions**: new sprints via `POST /rest/agile/1.0/sprint` with `{"name":"v<major>.<minor>","originBoardId":31,"goal":…,"startDate":…,"endDate":…}` → 201, each with its version via `POST /rest/api/2/version` → 201 (existing versions: `PUT /rest/api/2/version/{id}` → 200). Goals of existing sprints via `POST /rest/agile/1.0/sprint/{id}` with `{"goal":…}` — POST is the partial update; `PUT` replaces the sprint and needs every field.
 32. **Membership**: `POST /rest/agile/1.0/sprint/{id}/issue` with `{"issues":[…]}`, at most 50 per call → 204; the same call moves an issue from another open sprint. Back to the backlog: `POST /rest/agile/1.0/backlog/issue` — the MCP has no tool for it. Then the step 23a versions: `PUT /rest/api/2/issue/{key}` with `{"fields":{"fixVersions":[{"name":"<the sprint's name>"}]}}` (or `[]`) → 204, and `{"update":{"labels":[{"remove":"<the stale label>"}]}}` for a stale version label.
 
@@ -194,7 +194,7 @@ In this order, since each step uses the one before. Stop at the first unexpected
 33. Re-read from Jira, never from write responses — a 2xx is not proof the value landed:
     - Each closed story is Done, in no sprint, and — for a duplicate, subsumed or merge verdict — shows `duplicates <survivor>` under `outwardIssue` when read from its own side; each survivor's description ends with its `Absorbed from` section, and `?expand=renderedFields` shows no leftover `{{` or `h3.`.
     - `project = JF AND statusCategory != Done AND issuetype != Epic AND "Epic Link" is EMPTY` → none.
-    - `project = JF AND statusCategory != Done AND issuetype = Story AND "Story Points" is EMPTY` → only the split candidates.
+    - `project = JF AND statusCategory != Done AND issuetype in (Story, Bug, Task) AND "Story Points" is EMPTY` → only the split candidates.
     - Per sprint: its issues match the plan, and its point sum and goal match; every story in it carries exactly its version, and `fixVersion = "<its name>"` returns no story outside it.
     - `GET /rest/agile/1.0/board/31/epic?done=false` lists exactly the open epics, each with an Epic Name and an Epic Color.
     - Only versions of open sprints are unreleased, and no released version holds an open issue or a story closed without being built.
