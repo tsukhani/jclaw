@@ -649,7 +649,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         seedMessages(conv, 25);
         commitAndReopen();
         var rows = rowsOf(conv.id);
-        var turn = ToolResultPruner.previewEarlierUserMessages(turnMessages(conv.id), 8_000, null, null);
+        var turn = ToolResultPruner.previewEarlierUserMessages(turnMessages(conv.id), 8_000, null, null, true);
         assertTrue(((String) turn.get(1).content()).startsWith(paste.substring(0, 2_000)
                 + "\n[message shortened: " + String.format(Locale.ROOT, "%,d", paste.length())), "the turn sends a preview");
         var calls = new ArrayList<List<ChatMessage>>();
@@ -3301,6 +3301,17 @@ class SessionCompactorTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aMessageQuotedAsItsPreviewInATurnWithoutTheRetrieveToolSaysItsMiddleCannotBeFetchedAgain() {
+        var longer = "h".repeat(2_000) + "m".repeat(5_001) + "t".repeat(1_000);
+        var conv = compactedOn(List.of("first", longer));
+
+        assertEquals(withVerbatim(entry(0, "first"), entry(2, "h".repeat(2_000) + "\n[message shortened: 8,001 "
+                        + "characters, the middle left out; the full text cannot be fetched again in this conversation]\n"
+                        + "t".repeat(1_000))),
+                quotedPrompt(conv.id, 10_000, 8_000, false));
+    }
+
+    @Test
     void requestsSteeredIntoATurnAreQuotedInTheOperatorsOwnWordsNotTheAsksFraming() {
         var conv = ConversationService.create(agent, "web", "verbatim-" + System.nanoTime());
         seedAt(conv, BASE, MessageRole.USER, "Plan the coast trip.");
@@ -3448,13 +3459,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals("SYS\n\n" + SEARCH_NOTE_TEXT + "\n\n" + VERBATIM_HEADER_TEXT + "\n\n"
                         + entry(0, "My partner is vegetarian.") + "\n\n" + summaryEnd(),
                 SessionCompactor.appendSummaryToPrompt("SYS", Conversation.findById(conv.id), true,
-                        new SessionCompactor.UserQuote(100, 0)));
+                        new SessionCompactor.UserQuote(100, 0, true)));
         assertEquals(withVerbatim(entry(0, "My partner is vegetarian.")),
                 SessionCompactor.appendSummaryToPrompt("SYS", Conversation.findById(conv.id), false,
-                        new SessionCompactor.UserQuote(100, 0)));
+                        new SessionCompactor.UserQuote(100, 0, true)));
         assertEquals("SYS", SessionCompactor.appendSummaryToPrompt("SYS",
                 Conversation.findById(ConversationService.create(agent, "web", "user2").id), true,
-                new SessionCompactor.UserQuote(100, 0)),
+                new SessionCompactor.UserQuote(100, 0, true)),
                 "no summary, no note");
     }
 
@@ -3487,6 +3498,36 @@ class SessionCompactorTest extends TransactionalUnitTest {
         } finally {
             agents.ToolRegistry.invalidateDisabledToolsCache(agent);
         }
+    }
+
+    @Test
+    void theTurnsPromptQuotesALongMessageWithItsHandleOnlyWhenTheAgentHasTheRetrieveToolOn() {
+        ConfigService.set(SessionCompactor.VERBATIM_USER_TOKENS_KEY, "10000");
+        var longer = "h".repeat(2_000) + "m".repeat(297_000) + "t".repeat(1_000);
+        var conv = compactedOn(List.of(longer));
+        var shortened = "\n[message shortened: 300,000 characters, the middle left out; ";
+        try {
+            assertEquals(withVerbatim(entry(0, "h".repeat(2_000) + shortened + "call ccr_retrieve(\""
+                            + ContentHash.handle(longer) + "\") for the full text]\n" + "t".repeat(1_000))),
+                    afterBasePrompt(nextSystemPrompt(conv.id)));
+
+            var off = new AgentToolConfig();
+            off.agent = Agent.findById(agent.id);
+            off.toolName = "ccr_retrieve";
+            off.enabled = false;
+            off.save();
+            agents.ToolRegistry.invalidateDisabledToolsCache(off.agent);
+            assertEquals(withVerbatim(entry(0, "h".repeat(2_000) + shortened
+                            + "the full text cannot be fetched again in this conversation]\n" + "t".repeat(1_000))),
+                    afterBasePrompt(nextSystemPrompt(conv.id)));
+        } finally {
+            agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+        }
+    }
+
+    /** {@code prompt} from its quoted words on, behind "SYS" as {@link #withVerbatim} writes it. */
+    private static String afterBasePrompt(String prompt) {
+        return "SYS" + prompt.substring(prompt.indexOf("\n\n" + VERBATIM_HEADER_TEXT));
     }
 
     // ─── The check pass (JF-418) ─────────────────────────────────────────
@@ -4207,8 +4248,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     /** As {@link #quotedPrompt(Long, int)}, a message longer than {@code previewChars} quoted as its preview. */
     private static String quotedPrompt(Long conversationId, int tokens, int previewChars) {
+        return quotedPrompt(conversationId, tokens, previewChars, true);
+    }
+
+    /** As {@link #quotedPrompt(Long, int, int)}, for a turn that offers {@code ccr_retrieve} or not. */
+    private static String quotedPrompt(Long conversationId, int tokens, int previewChars, boolean retrievable) {
         return SessionCompactor.appendSummaryToPrompt("SYS", Conversation.findById(conversationId), false,
-                new SessionCompactor.UserQuote(tokens, previewChars));
+                new SessionCompactor.UserQuote(tokens, previewChars, retrievable));
     }
 
     /** What ends the prompt of a conversation {@link #compactedOn} made. */

@@ -1593,9 +1593,10 @@ public final class SessionCompactor {
      *                     when the owner alone reads the conversation
      * @param previewChars the longest message quoted whole; a longer one is quoted as the preview a turn sends of it
      *                     ({@link agents.ToolResultPruner#preview}), 0 for none
+     * @param retrievable  whether the turn offers {@code ccr_retrieve}, which that preview names only then
      */
-    public record UserQuote(int tokens, int previewChars) {
-        public static final UserQuote NONE = new UserQuote(0, 0);
+    public record UserQuote(int tokens, int previewChars, boolean retrievable) {
+        public static final UserQuote NONE = new UserQuote(0, 0, false);
     }
 
     /**
@@ -1692,7 +1693,8 @@ public final class SessionCompactor {
      */
     private static String quotedText(Message m, UserQuote quote) {
         var preview = quote.previewChars() > 0
-                ? ToolResultPruner.preview(m.content, m.content.length(), quote.previewChars()) : null;
+                ? ToolResultPruner.preview(m.content, m.content.length(), quote.previewChars(), quote.retrievable())
+                : null;
         if (preview != null) return preview;
         var words = ConversationService.operatorWords(m);
         return words != null ? words : m.content;

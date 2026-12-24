@@ -163,22 +163,22 @@ public final class VisionAudioAssembler {
 
     /**
      * The row a message with media was built from, its image attachments and whether they went as pixels, its audio
-     * attachments and whether they went as audio, its videos when it carries any, and the stored-text length
-     * {@link ToolResultPruner} shortened it past, 0 when it went whole.
+     * attachments and whether they went as audio, its videos when it carries any, the stored-text length
+     * {@link ToolResultPruner} shortened it past, 0 when it went whole, and whether that preview named its handle.
      */
     private record WithMedia(Long msgId, List<Long> imageAttachmentIds, boolean imagesAsPixels,
                              List<Long> audioAttachmentIds, boolean audioAsAudio, @Nullable Videos videos,
-                             int previewChars) {
-        WithMedia shortenedPast(int chars) {
+                             int previewChars, boolean previewRetrievable) {
+        WithMedia shortenedPast(int chars, boolean retrievable) {
             return new WithMedia(msgId, imageAttachmentIds, imagesAsPixels, audioAttachmentIds, audioAsAudio, videos,
-                    chars);
+                    chars, retrievable);
         }
 
         /** This message's media as {@link #forModel} rebuilt it for {@code model}, its videos as {@code videoParts}. */
         WithMedia sentTo(Takes model, @Nullable Map<Long, List<Map<String, Object>>> videoParts) {
             return new WithMedia(msgId, imageAttachmentIds, imagesAsPixels && model.vision(), audioAttachmentIds,
                     audioAsAudio && model.audio(), videos == null || videoParts == null ? null : videos.sentAs(videoParts),
-                    previewChars);
+                    previewChars, previewRetrievable);
         }
     }
 
@@ -407,7 +407,7 @@ public final class VisionAudioAssembler {
         var message = new ChatMessage(MessageRole.USER.value, parts, null, null, null);
         if (msg.id != null && carriesMedia(message)) {
             WITH_MEDIA.put(message, new WithMedia(msg.id, imageIdsOf(atts), supportsVision, audioIdsOf(atts),
-                    supportsAudio, null, 0));
+                    supportsAudio, null, 0, false));
         }
         return message;
     }
@@ -495,7 +495,9 @@ public final class VisionAudioAssembler {
             rebuilt = spliceVideoParts(userMessageFor(msg, withMedia.audioAsAudio() && model.audio(),
                     withMedia.imagesAsPixels() && model.vision(), access),
                     videoParts == null ? null : flatten(videoParts));
-            if (withMedia.previewChars() > 0) rebuilt = ToolResultPruner.previewed(rebuilt, withMedia.previewChars());
+            if (withMedia.previewChars() > 0) {
+                rebuilt = ToolResultPruner.previewed(rebuilt, withMedia.previewChars(), withMedia.previewRetrievable());
+            }
         }
         if (carriesMedia(rebuilt)) WITH_MEDIA.put(rebuilt, withMedia.sentTo(model, videoParts));
         return rebuilt;
@@ -541,11 +543,11 @@ public final class VisionAudioAssembler {
 
     /**
      * {@code copy}, {@code original} with its stored text shortened past {@code thresholdChars}, keeps its media, so
-     * {@link #forModel} rebuilds it too, shortened alike.
+     * {@link #forModel} rebuilds it too, shortened alike and naming its handle only when {@code retrievable}.
      */
-    static void carryMedia(ChatMessage original, ChatMessage copy, int thresholdChars) {
+    static void carryMedia(ChatMessage original, ChatMessage copy, int thresholdChars, boolean retrievable) {
         var withMedia = WITH_MEDIA.getIfPresent(original);
-        if (withMedia != null) WITH_MEDIA.put(copy, withMedia.shortenedPast(thresholdChars));
+        if (withMedia != null) WITH_MEDIA.put(copy, withMedia.shortenedPast(thresholdChars, retrievable));
     }
 
     /**
@@ -874,7 +876,7 @@ public final class VisionAudioAssembler {
                 if (byVideo != null && spliced != base && carriesMedia(spliced)) {
                     var atts = attachmentsOf(msg);
                     WITH_MEDIA.put(spliced, new WithMedia(msg.id, imageIdsOf(atts), supportsVision, audioIdsOf(atts),
-                            supportsAudio, new Videos(byVideo), 0));
+                            supportsAudio, new Videos(byVideo), 0, false));
                 }
                 rewritten.set(b.chatMessageIndex(), spliced);
             }

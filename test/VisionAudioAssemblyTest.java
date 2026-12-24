@@ -324,7 +324,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var fresh = Message.<Message>findById(message.id);
         var request = List.of(VisionAudioAssembler.userMessageFor(fresh, false, true), ChatMessage.assistant("seen"),
                 ChatMessage.user("and now?"));
-        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
+        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null, true);
         assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
 
         var sent = VisionAudioAssembler.forModel(shortened, TEXT_ONLY);
@@ -333,11 +333,34 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
                 + "contents directly, so treat this description as your own observation of the image and answer from "
                 + "it; do not tell the user you cannot see images. The file is in your workspace at \""
                 + workspacePath(shot) + "\", which you can move/copy/send with the documents or filesystem tools)]";
-        var text = ToolResultPruner.preview(message.content + captionBlock, message.content.length(), 1_000);
+        var text = ToolResultPruner.preview(message.content + captionBlock, message.content.length(), 1_000, true);
         assertNotNull(text, "the caption version's stored text is as long as the one shortened");
         assertEquals(List.of(userParts(Map.of("type", "text", "text", text)), request.get(1), request.get(2)), sent);
         assertTrue(text.length() < message.content.length(), "the fallback is sent the shortened text, not the whole");
         assertTrue(text.endsWith(captionBlock), "the caption follows the stored text the preview kept");
+    }
+
+    @Test
+    void anEarlierMessageShortenedForARequestWithoutTheRetrieveToolIsRebuiltWithNoHandle() throws Exception {
+        message.content = "Describe this. " + "x".repeat(4_000);
+        message.save();
+        var shot = captioned(persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE,
+                new byte[] {1, 2, 3}));
+        var fresh = Message.<Message>findById(message.id);
+        var request = List.of(VisionAudioAssembler.userMessageFor(fresh, false, true), ChatMessage.assistant("seen"),
+                ChatMessage.user("and now?"));
+        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null, false);
+
+        var sent = VisionAudioAssembler.forModel(shortened, TEXT_ONLY);
+
+        var captionBlock = "\n\n[Image description: " + CAPTION + " (auto-generated — you cannot read the image "
+                + "contents directly, so treat this description as your own observation of the image and answer from "
+                + "it; do not tell the user you cannot see images. The file is in your workspace at \""
+                + workspacePath(shot) + "\", which you can move/copy/send with the documents or filesystem tools)]";
+        var text = ToolResultPruner.preview(message.content + captionBlock, message.content.length(), 1_000, false);
+        assertNotNull(text);
+        assertEquals(List.of(userParts(Map.of("type", "text", "text", text)), request.get(1), request.get(2)), sent);
+        assertFalse(text.contains("ccr_retrieve"), text);
     }
 
     @Test
@@ -463,7 +486,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var fresh = Message.<Message>findById(message.id);
         var request = List.of(VisionAudioAssembler.userMessageFor(fresh, true, true), ChatMessage.assistant("seen"),
                 ChatMessage.user("and now?"));
-        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null);
+        var shortened = ToolResultPruner.previewEarlierUserMessages(request, 1_000, null, null, true);
         assertNotSame(request.getFirst(), shortened.getFirst(), "the fixture must have been shortened");
         var promoted = VisionAudioAssembler.forModel(shortened, model(true, false, false));
         assertEquals(List.of("text", "image_url"), partTypes(promoted.getFirst()),
@@ -472,7 +495,7 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         var sent = VisionAudioAssembler.forModel(promoted, TEXT_ONLY);
 
         var text = ToolResultPruner.preview(message.content + transcriptBlock(clip) + captionBlock(shot),
-                message.content.length(), 1_000);
+                message.content.length(), 1_000, true);
         assertNotNull(text, "the text version's stored text is as long as the one shortened");
         assertEquals(List.of(userParts(Map.of("type", "text", "text", text)), request.get(1), request.get(2)), sent);
     }

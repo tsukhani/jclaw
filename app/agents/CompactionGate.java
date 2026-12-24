@@ -426,7 +426,7 @@ public final class CompactionGate {
         var hydration = built.hydration();
         // Pruning and compression keep each message in its place, so the bearers still address their uploads.
         return new NextTurn(new MessageHydrator.Hydration(
-                AgentPromptPreparer.prunedAndCompressed(hydration.messages(), agent, built.conversation()),
+                AgentPromptPreparer.prunedAndCompressed(hydration.messages(), agent, built.conversation(), built.tools()),
                 hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers()), built.tools());
     }
 

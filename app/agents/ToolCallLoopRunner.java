@@ -358,17 +358,19 @@ public final class ToolCallLoopRunner {
     }
 
     /**
-     * What a round sends before {@code images} are woven in: tool results pruned and compressed (JCLAW-465), then
-     * fitted, with the images counted, to the turn's overflow budget once a refusal set one. The caller's list is left
-     * as it was for retries, yield detection and the next round's appends; earlier turns' results in it are already
-     * the prepare step's compressed copies, which {@link CompressionPipeline} passes through.
+     * What a round sends before {@code images} are woven in: tool results pruned and compressed (JCLAW-465), naming
+     * {@code ccr_retrieve} only when {@code tools} offer it, then fitted, with the images counted, to the turn's
+     * overflow budget once a refusal set one. The caller's list is left as it was for retries, yield detection and the
+     * next round's appends; earlier turns' results in it are already the prepare step's compressed copies, which
+     * {@link CompressionPipeline} passes through.
      */
     private static List<ChatMessage> sendView(List<ChatMessage> messages, Agent agent, Conversation conversation,
                                               LlmProvider provider, @Nullable List<ToolDef> tools,
                                               ContextWindowManager.OverflowBudget overflow,
                                               ContextWindowManager.Additions images) {
+        var retrievable = CompressionPipeline.retrievable(tools);
         return overflow.apply(CompressionPipeline.compress(
-                ToolResultPruner.prune(messages, agent, conversation), agent, conversation),
+                ToolResultPruner.prune(messages, agent, conversation, retrievable), agent, conversation, retrievable),
                 agent, conversation, provider, tools, images);
     }
 

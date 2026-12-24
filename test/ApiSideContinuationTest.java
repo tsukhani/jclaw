@@ -458,7 +458,7 @@ class ApiSideContinuationTest extends FunctionalTest {
     /** The summarized user messages a turn of {@code conversationId} quotes, as "text @ the time it is dated". */
     private static List<String> quoted(long conversationId) {
         return Tx.run(() -> SessionCompactor.quotedUserMessages(ConversationService.findById(conversationId),
-                        new SessionCompactor.UserQuote(1_000, 0)).stream()
+                        new SessionCompactor.UserQuote(1_000, 0, true)).stream()
                 .map(m -> m.content + " @ " + m.createdAt).toList());
     }
 

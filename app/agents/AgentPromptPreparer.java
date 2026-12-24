@@ -14,6 +14,7 @@ import services.EventLogger;
 import services.SessionCompactor;
 import services.TaskToolPolicy;
 import services.Tx;
+import tools.CcrRetrieveTool;
 import tools.CheckListTool;
 import tools.ConversationSearchTool;
 import utils.LatencyTrace;
@@ -159,7 +160,7 @@ final class AgentPromptPreparer {
         // compaction so the budget check sees the smaller payload. No-op
         // unless the agent's compression is on. When compaction fires it
         // rebuilds from originals; trimToContextWindow below stays the net.
-        var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation);
+        var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation, prepared.tools());
         // Recall and the withheld skills join the list after compaction and the trim, so both count them here (JF-152).
         int trailingTokens = ContextWindowManager.reservedTokens(prepared.recalledMemories() + prepared.withheldSkills(),
                 agent, conversation, prepared.primary());
@@ -242,7 +243,7 @@ final class AgentPromptPreparer {
         // trimToContextWindow below stays as a drop-oldest fallback for
         // when compaction is skipped or fails.
         // JCLAW-465: same content-aware compression hook on the streaming path.
-        var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation);
+        var compressedMessages = prunedAndCompressed(prepared.messages(), agent, conversation, prepared.tools());
         // Recall and the withheld skills join the list after compaction and the trim, so both count them here (JF-152).
         var recalled = prepared.assembled().recalledMemories();
         int trailingTokens = ContextWindowManager.reservedTokens(recalled + prepared.withheldSkills(), agent,
@@ -331,7 +332,7 @@ final class AgentPromptPreparer {
         int window = provider == null ? 0 : ModelResolver.resolveModelInfo(conv.agent, conv, provider)
                 .map(ModelInfo::contextWindow).orElse(0);
         return new SessionCompactor.UserQuote(SessionCompactor.verbatimUserBudget(window),
-                ToolResultPruner.userPreviewChars(window));
+                ToolResultPruner.userPreviewChars(window), offers(conv, CcrRetrieveTool.TOOL_NAME));
     }
 
     /**
@@ -339,11 +340,15 @@ final class AgentPromptPreparer {
      * prompt is assembled with ({@link #turnDisabled}), which carries the conversation's fence and the agent's own.
      */
     static boolean offersConversationSearch(Conversation conv) {
-        if (ToolRegistry.lookupTool(ConversationSearchTool.TOOL_NAME) == null) return false;
+        return offers(conv, ConversationSearchTool.TOOL_NAME);
+    }
+
+    /** Whether a turn on {@code conv} offers the native tool {@code toolName}, as {@link #offersConversationSearch}. */
+    private static boolean offers(Conversation conv, String toolName) {
+        if (ToolRegistry.lookupTool(toolName) == null) return false;
         var disabled = turnDisabled(conv.agent, conv,
                 DangerousActionGate.ownerReadsAlone(conv));
-        return !(disabled != null ? disabled : ToolRegistry.loadDisabledTools(conv.agent))
-                .contains(ConversationSearchTool.TOOL_NAME);
+        return !(disabled != null ? disabled : ToolRegistry.loadDisabledTools(conv.agent)).contains(toolName);
     }
 
     /**
@@ -360,8 +365,12 @@ final class AgentPromptPreparer {
     /**
      * {@code messages} as a turn measures and sends them: earlier large tool results stubbed (JF-155), then
      * content-aware compression of tool output (JCLAW-465), before compaction so its check sees the smaller payload.
+     * Either names {@code ccr_retrieve} only when {@code tools}, the turn's, offer it.
      */
-    static List<ChatMessage> prunedAndCompressed(List<ChatMessage> messages, Agent agent, Conversation conv) {
-        return CompressionPipeline.compress(ToolResultPruner.prune(messages, agent, conv), agent, conv);
+    static List<ChatMessage> prunedAndCompressed(List<ChatMessage> messages, Agent agent, Conversation conv,
+                                                 @Nullable List<ToolDef> tools) {
+        var retrievable = CompressionPipeline.retrievable(tools);
+        return CompressionPipeline.compress(ToolResultPruner.prune(messages, agent, conv, retrievable), agent, conv,
+                retrievable);
     }
 }

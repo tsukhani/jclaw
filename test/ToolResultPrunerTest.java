@@ -71,7 +71,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("", List.of()),
                 tool("c2", "web_fetch", BIG));
 
-        var pruned = ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null, true);
 
         var stub = pruned.get(3);
         assertTrue(((String) stub.content()).startsWith(ToolResultPruner.STUB_MARKER), stub.content().toString());
@@ -95,7 +95,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 tool("c1", "web_search", compressed),
                 ChatMessage.user("second ask"));
 
-        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null, true);
 
         assertEquals("[tool result elided: web_search returned " + compressed.length()
                         + " chars earlier in this conversation; call ccr_retrieve(\"" + ContentHash.handle(original)
@@ -116,7 +116,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 tool("c1", "web_search", truncated),
                 ChatMessage.user("second ask"));
 
-        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null, true);
 
         assertEquals("[tool result elided: web_search returned " + truncated.length()
                         + " chars earlier in this conversation; call ccr_retrieve(\"" + ContentHash.handle(original)
@@ -135,7 +135,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 tool("c1", "web_search", sameText),
                 ChatMessage.user("second ask"));
 
-        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null, true);
 
         assertEquals("[tool result elided: web_search returned " + sameText.length()
                         + " chars earlier in this conversation; call ccr_retrieve(\"" + ContentHash.handle(sameText)
@@ -161,7 +161,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 tool("c1", "web_search", forged),
                 ChatMessage.user("second ask"));
 
-        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 100, 0, 1, NO_CAP, null, null, true);
 
         assertEquals("[tool result elided: web_search returned " + forged.length()
                         + " chars earlier in this conversation; call ccr_retrieve(\"" + ContentHash.handle(forged)
@@ -178,7 +178,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"),
                 tool("c2", "ccr_retrieve", BIG));
 
-        var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
         var stub = (String) pruned.get(1).content();
         assertTrue(stub.startsWith(ToolResultPruner.STUB_MARKER), stub);
@@ -196,7 +196,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"),
                 ChatMessage.assistant("done"));
 
-        var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
         assertSame(messages, pruned, "nothing eligible: the same list instance comes back");
     }
@@ -206,12 +206,12 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var messages = new java.util.ArrayList<ChatMessage>();
         messages.add(ChatMessage.user("one ask, many rounds"));
         for (int i = 0; i < 10; i++) messages.add(tool("c" + i, "web_search", BIG));
-        assertSame(messages, ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null),
+        assertSame(messages, ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null, true),
                 "everything after the last user message belongs to the turn in flight");
 
         var older = List.of(ChatMessage.user("a"), tool("c1", "t", BIG), ChatMessage.user("b"), tool("c2", "t", BIG),
                 ChatMessage.user("c"));
-        var pruned = ToolResultPruner.prune(older, 4_000, 3, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(older, 4_000, 3, 1, NO_CAP, null, null, true);
         assertTrue(((String) pruned.get(1).content()).startsWith(ToolResultPruner.STUB_MARKER));
         assertEquals(BIG, pruned.get(3).content(), "inside the protected tail");
     }
@@ -229,7 +229,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"));
 
         ToolRegistryFixture.withCanonicalTools(() -> {
-            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
             assertSame(BIG, pruned.get(2).content(), "the skill's text is sent whole");
             assertTrue(((String) pruned.get(4).content()).startsWith(ToolResultPruner.STUB_MARKER),
@@ -249,7 +249,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"));
 
         ToolRegistryFixture.withCanonicalTools(() -> {
-            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
             assertSame(BIG, pruned.get(2).content(), "a skill read through filesystem is sent whole");
             assertTrue(((String) pruned.get(4).content()).startsWith(ToolResultPruner.STUB_MARKER),
@@ -268,10 +268,44 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"));
 
         ToolRegistryFixture.withCanonicalTools(() -> {
-            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
             assertEquals("s".repeat(20_000) + "\n[skill text cut at 20,000 of 25,000 characters; call ccr_retrieve(\""
                     + ContentHash.handle(body) + "\") for the full text]", pruned.get(2).content());
+        });
+    }
+
+    @Test
+    void aRequestWithoutTheRetrieveToolGetsAStubThatSaysTheResultCannotBeFetchedAgain() {
+        var messages = List.of(
+                ChatMessage.user("first ask"),
+                ChatMessage.assistant("", List.of()),
+                tool("c1", "web_fetch", BIG),
+                ChatMessage.assistant("answered"),
+                ChatMessage.user("second ask"));
+
+        var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, false);
+
+        assertEquals("[tool result elided: web_fetch returned 5000 chars earlier in this conversation; "
+                + "the full text cannot be fetched again]", pruned.get(2).content());
+        assertEquals("c1", pruned.get(2).toolCallId(), "the tool_call pairing survives");
+    }
+
+    @Test
+    void aSkillCutInARequestWithoutTheRetrieveToolSaysTheRestCannotBeFetchedAgain() throws Exception {
+        var body = "s".repeat(25_000);
+        var messages = List.of(
+                ChatMessage.user("first ask"),
+                call("s1", "skill_read", "{\"name\":\"big\"}"),
+                tool("s1", "skill_read", body),
+                ChatMessage.assistant("answered"),
+                ChatMessage.user("second ask"));
+
+        ToolRegistryFixture.withCanonicalTools(() -> {
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, false);
+
+            assertEquals("s".repeat(20_000) + "\n[skill text cut at 20,000 of 25,000 characters; the rest cannot be "
+                    + "fetched again in this conversation]", pruned.get(2).content());
         });
     }
 
@@ -287,7 +321,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         messages.add(ChatMessage.user("second ask"));
 
         ToolRegistryFixture.withCanonicalTools(() -> {
-            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
             assertTrue(((String) pruned.get(2).content()).startsWith(ToolResultPruner.STUB_MARKER),
                     "six 19,000-char skills pass the 100,000-char budget, so the oldest is stubbed");
@@ -309,7 +343,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user("second ask"));
 
         ToolRegistryFixture.withCanonicalTools(() -> {
-            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null);
+            var pruned = ToolResultPruner.prune(messages, 4_000, 1, 1, NO_CAP, null, null, true);
 
             assertTrue(((String) pruned.get(2).content()).startsWith(ToolResultPruner.STUB_MARKER),
                     "the newer copy carries the same text");
@@ -325,7 +359,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void aHugeNegativeProtectRecentWidensInsteadOfWrappingToNothingPruned() {
         var messages = List.of(ChatMessage.user("a"), tool("c1", "t", BIG), ChatMessage.user("b"));
 
-        var pruned = ToolResultPruner.prune(messages, 4_000, Integer.MIN_VALUE, 1, NO_CAP, null, null);
+        var pruned = ToolResultPruner.prune(messages, 4_000, Integer.MIN_VALUE, 1, NO_CAP, null, null, true);
 
         assertTrue(((String) pruned.get(1).content()).startsWith(ToolResultPruner.STUB_MARKER),
                 "size - MIN_VALUE computed in int wraps negative and clamps the cutoff to 0");
@@ -339,8 +373,8 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var perCall = new ArrayList<>(resultsOf(1, 7, 3));
         perCall.addAll(List.of("t8c0", "t8c1"));
 
-        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, agent, null)));
-        assertEquals(resultsOf(1, 5, 3), stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, NO_CAP, null, null)),
+        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, agent, null, true)));
+        assertEquals(resultsOf(1, 5, 3), stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, NO_CAP, null, null, true)),
                 "control: a step of five holds back the turns since the fifth");
     }
 
@@ -352,7 +386,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         List<ChatMessage> previous = null;
         for (int turn = 1; turn <= 7; turn++) {
             history.add(ChatMessage.user("ask " + turn));
-            var sent = ToolResultPruner.prune(List.copyOf(history), agent, null);
+            var sent = ToolResultPruner.prune(List.copyOf(history), agent, null, true);
             if (turn == 7) {
                 // Six rounds a turn keeps the sixth turn's ask inside the newest 12 messages until turn 7.
                 var firstFiveTurns = new ArrayList<String>();
@@ -415,9 +449,9 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         expected.addAll(List.of("t8c0", "t8c1"));
 
         for (int round = 0; round <= 3; round++) {
-            var perCall = ToolResultPruner.prune(window, 4_000, 12, 1, 45, null, null);
+            var perCall = ToolResultPruner.prune(window, 4_000, 12, 1, 45, null, null, true);
             if (round == 0) assertEquals(expected, stubbedCallIds(perCall));
-            assertEquals(perCall, ToolResultPruner.prune(window, 4_000, 12, 5, 45, null, null), "round " + round);
+            assertEquals(perCall, ToolResultPruner.prune(window, 4_000, 12, 5, 45, null, null, true), "round " + round);
             addRounds(window, "r" + round, 1);
         }
     }
@@ -429,10 +463,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var perCall = new ArrayList<>(resultsOf(1, 7, 3));
         perCall.addAll(List.of("t8c0", "t8c1"));
 
-        assertEquals(resultsOf(1, 5, 3), stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, 74, null, null)),
+        assertEquals(resultsOf(1, 5, 3), stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, 74, null, null, true)),
                 "73 rows under a cap of 74 are every row since the floor");
-        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, 73, null, null)));
-        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 1, 73, null, null)));
+        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, 73, null, null, true)));
+        assertEquals(perCall, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 1, 73, null, null, true)));
     }
 
     @Test
@@ -445,8 +479,8 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var history = historyOfTurns(300, 1);
         history.add(ChatMessage.user("ask 301"));
 
-        assertEquals(resultsOf(1, 297, 1), stubbedCallIds(ToolResultPruner.prune(history, agent, conversation)));
-        assertEquals(resultsOf(1, 295, 1), stubbedCallIds(ToolResultPruner.prune(history, agent, null)),
+        assertEquals(resultsOf(1, 297, 1), stubbedCallIds(ToolResultPruner.prune(history, agent, conversation, true)));
+        assertEquals(resultsOf(1, 295, 1), stubbedCallIds(ToolResultPruner.prune(history, agent, null, true)),
                 "with no conversation there is no cap, and the step holds at the 296th ask");
     }
 
@@ -464,16 +498,16 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
         for (int round = 0; round <= 8; round++) {
             // By round 3 the per-call boundary has passed the eleventh ask, the next step.
-            assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 5, NO_CAP, null, null)),
+            assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 5, NO_CAP, null, null, true)),
                     "round " + round);
             if (round == 0) {
                 assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0", "t6c0", "t7c0", "t8c0"),
-                        stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null)));
+                        stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null, true)));
             }
             addRounds(turn12, "r" + round, 1);
         }
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0", "t6c0", "t7c0", "t8c0", "t9c0", "t10c0", "t11c0"),
-                stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null)),
+                stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null, true)),
                 "with a step of one the rounds carry the boundary up to the turn's ask");
     }
 
@@ -490,11 +524,11 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
         // Ask 13 sits at 51 and ask 11, the next step, at 41: one past 51 + 1 - 12 and exactly at 51 + 1 - 11.
         assertEquals("ask 11", history.get(41).content());
-        assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, NO_CAP, null, null)));
-        assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(withClock, 4_000, 12, 5, NO_CAP, null, null)),
+        assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 12, 5, NO_CAP, null, null, true)));
+        assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(withClock, 4_000, 12, 5, NO_CAP, null, null, true)),
                 "the clock the round prunes carry does not move the boundary the prologue's prune drew");
-        assertEquals(firstTen, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 11, 5, NO_CAP, null, null)));
-        assertEquals(firstTen, stubbedCallIds(ToolResultPruner.prune(withClock, 4_000, 11, 5, NO_CAP, null, null)));
+        assertEquals(firstTen, stubbedCallIds(ToolResultPruner.prune(history, 4_000, 11, 5, NO_CAP, null, null, true)));
+        assertEquals(firstTen, stubbedCallIds(ToolResultPruner.prune(withClock, 4_000, 11, 5, NO_CAP, null, null, true)));
     }
 
     @Test
@@ -502,14 +536,14 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var seventhTurn = historyOfTurns(6, 1);
         seventhTurn.add(ChatMessage.user("ask 7"));
 
-        assertSame(seventhTurn, ToolResultPruner.prune(seventhTurn, 4_000, 12, 5, NO_CAP, null, null),
+        assertSame(seventhTurn, ToolResultPruner.prune(seventhTurn, 4_000, 12, 5, NO_CAP, null, null, true),
                 "the sixth ask, the step, is among the newest 12 messages");
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0"),
-                stubbedCallIds(ToolResultPruner.prune(seventhTurn, 4_000, 1, 5, NO_CAP, null, null)));
+                stubbedCallIds(ToolResultPruner.prune(seventhTurn, 4_000, 1, 5, NO_CAP, null, null, true)));
 
         var ninthTurn = historyOfTurns(8, 1);
         ninthTurn.add(ChatMessage.user("ask 9"));
-        var sent = ToolResultPruner.prune(ninthTurn, 4_000, 12, 5, NO_CAP, null, null);
+        var sent = ToolResultPruner.prune(ninthTurn, 4_000, 12, 5, NO_CAP, null, null, true);
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0"), stubbedCallIds(sent));
         for (int i = ninthTurn.size() - 12; i < ninthTurn.size(); i++) {
             assertSame(ninthTurn.get(i), sent.get(i), "message " + i + " is among the newest 12");
@@ -525,10 +559,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var sent = new ArrayList<TurnSends>();
         for (int turn = 1; turn <= turns; turn++) {
             history.add(ChatMessage.user("ask " + turn));
-            var first = ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null);
+            var first = ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null, true);
             addRounds(history, "t" + turn, 1);
             sent.add(new TurnSends(first,
-                    ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null)));
+                    ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null, true)));
             history.add(ChatMessage.assistant("answer " + turn));
         }
         return sent;
@@ -577,7 +611,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
         var pruned = ToolResultPruner.prune(List.of(
                 ChatMessage.user("earlier"), tool("call_1", "documents", body), ChatMessage.user("now")),
-                4_000, 1, 1, NO_CAP, agent, conv);
+                4_000, 1, 1, NO_CAP, agent, conv, true);
         var stub = (String) pruned.get(1).content();
         var hash = stub.substring(stub.indexOf("ccr_retrieve(\"") + 14, stub.indexOf("\")"));
 
@@ -600,7 +634,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("read that too"),
                 ChatMessage.user("now compare them"));
 
-        var sent = ToolResultPruner.previewEarlierUserMessages(messages, FLOOR_CHARS, null, null);
+        var sent = ToolResultPruner.previewEarlierUserMessages(messages, FLOOR_CHARS, null, null, true);
 
         assertSame(atThreshold, sent.get(1).content());
         assertEquals(over.substring(0, 2_000)
@@ -615,11 +649,11 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var paste = pasted(40_000);
         var turn = List.of(ChatMessage.system("sys"), ChatMessage.user("hi"), ChatMessage.assistant("hello"),
                 ChatMessage.user(paste));
-        assertSame(turn, ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null));
+        assertSame(turn, ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null, true));
 
         var rounds = new ArrayList<>(CurrentTimeInjector.inject(turn));
         for (int round = 0; round < 3; round++) {
-            assertSame(rounds, ToolResultPruner.previewEarlierUserMessages(rounds, FLOOR_CHARS, null, null),
+            assertSame(rounds, ToolResultPruner.previewEarlierUserMessages(rounds, FLOOR_CHARS, null, null, true),
                     "round " + round);
             addRounds(rounds, "r" + round, 1);
         }
@@ -631,7 +665,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.assistant("answered"), ChatMessage.user(pasted(40_000)),
                 ChatMessage.user("and here is the second part")));
 
-        assertSame(batch, ToolResultPruner.previewEarlierUserMessages(batch, FLOOR_CHARS, null, null));
+        assertSame(batch, ToolResultPruner.previewEarlierUserMessages(batch, FLOOR_CHARS, null, null, true));
     }
 
     @Test
@@ -641,13 +675,13 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                 ChatMessage.user(paste), ChatMessage.assistant("read it"), ChatMessage.user("what does part 3 say?"))));
         addRounds(turn, "r", 1);
 
-        var sent = ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null);
+        var sent = ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null, true);
 
         assertEquals(previewOf(paste), sent.get(1).content());
         for (int i = 0; i < turn.size(); i++) {
             if (i != 1) assertSame(turn.get(i), sent.get(i), "message " + i);
         }
-        assertSame(sent, ToolResultPruner.previewEarlierUserMessages(sent, FLOOR_CHARS, null, null),
+        assertSame(sent, ToolResultPruner.previewEarlierUserMessages(sent, FLOOR_CHARS, null, null, true),
                 "a later round meets the preview and sends it as it is");
     }
 
@@ -660,7 +694,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
         var sent = ToolResultPruner.previewEarlierUserMessages(
                 List.of(ChatMessage.user(paste), ChatMessage.assistant("ok"), ChatMessage.user("next")),
-                FLOOR_CHARS, null, null);
+                FLOOR_CHARS, null, null, true);
 
         assertEquals("a".repeat(1_999) + shortenedLine(40_000, ContentHash.handle(paste)) + "c".repeat(999),
                 sent.get(0).content());
@@ -672,7 +706,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var messages = List.of(ChatMessage.system("sys"), new ChatMessage("user", parts, null, null, null),
                 ChatMessage.assistant("ok"), ChatMessage.user("next"));
 
-        assertSame(messages, ToolResultPruner.previewEarlierUserMessages(messages, FLOOR_CHARS, null, null),
+        assertSame(messages, ToolResultPruner.previewEarlierUserMessages(messages, FLOOR_CHARS, null, null, true),
                 "its handle would hash attachment notes no row holds, so the agent could not fetch it back");
     }
 
@@ -710,13 +744,13 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var over = pasted(80_001);
         var messages = earlierAndNext(atTenPercent, over);
 
-        var onNarrow = ToolResultPruner.prune(messages, narrow, narrowConv);
+        var onNarrow = ToolResultPruner.prune(messages, narrow, narrowConv, true);
         assertSame(atTenPercent, onNarrow.get(1).content(), "10% of 200,000 tokens is 80,000 characters");
         assertEquals(previewOf(over), onNarrow.get(3).content());
-        assertSame(messages, ToolResultPruner.prune(messages, wide, wideConv), "10% of 400,000 tokens is 160,000");
+        assertSame(messages, ToolResultPruner.prune(messages, wide, wideConv, true), "10% of 400,000 tokens is 160,000");
 
         ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "5");
-        var atFivePercent = ToolResultPruner.prune(messages, wide, wideConv);
+        var atFivePercent = ToolResultPruner.prune(messages, wide, wideConv, true);
         assertSame(atTenPercent, atFivePercent.get(1).content(), "5% of 400,000 tokens is 80,000 characters");
         assertEquals(previewOf(over), atFivePercent.get(3).content());
     }
@@ -731,11 +765,12 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var messages = earlierAndNext(atDefault, over);
 
         for (var agent : List.of(unlisted, unregistered)) {
-            var sent = ToolResultPruner.prune(messages, agent, ConversationService.create(agent, "web", "u-" + agent.name));
+            var sent = ToolResultPruner.prune(messages, agent, ConversationService.create(agent, "web", "u-" + agent.name),
+                    true);
             assertSame(atDefault, sent.get(1).content(), agent.name);
             assertEquals(previewOf(over), sent.get(3).content(), agent.name);
         }
-        var noConversation = ToolResultPruner.prune(messages, unlisted, null);
+        var noConversation = ToolResultPruner.prune(messages, unlisted, null, true);
         assertSame(atDefault, noConversation.get(1).content());
         assertEquals(previewOf(over), noConversation.get(3).content());
     }
@@ -749,10 +784,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
         for (var share : List.of("0", "-1")) {
             ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, share);
-            assertSame(messages, ToolResultPruner.prune(messages, agent, null), "share " + share);
+            assertSame(messages, ToolResultPruner.prune(messages, agent, null, true), "share " + share);
         }
         ConfigService.set(ToolResultPruner.USER_PREVIEW_PERCENT_KEY, "1");
-        assertEquals(previewOf(paste), ToolResultPruner.prune(messages, agent, null).get(1).content(),
+        assertEquals(previewOf(paste), ToolResultPruner.prune(messages, agent, null, true).get(1).content(),
                 "a share of 1 with no known window takes the 8,000-token default");
     }
 
@@ -769,17 +804,29 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
             messages.add(ChatMessage.assistant("answer " + turn));
         }
         messages.add(ChatMessage.user("next"));
-        assertEquals(List.of("t1c0"), stubbedCallIds(ToolResultPruner.prune(messages, agent, null)), "control");
+        assertEquals(List.of("t1c0"), stubbedCallIds(ToolResultPruner.prune(messages, agent, null, true)), "control");
 
         ConfigService.set("chat.pruneToolResults", "false");
         try {
-            var sent = ToolResultPruner.prune(messages, agent, null);
+            var sent = ToolResultPruner.prune(messages, agent, null, true);
 
             assertEquals(previewOf(paste), sent.get(1).content());
             assertSame(messages.get(3).content(), sent.get(3).content(), "the earlier tool result is sent whole");
         } finally {
             ConfigService.delete("chat.pruneToolResults");
         }
+    }
+
+    @Test
+    void anEarlierLongMessageInARequestWithoutTheRetrieveToolSaysItsMiddleCannotBeFetchedAgain() {
+        var over = pasted(8_001);
+        var messages = List.of(ChatMessage.user(over), ChatMessage.assistant("read it"), ChatMessage.user("next"));
+
+        var sent = ToolResultPruner.previewEarlierUserMessages(messages, FLOOR_CHARS, null, null, false);
+
+        assertEquals(over.substring(0, 2_000) + "\n[message shortened: 8,001 characters, the middle left out; "
+                + "the full text cannot be fetched again in this conversation]\n" + over.substring(7_001),
+                sent.getFirst().content());
     }
 
     @Test
@@ -790,11 +837,11 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var row = ConversationService.appendUserMessage(conv, paste);
 
         var ownTurn = CurrentTimeInjector.inject(hydrated(conv));
-        assertSame(ownTurn, ToolResultPruner.prune(ownTurn, agent, conv));
+        assertSame(ownTurn, ToolResultPruner.prune(ownTurn, agent, conv, true));
 
         ConversationService.appendAssistantMessage(conv, "read it", null);
         ConversationService.appendUserMessage(conv, "what does part 3 say?");
-        var nextTurn = ToolResultPruner.prune(CurrentTimeInjector.inject(hydrated(conv)), agent, conv);
+        var nextTurn = ToolResultPruner.prune(CurrentTimeInjector.inject(hydrated(conv)), agent, conv, true);
 
         var preview = (String) nextTurn.get(1).content();
         assertEquals(previewOf(paste), preview);
@@ -826,7 +873,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var history = hydrated(fresh);
         assertEquals(List.of(Map.of("type", "text", "text", paste + note)), history.get(1).content());
 
-        var sent = ToolResultPruner.prune(history, agent, fresh);
+        var sent = ToolResultPruner.prune(history, agent, fresh, true);
 
         assertEquals(List.of(Map.of("type", "text", "text", previewOf(paste) + note)), sent.get(1).content());
         assertEquals(paste, retrieve(fresh, agent, handleIn(previewOf(paste))));

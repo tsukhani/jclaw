@@ -165,7 +165,7 @@ Tool results are kept in full in the conversation history. What the model sees i
 - **Within a turn.** The model reads each result whole once, in the round after the tool runs. From the next round on, an agent with [Content Compression](/guide#agents) on sees a shorter view of a large result, with a `ccr_retrieve` handle. A very large result (about 24,000 characters or more by default) is shortened from the start.
 - **On later turns.** A long result from an earlier turn (4,000 characters or more by default) is replaced by a one-line stub naming the tool, the original size, and a `ccr_retrieve` handle.
 
-The agent fetches the full text back with a handle when it needs it. A list of actions or endpoints that the agent asked for is never shortened. The thresholds are in [Settings → Chat](/guide#settings-chat).
+The agent fetches the full text back with a handle when it needs it. An agent with its `ccr_retrieve` tool off gets no handle: each shortened text says instead that the full text cannot be fetched again in the conversation. A list of actions or endpoints that the agent asked for is never shortened. The thresholds are in [Settings → Chat](/guide#settings-chat).
 
 A very long message you send, such as a pasted document, is read whole on its own turn. From the next turn on, the agent sees its start and its end, with a `ccr_retrieve` handle it can fetch the rest with. Chat and the conversation page still show the message whole.
 

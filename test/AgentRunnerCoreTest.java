@@ -546,6 +546,117 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
         };
     }
 
+    // --- What an earlier large tool result reads as (JF-1405) ---
+
+    @Test
+    void anAgentWithTheRetrieveToolOffIsToldAnEarlierResultCannotBeFetchedAgainAndNeverSeesTheToolNamed()
+            throws Exception {
+        var sent = firstRequestAfterALargeResult("no-retrieve-agent", false);
+
+        assertEquals("[tool result elided: web_fetch returned 5000 chars earlier in this conversation; "
+                + "the full text cannot be fetched again]", toolResultSent(sent, "c1"));
+        assertFalse(sent.contains("ccr_retrieve"), "no note or tool definition names it: " + sent);
+    }
+
+    @Test
+    void anAgentWithTheRetrieveToolOnIsToldTheHandleOfAnEarlierResult() throws Exception {
+        var sent = firstRequestAfterALargeResult("retrieve-agent", true);
+
+        assertEquals("[tool result elided: web_fetch returned 5000 chars earlier in this conversation; "
+                + "call ccr_retrieve(\"" + services.compression.ContentHash.handle(EARLIER_RESULT)
+                + "\") if you need the full text again]", toolResultSent(sent, "c1"));
+    }
+
+    @Test
+    void aResultThatLeavesTheNewestMessagesDuringATurnIsStubbedWithNoHandleForAnAgentWithTheRetrieveToolOff()
+            throws Exception {
+        ToolRegistryFixture.canonicalForTest();
+        var bodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        startLlmServer(exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            int call = bodies.size();
+            LlmReplyFixture.send(exchange, call <= 5 ? """
+                    {"choices":[{"index":0,"message":{"role":"assistant","content":"",
+                    "tool_calls":[{"id":"call_%d","type":"function","function":{"name":"datetime","arguments":"{\\"action\\":\\"now\\"}"}}]},
+                    "finish_reason":"tool_calls"}],
+                    "usage":{"prompt_tokens":10,"completion_tokens":5}}""".formatted(call) : simpleResponse("done"));
+        });
+        configureProvider();
+        var agent = createAgent("no-retrieve-rounds-agent", "core-provider", "test-model");
+        var off = new models.AgentToolConfig();
+        off.agent = agent;
+        off.toolName = "ccr_retrieve";
+        off.enabled = false;
+        off.save();
+        var convo = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendUserMessage(convo, "fetch the page");
+        ConversationService.appendAssistantMessage(convo, "",
+                "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{}\"}}");
+        ConversationService.appendToolResult(convo, "c1", EARLIER_RESULT);
+        ConversationService.appendAssistantMessage(convo, "fetched", null);
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+
+        assertEquals("done", runOnVirtualThread(agent, convo, "what time is it, five times over?").response());
+
+        assertEquals(EARLIER_RESULT, toolResultSent(bodies.getFirst(), "c1"), "inside the newest messages at first");
+        assertEquals("[tool result elided: web_fetch returned 5000 chars earlier in this conversation; "
+                + "the full text cannot be fetched again]", toolResultSent(bodies.getLast(), "c1"));
+    }
+
+    private static final String EARLIER_RESULT = "x".repeat(5_000);
+
+    /**
+     * The first request a turn sends after an earlier turn's large {@code web_fetch} result has left the newest twelve
+     * messages, for an agent with {@code ccr_retrieve} on or off.
+     */
+    private String firstRequestAfterALargeResult(String name, boolean retrieveOn) throws Exception {
+        ToolRegistryFixture.canonicalForTest();
+        var bodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        startLlmServer(exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            LlmReplyFixture.send(exchange, simpleResponse("done"));
+        });
+        configureProvider();
+        var agent = createAgent(name, "core-provider", "test-model");
+        if (!retrieveOn) {
+            var off = new models.AgentToolConfig();
+            off.agent = agent;
+            off.toolName = "ccr_retrieve";
+            off.enabled = false;
+            off.save();
+        }
+        var convo = ConversationService.create(agent, "web", "user1");
+        ConversationService.appendUserMessage(convo, "fetch the page");
+        ConversationService.appendAssistantMessage(convo, "",
+                "{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{}\"}}");
+        ConversationService.appendToolResult(convo, "c1", EARLIER_RESULT);
+        ConversationService.appendAssistantMessage(convo, "fetched", null);
+        for (int turn = 2; turn <= 7; turn++) {
+            ConversationService.appendUserMessage(convo, "ask " + turn);
+            ConversationService.appendAssistantMessage(convo, "answer " + turn, null);
+        }
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        agents.ToolRegistry.invalidateDisabledToolsCache(agent);
+
+        assertEquals("done", runOnVirtualThread(agent, convo, "what did the page say?").response());
+        return bodies.getFirst();
+    }
+
+    /** The content a request body sent for the tool result answering {@code callId}. */
+    private static String toolResultSent(String body, String callId) {
+        for (var element : com.google.gson.JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
+            var message = element.getAsJsonObject();
+            if ("tool".equals(message.get("role").getAsString()) && message.has("tool_call_id")
+                    && callId.equals(message.get("tool_call_id").getAsString())) {
+                return message.get("content").getAsString();
+            }
+        }
+        throw new AssertionError("no tool result for " + callId + " in " + body);
+    }
+
     private Agent createAgent(String name, String provider, String model) {
         var agent = new Agent();
         agent.name = name;

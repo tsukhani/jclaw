@@ -3,6 +3,7 @@ package agents;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ToolDef;
 import llm.TokenUsageEstimator;
 import models.Agent;
 import models.Conversation;
@@ -66,6 +67,19 @@ public final class CompressionPipeline {
     // agents <-> tools package cycle.
     private static final String CCR_RETRIEVE_TOOL = "ccr_retrieve";
 
+    /**
+     * Whether a request carrying {@code tools} lets the model call {@code ccr_retrieve}. Only then does a shortened
+     * text name the tool; otherwise it says the full text cannot be fetched, since a call would only be refused.
+     */
+    public static boolean retrievable(@Nullable List<ToolDef> tools) {
+        if (tools == null) return false;
+        for (var tool : tools) {
+            var fn = tool.function();
+            if (fn != null && CCR_RETRIEVE_TOOL.equals(fn.name())) return true;
+        }
+        return false;
+    }
+
     // What compression wrote, by String instance, with the original's handle. A tool result is outside text
     // and can end in a copy of the marker, so the text cannot say what it is. Weak keys compare by identity
     // and leave with the message list that holds them; compressed text is never stored.
@@ -74,9 +88,12 @@ public final class CompressionPipeline {
     static final String FIRST_VIEW_MAX_TOKENS_KEY = "chat.compression.firstViewMaxTokens";
     static final int DEFAULT_FIRST_VIEW_MAX_TOKENS = 6_000;
 
-    /** Enabled content types, the text compressor's aggressiveness, and the metrics agent id + channel. */
+    /**
+     * Enabled content types, the text compressor's aggressiveness, the metrics agent id + channel, and whether the
+     * request offers {@code ccr_retrieve} ({@link #retrievable}).
+     */
     private record CompressionSettings(Set<ContentType> types, double targetRatio,
-                                       @Nullable String agentId, @Nullable String channel) {}
+                                       @Nullable String agentId, @Nullable String channel, boolean retrievable) {}
 
     /** The compressor for a content type. TEXT/LOG share the statistical compressor, tuned per agent. */
     private static ContentCompressor compressorFor(ContentType type, double targetRatio) {
@@ -90,9 +107,11 @@ public final class CompressionPipeline {
     /**
      * Compress eligible messages for the agent's effective model. No-op (returns
      * the input list) when the master is off, no content type is enabled, the
-     * model can't be resolved, or nothing changed.
+     * model can't be resolved, or nothing changed. {@code retrievable} is whether the
+     * request offers {@code ccr_retrieve}, which a compressed result's marker names only then.
      */
-    public static List<ChatMessage> compress(List<ChatMessage> messages, Agent agent, Conversation conversation) {
+    public static List<ChatMessage> compress(List<ChatMessage> messages, Agent agent, Conversation conversation,
+                                             boolean retrievable) {
         if (messages == null || messages.isEmpty() || agent == null || !agent.compressionEffective()) {
             return messages;
         }
@@ -107,7 +126,7 @@ public final class CompressionPipeline {
         return compressMessages(messages, modelId,
                 ConfigService.getInt("chat.compression.minTokens", 250),
                 ConfigService.getInt(FIRST_VIEW_MAX_TOKENS_KEY, DEFAULT_FIRST_VIEW_MAX_TOKENS),
-                new CompressionSettings(types, ratio, agentId, channel));
+                new CompressionSettings(types, ratio, agentId, channel, retrievable));
     }
 
     /** Content types compressed for this agent: master on, per-type sub-toggle not opted out. */
@@ -138,7 +157,8 @@ public final class CompressionPipeline {
     public static List<ChatMessage> compressMessages(List<ChatMessage> messages, String modelId, int minTokens,
                                                      int firstViewMaxTokens) {
         return compressMessages(messages, modelId, minTokens, firstViewMaxTokens,
-                new CompressionSettings(EnumSet.allOf(ContentType.class), TextCompressor.DEFAULT_TARGET_RATIO, null, null));
+                new CompressionSettings(EnumSet.allOf(ContentType.class), TextCompressor.DEFAULT_TARGET_RATIO, null, null,
+                        true));
     }
 
     private static List<ChatMessage> compressMessages(List<ChatMessage> messages, String modelId, int minTokens,
@@ -220,8 +240,9 @@ public final class CompressionPipeline {
         // full original via ccr_retrieve. The handle is the hash of the ORIGINAL
         // content, which ccr_retrieve recomputes over the durable Message row.
         var handle = ContentHash.handle(content);
-        var hinted = result.content()
-                + "\n[compressed — call ccr_retrieve(\"" + handle + "\") for the full original]";
+        var hinted = result.content() + (settings.retrievable()
+                ? "\n[compressed — call ccr_retrieve(\"" + handle + "\") for the full original]"
+                : "\n[compressed — the full original cannot be fetched in this conversation]");
         var candidate = new ChatMessage(msg.role(), hinted, msg.toolCalls(),
                 msg.toolCallId(), msg.toolName());
         var after = TokenUsageEstimator.estimateMessage(modelId, candidate).tokens();

@@ -24,7 +24,9 @@ import java.util.Map;
 /**
  * Replaces large tool results from earlier turns with a one-line stub carrying their
  * {@code ccr_retrieve} handle (JCLAW-1202), and a large user message from an earlier turn with
- * its head and tail and the same kind of handle (JF-417). Independent of window fill: the
+ * its head and tail and the same kind of handle (JF-417). A request that does not offer
+ * {@code ccr_retrieve} gets no handle: its notes say the full text cannot be fetched again.
+ * Independent of window fill: the
  * context-window trim only truncates when the prompt overflows, which a 1M-window model never
  * does, so an early round's 70k-char file read or a pasted document otherwise rides along in
  * every later call of the conversation. The current turn is never touched, nor the newest
@@ -56,17 +58,24 @@ public final class ToolResultPruner {
     public static final int USER_PREVIEW_HEAD_CHARS = 2_000;
     public static final int USER_PREVIEW_TAIL_CHARS = 1_000;
 
-    /** Config-driven entry point; returns the same list instance when nothing changed. */
-    public static List<ChatMessage> prune(List<ChatMessage> messages, Agent agent, @Nullable Conversation conversation) {
+    /**
+     * Config-driven entry point; returns the same list instance when nothing changed. {@code retrievable} is whether the
+     * request offers {@code ccr_retrieve} ({@link CompressionPipeline#retrievable}): only then does a shortened text name
+     * its handle.
+     */
+    public static List<ChatMessage> prune(List<ChatMessage> messages, Agent agent, @Nullable Conversation conversation,
+                                          boolean retrievable) {
         if (messages == null || messages.isEmpty()) return messages;
         var pruned = messages;
         if (ConfigService.getBoolean(ENABLED_KEY, true)) {
             int historyLimit = conversation != null ? ConversationService.effectiveHistoryLimit(conversation) : Integer.MAX_VALUE;
             pruned = prune(messages, ConfigService.getInt(MIN_CHARS_KEY, DEFAULT_MIN_CHARS),
                     ConfigService.getInt(PROTECT_RECENT_KEY, DEFAULT_PROTECT_RECENT),
-                    ConfigService.getInt(EVERY_TURNS_KEY, DEFAULT_EVERY_TURNS), historyLimit, agent, conversation);
+                    ConfigService.getInt(EVERY_TURNS_KEY, DEFAULT_EVERY_TURNS), historyLimit, agent, conversation,
+                    retrievable);
         }
-        return previewEarlierUserMessages(pruned, userPreviewChars(agent, conversation), agent, conversation);
+        return previewEarlierUserMessages(pruned, userPreviewChars(agent, conversation), agent, conversation,
+                retrievable);
     }
 
     /**
@@ -81,7 +90,8 @@ public final class ToolResultPruner {
      * it on every call.
      */
     public static List<ChatMessage> prune(List<ChatMessage> messages, int minChars, int protectRecent, int everyTurns,
-                                          int historyLimit, @Nullable Agent agent, @Nullable Conversation conversation) {
+                                          int historyLimit, @Nullable Agent agent, @Nullable Conversation conversation,
+                                          boolean retrievable) {
         int turn = turnUserIndex(messages);
         // Position 0 is the system prompt, so the turn's ask at index n is the nth row loaded. A load that hit the
         // cap slides its head every turn, so the cached history changes anyway and holding stubs back saves nothing.
@@ -98,7 +108,7 @@ public final class ToolResultPruner {
             if (!(m.content() instanceof String body) || body.length() < minChars || body.startsWith(STUB_MARKER)) continue;
             var skill = skills.get(i);
             if (skill == SkillDecision.KEEP) continue;
-            var shortened = skill == SkillDecision.CUT ? cut(body) : stub(m.toolName(), body);
+            var shortened = skill == SkillDecision.CUT ? cut(body, retrievable) : stub(m.toolName(), body, retrievable);
             if (out == null) out = new ArrayList<>(messages);
             out.set(i, new ChatMessage(m.role(), shortened, m.toolCalls(), m.toolCallId(), m.toolName()));
             stubbed++;
@@ -107,8 +117,8 @@ public final class ToolResultPruner {
         if (out == null) return messages;
         if (agent != null) {
             EventLogger.info("llm", agent.name, conversation != null ? conversation.channelType : null,
-                    "Stubbed %d earlier tool result(s), %d chars elided; each carries its ccr_retrieve handle"
-                            .formatted(stubbed, elided));
+                    "Stubbed %d earlier tool result(s), %d chars elided; %s"
+                            .formatted(stubbed, elided, fetchBack(retrievable)));
         }
         return out;
     }
@@ -164,12 +174,22 @@ public final class ToolResultPruner {
         return skillResults;
     }
 
-    /** A skill's first {@link #SKILL_KEEP_CHARS}, never ending between a surrogate pair, and where the rest is. */
-    static String cut(String body) {
+    /**
+     * A skill's first {@link #SKILL_KEEP_CHARS}, never ending between a surrogate pair, and where the rest is: behind its
+     * handle when {@code retrievable}, else out of reach.
+     */
+    static String cut(String body, boolean retrievable) {
         int end = Character.isHighSurrogate(body.charAt(SKILL_KEEP_CHARS - 1)) ? SKILL_KEEP_CHARS - 1 : SKILL_KEEP_CHARS;
-        return body.substring(0, end) + String.format(Locale.ROOT,
-                "\n[skill text cut at %,d of %,d characters; call ccr_retrieve(\"%s\") for the full text]",
-                end, body.length(), ContentHash.handle(body));
+        return body.substring(0, end) + (retrievable
+                ? String.format(Locale.ROOT, "\n[skill text cut at %,d of %,d characters; call ccr_retrieve(\"%s\") for the full text]",
+                        end, body.length(), ContentHash.handle(body))
+                : String.format(Locale.ROOT, "\n[skill text cut at %,d of %,d characters; the rest cannot be fetched again "
+                        + "in this conversation]", end, body.length()));
+    }
+
+    /** How the log line says the shortened texts come back. */
+    private static String fetchBack(boolean retrievable) {
+        return retrievable ? "each carries its ccr_retrieve handle" : "ccr_retrieve is not offered, so none comes back";
     }
 
     private static boolean keepsInContext(@Nullable String toolName, String argsJson) {
@@ -268,7 +288,8 @@ public final class ToolResultPruner {
      */
     public static List<ChatMessage> previewEarlierUserMessages(List<ChatMessage> messages, int thresholdChars,
                                                                @Nullable Agent agent,
-                                                               @Nullable Conversation conversation) {
+                                                               @Nullable Conversation conversation,
+                                                               boolean retrievable) {
         if (thresholdChars <= 0 || messages.isEmpty()) return messages;
         int runStart = turnRunStart(messages);
         List<ChatMessage> out = null;
@@ -277,11 +298,11 @@ public final class ToolResultPruner {
         for (int i = 0; i < runStart; i++) {
             var m = messages.get(i);
             if (!isUser(m)) continue;
-            var preview = previewOf(m.content(), thresholdChars);
+            var preview = previewOf(m.content(), thresholdChars, retrievable);
             if (preview == null) continue;
             if (out == null) out = new ArrayList<>(messages);
             var copy = shortened(m, preview);
-            VisionAudioAssembler.carryMedia(m, copy, thresholdChars);
+            VisionAudioAssembler.carryMedia(m, copy, thresholdChars, retrievable);
             out.set(i, copy);
             shortened++;
             elided += preview.elided();
@@ -289,15 +310,15 @@ public final class ToolResultPruner {
         if (out == null) return messages;
         if (agent != null) {
             EventLogger.info("llm", agent.name, conversation != null ? conversation.channelType : null,
-                    "Shortened %d earlier user message(s), %d chars elided; each carries its ccr_retrieve handle"
-                            .formatted(shortened, elided));
+                    "Shortened %d earlier user message(s), %d chars elided; %s"
+                            .formatted(shortened, elided, fetchBack(retrievable)));
         }
         return out;
     }
 
     /** {@code m} as {@link #previewEarlierUserMessages} sends an earlier user message at {@code thresholdChars}. */
-    static ChatMessage previewed(ChatMessage m, int thresholdChars) {
-        var preview = previewOf(m.content(), thresholdChars);
+    static ChatMessage previewed(ChatMessage m, int thresholdChars, boolean retrievable) {
+        var preview = previewOf(m.content(), thresholdChars, retrievable);
         return preview == null ? m : shortened(m, preview);
     }
 
@@ -307,10 +328,10 @@ public final class ToolResultPruner {
 
     private record Preview(Object content, long elided) {}
 
-    private static @Nullable Preview previewOf(@Nullable Object content, int thresholdChars) {
+    private static @Nullable Preview previewOf(@Nullable Object content, int thresholdChars, boolean retrievable) {
         if (content instanceof String body) {
             int stored = VisionAudioAssembler.storedTextLength(body);
-            var text = preview(body, stored < 0 ? body.length() : stored, thresholdChars);
+            var text = preview(body, stored < 0 ? body.length() : stored, thresholdChars, retrievable);
             return text == null ? null : new Preview(text, (long) body.length() - text.length());
         }
         if (!(content instanceof List<?> parts)) return null;
@@ -320,7 +341,7 @@ public final class ToolResultPruner {
             if (!(parts.get(k) instanceof Map<?, ?> part) || !"text".equals(part.get("type"))
                     || !(part.get("text") instanceof String body)) continue;
             int stored = VisionAudioAssembler.storedTextLength(body);
-            var text = stored < 0 ? null : preview(body, stored, thresholdChars);
+            var text = stored < 0 ? null : preview(body, stored, thresholdChars, retrievable);
             if (text == null) continue;
             if (out == null) out = new ArrayList<>(parts);
             var copy = new LinkedHashMap<Object, Object>(part);
@@ -334,24 +355,29 @@ public final class ToolResultPruner {
     /**
      * {@code body} with its first {@code stored} characters, a stored message's text, cut to the first
      * {@link #USER_PREVIEW_HEAD_CHARS} and last {@link #USER_PREVIEW_TAIL_CHARS} around a line naming the message's
-     * {@code ccr_retrieve} handle, never between a surrogate pair; what follows the stored text stays. Null when the
-     * stored text is at most {@code thresholdChars}, or too short for a preview to be shorter.
+     * {@code ccr_retrieve} handle, or saying the middle is out of reach when not {@code retrievable}, never between a
+     * surrogate pair; what follows the stored text stays. Null when the stored text is at most {@code thresholdChars},
+     * or too short for a preview to be shorter.
      */
-    public static @Nullable String preview(String body, int stored, int thresholdChars) {
+    public static @Nullable String preview(String body, int stored, int thresholdChars, boolean retrievable) {
         if (stored <= Math.max(thresholdChars, USER_PREVIEW_HEAD_CHARS + USER_PREVIEW_TAIL_CHARS)) return null;
         var handle = ContentHash.handle(stored == body.length() ? body : body.substring(0, stored));
-        return Strings.cutMiddle(body, USER_PREVIEW_HEAD_CHARS, stored - USER_PREVIEW_TAIL_CHARS, _ ->
-                String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
-                        + "call ccr_retrieve(\"%s\") for the full text]\n", stored, handle));
+        return Strings.cutMiddle(body, USER_PREVIEW_HEAD_CHARS, stored - USER_PREVIEW_TAIL_CHARS, _ -> retrievable
+                ? String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
+                        + "call ccr_retrieve(\"%s\") for the full text]\n", stored, handle)
+                : String.format(Locale.ROOT, "\n[message shortened: %,d characters, the middle left out; "
+                        + "the full text cannot be fetched again in this conversation]\n", stored));
     }
 
     private static boolean isUser(ChatMessage m) {
         return MessageRole.USER.value.equals(m.role());
     }
 
-    static String stub(@Nullable String toolName, String body) {
-        return STUB_MARKER + ": " + (toolName != null ? toolName : "a tool") + " returned " + body.length()
-                + " chars earlier in this conversation; call ccr_retrieve(\"" + CompressionPipeline.retrievalHandle(body)
-                + "\") if you need the full text again]";
+    static String stub(@Nullable String toolName, String body, boolean retrievable) {
+        var head = STUB_MARKER + ": " + (toolName != null ? toolName : "a tool") + " returned " + body.length()
+                + " chars earlier in this conversation; ";
+        return head + (retrievable
+                ? "call ccr_retrieve(\"" + CompressionPipeline.retrievalHandle(body) + "\") if you need the full text again]"
+                : "the full text cannot be fetched again]");
     }
 }

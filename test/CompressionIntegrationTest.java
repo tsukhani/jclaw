@@ -1,6 +1,7 @@
 import agents.CompressionPipeline;
 import agents.ToolContext;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.ToolDef;
 import models.Agent;
 import models.CompressionMetric;
 import models.Conversation;
@@ -59,12 +60,41 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
 
         var seen = List.of(ChatMessage.user("find it"), ChatMessage.assistant("searching"), result,
                 ChatMessage.assistant("found it"));
-        assertNotSame(result, CompressionPipeline.compress(seen, on, conv).get(2),
+        assertNotSame(result, CompressionPipeline.compress(seen, on, conv, true).get(2),
                 "once the model has read it, every later round sends the compressed view");
 
         var unseen = List.of(ChatMessage.user("find it"), ChatMessage.assistant("searching"), result);
-        assertSame(unseen, CompressionPipeline.compress(unseen, on, conv),
+        assertSame(unseen, CompressionPipeline.compress(unseen, on, conv, true),
                 "the round after the call delivers the result whole");
+    }
+
+    @Test
+    void aCompressedResultNamesTheRetrieveToolOnlyWhenTheRequestOffersIt() {
+        var json = bigJsonArray();
+        var on = AgentService.create("integ-retrieve", "openrouter", "gpt-4o");
+        on.compressionEnabled = true;
+        on.save();
+        var seen = List.of(ChatMessage.user("find it"), ChatMessage.assistant("searching"),
+                ChatMessage.toolResult("c1", "web_search", json), ChatMessage.assistant("found it"));
+
+        var offered = (String) CompressionPipeline.compress(seen, on, conv, true).get(2).content();
+        var notOffered = (String) CompressionPipeline.compress(seen, on, conv, false).get(2).content();
+
+        var view = offered.substring(0, offered.lastIndexOf("\n[compressed"));
+        assertEquals(view + "\n[compressed — call ccr_retrieve(\"" + ContentHash.handle(json) + "\") for the full original]",
+                offered);
+        assertEquals(view + "\n[compressed — the full original cannot be fetched in this conversation]", notOffered);
+    }
+
+    @Test
+    void aRequestOffersTheRetrieveToolOnlyWhenItsToolListNamesIt() {
+        var retrieve = ToolDef.of("ccr_retrieve", "Fetch a shortened text", java.util.Map.of());
+        var search = ToolDef.of("web_search", "Search the web", java.util.Map.of());
+
+        assertFalse(CompressionPipeline.retrievable(null), "a call offered no tools");
+        assertFalse(CompressionPipeline.retrievable(List.of()));
+        assertFalse(CompressionPipeline.retrievable(List.of(search)));
+        assertTrue(CompressionPipeline.retrievable(List.of(search, retrieve)));
     }
 
     @Test
@@ -76,8 +106,8 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
         var seen = List.of(ChatMessage.user("find it"), ChatMessage.assistant("searching"),
                 ChatMessage.toolResult("c1", "web_search", json), ChatMessage.assistant("found it"));
 
-        CompressionPipeline.compress(seen, on, conv);
-        CompressionPipeline.compress(seen, on, conv);
+        CompressionPipeline.compress(seen, on, conv, true);
+        CompressionPipeline.compress(seen, on, conv, true);
 
         List<CompressionMetric> rows = CompressionMetric.find("kind = ?1 AND agentId = ?2",
                 CompressionMetric.Kind.COMPRESSION, String.valueOf(on.id)).fetch();
@@ -94,7 +124,7 @@ class CompressionIntegrationTest extends TransactionalUnitTest {
         off.save();
 
         var messages = List.of(ChatMessage.toolResult("c1", "web_search", bigJsonArray()));
-        var out = CompressionPipeline.compress(messages, off, conv);
+        var out = CompressionPipeline.compress(messages, off, conv, true);
         assertSame(messages, out, "a disabled agent makes the pipeline a no-op");
     }
 
