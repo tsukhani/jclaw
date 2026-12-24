@@ -27,8 +27,8 @@ import utils.HttpFactories;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -43,8 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * JF-728: the synthesis retry after an empty continuation asks the primary alone, then the agent's fallback. A primary
  * attempt that times out ends that call at once when the fallback covers the primary, as every other streamed call
  * does, and is retried as a 5xx is when nothing else can take the call, the fallback's own call included; in both
- * engines ({@link Engine}). A transport whose reads from either stub server time out after {@link #READ_TIMEOUT} stands
- * in for a provider silent past the streaming tier's 180 s.
+ * engines ({@link Engine}). A transport whose reads of either stub server's stalled replies time out at once
+ * ({@link ReadTimeoutFixture#readsTimingOutWhere}) stands in for a provider silent past the streaming tier's 180 s.
  */
 class SynthesisRetryTimeoutTest extends UnitTest {
 
@@ -57,8 +57,6 @@ class SynthesisRetryTimeoutTest extends UnitTest {
     private static final String NOOP = "jf728_noop";
     private static final String ASK = "Run the tool, then answer.";
     private static final String NUDGE_START = "Synthesize the final response for me now";
-    /** How long a read from the primary's server waits, standing in for the streaming tier's 180 s. */
-    private static final Duration READ_TIMEOUT = Duration.ofMillis(500);
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -112,7 +110,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("From the fallback.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS), primary.calls(),
@@ -129,7 +127,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
                 json(reply("Synthesized on the fourth attempt.")));
         var convo = seedConversation(null, null);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("Synthesized on the fourth attempt.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls(),
@@ -145,7 +143,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         // A fallback on the primary's own provider is the provider that just timed out.
         var convo = seedConversation(provider, OTHER_MODEL);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("Synthesized on the fourth attempt.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls(),
@@ -161,7 +159,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("Synthesized on the second attempt.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS), primary.calls());
@@ -176,7 +174,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(json(reply("From the fallback.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("From the fallback.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS, SYNTHESIS, SYNTHESIS, SYNTHESIS), primary.calls());
@@ -190,7 +188,7 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         fallback.script(stalled(), json(reply("From the fallback on its second attempt.")));
         var convo = seedConversation(fallbackProvider, FALLBACK_MODEL);
 
-        var answer = engine.run(convo, primary.port(), fallback.port());
+        var answer = engine.run(convo, primary, fallback);
 
         assertEquals("From the fallback on its second attempt.", answer);
         assertEquals(List.of(ROUND, ROUND, SYNTHESIS), primary.calls());
@@ -218,13 +216,12 @@ class SynthesisRetryTimeoutTest extends UnitTest {
 
         abstract String turn(Conversation convo);
 
-        /**
-         * The turn's reply, its calls on a transport whose reads from {@code ports} time out after
-         * {@link SynthesisRetryTimeoutTest#READ_TIMEOUT}.
-         */
-        String run(Conversation convo, int... ports) {
-            return HttpFactories.callWith(ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, () -> { }, ports),
-                    () -> turn(convo));
+        /** The turn's reply, its calls on a transport whose reads of each of {@code servers}' stalled replies time out. */
+        String run(Conversation convo, ScriptedServer... servers) {
+            var transport = ReadTimeoutFixture.readsTimingOutWhere(
+                    (port, attempt) -> Arrays.stream(servers).anyMatch(s -> s.port() == port && s.stallsAt(attempt)),
+                    () -> { }, Arrays.stream(servers).mapToInt(ScriptedServer::port).toArray());
+            return HttpFactories.callWith(transport, () -> turn(convo));
         }
     }
 
@@ -262,6 +259,11 @@ class SynthesisRetryTimeoutTest extends UnitTest {
 
         int port() {
             return server.getAddress().getPort();
+        }
+
+        /** Whether the reply to this server's request {@code call}, counted from 0, is a stalled one. */
+        boolean stallsAt(int call) {
+            return replies.get(Math.min(call, replies.size() - 1)) instanceof Stalled;
         }
 
         /**
@@ -352,12 +354,20 @@ class SynthesisRetryTimeoutTest extends UnitTest {
         };
     }
 
-    /** A reply that sends nothing until the test ends, long after the read waiting for it timed out. */
     private Responder stalled() {
-        return exchange -> {
+        return new Stalled();
+    }
+
+    /**
+     * A reply that sends nothing until the test ends, long after the read waiting for it timed out; a type of its own,
+     * so {@link ScriptedServer#stallsAt} can tell the transport which reads to time out.
+     */
+    private final class Stalled implements Responder {
+        @Override
+        public void respond(HttpExchange exchange) throws Exception {
             release.await(60, TimeUnit.SECONDS);
             LlmReplyFixture.send(exchange, reply("Too late."));
-        };
+        }
     }
 
     private static String reply(String content) {

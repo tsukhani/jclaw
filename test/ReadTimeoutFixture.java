@@ -3,6 +3,7 @@ import utils.HttpFactories;
 
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -19,34 +20,33 @@ public final class ReadTimeoutFixture {
      */
     private static final Duration LATER_READ_TIMEOUT = Duration.ofSeconds(5);
 
+    /** Which requests to a port meet a stalled reply, counting that port's requests from 0. */
+    @FunctionalInterface
+    public interface Stalls {
+        boolean at(int port, int attempt);
+    }
+
     private ReadTimeoutFixture() {}
 
-    /**
-     * The streaming tier with each read from one of {@code ports} timing out after {@code timeout}, {@code onAttempt}
-     * run for each request to one; requests to other ports keep the tier's timeout.
-     */
-    public static OkHttpClient readsTimingOutFrom(Duration timeout, Runnable onAttempt, int... ports) {
-        return HttpFactories.llmStreamingGuarded().newBuilder().addInterceptor(chain -> {
-            int port = chain.request().url().port();
-            if (Arrays.stream(ports).noneMatch(p -> p == port)) return chain.proceed(chain.request());
-            onAttempt.run();
-            return chain.withReadTimeout((int) timeout.toMillis(), TimeUnit.MILLISECONDS).proceed(chain.request());
-        }).build();
+    /** {@link #readsTimingOutWhere} with the first {@code timingOut} requests to each of {@code ports} stalled. */
+    public static OkHttpClient firstReadsTimingOutFrom(int timingOut, Runnable onAttempt, int... ports) {
+        return readsTimingOutWhere((_, attempt) -> attempt < timingOut, onAttempt, ports);
     }
 
     /**
-     * The streaming tier with the first {@code timingOut} requests to one of {@code ports} timing out as soon as they
-     * wait for a reply, and later ones after {@link #LATER_READ_TIMEOUT}, {@code onAttempt} run for each request to
-     * one; requests to other ports keep the tier's timeout. The timeout is still OkHttp's own: the request is written
-     * before the read waits, so the server records it, and the call fails as it would after the tier's 180 s.
+     * The streaming tier with each request to one of {@code ports} that {@code stalls} names timing out as soon as it
+     * waits for a reply, and every other request to one of them after {@link #LATER_READ_TIMEOUT}, {@code onAttempt}
+     * run for each; requests to other ports keep the tier's timeout. The timeout is still OkHttp's own: the request is
+     * written before the read waits, so the server records it, and the call fails as it would after the tier's 180 s.
      */
-    public static OkHttpClient firstReadsTimingOutFrom(int timingOut, Runnable onAttempt, int... ports) {
-        var seen = new AtomicInteger();
+    public static OkHttpClient readsTimingOutWhere(Stalls stalls, Runnable onAttempt, int... ports) {
+        var seen = new ConcurrentHashMap<Integer, AtomicInteger>();
         return HttpFactories.llmStreamingGuarded().newBuilder().addInterceptor(chain -> {
             int port = chain.request().url().port();
             if (Arrays.stream(ports).noneMatch(p -> p == port)) return chain.proceed(chain.request());
             onAttempt.run();
-            var timeout = seen.incrementAndGet() > timingOut ? LATER_READ_TIMEOUT : Duration.ofMillis(1);
+            int attempt = seen.computeIfAbsent(port, _ -> new AtomicInteger()).getAndIncrement();
+            var timeout = stalls.at(port, attempt) ? Duration.ofMillis(1) : LATER_READ_TIMEOUT;
             return chain.withReadTimeout((int) timeout.toMillis(), TimeUnit.MILLISECONDS).proceed(chain.request());
         }).build();
     }
