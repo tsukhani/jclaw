@@ -50,7 +50,7 @@ import type {
   WorkspaceFileContent,
   WorkspaceScanResponse,
 } from '~/types/api'
-import { effectiveThinkingLevels, findProviderModel, type ProviderModel } from '~/composables/useProviders'
+import { effectiveThinkingLevels, findProviderModel, providerLabel, type ProviderModel } from '~/composables/useProviders'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 import type { Capability } from '~/components/ModelCapabilityPills.vue'
 
@@ -940,6 +940,9 @@ const customAgents = computed(() => (agents.value ?? []).filter(a => !a.isMain))
 // Extract configured providers (those with non-empty API keys)
 const configDataRef = computed(() => configData.value ?? null)
 const { providers } = useProviders(configDataRef)
+function providerLabelOf(name: string | null | undefined): string {
+  return name ? providerLabel(name, providers.value.find(p => p.name === name)?.displayName) : ''
+}
 
 // Models for the currently selected provider
 const availableModels = computed(() => {
@@ -1887,7 +1890,7 @@ const agentKinds = [
               {{ mainAgent.description }}
             </div>
             <div class="text-xs text-fg-muted mt-3">
-              {{ mainAgent.modelProvider }} / {{ mainAgent.modelId }}
+              {{ providerLabelOf(mainAgent.modelProvider) }} / {{ mainAgent.modelId }}
             </div>
             <ModelCapabilityPills
               :model="modelForAgent(mainAgent)"
@@ -1982,7 +1985,7 @@ const agentKinds = [
           <div class="flex items-center justify-between gap-3 mt-4">
             <div class="min-w-0">
               <div class="text-xs text-fg-muted">
-                {{ agent.modelProvider }} / {{ agent.modelId }}
+                {{ providerLabelOf(agent.modelProvider) }} / {{ agent.modelId }}
               </div>
               <ModelCapabilityPills
                 :model="modelForAgent(agent)"
@@ -2122,7 +2125,7 @@ const agentKinds = [
                 :key="p.name"
                 :value="p.name"
               >
-                {{ p.name }}
+                {{ providerLabel(p.name, p.displayName) }}
               </option>
             </select>
           </label>
@@ -2160,7 +2163,7 @@ const agentKinds = [
                 :key="p.name"
                 :value="p.name"
               >
-                {{ p.name }}
+                {{ providerLabel(p.name, p.displayName) }}
               </option>
             </select>
           </label>
@@ -2320,7 +2323,7 @@ const agentKinds = [
                   :key="p.name"
                   :value="p.name"
                 >
-                  {{ p.name }}
+                  {{ providerLabel(p.name, p.displayName) }}
                 </option>
               </select>
             </label>
@@ -2390,7 +2393,7 @@ const agentKinds = [
                   :key="p.name"
                   :value="p.name"
                 >
-                  {{ p.name }}
+                  {{ providerLabel(p.name, p.displayName) }}
                 </option>
               </select>
             </label>

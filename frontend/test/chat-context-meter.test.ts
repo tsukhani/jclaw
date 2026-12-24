@@ -247,7 +247,7 @@ describe('ChatContextMeter — the conversation so far', () => {
     chip.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
-      'Billed by openrouter for 1 turn: $0.1180',
+      'Billed by OpenRouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
       '1 billed turn has no list price and is left out.',
@@ -443,7 +443,7 @@ describe('ChatContextMeter — trigger button interactions', () => {
       trigger.focus()
       await new Promise(resolve => setTimeout(resolve, 50))
       expect(document.activeElement).toBe(chip())
-      expect(tip()).toBe('Billed by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.')
+      expect(tip()).toBe('Billed by OpenRouter for 1 turn: $0.0500\nTheir models have no list price to compare against.')
 
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await new Promise(resolve => setTimeout(resolve, 50))
@@ -509,7 +509,7 @@ describe('ChatContextMeter — the cost\'s breakdown on hover, focus and tap (JF
     modelProvider: 'openrouter', modelId: 'openrouter/auto', costUsd: 0.05 }])
   const BREAKDOWN = '$0.0500 billed\nopenrouter/openrouter/auto: $0.0500 / 1 turn'
   // The split leads the cost's own tip, so the chip beside it starts with what it adds (JF-1383).
-  const CHIP_TIP = 'Billed by openrouter for 1 turn: $0.0500\nTheir models have no list price to compare against.'
+  const CHIP_TIP = 'Billed by OpenRouter for 1 turn: $0.0500\nTheir models have no list price to compare against.'
   const amount = () => document.body.querySelector<HTMLButtonElement>('[data-testid="cost-breakdown-trigger"]')
   const chip = () => document.body.querySelector<HTMLButtonElement>('[data-testid="billed-diff-chip"]')
   const content = () => document.body.querySelector('[data-slot="popover-content"]')!

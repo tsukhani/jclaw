@@ -11,6 +11,8 @@
 import type { ProviderModelDef, ProviderModelsResponse } from '~/types/api'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
+const providerLabelOf = useProviderLabels()
+
 const { configValue, saveField, saving, providersData, getProviderModels } = useSettingsConfig()
 
 /** Mirrors memory.MemoryReranker's keys. */
@@ -166,7 +168,7 @@ async function saveSelection() {
                 :key="p"
                 :value="p"
               >
-                {{ p }}
+                {{ providerLabelOf(p) }}
               </option>
             </select>
           </label>

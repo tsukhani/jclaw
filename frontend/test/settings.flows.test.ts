@@ -463,6 +463,36 @@ describe('Settings page — ollama useNativeApi (JCLAW-1158)', () => {
   })
 })
 
+describe('Settings page — provider display names (JF-1471)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+  })
+
+  it('titles a card with its display name and keeps the provider\'s name under it', async () => {
+    const at = '2026-12-25T10:00:00Z'
+    setupDefaultApi({ extraEntries: [
+      { key: 'provider.jf1471-claude.baseUrl', value: 'https://llm.example.test/v1', updatedAt: at },
+      { key: 'provider.jf1471-claude.displayName', value: 'Team Claude', updatedAt: at },
+    ] })
+    const component = await mountSettingsSection('providers')
+
+    const titles = component.findAll('span.text-sm.font-medium.text-fg-strong').map(t => t.text())
+    expect(titles).toContain('Team Claude')
+    expect(titles).not.toContain('jf1471-claude')
+    const title = component.findAll('span.text-sm.font-medium.text-fg-strong').find(t => t.text() === 'Team Claude')!
+    expect(title.element.nextElementSibling?.textContent).toBe('jf1471-claude')
+  })
+
+  it('titles a built-in provider with its label and no name under it when none is set', async () => {
+    setupDefaultApi()
+    const component = await mountSettingsSection('providers')
+
+    const title = component.findAll('span.text-sm.font-medium.text-fg-strong').find(t => t.text() === 'OpenRouter')
+    expect(title, 'the OpenRouter card is titled by its built-in label').toBeTruthy()
+    expect(title!.element.nextElementSibling?.textContent?.trim()).not.toBe('openrouter')
+  })
+})
+
 describe('Settings page — payment modality / subscription (JCLAW-280)', () => {
   beforeEach(() => {
     clearNuxtData()

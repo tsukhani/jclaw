@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, type Ref } from 'vue'
 import { useConfirm } from '~/composables/useConfirm'
-import { useProviders, isLocalProvider, isOllamaProvider, type ConfigData } from '~/composables/useProviders'
+import { useProviders, isLocalProvider, isOllamaProvider, providerLabel, configuredDisplayName, type ConfigData } from '~/composables/useProviders'
 
 // ---------------------------------------------------------------------------
 // useConfirm
@@ -337,6 +337,45 @@ describe('useProviders', () => {
 
     const { providers } = useProviders(configData)
     expect(providers.value).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// providerLabel (JF-1471)
+// ---------------------------------------------------------------------------
+
+describe('providerLabel', () => {
+  it('prefers the display name, then the built-in label, then the name', () => {
+    expect(providerLabel('openrouter', '  Team Router  ')).toBe('Team Router')
+    expect(providerLabel('openrouter')).toBe('OpenRouter')
+    expect(providerLabel('llama-cpp', null)).toBe('llama.cpp')
+    expect(providerLabel('jf1471-custom')).toBe('jf1471-custom')
+  })
+
+  it('treats a blank display name as none', () => {
+    expect(providerLabel('openrouter', '   ')).toBe('OpenRouter')
+    expect(providerLabel('jf1471-custom', '')).toBe('jf1471-custom')
+  })
+
+  it('reads the display name a provider\'s config row holds', () => {
+    const config = { entries: [
+      { key: 'provider.jf1471-a.displayName', value: ' Team A ' },
+      { key: 'provider.jf1471-b.displayName', value: '' },
+    ] } as ConfigData
+    expect(configuredDisplayName('jf1471-a', config)).toBe('Team A')
+    expect(configuredDisplayName('jf1471-b', config)).toBeUndefined()
+    expect(configuredDisplayName('jf1471-c', config)).toBeUndefined()
+    expect(configuredDisplayName('jf1471-a', null)).toBeUndefined()
+  })
+
+  it('rides on the providers useProviders extracts', () => {
+    const config = ref<ConfigData | null>({ entries: [
+      { key: 'provider.jf1471-a.apiKey', value: 'k' },
+      { key: 'provider.jf1471-a.displayName', value: 'Team A' },
+      { key: 'provider.jf1471-b.apiKey', value: 'k' },
+    ] })
+    const { providers } = useProviders(config)
+    expect(providers.value.map(p => [p.name, p.displayName])).toEqual([['jf1471-a', 'Team A'], ['jf1471-b', undefined]])
   })
 })
 

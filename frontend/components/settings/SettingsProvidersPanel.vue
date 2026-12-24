@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import { isDeclaredToolIncapable, isLocalProvider, isOllamaProvider } from '~/composables/useProviders'
+import { configuredDisplayName, isDeclaredToolIncapable, isLocalProvider, isOllamaProvider, providerLabel as labelFor } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
 import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
 import OllamaCloudQuota from './OllamaCloudQuota.vue'
@@ -766,16 +766,6 @@ function closeDiscovery() {
 // are set in the Image Generation section, so skip them when grouping LLM Providers.
 const IMAGE_ONLY_PROVIDERS = new Set(['bfl', 'replicate'])
 
-const PROVIDER_LABELS: Record<string, string> = {
-  'ollama-cloud': 'Ollama Cloud',
-  'openrouter': 'OpenRouter',
-  'together': 'TogetherAI',
-  'ollama-local': 'Ollama Local',
-  'lm-studio': 'LM Studio',
-  'vllm': 'vLLM',
-  'llama-cpp': 'llama.cpp',
-}
-
 // JCLAW-182: split LLM Providers into Remote and Local subsections. JCLAW-1102 moved the
 // classification to provider.<name>.local — one key behind the grouping here, chat's prefill
 // label, and whether memory embeddings may use the provider, so the three cannot disagree.
@@ -785,8 +775,13 @@ function providerGroup(name: string): 'remote' | 'local' {
   return isLocalProvider(name, configData.value) ? 'local' : 'remote'
 }
 
+// Read from config, as the grouping is, so a card for a provider with no key yet shows its display name too.
+function displayNameOf(name: string): string | undefined {
+  return configuredDisplayName(name, configData.value)
+}
+
 function providerLabel(name: string): string {
-  return PROVIDER_LABELS[name] ?? name
+  return labelFor(name, displayNameOf(name))
 }
 
 const groupedProviders = computed(() => {
@@ -928,6 +923,11 @@ const groupedProviders = computed(() => {
         <div class="px-4 py-2.5 border-b border-border">
           <div class="flex max-sm:flex-wrap items-center gap-2">
             <span class="text-sm font-medium text-fg-strong">{{ providerLabel(name) }}</span>
+            <!-- JF-1471: a display name is set by the operator or main, so the provider's own name stays in view. -->
+            <span
+              v-if="displayNameOf(name)"
+              class="text-xs font-mono text-fg-muted"
+            >{{ name }}</span>
             <span
               v-if="entries.some((e: any) => e.key.endsWith('.apiKey') && e.value)"
               class="text-xs text-green-700 dark:text-green-400 border border-green-400/30 px-1"

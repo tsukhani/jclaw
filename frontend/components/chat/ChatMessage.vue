@@ -54,6 +54,8 @@ import ChatSubagentRow from '~/components/chat/ChatSubagentRow.vue'
 import ChatThinkingCard from '~/components/chat/ChatThinkingCard.vue'
 import ChatToolCalls from '~/components/chat/ChatToolCalls.vue'
 
+const providerLabelOf = useProviderLabels()
+
 // JCLAW-690 (stage 3): the per-message renderer, extracted from chat.vue's
 // v-for body verbatim. Renders the inline-subagent run-header, the model-switch
 // indicator, the subagent_announce card, and the user/assistant message rows.
@@ -170,7 +172,7 @@ function scrapeJobRefs(msg: Message): ScrapeJobRef[] {
 function formatModelLabel(msg: Message): string {
   const u = msg.usage
   if (!u) return '?'
-  return u.modelProvider ? `${u.modelProvider}/${u.modelId ?? '?'}` : (u.modelId ?? '?')
+  return u.modelProvider ? `${providerLabelOf(u.modelProvider)}/${u.modelId ?? '?'}` : (u.modelId ?? '?')
 }
 
 /** "2 model calls · Chosen by Auto · Agent work", under the usage card's model; empty when neither is known. */
@@ -269,8 +271,8 @@ function failoverCards(usage: MessageUsage) {
   if (!part) return []
   const calls = part.calls ?? 0
   return [{
-    provider: part.modelProvider ?? 'the provider',
-    model: `${part.modelProvider}/${part.modelId}`,
+    provider: part.modelProvider ? providerLabelOf(part.modelProvider) : 'the provider',
+    model: `${providerLabelOf(part.modelProvider)}/${part.modelId}`,
     calls: calls === 1 ? 'One model call' : `${calls.toLocaleString()} model calls`,
     usage: part,
     amount: usagePricing(part) === 'free' ? '$0.00' : formatUsageCost(part),
@@ -766,14 +768,14 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
         <div
           v-if="route"
           class="flex flex-wrap items-center gap-1.5 mt-1.5 text-xs text-fg-muted"
-          :title="routeDescription(route)"
+          :title="routeDescription(route, providerLabelOf)"
           data-testid="route-badge"
         >
           <ArrowsRightLeftIcon
             class="w-3.5 h-3.5 shrink-0"
             aria-hidden="true"
           />
-          <span class="sr-only">{{ routeDescription(route) }}</span>
+          <span class="sr-only">{{ routeDescription(route, providerLabelOf) }}</span>
           <span aria-hidden="true">Auto · {{ routeClassLabel(route) }} →</span>
           <span
             class="font-mono text-fg-strong"
@@ -1150,7 +1152,7 @@ const { playingKey: readAloudPlayingKey, loadingKey: readAloudLoadingKey,
                   />
                   <div>
                     <p class="mb-1 text-xs leading-4 font-medium uppercase tracking-wider text-fg-muted">
-                      Reported by {{ msg.usage.modelProvider ?? 'the provider' }}
+                      Reported by {{ msg.usage.modelProvider ? providerLabelOf(msg.usage.modelProvider) : 'the provider' }}
                     </p>
                     <dl class="grid gap-0.5">
                       <div

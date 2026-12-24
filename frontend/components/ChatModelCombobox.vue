@@ -10,7 +10,7 @@
  */
 import { ChevronDown, Search } from '@lucide/vue'
 import type { Provider } from '~/composables/useProviders'
-import { modelSupportsTools } from '~/composables/useProviders'
+import { modelSupportsTools, providerLabel } from '~/composables/useProviders'
 import {
   Popover, PopoverContent, PopoverTrigger,
 } from '~/components/ui/popover'
@@ -42,7 +42,7 @@ const rows = computed<Row[]>(() => {
         provider: p.name,
         model: m.id,
         label: m.name || m.id,
-        sublabel: p.name,
+        sublabel: providerLabel(p.name, p.displayName),
         toolIncapable: !modelSupportsTools(m),
       })
     }
@@ -57,6 +57,7 @@ const filtered = computed<Record<string, Row[]>>(() => {
         r.label.toLowerCase().includes(q)
         || r.model.toLowerCase().includes(q)
         || r.provider.toLowerCase().includes(q)
+        || r.sublabel.toLowerCase().includes(q)
         // Searching "no tools" narrows to the chat-only models. This picker is
         // a search box rather than a facet panel, so the capability is filtered
         // the same way everything else in it is — by typing (JCLAW-1075).
@@ -180,7 +181,7 @@ function onCloseAutoFocus(event: Event) {
             :key="provider"
           >
             <div class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {{ provider }}
+              {{ groupRows[0]?.sublabel ?? provider }}
             </div>
             <button
               v-for="row in groupRows"

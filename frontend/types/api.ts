@@ -1500,6 +1500,8 @@ export interface ProviderInfo {
   supportedModalities: ('PER_TOKEN' | 'SUBSCRIPTION')[]
   /** The operator's Remote/Local flag, `provider.<name>.local` (JCLAW-939, JCLAW-1102). */
   local: boolean
+  /** `provider.<name>.displayName`, the name the web UI shows it by; null when none is set (JF-1471). */
+  displayName?: string | null
 }
 
 /** A single persisted model on a provider (stored inside provider.{name}.models JSON). */

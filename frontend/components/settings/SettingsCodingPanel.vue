@@ -8,6 +8,8 @@ import {
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 
+const providerLabelOf = useProviderLabels()
+
 const { configData, saving, refresh, getProviderModels } = useSettingsConfig()
 
 // JCLAW-229: image-generation-only providers are NOT chat LLM providers — their
@@ -28,7 +30,7 @@ const availableProviderNames = computed(() => {
 
 const acpModelOptions = computed(() => [
   { value: '', label: 'Harness default (the CLI\'s own model and login)' },
-  ...providerModelOptions(availableProviderNames.value, getProviderModels),
+  ...providerModelOptions(availableProviderNames.value, getProviderModels, providerLabelOf),
 ])
 
 // JCLAW-499: external-harness (ACP) runtime command. Empty = disabled

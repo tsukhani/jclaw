@@ -14,6 +14,8 @@ const props = defineProps<{
   modelId?: string | null
 }>()
 
+const providerLabelOf = useProviderLabels()
+
 const emit = defineEmits<{ trust: [] }>()
 
 /**
@@ -132,7 +134,7 @@ const model = computed(() => {
   const id = props.modelId?.trim()
   const provider = props.modelProvider?.trim()
   if (!id) return null
-  return provider ? `${provider} / ${id}` : id
+  return provider ? `${providerLabelOf(provider)} / ${id}` : id
 })
 </script>
 

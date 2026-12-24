@@ -24,6 +24,7 @@ import ShareBar from '~/components/ShareBar.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
+import { providerLabel } from '~/composables/useProviders'
 import {
   channelLabel,
   computeFleetCost,
@@ -283,6 +284,8 @@ interface ProviderInfo {
   paymentModality: 'PER_TOKEN' | 'SUBSCRIPTION'
   subscriptionMonthlyUsd: number
   supportedModalities: ('PER_TOKEN' | 'SUBSCRIPTION')[]
+  /** The name the web UI shows the provider by; null when none is set (JF-1471). */
+  displayName?: string | null
 }
 const { data: providersInfo, status: providersStatus } = useFetch<ProviderInfo[]>('/api/providers', {
   default: () => [],
@@ -355,16 +358,8 @@ const configuredSubscriptionProviders = computed(() => {
   return out
 })
 
-// Display names for the configured-provider tooltip. Mirrors the
-// PROVIDER_LABELS map (small enough that duplicating is
-// cheaper than threading a shared util through). Unknown providers fall
-// back to their raw registry name.
-const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
-  'ollama-cloud': 'Ollama Cloud',
-  'openrouter': 'OpenRouter',
-  'together': 'TogetherAI',
-  'ollama-local': 'Ollama Local',
-  'lm-studio': 'LM Studio',
+function displayNameOf(name: string): string {
+  return providerLabel(name, providersInfo.value?.find(p => p.name === name)?.displayName)
 }
 // Who publishes a subscription's per-model rates, as the money's-worth card names them.
 const RATE_PUBLISHERS: Record<string, string> = {
@@ -399,7 +394,7 @@ function serverFee(name: string): number | undefined {
 const subscriptionProviderBreakdown = computed(() =>
   configuredSubscriptionProviders.value.map(p => ({
     name: p.name,
-    displayName: PROVIDER_DISPLAY_NAMES[p.name] ?? p.name,
+    displayName: displayNameOf(p.name),
     proRatedFee: serverFee(p.name) ?? (Number(p.subscriptionMonthlyUsd) || 0) * (windowDays.value / 30),
   })),
 )
@@ -508,7 +503,7 @@ const freeProviderCards = computed(() => {
     byProvider.set(name, entry)
   }
   return [...byProvider.entries()]
-    .map(([name, v]) => ({ name, displayName: PROVIDER_DISPLAY_NAMES[name] ?? name, ...v }))
+    .map(([name, v]) => ({ name, displayName: displayNameOf(name), ...v }))
     .sort((a, b) => b.turns - a.turns || a.name.localeCompare(b.name))
 })
 
@@ -545,7 +540,7 @@ const perTokenProviderBreakdown = computed(() => {
     .filter(([, v]) => v.cost > 0)
     .map(([name, v]) => ({
       name,
-      displayName: PROVIDER_DISPLAY_NAMES[name] ?? name,
+      displayName: displayNameOf(name),
       totalCost: v.cost,
       avgPerMillion: v.tokens > 0 ? (v.cost / v.tokens) * 1_000_000 : null,
     }))
@@ -733,7 +728,7 @@ function toggleSort(col: SortColumn) {
 }
 
 function modelLabel(m: FleetCostPerModel): string {
-  return m.modelProvider ? `${m.modelProvider}/${m.modelId}` : m.modelId
+  return m.modelProvider ? `${displayNameOf(m.modelProvider)}/${m.modelId}` : m.modelId
 }
 
 // The per-token table's models: those that cost something, and those whose
@@ -982,7 +977,7 @@ const chartRows = computed(() => {
   const useModel = paidModels.length >= paidAgents.length
   return useModel
     ? paidModels.map(m => ({
-        label: m.modelProvider ? `${m.modelProvider}/${m.modelId}` : m.modelId,
+        label: m.modelProvider ? `${displayNameOf(m.modelProvider)}/${m.modelId}` : m.modelId,
         cost: m.total,
         turnCount: m.turnCount,
       }))
@@ -1012,13 +1007,13 @@ const subscriptionChartRows = computed(() => [
   ...subscriptionPerModelAllocated.value
     .filter(m => m.parts > 0)
     .map(m => ({
-      label: m.modelProvider ? `${m.modelProvider}/${m.modelId}` : m.modelId,
+      label: m.modelProvider ? `${displayNameOf(m.modelProvider)}/${m.modelId}` : m.modelId,
       cost: m.allocatedCost,
       turnCount: m.turnCount,
       modelProvider: m.modelProvider,
     })),
   ...unallocatedSubscriptions.value.map(p => ({
-    label: `${p.name} · no usage`,
+    label: `${displayNameOf(p.name)} · no usage`,
     cost: p.proRatedFee,
     turnCount: 0,
     modelProvider: p.name,
@@ -1657,13 +1652,13 @@ defineExpose({ refresh })
                       <span
                         class="inline-block w-2 h-2 shrink-0 rounded-sm"
                         :class="providerSwatchColor(m.modelProvider)"
-                        :title="m.modelProvider ?? ''"
+                        :title="m.modelProvider ? displayNameOf(m.modelProvider) : ''"
                       />
                       <span>
                         <span
                           v-if="m.modelProvider"
                           class="text-fg-muted"
-                        >{{ m.modelProvider }}/</span>{{ m.modelId }}
+                        >{{ displayNameOf(m.modelProvider) }}/</span>{{ m.modelId }}
                       </span>
                     </span>
                   </td>
@@ -1699,7 +1694,7 @@ defineExpose({ refresh })
                         :class="providerSwatchColor(p.name)"
                         :title="p.name"
                       />
-                      <span>{{ p.name }} <span class="text-fg-muted">· no usage</span></span>
+                      <span>{{ displayNameOf(p.name) }} <span class="text-fg-muted">· no usage</span></span>
                     </span>
                   </td>
                   <td
@@ -1775,7 +1770,7 @@ defineExpose({ refresh })
                 <div
                   class="w-2 h-2 shrink-0 rounded-sm"
                   :class="providerSwatchColor(r.modelProvider)"
-                  :title="r.modelProvider ?? ''"
+                  :title="r.modelProvider ? displayNameOf(r.modelProvider) : ''"
                 />
                 <span
                   class="font-mono text-fg-primary truncate"
@@ -1951,7 +1946,7 @@ defineExpose({ refresh })
                     <span
                       v-if="m.modelProvider"
                       class="text-fg-muted"
-                    >{{ m.modelProvider }}/</span>{{ m.modelId }}
+                    >{{ displayNameOf(m.modelProvider) }}/</span>{{ m.modelId }}
                   </td>
                   <td class="px-3 py-2 text-right font-mono text-fg-primary">
                     {{ m.turnCount.toLocaleString() }}
@@ -2133,7 +2128,7 @@ defineExpose({ refresh })
                     <span
                       v-if="m.modelProvider"
                       class="text-fg-muted"
-                    >{{ m.modelProvider }}/</span>{{ m.modelId }}
+                    >{{ displayNameOf(m.modelProvider) }}/</span>{{ m.modelId }}
                   </td>
                   <td class="px-3 py-2 text-right font-mono text-fg-primary">
                     {{ m.turnCount.toLocaleString() }}

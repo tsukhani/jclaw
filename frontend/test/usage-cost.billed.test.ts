@@ -54,6 +54,9 @@ function local(costUsd?: number): MessageUsage {
 
 const diffOf = (u: MessageUsage) => billedDiff(billedSplitOf([u]))
 
+/** The label function that names a provider by its own name. */
+const byName = (provider: string) => provider
+
 describe('billed cost of one turn (JF-1229)', () => {
   it('takes the bill when the turn recorded one, and list price × tokens otherwise', () => {
     expect(turnCost(listed({ costUsd: 0.118 }))).toEqual({ amount: 0.118, billed: 0.118, estimate: 0.1 })
@@ -116,9 +119,15 @@ describe('billed cost of one turn (JF-1229)', () => {
     expect(diffOf(small(0.00091))).toBeNull()
   })
 
+  it('names the billing provider by the label it is given (JF-1471)', () => {
+    const split = billedSplitOf([listed({ costUsd: 0.118 })])
+    expect(billedDiffTip(split, billedDiff(split)!, false, p => (p === 'openrouter' ? 'Team Router' : p))[0])
+      .toBe('Billed by Team Router: $0.1180')
+  })
+
   it('tells a higher bill\'s amount, its provider, the list price × tokens and the difference', () => {
     const split = billedSplitOf([listed({ costUsd: 0.118 })])
-    expect(billedDiffTip(split, billedDiff(split)!, false)).toEqual([
+    expect(billedDiffTip(split, billedDiff(split)!, false, byName)).toEqual([
       'Billed by openrouter: $0.1180',
       'List price × tokens: $0.1000',
       'Difference: +$0.0180 (+18%)',
@@ -127,7 +136,7 @@ describe('billed cost of one turn (JF-1229)', () => {
 
   it('tells a lower bill\'s difference with a minus sign and one decimal', () => {
     const split = billedSplitOf([listed({ costUsd: 0.0820704 })])
-    expect(billedDiffTip(split, billedDiff(split)!, false)).toEqual([
+    expect(billedDiffTip(split, billedDiff(split)!, false, byName)).toEqual([
       'Billed by openrouter: $0.0821',
       'List price × tokens: $0.1000',
       'Difference: −$0.0179 (−17.9%)',
@@ -139,7 +148,7 @@ describe('billed cost of one turn (JF-1229)', () => {
     const diff = billedDiff(split)!
     expect(diff.kind).toBe('unlisted')
     expect(billedDiffChip(diff)).toEqual({ text: 'billed', label: 'Billed cost, with no list price to compare', tone: 'muted' })
-    expect(billedDiffTip(split, diff, false)).toEqual([
+    expect(billedDiffTip(split, diff, false, byName)).toEqual([
       'Billed by openrouter: $0.0141',
       'This model has no list price to compare against.',
     ])
@@ -161,7 +170,7 @@ describe('billed cost of many turns (JF-1229)', () => {
     const split = billedSplitOf(turns)
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff).text).toBe('▲ 18%')
-    expect(billedDiffTip(split, diff, true)).toEqual([
+    expect(billedDiffTip(split, diff, true, byName)).toEqual([
       'Billed by openrouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
@@ -175,7 +184,7 @@ describe('billed cost of many turns (JF-1229)', () => {
     const split = billedSplitOf([listed({ costUsd: 0.118 }), hosted])
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff, true)).toEqual({ text: '▲ 5%', label: 'Billed 5% above the estimate', tone: 'warn' })
-    expect(billedDiffTip(split, diff, true)).toEqual([
+    expect(billedDiffTip(split, diff, true, byName)).toEqual([
       'Billed by openrouter for 2 turns: $0.3580',
       'Estimate for the same turns: $0.3400',
       'Difference: +$0.0180 (+5.3%)',
@@ -185,7 +194,7 @@ describe('billed cost of many turns (JF-1229)', () => {
   it('names every provider that billed, and counts the turns compared', () => {
     const split = billedSplitOf([listed({ costUsd: 0.059 }), listed({ costUsd: 0.059, modelProvider: 'together' }), auto(0.01), auto(0.01)])
     const diff = billedDiff(split)!
-    expect(billedDiffTip(split, diff, true)).toEqual([
+    expect(billedDiffTip(split, diff, true, byName)).toEqual([
       'Billed by openrouter and together for 2 turns: $0.1180',
       'Estimate for the same turns: $0.2000',
       'Difference: −$0.0820 (−41%)',
@@ -197,7 +206,7 @@ describe('billed cost of many turns (JF-1229)', () => {
     const split = billedSplitOf([auto(0.03), auto(0.01)])
     const diff = billedDiff(split)!
     expect(billedDiffChip(diff).text).toBe('billed')
-    expect(billedDiffTip(split, diff, true)).toEqual([
+    expect(billedDiffTip(split, diff, true, byName)).toEqual([
       'Billed by openrouter for 2 turns: $0.0400',
       'Their models have no list price to compare against.',
     ])

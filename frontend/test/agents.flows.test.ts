@@ -394,7 +394,7 @@ describe('Agents page — edit-save round-trips PUT /api/agents/:id', () => {
     const fallbackProvider = component.findAll('label')
       .find(l => l.text().includes('Fallback Provider'))!.find('select')
     // The helper's own provider is openrouter, so it must not be offered as its own fallback.
-    expect(fallbackProvider.findAll('option').map(o => o.text().trim())).toEqual(['None', 'ollama-cloud'])
+    expect(fallbackProvider.findAll('option').map(o => o.text().trim())).toEqual(['None', 'Ollama Cloud'])
     await fallbackProvider.setValue('ollama-cloud')
     await flushPromises()
 

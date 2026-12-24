@@ -1,5 +1,6 @@
 import type { InjectionKey, Ref } from 'vue'
 import type { ApiErrorDetails, ConfigEntry, ConfigResponse, ProviderInfo, ProviderModelDef } from '~/types/api'
+import { rememberProviderLabels } from '~/composables/useProviderLabels'
 
 /**
  * Shared /api/config store for the Settings page and its extracted panels
@@ -71,6 +72,9 @@ export const settingsConfigKey: InjectionKey<SettingsConfigContext>
 export function useProvideSettingsConfig() {
   const asyncConfig = useFetch<ConfigResponse>('/api/config')
   const asyncProviders = useFetch<ProviderInfo[]>('/api/providers')
+  watch(asyncProviders.data, (read) => {
+    if (read) rememberProviderLabels(read)
+  }, { immediate: true })
   const saving = ref(false)
 
   function configValue(key: string, fallback = ''): string {

@@ -662,9 +662,9 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     stub({ subscriptions: [sub], rows: [] })
     const wrapper = await mountPanel()
     try {
-      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
-      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
-      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['ollama-cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['Ollama Cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['Ollama Cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
+      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['Ollama Cloud · no usage', '$8.33'], total: '$8.33', combined: '$8.33' })
     }
     finally {
       wrapper.unmount()
@@ -701,10 +701,10 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const wrapper = await mountPanel()
     try {
       expect(wrapper.find('[data-testid="cost-reset-at"]').exists()).toBe(true)
-      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['ollama-cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
+      expect(await feesFor(wrapper, '7d')).toEqual({ row: ['Ollama Cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
       expect(verdict(wrapper, '7d').label).toBe('Last 7 days · since Dec 20')
-      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['ollama-cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
-      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['ollama-cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
+      expect(await feesFor(wrapper, '30d')).toEqual({ row: ['Ollama Cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
+      expect(await feesFor(wrapper, 'All')).toEqual({ row: ['Ollama Cloud · no usage', '$6.67'], total: '$6.67', combined: '$6.67' })
       expect(verdict(wrapper, 'all').label).toBe('All · since Dec 20')
     }
     finally {

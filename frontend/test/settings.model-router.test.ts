@@ -174,7 +174,7 @@ describe('SettingsModelRouterPanel', () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     expect(c.find('[data-testid="router-availability"]').text()).toContain('offered')
-    expect(c.find('[data-testid="router-class-chat"]').text()).toContain('ollama-cloud / glm-5.3-flash')
+    expect(c.find('[data-testid="router-class-chat"]').text()).toContain('Ollama Cloud / glm-5.3-flash')
     expect(c.find('[data-testid="router-class-reasoning"]').text()).toContain('uses the Chat list')
   })
 
@@ -182,11 +182,11 @@ describe('SettingsModelRouterPanel', () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     const popover = await openPicker(c, 'Add a model to the Chat list')
-    expect(pickerOptions(popover)).toEqual(['ollama-cloud / glm-5.3-flash', 'ollama-cloud / kimi-k3', 'openrouter / z-ai/glm-5.3-flash'])
+    expect(pickerOptions(popover)).toEqual(['Ollama Cloud / glm-5.3-flash', 'Ollama Cloud / kimi-k3', 'OpenRouter / z-ai/glm-5.3-flash'])
     await typeInPicker(popover, 'glm')
-    expect(pickerOptions(popover)).toEqual(['ollama-cloud / glm-5.3-flash', 'openrouter / z-ai/glm-5.3-flash'])
+    expect(pickerOptions(popover)).toEqual(['Ollama Cloud / glm-5.3-flash', 'OpenRouter / z-ai/glm-5.3-flash'])
     await typeInPicker(popover, 'openrouter')
-    expect(pickerOptions(popover)).toEqual(['openrouter / z-ai/glm-5.3-flash'])
+    expect(pickerOptions(popover)).toEqual(['OpenRouter / z-ai/glm-5.3-flash'])
     c.unmount()
   })
 
@@ -198,7 +198,7 @@ describe('SettingsModelRouterPanel', () => {
     await flushPromises()
     const popover = await openPicker(c, 'Add a model to the Chat list')
     await typeInPicker(popover, 'z-ai/glm')
-    expect(pickerOptions(popover)).toEqual(['openrouter / Z.ai: GLM 5.3 Flash · z-ai/glm-5.3-flash'])
+    expect(pickerOptions(popover)).toEqual(['OpenRouter / Z.ai: GLM 5.3 Flash · z-ai/glm-5.3-flash'])
     pickerOption(popover, 'openrouter::z-ai/glm-5.3-flash')!.click()
     await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 5000 })
     expect(posts[0]!.value).toBe(JSON.stringify([
@@ -397,7 +397,7 @@ describe('SettingsModelRouterPanel', () => {
       ['Laya', ['Laya / english (512 tokens)', 'Laya / multilingual (1,024 tokens)', 'Laya / typed-decisions (1,024 tokens)']],
       ['Ollama', ['Ollama decision / tev1:latest', 'Ollama decision / clef:cloud']],
       ['Baseten', ['Baseten / elephant-1 (16,384 tokens)', 'Baseten / mammoth-1 (16,384 tokens)']],
-      ['Language models', ['ollama-cloud / glm-5.3-flash', 'ollama-cloud / kimi-k3', 'openrouter / z-ai/glm-5.3-flash']],
+      ['Language models', ['Ollama Cloud / glm-5.3-flash', 'Ollama Cloud / kimi-k3', 'OpenRouter / z-ai/glm-5.3-flash']],
     ])
     expect(pickerItems(popover).map(i => i.disabled)).toEqual(Array(12).fill(false))
   })
@@ -552,11 +552,11 @@ describe('SettingsModelRouterPanel', () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     expect(pickerValue(c, CLASSIFIER)).toBe('openrouter::z-ai/glm-4.5')
-    expect(picker(c, CLASSIFIER).text()).toBe('openrouter / z-ai/glm-4.5 — not available')
+    expect(picker(c, CLASSIFIER).text()).toBe('OpenRouter / z-ai/glm-4.5 — not available')
     const popover = await openPicker(c, CLASSIFIER)
     expect(pickerItems(popover).filter(i => i.group === '').map(i => [i.text, i.disabled])).toEqual([
       ['Keyword rules (no model call)', false],
-      ['openrouter / z-ai/glm-4.5 — not available', true],
+      ['OpenRouter / z-ai/glm-4.5 — not available', true],
     ])
   })
 
@@ -756,6 +756,6 @@ describe('SettingsModelRouterPanel', () => {
     const c = await mountSuspended(Harness)
     await flushPromises()
     const rows = c.findAll('[data-testid="router-usage"] > div').map(r => r.find('span').text())
-    expect(rows).toEqual(['ollama-cloud', 'openrouter', 'ollama-cloud-b', 'ollama-cloud-d'])
+    expect(rows).toEqual(['Ollama Cloud', 'OpenRouter', 'ollama-cloud-b', 'ollama-cloud-d'])
   })
 })

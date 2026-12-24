@@ -1964,7 +1964,7 @@ describe('Chat page — model switch indicator', () => {
 
     // The page renders a label including the new model's provider/id.
     const text = component.text()
-    expect(text).toContain('openrouter')
+    expect(text).toContain('OpenRouter')
     expect(text).toContain('gpt-4')
   })
 })

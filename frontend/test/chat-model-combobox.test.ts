@@ -51,3 +51,26 @@ describe('ChatModelCombobox — model selection', () => {
     expect(component.emitted('update:modelKey')?.[0]).toEqual(['ollama-cloud::qwen3-coder'])
   })
 })
+
+describe('ChatModelCombobox — provider labels (JF-1471)', () => {
+  it('heads a provider\'s models with its display name and keeps its name in the picked key', async () => {
+    const providers: Provider[] = [
+      { name: 'jf1471-claude', displayName: 'Team Claude', models: [{ id: 'opus', name: 'Opus' }] },
+      { name: 'openrouter', models: [{ id: 'gpt-x', name: 'GPT X' }] },
+    ]
+    const component = await mountSuspended(ChatModelCombobox, {
+      props: { providers, modelKey: 'openrouter::gpt-x' },
+    })
+    expect(component.find('button').text()).toContain('OpenRouter')
+
+    await component.find('button').trigger('click')
+    await flushPromises()
+    const headers = Array.from(document.body.querySelectorAll('div.uppercase')).map(d => d.textContent?.trim())
+    expect(headers).toEqual(['Team Claude', 'OpenRouter'])
+
+    const opus = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('Opus'))
+    opus!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushPromises()
+    expect(component.emitted('update:modelKey')?.[0]).toEqual(['jf1471-claude::opus'])
+  })
+})

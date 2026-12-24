@@ -185,6 +185,7 @@ public final class ConfigKeyCatalog {
             printer.default.protocol
             provider.*.apiKey
             provider.*.baseUrl
+            provider.*.displayName
             provider.*.enabled
             provider.*.keepAlive
             provider.*.leaderboardUrl

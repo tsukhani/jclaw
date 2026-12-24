@@ -260,7 +260,7 @@ describe('ChatMessage (JCLAW-690)', () => {
     expect(badge.text()).toContain('deepseek-v4-pro')
     expect(badge.text()).toContain('failover')
     expect(badge.find('[data-testid="route-effort"]').text()).toBe('· medium effort')
-    expect(badge.attributes('title')).toContain('openrouter/deepseek-v4-pro')
+    expect(badge.attributes('title')).toContain('OpenRouter/deepseek-v4-pro')
   })
 
   it('shows the live route before the usage record lands, and no badge off the router', async () => {
@@ -422,14 +422,14 @@ describe('ChatMessage usage card', () => {
     expect(lines).toEqual([
       'This reply',
       'Took 3.00 s',
-      'ollama-cloud/deepseek-v4.1-flash',
+      'Ollama Cloud/deepseek-v4.1-flash',
       '2 model calls',
       'Tokens',
       'Each model call rereads the conversation, so Read adds up all 2. Reused tokens were read before, so they usually cost less.',
       'Memory',
       'The meter at the top shows this for the latest reply.',
       'Speed',
-      'Reported by ollama-cloud',
+      'Reported by Ollama Cloud',
     ])
     expect(rows).toEqual({
       'Read': '54,581',
@@ -484,16 +484,16 @@ describe('ChatMessage usage card', () => {
     expect(lines).toEqual([
       'This reply',
       'Took 1.20 s',
-      'llama-cpp/qwen4-35b-a3b',
+      'llama.cpp/qwen4-35b-a3b',
       'One model call',
       'Tokens',
       'Memory',
       'The meter at the top shows this for the latest reply.',
       'Speed',
       'Fallback',
-      'openrouter/moonshotai/kimi-k3',
+      'OpenRouter/moonshotai/kimi-k3',
       'One model call',
-      'Reported by openrouter',
+      'Reported by OpenRouter',
     ])
     expect(rows).toEqual({
       'Read': '900',
@@ -511,7 +511,7 @@ describe('ChatMessage usage card', () => {
       calls: 0, failover: { provider: 'openrouter', model: 'unlisted', calls: 2, prompt: 1_000, cached: 200,
         cacheCreation: 0, completion: 10, reasoning: 6, usageSource: 'provider' } })
 
-    expect(lines.slice(-3)).toEqual(['Fallback', 'openrouter/unlisted', '2 model calls'])
+    expect(lines.slice(-3)).toEqual(['Fallback', 'OpenRouter/unlisted', '2 model calls'])
     expect(rows).toEqual({ 'Read': '0', 'Wrote': '0', 'After this reply': '1,200 tokens', 'Writing speed': '300.0 tokens/s' })
     expect(fallbackRows).toEqual({
       'Read': '1,000', 'Reused from earlier': '200', 'Wrote': '10', 'Thinking': '6', 'Cost': '—Cost unknown',
@@ -709,7 +709,7 @@ describe('ChatMessage usage card', () => {
     expect(chip()!.getAttribute('aria-label')).toBe('Billed 18% above list price')
     expect(chip()!.className).toContain('text-amber-800')
     await focusChip()
-    expect(tipText()).toBe('Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
+    expect(tipText()).toBe('Billed by OpenRouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)')
     c.unmount()
   })
 
@@ -780,7 +780,7 @@ describe('ChatMessage usage card', () => {
   const onlyTip = (text: string) => tipTexts().length === 1 && tipTexts()[0] === text
   const tab = (el: Element, shiftKey = false) =>
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
-  const CHIP_TIP = 'Billed by openrouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)'
+  const CHIP_TIP = 'Billed by OpenRouter: $0.1180\nList price × tokens: $0.1000\nDifference: +$0.0180 (+18%)'
 
   it('shows the cost\'s breakdown in a tip when its amount takes keyboard focus, and in no title (JF-1319)', async () => {
     const { c } = await openCard(50, listed)
@@ -991,7 +991,7 @@ describe('ChatMessage usage card', () => {
     expect(rows.Cost).toBe('$0.0141billed')
     expect(chip()!.getAttribute('aria-label')).toBe('Billed cost, with no list price to compare')
     await focusChip()
-    expect(tipText()).toBe('Billed by openrouter: $0.0141\nThis model has no list price to compare against.')
+    expect(tipText()).toBe('Billed by OpenRouter: $0.0141\nThis model has no list price to compare against.')
     c.unmount()
   })
 
@@ -1040,7 +1040,7 @@ describe('ChatMessage usage card', () => {
     try {
       await trigger.trigger('mouseenter')
       await focusChip()
-      expect(tipText()).toContain('Billed by openrouter')
+      expect(tipText()).toContain('Billed by OpenRouter')
 
       document.body.querySelector('[data-slot="popover-content"]')!.dispatchEvent(new MouseEvent('mouseleave'))
       await new Promise(resolve => setTimeout(resolve, 300))

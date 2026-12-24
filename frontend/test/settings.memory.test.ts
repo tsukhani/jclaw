@@ -256,7 +256,7 @@ describe('Settings page — Memory Embeddings', () => {
     const component = await mountSettingsSection('memory')
 
     expect(component.find('[data-testid="memory-embedding-provider"]').exists()).toBe(true)
-    expect(component.text()).toContain('lm-studio')
+    expect(component.text()).toContain('LM Studio')
   })
 
   it('lists models discovered from the provider, not the curated chat catalog', async () => {

@@ -1058,6 +1058,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             PUT /api/conversations/{id}/thinking-override
             PUT /api/mcp-servers/{id}
             PUT /api/prompts/{id}
+            PUT /api/providers/{name}/display-name
             PUT /api/providers/{name}/models/{<.+>modelId}
             PUT /api/router/models/{taskClass}
             WS /api/voice

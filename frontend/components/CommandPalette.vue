@@ -25,6 +25,8 @@ import {
   CommandList,
 } from '~/components/ui/command'
 
+const providerLabelOf = useProviderLabels()
+
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<(e: 'update:open', value: boolean) => void>()
 
@@ -161,7 +163,7 @@ function toggleTheme() {
         <CommandItem
           v-for="agent in agents"
           :key="agent.id"
-          :value="`agent ${agent.name} ${agent.modelProvider} ${agent.modelId}`"
+          :value="`agent ${agent.name} ${agent.modelProvider} ${providerLabelOf(agent.modelProvider)} ${agent.modelId}`"
           class="gap-3 px-3 py-2.5"
           @select="openAgent(agent.name)"
         >

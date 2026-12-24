@@ -179,7 +179,7 @@ class ApiProvidersCreateTest extends FunctionalTest {
         var name = mint("jf1463-bad");
         assertEquals("400 Field 'type' must be openai-compatible, ollama or anthropic-compatible",
                 refusal(create("{\"name\": \"%s\", \"type\": \"anthropic\"}".formatted(name))));
-        assertEquals("400 Unknown field(s) apikey, discoveryUrl; a provider takes apiKey, baseUrl, enabled, keepAlive, "
+        assertEquals("400 Unknown field(s) apikey, discoveryUrl; a provider takes apiKey, baseUrl, displayName, enabled, keepAlive, "
                         + "leaderboardUrl, local, models, name, paymentModality, subscriptionMeasureFrom, "
                         + "subscriptionMonthlyUsd, subscriptionStartedAt, type, useNativeApi",
                 refusal(create("{\"name\": \"%s\", \"apikey\": \"x\", \"discoveryUrl\": \"y\"}".formatted(name))));
@@ -236,6 +236,14 @@ class ApiProvidersCreateTest extends FunctionalTest {
                 """.formatted(name, KEY)).status.intValue());
         assertEquals("anthropic-compatible", rows(name).get(prefix(name) + "type"));
         assertEquals(AnthropicProvider.class, ProviderRegistry.get(name).getClass());
+    }
+
+    @Test
+    void aDisplayNameGivenAtCreationIsStored() {
+        var name = mint("jf1471-named");
+        assertEquals(201, create("{\"name\": \"%s\", \"displayName\": \"Team Claude\"}".formatted(name))
+                .status.intValue());
+        assertEquals("Team Claude", rows(name).get(prefix(name) + "displayName"));
     }
 
     @Test

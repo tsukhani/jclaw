@@ -123,6 +123,33 @@ export function findProviderModel(
 export interface Provider {
   name: string
   models: ProviderModel[]
+  /** `provider.<name>.displayName`, the name the operator or main gave it (JF-1471); absent when none is set. */
+  displayName?: string
+}
+
+/** The labels the providers a new install starts with ship with; any other provider is shown by its name. */
+const BUILT_IN_PROVIDER_LABELS: Record<string, string> = {
+  'ollama-cloud': 'Ollama Cloud',
+  'openrouter': 'OpenRouter',
+  'together': 'TogetherAI',
+  'ollama-local': 'Ollama Local',
+  'lm-studio': 'LM Studio',
+  'vllm': 'vLLM',
+  'llama-cpp': 'llama.cpp',
+}
+
+/**
+ * The name the web UI shows a provider by (JF-1471): the display name the operator or main gave it, else the label a
+ * built-in provider ships with, else its own name. Routes, config keys and every stored value keep its own name.
+ */
+export function providerLabel(name: string, displayName?: string | null): string {
+  return displayName?.trim() || BUILT_IN_PROVIDER_LABELS[name] || name
+}
+
+/** The display name `provider.<name>.displayName` holds, or undefined when none is set. */
+export function configuredDisplayName(name: string, configData: ConfigData | null | undefined): string | undefined {
+  const value = (configData?.entries ?? []).find(e => e.key === `provider.${name}.displayName`)?.value?.trim()
+  return value || undefined
 }
 
 export interface ConfigData {
@@ -172,6 +199,14 @@ function dropDisabledProviders(entries: ConfigEntry[], providerMap: Map<string, 
     if (!e.key.endsWith('.enabled')) continue
     const name = providerNameFromKey(e.key)
     if (name && e.value?.toLowerCase() === 'false') providerMap.delete(name)
+  }
+}
+
+function attachDisplayNames(entries: ConfigEntry[], providerMap: Map<string, Provider>): void {
+  for (const e of entries) {
+    if (!e.key.endsWith('.displayName')) continue
+    const provider = providerMap.get(providerNameFromKey(e.key) ?? '')
+    if (provider && e.value?.trim()) provider.displayName = e.value.trim()
   }
 }
 
@@ -251,6 +286,7 @@ export function useProviders(configData: Ref<ConfigData | null>) {
     dropProvidersWithoutApiKey(entries, providerMap)
     dropDisabledProviders(entries, providerMap)
     attachProviderModels(entries, providerMap)
+    attachDisplayNames(entries, providerMap)
 
     const router = routerProvider(entries, providerMap)
     return router ? [...providerMap.values(), router] : Array.from(providerMap.values())

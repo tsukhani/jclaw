@@ -6,6 +6,8 @@
 import type { Agent } from '~/types/api'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
+const providerLabelOf = useProviderLabels()
+
 const { configData, configValue, saving, refresh, getProviderModels } = useSettingsConfig()
 const { saveError, attempt } = useSaveAttempt()
 const { mutate, errorDetails: pairError } = useApiMutation()
@@ -77,7 +79,7 @@ const findOptions = computed<SearchableOption[]>(() => {
     const name = e.key.split('.')[1]!
     if (!IMAGE_ONLY_PROVIDERS.has(name)) names.add(name)
   }
-  return [{ value: '', label: 'Word match (no model call)' }, ...providerModelOptions(names, getProviderModels)]
+  return [{ value: '', label: 'Word match (no model call)' }, ...providerModelOptions(names, getProviderModels, providerLabelOf)]
 })
 
 async function saveFindModel(value: string) {

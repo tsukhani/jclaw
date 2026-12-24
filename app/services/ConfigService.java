@@ -89,6 +89,7 @@ public class ConfigService {
 
     /** The per-provider key whose value is an outbound destination. */
     private static final String BASE_URL_SUFFIX = ".baseUrl";
+    public static final String PROVIDER_DISPLAY_NAME_SUFFIX = ".displayName";
 
     // Possessive: a repeated group that can backtrack recurses per character and can overflow the stack.
     private static final Pattern TESSERACT_LANGUAGES = Pattern.compile("\\w++(?:\\+\\w++)*+");
@@ -587,6 +588,10 @@ public class ConfigService {
                 && !"true".equalsIgnoreCase(value.trim()) && !"false".equalsIgnoreCase(value.trim())) {
             return PROVIDER_KEY_PREFIX + "*" + booleanSuffix + " must be 'true' or 'false'.";
         }
+        var displayNameRejection = displayNameRejection(key, value);
+        if (displayNameRejection != null) {
+            return displayNameRejection;
+        }
         // JF-1463: a type no client answers to reads as no type, so the provider would speak whatever its name implies.
         if (key.endsWith(ProviderType.KEY_SUFFIX) && value != null && !value.isBlank()
                 && ProviderType.parse(value) == null) {
@@ -614,6 +619,21 @@ public class ConfigService {
             } catch (SecurityException e) {
                 return e.getMessage();
             }
+        }
+        return null;
+    }
+
+    /** The longest display name a provider may carry (JF-1471): it titles a card and labels every picker row. */
+    public static final int MAX_PROVIDER_DISPLAY_NAME = 64;
+
+    // JF-1471: a display name labels the provider wherever the web UI names it, so a line break or another control
+    // character would break a picker row, and an unbounded one would push the card's controls out of view.
+    private static @Nullable String displayNameRejection(String key, @Nullable String value) {
+        if (!key.endsWith(PROVIDER_DISPLAY_NAME_SUFFIX) || value == null || value.isBlank()) return null;
+        var name = value.trim();
+        if (name.length() > MAX_PROVIDER_DISPLAY_NAME || name.chars().anyMatch(Character::isISOControl)) {
+            return PROVIDER_KEY_PREFIX + "*" + PROVIDER_DISPLAY_NAME_SUFFIX + " must be at most "
+                    + MAX_PROVIDER_DISPLAY_NAME + " characters, with no line breaks or other control characters.";
         }
         return null;
     }

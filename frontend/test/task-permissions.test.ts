@@ -113,7 +113,7 @@ describe('TaskPermissions', () => {
 
   it('shows a pinned model as provider and id', async () => {
     const c = await mount(null, 'web', 'ollama-cloud', 'kimi-k2.6')
-    expect(c.find('[data-testid="task-model-pill"]').text()).toBe('ollama-cloud / kimi-k2.6')
+    expect(c.find('[data-testid="task-model-pill"]').text()).toBe('Ollama Cloud / kimi-k2.6')
     expect(c.find('[data-testid="task-model-unpinned"]').exists()).toBe(false)
   })
 

@@ -13,12 +13,16 @@ export function modelOption(value: string, label: string, m: NamedModel): Search
   return { value, label, detail: m.name && m.name !== m.id ? m.id : undefined }
 }
 
-/** Every model of each provider, valued `<provider>::<id>` and labelled `<provider> / <name>`. */
-export function providerModelOptions(providers: Iterable<string>, modelsOf: (provider: string) => NamedModel[]): SearchableOption[] {
+/**
+ * Every model of each provider, valued `<provider>::<id>` and labelled `<provider's label> / <name>`: the value keeps the
+ * provider's name, which is what is stored, and `labelOf` gives the name it is shown by (JF-1471).
+ */
+export function providerModelOptions(providers: Iterable<string>, modelsOf: (provider: string) => NamedModel[],
+  labelOf: (provider: string) => string): SearchableOption[] {
   const options: SearchableOption[] = []
   for (const provider of providers) {
     for (const m of modelsOf(provider)) {
-      options.push(modelOption(`${provider}::${m.id}`, `${provider} / ${m.name || m.id}`, m))
+      options.push(modelOption(`${provider}::${m.id}`, `${labelOf(provider)} / ${m.name || m.id}`, m))
     }
   }
   return options

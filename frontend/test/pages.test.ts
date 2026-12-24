@@ -105,7 +105,7 @@ describe('Agents page', () => {
 
     expect(component.text()).toContain('Agents')
     expect(component.text()).toContain('test')
-    expect(component.text()).toContain('ollama-cloud')
+    expect(component.text()).toContain('Ollama Cloud')
     expect(component.text()).toContain('enabled')
   })
 

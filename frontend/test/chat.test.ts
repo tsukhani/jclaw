@@ -50,7 +50,7 @@ describe('Chat page', () => {
     // The trigger shows the model display name + provider sublabel; no more
     // "Model:" label row (replaced by the Unsloth-style combobox).
     expect(component.text()).toContain('Kimi K2.5')
-    expect(component.text()).toContain('ollama-cloud')
+    expect(component.text()).toContain('Ollama Cloud')
   })
 
   it('hides the Think pill for non-thinking models', async () => {

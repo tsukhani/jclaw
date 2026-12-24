@@ -13,6 +13,8 @@ import {
 } from '@heroicons/vue/24/outline'
 import type { Agent } from '~/types/api'
 
+const providerLabelOf = useProviderLabels()
+
 const { configData, saving, refresh, getProviderModels } = useSettingsConfig()
 
 const { data: agentsList } = await useFetch<Agent[]>('/api/agents')
@@ -106,12 +108,12 @@ const subagentModelValue = computed(() => {
 
 const subagentInheritLabel = computed(() => {
   const a = agentsList.value?.find(x => x.isMain) ?? agentsList.value?.[0]
-  return a ? `${a.modelProvider} / ${a.modelId}` : 'the agent default'
+  return a ? `${providerLabelOf(a.modelProvider)} / ${a.modelId}` : 'the agent default'
 })
 
 const subagentModelOptions = computed(() => [
   { value: '', label: `Conversation default (inherit — ${subagentInheritLabel.value})` },
-  ...providerModelOptions(availableProviderNames.value, getProviderModels),
+  ...providerModelOptions(availableProviderNames.value, getProviderModels, providerLabelOf),
 ])
 
 async function saveSubagentModel(value: string) {

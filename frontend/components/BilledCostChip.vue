@@ -13,7 +13,8 @@ const emit = defineEmits<{ 'tip-open': [open: boolean] }>()
 
 const diff = computed(() => billedDiff(props.split))
 const chip = computed(() => diff.value ? billedDiffChip(diff.value, props.aggregate) : null)
-const tip = computed(() => diff.value ? billedDiffTip(props.split, diff.value, props.aggregate).join('\n') : '')
+const providerLabelOf = useProviderLabels()
+const tip = computed(() => diff.value ? billedDiffTip(props.split, diff.value, props.aggregate, providerLabelOf).join('\n') : '')
 
 // A card that stays open while this tip is must hear it close, even when the chip goes first.
 let open = false

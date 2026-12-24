@@ -13,6 +13,8 @@ import type { LayaDecisionStatus, OllamaDecisionStatus, RouterStatus } from '~/t
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 import { ROUTE_CLASS_LABELS } from '~/utils/model-route'
 
+const providerLabelOf = useProviderLabels()
+
 interface RouterCandidate {
   provider: string
   model: string
@@ -68,7 +70,7 @@ const modelOptions = computed(() => {
     const name = e.key.split('.')[1]!
     if (!IMAGE_ONLY_PROVIDERS.has(name)) names.add(name)
   }
-  return providerModelOptions(names, getProviderModels)
+  return providerModelOptions(names, getProviderModels, providerLabelOf)
 })
 
 const chatConfigured = computed(() => listFor('chat').length > 0)
@@ -146,6 +148,7 @@ const ollamaOptions = computed(() => {
   return [...listed, { value: stored, label, disabled: !reading }]
 })
 
+// The decision providers, which are not LLM providers and take no display name.
 const PROVIDER_LABELS: Record<string, string> = { 'jev': 'JEV (TypeSafe AI)', 'laya': 'Laya', 'baseten-decision': 'Baseten' }
 
 // Never stored: the option only says why the Ollama group holds nothing to pick.
@@ -160,7 +163,7 @@ const strandedClassifier = computed(() => {
   if (offered.includes(value)) return null
   const sep = value.indexOf('::')
   const provider = value.slice(0, sep)
-  return { value, label: `${PROVIDER_LABELS[provider] ?? provider} / ${value.slice(sep + 2)}${NOT_AVAILABLE}` }
+  return { value, label: `${PROVIDER_LABELS[provider] ?? providerLabelOf(provider)} / ${value.slice(sep + 2)}${NOT_AVAILABLE}` }
 })
 
 // The decision groups run in the Decision Providers cards' order, and the LLM providers' models follow in their own.
@@ -378,7 +381,7 @@ function usageTone(fraction: number): string {
             class="flex items-center gap-2 text-sm font-mono text-fg-primary max-sm:flex-wrap"
           >
             <span class="w-5 text-right text-xs text-fg-muted">{{ i + 1 }}.</span>
-            <span class="min-w-0 truncate max-sm:basis-[calc(100%-2rem)]">{{ c.provider }} / {{ c.model }}</span>
+            <span class="min-w-0 truncate max-sm:basis-[calc(100%-2rem)]">{{ providerLabelOf(c.provider) }} / {{ c.model }}</span>
             <span
               v-if="demoted(taskClass, c)"
               class="shrink-0 px-1.5 py-0.5 text-xs uppercase tracking-wide rounded text-fg-muted border border-border"
@@ -389,7 +392,7 @@ function usageTone(fraction: number): string {
               type="button"
               class="p-1 text-fg-muted hover:text-fg-strong disabled:opacity-40 transition-colors"
               :disabled="saving || i === 0"
-              :aria-label="`Move ${c.provider} / ${c.model} up`"
+              :aria-label="`Move ${providerLabelOf(c.provider)} / ${c.model} up`"
               @click="moveModel(taskClass, i, -1)"
             >
               <ArrowUpIcon
@@ -401,7 +404,7 @@ function usageTone(fraction: number): string {
               type="button"
               class="p-1 text-fg-muted hover:text-fg-strong disabled:opacity-40 transition-colors"
               :disabled="saving || i === listFor(taskClass).length - 1"
-              :aria-label="`Move ${c.provider} / ${c.model} down`"
+              :aria-label="`Move ${providerLabelOf(c.provider)} / ${c.model} down`"
               @click="moveModel(taskClass, i, 1)"
             >
               <ArrowDownIcon
@@ -665,7 +668,7 @@ function usageTone(fraction: number): string {
         :key="p.provider"
         class="px-4 py-2.5 flex max-sm:flex-wrap items-center gap-3 text-sm"
       >
-        <span class="w-56 max-sm:w-full shrink-0 font-mono text-fg-strong">{{ p.provider }}</span>
+        <span class="w-56 max-sm:w-full shrink-0 font-mono text-fg-strong">{{ providerLabelOf(p.provider) }}</span>
         <span class="text-xs text-fg-muted w-28 shrink-0">{{ p.prepaid ? 'Prepaid' : 'Per-token' }}</span>
         <span class="flex-1 min-w-0 text-xs">
           <template v-if="Object.keys(p.windows).length || p.creditUsed != null">

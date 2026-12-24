@@ -40,9 +40,12 @@ export function routeClassLabel(route: MessageRoute): string {
   return ROUTE_CLASS_LABELS[route.class] ?? route.class
 }
 
-/** One sentence for a tooltip or a screen reader: the class, the model, and whatever bent the choice. */
-export function routeDescription(route: MessageRoute): string {
-  const parts = [`Auto router: ${routeClassLabel(route)} → ${route.provider}/${route.model}`]
+/**
+ * One sentence for a tooltip or a screen reader: the class, the model, and whatever bent the choice. `labelOf` names
+ * the provider as the web UI shows it (JF-1471).
+ */
+export function routeDescription(route: MessageRoute, labelOf: (provider: string) => string): string {
+  const parts = [`Auto router: ${routeClassLabel(route)} → ${labelOf(route.provider)}/${route.model}`]
   if (route.thinkingMode) parts.push(`${route.thinkingMode} reasoning effort`)
   if (route.failover) parts.push('the first choice failed, so its fallback answered')
   if (route.downshifted) parts.push('moved to a lighter model to save subscription credit')

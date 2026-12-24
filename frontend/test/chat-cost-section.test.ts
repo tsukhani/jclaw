@@ -352,7 +352,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const free = wrapper.find('[data-testid="chat-cost-free"]')
     const cells = (tr: { findAll: (s: string) => { text: () => string }[] }) => tr.findAll('td').map(c => c.text())
-    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama.cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
     expect(cells(free.find('tfoot tr'))).toEqual(['Total', '1', '2,000', '100', '0', '0', '$0.00'])
     const card = free.find('[data-testid="free-provider-llama-cpp"]')
     expect(card.find('.mt-0\\.5').text()).toBe('$0.00')
@@ -450,7 +450,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     chip.element.dispatchEvent(new FocusEvent('focus'))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe([
-      'Billed by openrouter for 1 turn: $0.1180',
+      'Billed by OpenRouter for 1 turn: $0.1180',
       'Estimate for that turn: $0.1000',
       'Difference: +$0.0180 (+18%)',
     ].join('\n'))
@@ -462,7 +462,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const free = wrapper.find('[data-testid="chat-cost-free"]')
     expect(free.findAll('tbody tr').map(tr => tr.findAll('td').map(c => c.text())))
-      .toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
+      .toEqual([['llama.cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
     expect(free.find('[data-testid="billed-diff-chip"]').exists()).toBe(false)
     const perTokenTotal = wrapper.findAll('tfoot tr').find(r => !free.element.contains(r.element))!
     expect(perTokenTotal.findAll('td').map(c => c.text()).at(-1)).toBe('$0.27')
@@ -491,7 +491,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     const wrapper = await mountWith(freeTurn())
 
     const free = wrapper.find('[data-testid="chat-cost-free"]')
-    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama.cpp/qwen4-35b-a3b', '1', '2,000', '100', '0', '0', '$0.00']])
     expect(wrapper.findAll('[data-testid^="per-token-cost-"]').map(c => [c.attributes('data-testid'), c.text()]))
       .toEqual([['per-token-cost-moonshotai/kimi-k3', '$1.2300']])
     const perTokenTotal = wrapper.findAll('tfoot tr').find(r => !free.element.contains(r.element))!
@@ -520,7 +520,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     }))
 
     const free = wrapper.find('[data-testid="chat-cost-free"]')
-    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama-cpp/qwen4-35b-a3b', '0', '2,000', '0', '0', '0', '$0.00']])
+    expect(free.findAll('tbody tr').map(cells)).toEqual([['llama.cpp/qwen4-35b-a3b', '0', '2,000', '0', '0', '0', '$0.00']])
     const combined = wrapper.findAll('tr').find(r => r.text().startsWith('Combined total'))!
     expect(cells(combined).slice(0, 2)).toEqual(['1', '1,002,000'])
   })
@@ -694,7 +694,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     const unused = wrapper.findAll('[data-testid="subscription-no-usage-row"]')
     expect(unused.map(r => r.text())).toEqual([
-      expect.stringContaining('ollama-cloud'),
+      expect.stringContaining('Ollama Cloud'),
       expect.stringContaining('custom-compat'),
     ])
     expect(wrapper.find('tfoot').text()).toContain('$120')
@@ -725,7 +725,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await flushPromises()
 
     const text = wrapper.text()
-    expect(text).toContain('ollama-cloud/kimi-k2.5')
+    expect(text).toContain('Ollama Cloud/kimi-k2.5')
     expect(text).toContain('$100.0000')
     expect(text).toContain('custom-compat · no usage')
     expect(text).toContain('$20.0000')
@@ -1192,12 +1192,12 @@ describe('ChatCostSection (JCLAW-28)', () => {
     await chartBtn.trigger('click')
     await flushPromises()
 
-    // Each swatch div carries title=<provider-name>; we use that to
+    // Each swatch div carries title=<provider label>; we use that to
     // pick out the two swatch divs and read their class attributes.
     // The two providers should resolve to two different bg-* tokens
     // from the palette.
     const swatches = wrapper.findAll('div')
-      .filter(d => d.attributes('title') === 'ollama-cloud'
+      .filter(d => d.attributes('title') === 'Ollama Cloud'
         || d.attributes('title') === 'custom-compat')
     expect(swatches.length).toBeGreaterThanOrEqual(2)
     const classByProvider = new Map<string, string>()
@@ -1207,9 +1207,9 @@ describe('ChatCostSection (JCLAW-28)', () => {
       const bgToken = klass.split(/\s+/).find(t => t.startsWith('bg-'))
       if (bgToken) classByProvider.set(provider, bgToken)
     }
-    expect(classByProvider.get('ollama-cloud')).toBeDefined()
+    expect(classByProvider.get('Ollama Cloud')).toBeDefined()
     expect(classByProvider.get('custom-compat')).toBeDefined()
-    expect(classByProvider.get('ollama-cloud')).not.toBe(classByProvider.get('custom-compat'))
+    expect(classByProvider.get('Ollama Cloud')).not.toBe(classByProvider.get('custom-compat'))
   })
 
   it('chip cards share the same swatch color as their chart bars', async () => {
@@ -1256,7 +1256,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     // Bar swatches are findable by title=<provider name>.
     const ollamaBarSwatch = wrapper.findAll('div')
-      .find(d => d.attributes('title') === 'ollama-cloud')!
+      .find(d => d.attributes('title') === 'Ollama Cloud')!
     const openaiBarSwatch = wrapper.findAll('div')
       .find(d => d.attributes('title') === 'custom-compat')!
     const ollamaBarColor = extractBg(ollamaBarSwatch.attributes('class'))
@@ -1301,7 +1301,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
     // the table row's model cell. (Chip swatches don't carry a title
     // since the chip label already names the provider next to them.)
     const ollamaSwatches = wrapper.findAll('span, div')
-      .filter(el => el.attributes('title') === 'ollama-cloud')
+      .filter(el => el.attributes('title') === 'Ollama Cloud')
     const openaiSwatches = wrapper.findAll('span, div')
       .filter(el => el.attributes('title') === 'custom-compat')
     expect(ollamaSwatches.length).toBeGreaterThanOrEqual(1)
@@ -1349,7 +1349,7 @@ describe('ChatCostSection (JCLAW-28)', () => {
 
     // Same color stem as the swatch on the table row's model cell.
     const swatchEl = wrapper.findAll('span, div')
-      .find(el => el.attributes('title') === 'ollama-cloud')!
+      .find(el => el.attributes('title') === 'Ollama Cloud')!
     const swatchClasses = (swatchEl.attributes('class') ?? '').split(/\s+/)
     const swatchToken = swatchClasses.find(t => /^bg-[a-z]+-500$/.test(t))
     expect(swatchToken).toBeDefined()

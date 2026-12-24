@@ -529,10 +529,12 @@ const turnsLabel = (n: number) => `${n} turn${n === 1 ? '' : 's'}`
 /**
  * The chip's tooltip, one line each; `aggregate` for a total over many turns. It leaves out the total's split, which
  * the amount beside the chip shows in its own tip, so focus stepping from one to the other does not hear it twice.
+ * `labelOf` names each billing provider as the web UI shows it (JF-1471).
  */
-export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: boolean): string[] {
+export function billedDiffTip(split: BilledSplit, diff: BilledDiff, aggregate: boolean,
+  labelOf: (provider: string) => string): string[] {
   const lines: string[] = []
-  const by = `Billed by ${listNames(split.billedBy)}`
+  const by = `Billed by ${listNames(split.billedBy.map(labelOf))}`
   if (diff.kind === 'unlisted') {
     lines.push(
       aggregate ? `${by} for ${turnsLabel(split.billedTurns)}: ${formatCostUsd(diff.billed)}` : `${by}: ${formatCostUsd(diff.billed)}`,

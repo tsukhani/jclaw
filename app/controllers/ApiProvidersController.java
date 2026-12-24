@@ -82,13 +82,16 @@ public class ApiProvidersController extends Controller {
      * @param local effective locality — the operator's Remote/Local flag, {@code provider.<name>.local}
      *              (JCLAW-1102); the base URL is not consulted. Gates the memory embedding and
      *              reranker pickers.
+     * @param displayName the name the web UI shows the provider by, {@code provider.<name>.displayName}, or null when
+     *                    none is set (JF-1471)
      */
     public record ProviderInfo(String name,
                                String paymentModality,
                                BigDecimal subscriptionMonthlyUsd,
                                @Nullable String subscriptionStartedAt,
                                List<String> supportedModalities,
-                               boolean local) {}
+                               boolean local,
+                               @Nullable String displayName) {}
 
     /** A model's canonical id paired with its human-readable display name. */
     public record ModelRef(String id, String name) {}
@@ -135,7 +138,8 @@ public class ApiProvidersController extends Controller {
                             cfg.subscriptionMonthlyUsd(),
                             started != null ? started.toString() : null,
                             supported,
-                            ProviderLocality.isLocal(cfg.name()));
+                            ProviderLocality.isLocal(cfg.name()),
+                            displayNameOf(cfg.name()));
                 })
                 .toList();
         renderJSON(gson.toJson(infos));
@@ -151,6 +155,7 @@ public class ApiProvidersController extends Controller {
     @SuppressWarnings("unused")
     public record CreateProviderRequest(String name,
                                         @Nullable String type,
+                                        @Nullable String displayName,
                                         @Nullable String baseUrl,
                                         @Nullable String apiKey,
                                         @Nullable String leaderboardUrl,
@@ -221,11 +226,13 @@ public class ApiProvidersController extends Controller {
     // A dot would split provider.<name>.<field> elsewhere than at the name, and an upper-case letter would make a
     // second card for a name the substring rules read case-blind.
     private static final Pattern PROVIDER_NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
+    private static final String KEY_DISPLAY_NAME = "displayName";
     private static final List<String> NEW_PROVIDER_TEXT_FIELDS = List.of(
-            "leaderboardUrl", "subscriptionStartedAt", "subscriptionMeasureFrom", "keepAlive");
+            KEY_DISPLAY_NAME, "leaderboardUrl", "subscriptionStartedAt", "subscriptionMeasureFrom", "keepAlive");
     private static final List<String> NEW_PROVIDER_FLAG_FIELDS = List.of("enabled", "local", "useNativeApi");
     private static final Set<String> OLLAMA_ONLY_FIELDS = Set.of("keepAlive", "useNativeApi");
-    private static final Set<String> NEW_PROVIDER_FIELDS = Set.of("name", "type", "baseUrl", "apiKey", "leaderboardUrl",
+    private static final Set<String> NEW_PROVIDER_FIELDS = Set.of("name", "type", "baseUrl", "apiKey", KEY_DISPLAY_NAME,
+            "leaderboardUrl",
             "paymentModality", "subscriptionMonthlyUsd", "subscriptionStartedAt", "subscriptionMeasureFrom", "enabled",
             "local", "keepAlive", "useNativeApi", "models");
 
@@ -235,11 +242,68 @@ public class ApiProvidersController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'name' is required: lowercase letters, digits "
                     + "and hyphens, starting with a letter or digit, at most 64 characters");
         }
+        refuseReservedName(name);
+        return name;
+    }
+
+    private static void refuseReservedName(String name) {
         if (isInternalProvider(name) || ProviderRegistry.isImageOnly(name)) {
             ApiResponses.error(403, ApiResponses.FORBIDDEN,
                     "'%s' is reserved for a provider JClaw runs itself".formatted(name));
         }
-        return name;
+    }
+
+    /** {@code name}'s display name, or null when it has none and the web UI names it by its name. */
+    private static @Nullable String displayNameOf(String name) {
+        var stored = ConfigService.get(PROVIDER_CONFIG_PREFIX + name + ConfigService.PROVIDER_DISPLAY_NAME_SUFFIX);
+        return stored == null || stored.isBlank() ? null : stored.trim();
+    }
+
+    /** The display name in force once a rename is done, or null when it was cleared. */
+    public record DisplayNameResponse(String provider, @Nullable String displayName) {}
+
+    /** {@code displayName} a string to set, or null or blank to clear the one set. */
+    @SuppressWarnings("unused")
+    public record DisplayNameRequest(@Nullable String displayName) {}
+
+    /**
+     * PUT /api/providers/{name}/display-name — the name the web UI shows a provider by (JF-1471). The provider's own
+     * name, which routes, config keys and agent settings use, never changes; a null or blank display name clears the
+     * one set, and the web UI names the provider as it did before.
+     */
+    @SuppressWarnings("java:S2259")
+    @RequestBody(required = true, content = @Content(schema = @Schema(implementation = DisplayNameRequest.class)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DisplayNameResponse.class)))
+    @Operation(summary = "Set or clear the name the web UI shows a provider by; the provider's own name stays as it is")
+    @AgentAccess(value = OPEN,
+            reason = "renames a provider in every model picker: the operator and main only "
+                    + "(RequestPrincipal.requireOperatorOrMain); the provider's own name and settings stay as they are")
+    public static void updateDisplayName(String name) {
+        RequestPrincipal.requireOperatorOrMain("rename a provider");
+        refuseReservedName(name);
+        var prefix = PROVIDER_CONFIG_PREFIX + name + ".";
+        if (ConfigService.entriesUnder(prefix).isEmpty()) {
+            ApiResponses.error(404, ApiResponses.NOT_FOUND, "Provider '%s' is not configured".formatted(name));
+        }
+        var body = JsonBodyReader.readJsonBody();
+        if (body == null || !body.has(KEY_DISPLAY_NAME)) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "Field 'displayName' is required: the name to show, or null to clear it");
+            throw ApiResponses.unreachable();
+        }
+        var given = body.get(KEY_DISPLAY_NAME);
+        if (!given.isJsonNull() && !(given.isJsonPrimitive() && given.getAsJsonPrimitive().isString())) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Field 'displayName' must be a string or null");
+        }
+        var displayName = given.isJsonNull() ? "" : given.getAsString().trim();
+        var key = prefix + KEY_DISPLAY_NAME;
+        if (displayName.isEmpty()) {
+            ConfigService.deleteWithSideEffects(key);
+            renderJSON(gson.toJson(new DisplayNameResponse(name, null)));
+        }
+        var rejection = ConfigService.setWithSideEffects(key, displayName);
+        if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
+        renderJSON(gson.toJson(new DisplayNameResponse(name, displayName)));
     }
 
     private static ProviderType newProviderType(JsonObject body) {

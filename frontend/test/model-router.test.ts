@@ -15,6 +15,9 @@ const cloud: Provider = {
   ],
 }
 
+/** The label function that names a provider by its own name. */
+const byName = (provider: string) => provider
+
 describe('routerProvider (JCLAW-1222)', () => {
   it('is offered only once the chat list names a model', () => {
     expect(routerProvider([], providers(cloud))).toBeNull()
@@ -57,22 +60,22 @@ describe('route display helpers (JCLAW-1222)', () => {
   })
 
   it('describes the class, the model and why it was bent', () => {
-    const text = routeDescription(route)
+    const text = routeDescription(route, byName)
     expect(text).toContain('Agent work → ollama-cloud/glm-5.3-flash')
     expect(text).toContain('lighter model')
     expect(text).toContain('actions: send, schedule')
     expect(text).not.toContain('reasoning effort')
-    expect(routeDescription({ ...route, thinkingMode: 'high' })).toContain('high reasoning effort')
+    expect(routeDescription({ ...route, thinkingMode: 'high' }, byName)).toContain('high reasoning effort')
     expect(text).not.toContain('latency')
   })
 
   it('ends with how long the classifier took to decide', () => {
     const classified = { class: 'chat', provider: 'ollama-cloud', model: 'glm-5.3-flash', thinkingMode: 'low',
       reason: 'classified by Baseten elephant-1 (chat 0.68)', classifierMs: 412 }
-    expect(routeDescription(classified)).toBe('Auto router: Chat → ollama-cloud/glm-5.3-flash · low reasoning effort'
+    expect(routeDescription(classified, byName)).toBe('Auto router: Chat → ollama-cloud/glm-5.3-flash · low reasoning effort'
       + ' · classified by Baseten elephant-1 (chat 0.68) · classifier latency 412 ms')
-    expect(routeDescription({ ...classified, classifierMs: 999 })).toMatch(/classifier latency 999 ms$/)
-    expect(routeDescription({ ...classified, classifierMs: 1000 })).toMatch(/classifier latency 1\.00 s$/)
-    expect(routeDescription({ ...classified, classifierMs: 0 })).toMatch(/classifier latency 0 ms$/)
+    expect(routeDescription({ ...classified, classifierMs: 999 }, byName)).toMatch(/classifier latency 999 ms$/)
+    expect(routeDescription({ ...classified, classifierMs: 1000 }, byName)).toMatch(/classifier latency 1\.00 s$/)
+    expect(routeDescription({ ...classified, classifierMs: 0 }, byName)).toMatch(/classifier latency 0 ms$/)
   })
 })

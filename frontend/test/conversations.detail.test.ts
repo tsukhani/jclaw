@@ -434,7 +434,7 @@ describe('Conversation detail page', () => {
       ],
     })
     const c = await mountPage()
-    expect(c.text()).toContain('Switched to ollama-cloud/qwen3.5')
+    expect(c.text()).toContain('Switched to Ollama Cloud/qwen3.5')
   })
 
   it('does not mark the first assistant turn as a switch', async () => {
@@ -460,7 +460,7 @@ describe('Conversation detail page', () => {
     })
     // Same weights, different host: the cost and latency change, so it is a real switch.
     const c = await mountPage()
-    expect(c.text()).toContain('Switched to ollama-cloud/kimi-k2.5')
+    expect(c.text()).toContain('Switched to Ollama Cloud/kimi-k2.5')
   })
 
   it('draws no switch divider between routed turns, which change model by design, but does when a turn leaves the router',
@@ -476,9 +476,9 @@ describe('Conversation detail page', () => {
       const c = await mountPage()
 
       expect(c.findAll('span[title^="Auto router"]').map(s => s.text().replace(/\s+/g, ' ')))
-        .toEqual(['· ollama-cloud/a (auto: Chat)', '· ollama-cloud/b (auto: Chat)'])
+        .toEqual(['· Ollama Cloud/a (auto: Chat)', '· Ollama Cloud/b (auto: Chat)'])
       expect(c.findAll('span.whitespace-nowrap').map(s => s.text()).filter(t => t.startsWith('Switched to')))
-        .toEqual(['Switched to openrouter/c'])
+        .toEqual(['Switched to OpenRouter/c'])
     })
 
   // ─────── summaries ────────────────────────────────────────────────────────

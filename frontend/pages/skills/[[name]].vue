@@ -37,6 +37,8 @@ import { removalWarning } from '~/utils/skill-removal'
 import { announce, importHeadline, type ConversionResult } from '~/utils/skill-conversion'
 import { markScrollRegion } from '~/utils/scroll-region'
 
+const providerLabelOf = useProviderLabels()
+
 marked.setOptions({ breaks: true, gfm: true })
 
 // Tool-pill color map (shared with agents.vue) — keeps per-tool color coding
@@ -1686,7 +1688,7 @@ function totalSkillCount(agentId: number) {
                   </span>
                 </button>
                 <div class="text-xs text-fg-muted mb-2 truncate">
-                  {{ agent.modelProvider }} / {{ agent.modelId }}
+                  {{ providerLabelOf(agent.modelProvider) }} / {{ agent.modelId }}
                 </div>
 
                 <!-- Agent's skills (draggable for promotion). Enable/disable
