@@ -34,7 +34,6 @@ import utils.LlmErrorTemplates.Failure;
 import utils.LlmErrorTemplates.Remedy;
 
 import java.net.SocketTimeoutException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -77,13 +76,10 @@ import java.util.stream.Stream;
  * {@code ToolCallLoopRunnerStreamingTest} uses.
  *
  * <p>A streamed call's timeout rule is pinned in both engines ({@link Engine}) and on both wires ({@link Wire}): a stub
- * server that answers too slowly, and a transport bound around the call whose reads from it time out after
- * {@link #READ_TIMEOUT}, stand in for a provider silent past the streaming tier's 180 s.
+ * server that answers too slowly, and a transport bound around the call whose first reads from it time out at once
+ * ({@link ReadTimeoutFixture#firstReadsTimingOutFrom}), stand in for a provider silent past the streaming tier's 180 s.
  */
 class LlmProviderFailoverTest extends UnitTest {
-
-    /** How long a read from the stalled server waits, standing in for the streaming tier's 180 s. */
-    private static final Duration READ_TIMEOUT = Duration.ofMillis(300);
 
     /** The {@code useNativeApi} keys {@link Wire#OLLAMA_NATIVE} set, which teardown deletes. */
     private static final List<String> NATIVE_API_KEYS = new CopyOnWriteArrayList<>();
@@ -360,7 +356,7 @@ class LlmProviderFailoverTest extends UnitTest {
         var secondaryName = "streamed-timeout-secondary-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+            var transport = ReadTimeoutFixture.firstReadsTimingOutFrom(1, attempts::incrementAndGet,
                     primaryServer.getPort());
             var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(wire.pointingAt(primaryServer, primaryName),
@@ -383,7 +379,7 @@ class LlmProviderFailoverTest extends UnitTest {
         var name = "streamed-timeout-alone-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+            var transport = ReadTimeoutFixture.firstReadsTimingOutFrom(3, attempts::incrementAndGet,
                     primaryServer.getPort());
             var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(wire.pointingAt(primaryServer, name), null));
@@ -404,7 +400,7 @@ class LlmProviderFailoverTest extends UnitTest {
         var name = "streamed-timeout-exhausted-" + System.nanoTime();
         var attempts = new AtomicInteger();
         try {
-            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+            var transport = ReadTimeoutFixture.firstReadsTimingOutFrom(4, attempts::incrementAndGet,
                     primaryServer.getPort());
             var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(wire.pointingAt(primaryServer, name), null));
@@ -427,7 +423,7 @@ class LlmProviderFailoverTest extends UnitTest {
         try {
             // A conversation-level provider override can make the agent's fallback the effective primary.
             var self = new LlmProvider.Fallback(wire.pointingAt(primaryServer, name), "other-model");
-            var transport = ReadTimeoutFixture.readsTimingOutFrom(READ_TIMEOUT, attempts::incrementAndGet,
+            var transport = ReadTimeoutFixture.firstReadsTimingOutFrom(3, attempts::incrementAndGet,
                     primaryServer.getPort());
             var answer = HttpFactories.callWith(transport,
                     () -> engine.ask(wire.pointingAt(primaryServer, name), self));
@@ -727,8 +723,9 @@ class LlmProviderFailoverTest extends UnitTest {
     }
 
     /**
-     * A reply on {@code wire} that sends nothing for far longer than {@link #READ_TIMEOUT}. An attempt still waiting
-     * when it comes, as one on the tier's own timeout would be, reads "Too late." rather than holding the test for 180 s.
+     * A reply on {@code wire} that sends nothing for 10 s, far longer than a read the fixture times out waits. An
+     * attempt still waiting when it comes, as one on the tier's own timeout would be, reads "Too late." rather than
+     * holding the test for 180 s.
      */
     private static MockResponse tooSlow(Wire wire) {
         return wire.answering("Too late.").headersDelay(10, TimeUnit.SECONDS).build();
