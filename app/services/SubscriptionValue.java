@@ -3,6 +3,7 @@ package services;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.LlmTypes.ProviderConfig;
 import llm.PaymentModality;
 import llm.ProviderRegistry;
 import llm.routing.SubscriptionUsage;
@@ -12,8 +13,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,11 +41,13 @@ import java.util.stream.Collectors;
  *
  * <p>The operator can measure the verdicts from the start date instead ({@link MeasureFrom}): a subscription
  * measured so, with a start date, also gets verdict windows that ignore the reset, 7 and 30 days starting at the later of
- * their own start and the start date and All at the start date, and its credit period counted from the latest of the period's
- * start, when its provider began charging in dollars and the start date.
- * The windows above and their fees stay cut at the reset, since Chat Cost's tables bill them.
+ * their own start and the start date and All at the start date. The windows above and their fees stay cut at the reset,
+ * since Chat Cost's tables bill them.
  *
- * <p>A request reads the last 30 days of usage, or back to the start of a credit period of up to 31 days, once: All's
+ * <p>A credit plan also gets its {@link AccountShare}: this instance's turns over the span its provider's own count of the
+ * account covers, which neither the reset nor that choice cuts (JF-1428).
+ *
+ * <p>A request reads the last 30 days of usage, or back to the UTC day a credit period of up to 31 days began on, once: All's
  * figures before then are held per provider. The request that finds them missing, stale or built for other prices, start
  * date, fee, reset, choice of where to measure from or credit period's start rebuilds them, one rebuild at a time,
  * reading back to the start date or the reset, or to the first turn of any provider when a subscription has no start
@@ -142,24 +147,44 @@ public final class SubscriptionValue {
                          List<String> unpricedModels, List<ModelValue> models) {}
 
     /**
-     * JClaw's own turns since the latest of the credit period's start, when its provider began charging in dollars and
-     * the reset, at most a 31-day period ago.
+     * This instance's part of what its provider counts for the whole account: its turns since the credit period's start,
+     * or since its provider began charging in dollars if that is later, at most a 31-day period ago. Neither the reset nor
+     * the measure-from choice cuts it, since the provider's count knows of neither and Chat Cost divides one by the other.
+     *
+     * @param value          this instance's turns at the published prices
+     * @param unpricedTokens their tokens no published price covers, which make {@code value} a floor
+     * @param byModel        the span by model beside the provider's history; null while no history read is at hand
      */
-    public record CreditPeriod(String from, double value, long unpricedTokens, int turns) {}
+    public record AccountShare(String from, double value, long unpricedTokens, int turns, @Nullable ByModel byModel) {}
 
     /**
-     * @param ratesFetchedAt      when the published prices were last read; null when the provider has none stored
-     * @param creditPeriod        null without a cached credit reading or published prices
-     * @param measureFrom         the operator's {@link MeasureFrom} choice, as stored: {@code reset} or {@code start-date}
-     * @param verdictWindows      7d, 30d and all measured from the start date, ignoring the reset; null unless measured
-     *                            from a start date that is set, when the verdicts weigh {@code windows}
-     * @param verdictCreditPeriod as {@code creditPeriod}, but cut at the start date instead of the reset; null where
-     *                            {@code verdictWindows} is
+     * The provider's history by model beside this instance's turns, both from {@code from} to {@code to}, when the
+     * history was read. {@code from} is where the history bucket holding the share's start begins, moved on to when
+     * charging began and past each finished bucket that counts requests and no dollars: a day bucket that straddles a
+     * period's renewal holds charges from before it, so both sides start where the bucket does.
+     *
+     * @param models every model either side names, the most the account spent on first
+     */
+    public record ByModel(String from, String to, List<ModelShare> models) {}
+
+    /**
+     * @param value      this instance's turns at the published prices; null for what the published prices do not list,
+     *                   such as {@code web_search}
+     * @param accountUsd what the provider charged the whole account; null when its history names no charge for it
+     */
+    public record ModelShare(String model, @Nullable Double value, long unpricedTokens, @Nullable Double accountUsd) {}
+
+    /**
+     * @param ratesFetchedAt when the published prices were last read; null when the provider has none stored
+     * @param measureFrom    the operator's {@link MeasureFrom} choice, as stored: {@code reset} or {@code start-date}
+     * @param verdictWindows 7d, 30d and all measured from the start date, ignoring the reset; null unless measured from
+     *                       a start date that is set, when the verdicts weigh {@code windows}
+     * @param accountShare   null without a cached credit reading or published prices
      */
     public record ProviderValue(String provider, double monthlyUsd, @Nullable String startedAt,
                                 @Nullable String firstTurnAt, @Nullable String ratesFetchedAt, List<Window> windows,
-                                @Nullable CreditPeriod creditPeriod, String measureFrom,
-                                @Nullable List<Window> verdictWindows, @Nullable CreditPeriod verdictCreditPeriod) {}
+                                String measureFrom, @Nullable List<Window> verdictWindows,
+                                @Nullable AccountShare accountShare) {}
 
     /**
      * All's figures for the turns up to {@code builtAt}, and what decided where All starts. {@code fromStart} holds the
@@ -193,6 +218,7 @@ public final class SubscriptionValue {
         var reader = new Reader(readFrom, read);
         var zone = TimezoneResolver.appZone();
         var plans = new ArrayList<Plan>();
+        var configs = new HashMap<String, ProviderConfig>();
         for (var provider : ProviderRegistry.listAll()) {
             var config = provider.config();
             if (config.paymentModality() != PaymentModality.SUBSCRIPTION) continue;
@@ -202,6 +228,7 @@ public final class SubscriptionValue {
             plans.add(new Plan(config.name(), config.subscriptionMonthlyUsd().doubleValue(),
                     config.subscriptionStartedAt(), credit, measureFrom(config.name()),
                     periodFrom != null ? SubscriptionUsage.chargedFrom(config.name(), periodFrom) : null));
+            configs.put(config.name(), config);
         }
         if (plans.isEmpty()) return List.of();
         var names = plans.stream().map(Plan::provider).collect(Collectors.toSet());
@@ -211,21 +238,40 @@ public final class SubscriptionValue {
 
         var mine = held(plans, ratesFor, names, reader, resetAt, now, zone);
         var recentFrom = now.minus(READ_BACK);
-        for (var plan : plans) {
-            var creditFloor = creditFloor(plan, now);
-            if (creditFloor != null && creditFloor.isBefore(recentFrom)) recentFrom = creditFloor;
-        }
         // A verdict measured from the start date reaches back past the reset, 30 days at most, as without one.
         if (resetAt != null && resetAt.isAfter(recentFrom) && plans.stream().noneMatch(Plan::fromStartDate)) {
             recentFrom = resetAt;
+        }
+        var histories = new HashMap<String, SubscriptionUsage.Snapshot>();
+        for (var plan : plans) {
+            var shareFrom = creditFloor(plan, now);
+            if (shareFrom == null) continue;
+            // The share ignores the reset, and its rows by model can start where the UTC day of its start does.
+            var day = shareFrom.truncatedTo(ChronoUnit.DAYS);
+            if (day.isBefore(recentFrom)) recentFrom = day;
+            if (ratesFor.apply(plan.provider()) == null) continue;
+            var history = SubscriptionUsage.cachedHistory(Objects.requireNonNull(configs.get(plan.provider())),
+                    historyRange(shareFrom, now));
+            if (history != null) histories.put(plan.provider(), history);
         }
         var recent = parts(turns(reader.since(recentFrom), names));
         var out = new ArrayList<ProviderValue>();
         for (var plan : plans) {
             out.add(value(plan, Objects.requireNonNull(mine.get(plan.provider())), recent,
-                    ratesFor.apply(plan.provider()), resetAt, now, zone));
+                    ratesFor.apply(plan.provider()), histories.get(plan.provider()), resetAt, now, zone));
         }
         return out;
+    }
+
+    /**
+     * The shortest history whose buckets reach back to {@code from}: a day's, in hours, else 7 or 30 days', in UTC days.
+     * Each limit stops a bucket short of its range, whose first bucket can start after the range's own start.
+     */
+    private static SubscriptionUsage.Range historyRange(Instant from, Instant now) {
+        var age = Duration.between(from, now);
+        if (age.compareTo(Duration.ofHours(23)) <= 0) return SubscriptionUsage.Range.DAY;
+        if (age.compareTo(Duration.ofDays(6)) <= 0) return SubscriptionUsage.Range.WEEK;
+        return SubscriptionUsage.Range.MONTH;
     }
 
     /** The stored choice; absent, or a value no write could store, is the last reset. */
@@ -377,13 +423,21 @@ public final class SubscriptionValue {
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
                                               Function<String, OllamaCloudRates.@Nullable Table> ratesFor) {
+        return compute(plans, turns, resetAt, now, zone, ratesFor, _ -> null);
+    }
+
+    /** As {@link #compute(List, List, Instant, Instant, ZoneId, Function)}, with each provider's history read, or null. */
+    public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
+                                              ZoneId zone,
+                                              Function<String, OllamaCloudRates.@Nullable Table> ratesFor,
+                                              Function<String, SubscriptionUsage.@Nullable Snapshot> historyFor) {
         var parts = parts(turns);
         var earliest = earliestTurn(turns, now);
         var out = new ArrayList<ProviderValue>();
         for (var plan : plans) {
             var table = ratesFor.apply(plan.provider());
             var held = hold(plan, parts, earliest, table, resetAt, now, zone);
-            out.add(value(plan, held, parts, table, resetAt, now, zone));
+            out.add(value(plan, held, parts, table, historyFor.apply(plan.provider()), resetAt, now, zone));
         }
         return out;
     }
@@ -426,7 +480,8 @@ public final class SubscriptionValue {
     }
 
     private static ProviderValue value(Plan plan, Held held, List<Part> recent, OllamaCloudRates.@Nullable Table table,
-                                       @Nullable Instant resetAt, Instant now, ZoneId zone) {
+                                       SubscriptionUsage.@Nullable Snapshot history, @Nullable Instant resetAt,
+                                       Instant now, ZoneId zone) {
         var own = recent.stream()
                 .filter(p -> p.provider().equals(plan.provider()) && !p.at().isAfter(now))
                 .map(p -> price(p, table))
@@ -444,7 +499,6 @@ public final class SubscriptionValue {
                 window("all", new From(allFrom, held.kind()), all, plan, table, now));
 
         List<Window> verdictWindows = null;
-        CreditPeriod verdictCreditPeriod = null;
         var heldFromStart = held.fromStart();
         if (heldFromStart != null && start != null) {
             var fromStart = heldFromStart.copy();
@@ -453,15 +507,13 @@ public final class SubscriptionValue {
                     window("7d", windowFrom(now.minus(Duration.ofDays(7)), start, null), own, plan, table, now),
                     window("30d", windowFrom(now.minus(Duration.ofDays(30)), start, null), own, plan, table, now),
                     window("all", new From(start, "start-date"), fromStart, plan, table, now));
-            verdictCreditPeriod = creditPeriod(plan, own, table, start, now);
         }
 
         var fetchedAt = table != null ? table.fetchedAt() : null;
         var firstTurn = held.firstTurn();
         return new ProviderValue(plan.provider(), plan.monthlyUsd(), started != null ? started.toString() : null,
                 firstTurn != null ? firstTurn.toString() : null, fetchedAt != null ? fetchedAt.toString() : null,
-                windows, creditPeriod(plan, own, table, resetAt, now), plan.measureFrom().value(), verdictWindows,
-                verdictCreditPeriod);
+                windows, plan.measureFrom().value(), verdictWindows, accountShare(plan, own, table, history, now));
     }
 
     private record From(Instant at, String kind) {}
@@ -490,23 +542,65 @@ public final class SubscriptionValue {
                 List.copyOf(acc.unpricedModels), acc.models(table));
     }
 
-    /**
-     * From the latest of the period's start, when its provider began charging in dollars and {@code cutAt}: the reset, or
-     * the start date for the verdicts.
-     */
-    private static @Nullable CreditPeriod creditPeriod(Plan plan, List<PricedPart> parts,
+    private static @Nullable AccountShare accountShare(Plan plan, List<PricedPart> own,
                                                        OllamaCloudRates.@Nullable Table table,
-                                                       @Nullable Instant cutAt, Instant now) {
-        var creditFrom = plan.creditFrom();
-        if (creditFrom == null || table == null) return null;
-        var from = creditFrom;
-        if (cutAt != null && cutAt.isAfter(from)) from = cutAt;
-        var periodAgo = now.minus(CREDIT_READ_BACK);
-        if (periodAgo.isAfter(from)) from = periodAgo;
+                                                       SubscriptionUsage.@Nullable Snapshot history, Instant now) {
+        var from = creditFloor(plan, now);
+        if (from == null || table == null) return null;
         var acc = new Acc();
+        own.stream().filter(p -> !p.at().isBefore(from)).forEach(acc::add);
+        return new AccountShare(from.toString(), acc.value, acc.unpricedTokens, acc.turns,
+                byModel(plan, own, table, history, from, now));
+    }
+
+    private static final Comparator<ModelShare> MOST_SPENT_FIRST = Comparator
+            .comparing(ModelShare::accountUsd, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
+            .thenComparing(ModelShare::value, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
+            .thenComparing(ModelShare::model);
+
+    private static @Nullable ByModel byModel(Plan plan, List<PricedPart> own, OllamaCloudRates.Table table,
+                                             SubscriptionUsage.@Nullable Snapshot history, Instant shareFrom,
+                                             Instant now) {
+        if (history == null) return null;
+        var to = history.fetchedAt().isAfter(now) ? now : history.fetchedAt();
+        var buckets = history.buckets().stream()
+                .filter(b -> b.until().isAfter(shareFrom) && b.from().isBefore(to))
+                .sorted(Comparator.comparing(SubscriptionUsage.Bucket::from))
+                .toList();
+        if (buckets.isEmpty()) return null;
+        var from = buckets.getFirst().from();
+        var chargedFrom = plan.chargedFrom();
+        if (chargedFrom != null && chargedFrom.isAfter(from)) from = chargedFrom;
+        for (var b : buckets) {
+            // The running bucket is left alone: its newest requests may simply not be priced yet.
+            var countsOnly = !b.partial() && b.requestCount() > 0
+                    && b.groups().stream().allMatch(g -> g.usageUsd() == null);
+            if (countsOnly && b.until().isAfter(from)) from = b.until();
+        }
+        if (!from.isBefore(to)) return null;
         var start = from;
-        parts.stream().filter(p -> !p.at().isBefore(start)).forEach(acc::add);
-        return new CreditPeriod(from.toString(), acc.value, acc.unpricedTokens, acc.turns);
+        var account = new HashMap<String, Double>();
+        for (var b : buckets) {
+            if (!b.until().isAfter(start)) continue;
+            for (var g : b.groups()) {
+                var usd = g.usageUsd();
+                if (usd != null) account.merge(g.model(), usd, Double::sum);
+            }
+        }
+        if (account.isEmpty()) return null;
+        var mine = new Acc();
+        own.stream().filter(p -> !p.at().isBefore(start) && !p.at().isAfter(to)).forEach(mine::add);
+        var models = new TreeSet<>(account.keySet());
+        models.addAll(mine.byModel.keySet());
+        var out = new ArrayList<ModelShare>();
+        for (var model : models) {
+            var m = mine.byModel.get(model);
+            Double value = null;
+            if (table.lookup(model) != null) value = m != null ? m.inputCost + m.cachedCost + m.outputCost : 0d;
+            out.add(new ModelShare(model, value, m != null ? m.unpriced : 0, account.get(model)));
+        }
+        out.sort(MOST_SPENT_FIRST);
+        return new ByModel(start.toString(), to.toString(), List.copyOf(out));
     }
 
     /** A window's sums over its priced parts, mergeable so held figures and newer turns add up. */

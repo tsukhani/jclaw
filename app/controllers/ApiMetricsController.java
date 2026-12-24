@@ -112,8 +112,9 @@ public class ApiMetricsController extends Controller {
      * whatever {@code since} and the filters are (JF-1353); empty unless the request sets {@code subscriptions=true},
      * and for an agent other than main. Each also carries
      * {@code measureFrom}, the operator's choice of where its verdicts start, and, measured from a start date that is
-     * set, {@code verdictWindows} and {@code verdictCreditPeriod}, which ignore the reset; the windows and
-     * {@code creditPeriod} stay cut at the reset either way.
+     * set, {@code verdictWindows}, which ignore the reset; the windows stay cut at the reset either way. A credit plan's
+     * {@code accountShare} is this instance's part of its provider's count for the whole account, which neither cuts
+     * (JF-1428).
      */
     public record CostResponse(String since, @Nullable String resetAt, List<CostRow> rows,
                                List<SubscriptionValue.ProviderValue> subscriptions) {}

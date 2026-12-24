@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
@@ -71,6 +72,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         ConfigService.set("provider.ollama-cloud.subscriptionMonthlyUsd", "100");
         ConfigService.set("provider.ollama-cloud.subscriptionStartedAt", started.toString());
         llm.ProviderRegistry.refresh();
+        noHistoryRead();
         AppClock.runWith(Clock.fixed(Instant.parse("2026-12-22T03:00:00Z"), ZoneOffset.UTC),
                 () -> OllamaCloudRates.refresh(OllamaPricingFixture.fivePage()));
         assertIsOk(POST("/api/auth/login", "application/json", """
@@ -91,6 +93,14 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         SubscriptionUsage.clearForTest(OLLAMA);
         SubscriptionValue.forgetForTest();
         clearCookies();
+    }
+
+    /**
+     * Every history range as read just now and found empty, so no request of the test starts a read of ollama.com: the
+     * cost request runs on a server thread no canned transport reaches.
+     */
+    private static void noHistoryRead() {
+        for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryForTest(OLLAMA, range, null);
     }
 
     private static boolean isWeekend(Instant day) {
@@ -399,7 +409,7 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     @Test
-    void theCreditPeriodCountsFromItsStartEvenBeforeTheStartDate() {
+    void theAccountShareCountsFromThePeriodStartEvenBeforeTheStartDate() {
         seedTurns();
         var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS);
         SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
@@ -408,34 +418,34 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
 
         var ollama = ollama(cost(""));
 
-        var credit = ollama.getAsJsonObject("creditPeriod");
-        assertEquals(periodFrom.toString(), credit.get("from").getAsString());
-        assertEquals(5, credit.get("turns").getAsInt(), "the turn 25 days back, before the start date, counts");
-        assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, credit.get("value").getAsDouble(), CENT);
-        assertEquals(310_000, credit.get("unpricedTokens").getAsLong());
+        var share = ollama.getAsJsonObject("accountShare");
+        assertEquals(periodFrom.toString(), share.get("from").getAsString());
+        assertEquals(5, share.get("turns").getAsInt(), "the turn 25 days back, before the start date, counts");
+        assertEquals(0.1848 + 0.0924 + 0.03 + 0.2, share.get("value").getAsDouble(), CENT);
+        assertEquals(310_000, share.get("unpricedTokens").getAsLong());
+        assertTrue(share.get("byModel").isJsonNull(), "no history read at hand");
         assertEquals(4, window(ollama, "all").get("turns").getAsInt(), "All still starts at the start date");
     }
 
     @Test
-    void theCreditPeriodCountsFromWhenOllamaBeganChargingWhenThatIsLater() {
+    void theAccountShareCountsFromWhenOllamaBeganChargingWhenThatIsLaterWhateverTheChoice() {
         seedTurns();
         var periodFrom = Instant.now().minus(26, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         ConfigService.set(CHARGED_FROM_KEY, "{\"periodFrom\":\"%s\",\"chargedFrom\":\"%s\"}".formatted(periodFrom, at(4)));
         SubscriptionUsage.clearForTest(OLLAMA);
+        noHistoryRead();
         SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
                 new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(30, ChronoUnit.DAYS), null), null,
                 Instant.now()));
 
-        var credit = ollama(cost("")).getAsJsonObject("creditPeriod");
-        assertEquals(at(4).toString(), credit.get("from").getAsString());
-        assertEquals(3, credit.get("turns").getAsInt(), "the 03:00 turn and the one 25 days back ran before charging began");
-        assertEquals(0.1848 + 0.03, credit.get("value").getAsDouble(), CENT);
-        assertEquals(310_000, credit.get("unpricedTokens").getAsLong());
+        var share = ollama(cost("")).getAsJsonObject("accountShare");
+        assertEquals(at(4).toString(), share.get("from").getAsString());
+        assertEquals(3, share.get("turns").getAsInt(), "the 03:00 turn and the one 25 days back ran before charging began");
+        assertEquals(0.1848 + 0.03, share.get("value").getAsDouble(), CENT);
+        assertEquals(310_000, share.get("unpricedTokens").getAsLong());
 
         choose("start-date");
-        var estimate = ollama(cost("")).getAsJsonObject("verdictCreditPeriod");
-        assertEquals(at(4).toString(), estimate.get("from").getAsString(), "measured from the start date too");
-        assertEquals(3, estimate.get("turns").getAsInt());
+        assertEquals(share, ollama(cost("")).getAsJsonObject("accountShare"), "measured from the start date");
     }
 
     @Test
@@ -447,11 +457,11 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
                 new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(31, ChronoUnit.DAYS), null), null,
                 Instant.now()));
 
-        var credit = ollama(cost("")).getAsJsonObject("creditPeriod");
+        var share = ollama(cost("")).getAsJsonObject("accountShare");
 
-        assertEquals(periodFrom.toString(), credit.get("from").getAsString());
-        assertEquals(1, credit.get("turns").getAsInt(), "the turn on the period's first day, 30 days and 6 hours back");
-        assertEquals(0.2, credit.get("value").getAsDouble(), CENT);
+        assertEquals(periodFrom.toString(), share.get("from").getAsString());
+        assertEquals(1, share.get("turns").getAsInt(), "the turn on the period's first day, 30 days and 6 hours back");
+        assertEquals(0.2, share.get("value").getAsDouble(), CENT);
     }
 
     @Test
@@ -493,10 +503,10 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
     }
 
     @Test
-    void withoutACreditReadingThereIsNoCreditPeriod() {
+    void withoutACreditReadingThereIsNoAccountShare() {
         seedTurns();
 
-        assertTrue(ollama(cost("")).get("creditPeriod").isJsonNull());
+        assertTrue(ollama(cost("")).get("accountShare").isJsonNull());
     }
 
     @Test
@@ -591,7 +601,6 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
 
         assertEquals("reset", ollama.get("measureFrom").getAsString());
         assertTrue(ollama.get("verdictWindows").isJsonNull());
-        assertTrue(ollama.get("verdictCreditPeriod").isJsonNull());
         assertCutAtTheReset(ollama);
         var now = Instant.now();
         var unset = ollamaValue(forFleet(at(4), now));
@@ -637,31 +646,65 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         ConfigService.set(MEASURE_FROM, "reset");
         var measuredFromReset = ollamaValue(forFleet(at(4), now));
         assertEquals(measuredFromReset.windows(), measuredFromStart.windows(), "the fees the tables bill");
-        assertEquals(measuredFromReset.creditPeriod(), measuredFromStart.creditPeriod());
+        assertEquals(measuredFromReset.accountShare(), measuredFromStart.accountShare());
         assertNull(measuredFromReset.verdictWindows());
     }
 
     @Test
-    void measuredFromTheStartDateJClawsCreditEstimateCountsFromThePeriodStartPastTheReset() {
+    void aResetInsideTheCreditPeriodLeavesTheShareCountingFromThePeriodStartUnderEitherChoice() {
         seedTurns();
         ConfigService.set(RESET_KEY, at(4).toString());
         var periodFrom = Instant.now().minus(10, ChronoUnit.DAYS);
         SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
                 new SubscriptionUsage.Credit(270d, 300d, periodFrom, periodFrom.plus(30, ChronoUnit.DAYS), null), null,
                 Instant.now()));
-        assertTrue(ollama(cost("")).get("verdictCreditPeriod").isJsonNull(), "under the last reset");
 
-        choose("start-date");
-        var ollama = ollama(cost(""));
+        for (var choice : List.of("reset", "start-date")) {
+            choose(choice);
+            var share = ollama(cost("")).getAsJsonObject("accountShare");
 
-        var cut = ollama.getAsJsonObject("creditPeriod");
-        assertEquals(at(4).toString(), cut.get("from").getAsString(), "creditPeriod keeps its meaning");
-        assertEquals(3, cut.get("turns").getAsInt());
-        var estimate = ollama.getAsJsonObject("verdictCreditPeriod");
-        assertEquals(periodFrom.toString(), estimate.get("from").getAsString());
-        assertEquals(4, estimate.get("turns").getAsInt(), "the 03:00 turn before the reset counts");
-        assertEquals(0.1848 + 0.0924 + 0.03, estimate.get("value").getAsDouble(), CENT);
-        assertEquals(310_000, estimate.get("unpricedTokens").getAsLong());
+            assertEquals(periodFrom.toString(), share.get("from").getAsString(), choice);
+            assertEquals(4, share.get("turns").getAsInt(), "the 03:00 turn before the reset counts: " + choice);
+            assertEquals(0.1848 + 0.0924 + 0.03, share.get("value").getAsDouble(), CENT, choice);
+            assertEquals(310_000, share.get("unpricedTokens").getAsLong(), choice);
+        }
+    }
+
+    @Test
+    void theShareComesByModelFromOllamasHistoryBesideThisInstancesTurnsOverOneSpan() {
+        seedTurns();
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, weekday.minus(1, ChronoUnit.DAYS), null, null), null,
+                Instant.now()));
+        var readAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        var day = new SubscriptionUsage.Bucket(weekday, weekday.plus(1, ChronoUnit.DAYS), 4, false, List.of(
+                new SubscriptionUsage.Group("kimi-k3.1-pro", 1, 1.25),
+                new SubscriptionUsage.Group("deepseek-v4.1-flash", 2, 0.50),
+                new SubscriptionUsage.Group("web_search", 1, 0.10)));
+        var history = new SubscriptionUsage.Snapshot(Map.of(), Map.of(), null,
+                new SubscriptionUsage.History("7d", 4, List.of(day), List.of(), 0), readAt);
+        for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryForTest(OLLAMA, range, history);
+
+        var byModel = ollama(cost("")).getAsJsonObject("accountShare").getAsJsonObject("byModel");
+
+        assertEquals(weekday.toString(), byModel.get("from").getAsString(), "the history starts after the period does");
+        assertEquals(readAt.toString(), byModel.get("to").getAsString());
+        var rows = new ArrayList<String>();
+        for (var m : byModel.getAsJsonArray("models")) {
+            var row = m.getAsJsonObject();
+            rows.add(row.get("model").getAsString() + " " + money(row.get("value")) + " / " + money(row.get("accountUsd"))
+                    + " unpriced " + row.get("unpricedTokens").getAsLong());
+        }
+        assertEquals(List.of(
+                "kimi-k3.1-pro 0.0000 / 1.2500 unpriced 0",
+                "deepseek-v4.1-flash 0.2772 / 0.5000 unpriced 0",
+                "web_search - / 0.1000 unpriced 0",
+                "deepseek-v4.1-flash:1214 0.0300 / - unpriced 0",
+                "minimax-m3.5 - / - unpriced 310000"), rows);
+    }
+
+    private static String money(JsonElement usd) {
+        return usd == null || usd.isJsonNull() ? "-" : "%.4f".formatted(usd.getAsDouble());
     }
 
     @Test
@@ -676,7 +719,6 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
 
         assertEquals("start-date", ollama.get("measureFrom").getAsString());
         assertTrue(ollama.get("verdictWindows").isJsonNull());
-        assertTrue(ollama.get("verdictCreditPeriod").isJsonNull());
         assertCutAtTheReset(ollama);
     }
 

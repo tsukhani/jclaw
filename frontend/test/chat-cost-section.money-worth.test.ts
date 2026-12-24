@@ -6,14 +6,15 @@ import { clearNuxtData } from '#app'
 import ChatCostSection from '~/components/ChatCostSection.vue'
 import type { Agent } from '~/types/api'
 import { formatDateTime } from '~/utils/schedule'
-import { formatDay, type MeasureFrom, type SubscriptionModel, type SubscriptionValue, type SubscriptionWindow } from '~/utils/subscription-value'
+import type { MeasureFrom, SubscriptionModel, SubscriptionValue, SubscriptionWindow } from '~/utils/subscription-value'
 import { until } from './until'
 
 /**
  * JF-1353: the Ollama Cloud card on Chat Cost, per mockup M6's states. The server sends each window's fee and its value
  * at Ollama's published rates; the card shows the three verdicts, the selected window's figures, the plan's credit and
  * each model's worth, fleet-wide. JF-1375: where the verdicts are measured from, and the billing period's verdict. JF-1390:
- * the billing period's fee from when Ollama began charging in dollars.
+ * the billing period's fee from when Ollama began charging in dollars. JF-1428: each block names its scope, and this
+ * instance's share of the whole account.
  */
 
 const AGENTS: Agent[] = [
@@ -76,10 +77,9 @@ function worthIt(): SubscriptionValue {
       WINDOWS_30D,
       win('all', { turns: 8920, tokens: 17_900 * M, cached: 17_000 * M, value: 1212.40 }),
     ],
-    creditPeriod: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120 },
     measureFrom: 'reset',
     verdictWindows: null,
-    verdictCreditPeriod: null,
+    accountShare: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120, byModel: null },
   }
 }
 
@@ -88,6 +88,10 @@ const CREDIT_PLAN = {
   credit: { includedUsd: 268.20, allowanceUsd: 300, periodFrom: '2026-12-17T12:00:00Z', periodUntil: '2027-01-17T12:00:00Z', purchasedUsd: null },
   fetchedAt: '2026-12-22T09:00:00Z',
 }
+/** The Credits used tip for {@link CREDIT_PLAN}: the whole account's count, and where this instance's share of it is. */
+const CREDITS_TIP = 'Ollama\'s own count of the plan\'s included credit used since Dec 17, 2026, for the whole account: every '
+  + 'key and device. It renews Jan 17, 2027. How much of it is this instance: This instance and the whole account, at the '
+  + 'top of this card.'
 const SESSION_PLAN = {
   ...CREDIT_PLAN,
   windows: { session: 0.2, weekly: 0.4 },
@@ -222,9 +226,9 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       expect(card.find('[data-testid="subscription-value"]').text()).toBe('$139.73')
       expect(card.find('[data-testid="effective-rate"]').text()).toBe('≈ $0.049/1M')
       expect(card.find('[data-testid="pays-for-itself"]').text()).toBe('1.5B tokens/mo')
-      expect(squash(card.find('[data-testid="subscription-credits"]').text())).toBe('Credits used $31.80 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
+      expect(squash(card.find('[data-testid="subscription-credits"]').text())).toBe('Whole account Credits used $31.80 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
       expect(card.find('[data-testid="no-start-date-note"]').exists()).toBe(false)
-      expect(card.find('[data-testid="subscription-fleet-note"]').exists()).toBe(false)
+      expect(card.find('[data-testid="subscription-fleet-note"]').text()).toBe('Covers every agent and channel on this instance.')
       expect(squash(card.find('[data-testid="subscription-rates-read"]').text())).toBe('Rates read from Ollama\'s pricing page Dec 22, 2026.')
       expect(card.find('[data-testid="subscription-window-heading"]').text()).toBe('Last 30 days')
 
@@ -308,7 +312,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
   it('judges a quiet week not worth it and says no Ollama Cloud turn ran in it', async () => {
     const sub = worthIt()
     sub.windows[0] = win('7d', {})
-    sub.creditPeriod = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0 }
+    sub.accountShare = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0, byModel: null }
     stub({ subscriptions: [sub], plan: { ...CREDIT_PLAN, credit: { ...CREDIT_PLAN.credit, includedUsd: 295.90 } } })
     const wrapper = await mountPanel()
     try {
@@ -324,8 +328,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
 
       await until(() => card.find('[data-testid="subscription-credits-trigger"]').exists())
       const credits = await tipOf(card.find('[data-testid="subscription-credits-trigger"]').element as HTMLElement, 'subscription-credits-tip')
-      expect(credits).toBe('Ollama\'s own count of the plan\'s included credit used since Dec 17, 2026, for the whole account. '
-        + 'It renews Jan 17, 2027. JClaw ran no Ollama Cloud turns since Dec 17, 2026, so all of it is use of the account outside JClaw.')
+      expect(credits).toBe(CREDITS_TIP)
       expect(await tipOf(wrapper.find('[data-testid="verdict-7d"]').element as HTMLElement, 'verdict-tip-7d'))
         .toContain('No Ollama Cloud turns in these 7 days, so nothing offsets the fee.')
     }
@@ -363,7 +366,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       await flushPromises()
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       expect(card.find('[data-testid="subscription-fleet-note"]').text())
-        .toBe('Fleet-wide: the agent filter narrows the tables below, not this card.')
+        .toBe('Covers every agent and channel on this instance. The agent filter narrows only the tables below.')
       expect(verdict(wrapper, '30d')).toEqual({ label: 'Last 30 days', state: 'Worth it', figures: '1.40× · +$39.73', amounts: '$139.73 vs $100.00' })
       expect(card.find('[data-testid="subscription-fee"]').text()).toBe('$100.00')
     }
@@ -396,8 +399,8 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
         'Last 30 days: Worth it At Ollama\'s rates $139.73 Fee $100.00 Ratio · net 1.40× · +$39.73 '
         + 'Nov 22 – Dec 22, 2026, 30 days; the fee is $100.00/mo × 30 ÷ 30. '
         + 'Every token is priced: 1,201 turns, 2.0B tokens. '
-        + 'JClaw\'s turns only: use of the same Ollama Cloud account outside JClaw is not in the value. Fleet-wide: the agent '
-        + 'and channel filters do not change it.')
+        + 'This instance\'s turns only: the same Ollama Cloud account\'s use by other keys is not in the value. It covers '
+        + 'every agent and channel on this instance, so the agent and channel filters do not change it.')
       expect(document.activeElement).toBe(wrapper.find('[data-testid="verdict-30d"]').element)
 
       expect(await tipOf(wrapper.find('[data-testid="effective-rate-trigger"]').element as HTMLElement, 'effective-rate-tip')).toBe(
@@ -420,10 +423,9 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const custom: SubscriptionValue = {
       provider: 'custom-compat', monthlyUsd: 20, startedAt: null, firstTurnAt: null, ratesFetchedAt: null,
       windows: (['7d', '30d', 'all'] as const).map(k => win(k, { value: null, fee: 20 * (k === '7d' ? 7 : 30) / 30 })),
-      creditPeriod: null,
       measureFrom: 'reset',
       verdictWindows: null,
-      verdictCreditPeriod: null,
+      accountShare: null,
     }
     stub({
       subscriptions: [worthIt(), custom],
@@ -445,10 +447,9 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const custom: SubscriptionValue = {
       provider: 'custom-compat', monthlyUsd: 20, startedAt: null, firstTurnAt: null, ratesFetchedAt: null,
       windows: (['7d', '30d', 'all'] as const).map(k => win(k, { value: null, fee: 20 * (k === '7d' ? 7 : 30) / 30 })),
-      creditPeriod: null,
       measureFrom: 'reset',
       verdictWindows: null,
-      verdictCreditPeriod: null,
+      accountShare: null,
     }
     stub({
       subscriptions: [worthIt(), custom],
@@ -537,7 +538,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       win('30d', {}),
       win('all', { from: '2026-01-05T12:00:00Z', days: 351, fee: 1170, startKind: 'earliest-turn' }),
     ]
-    sub.creditPeriod = null
+    sub.accountShare = null
     stub({ subscriptions: [sub], rows: [] })
     const wrapper = await mountPanel()
     try {
@@ -599,34 +600,18 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
   })
 
-  it('says the rest of Ollama\'s count is use outside JClaw only when JClaw\'s value is below it', async () => {
-    const credits = 'Ollama\'s own count of the plan\'s included credit used since Dec 17, 2026, for the whole account. '
-      + 'It renews Jan 17, 2027. JClaw\'s turns since Dec 17, 2026 come to'
+  it('says Credits used is Ollama\'s count for the whole account and points to this instance\'s share of it', async () => {
     stub({ subscriptions: [worthIt()] })
-    const below = await mountPanel()
+    const wrapper = await mountPanel()
     try {
-      const card = below.find('[data-testid="subscription-card-ollama-cloud"]')
+      const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       await until(() => card.find('[data-testid="subscription-credits-trigger"]').exists())
+      expect(card.find('[data-testid="subscription-credits"] [data-testid="scope-chip-account"]').text()).toBe('Whole account')
       expect(await tipOf(card.find('[data-testid="subscription-credits-trigger"]').element as HTMLElement, 'subscription-credits-tip'))
-        .toBe(`${credits} $25.30 at the same rates. The rest is use of the account outside JClaw, or turns JClaw could not price.`)
+        .toBe(CREDITS_TIP)
     }
     finally {
-      below.unmount()
-    }
-
-    clearNuxtData()
-    const sub = worthIt()
-    sub.creditPeriod = { from: '2026-12-17T12:00:00Z', value: 40.00, unpricedTokens: 0, turns: 150 }
-    stub({ subscriptions: [sub] })
-    const above = await mountPanel()
-    try {
-      const card = above.find('[data-testid="subscription-card-ollama-cloud"]')
-      await until(() => card.find('[data-testid="subscription-credits-trigger"]').exists())
-      expect(await tipOf(card.find('[data-testid="subscription-credits-trigger"]').element as HTMLElement, 'subscription-credits-tip'))
-        .toBe(`${credits} $40.00 at the same rates.`)
-    }
-    finally {
-      above.unmount()
+      wrapper.unmount()
     }
   })
 
@@ -637,12 +622,12 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     try {
       const card = () => wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       await until(() => card().find('[data-testid="subscription-credits"]').exists())
-      expect(squash(card().find('[data-testid="subscription-credits"]').text())).toBe('Credits used $31.80 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
+      expect(squash(card().find('[data-testid="subscription-credits"]').text())).toBe('Whole account Credits used $31.80 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
 
       included = 250
       await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
-      await until(() => squash(card().find('[data-testid="subscription-credits"]').text()).startsWith('Credits used $50.00'))
-      expect(squash(card().find('[data-testid="subscription-credits"]').text())).toBe('Credits used $50.00 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
+      await until(() => squash(card().find('[data-testid="subscription-credits"]').text()).startsWith('Whole account Credits used $50.00'))
+      expect(squash(card().find('[data-testid="subscription-credits"]').text())).toBe('Whole account Credits used $50.00 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
     }
     finally {
       wrapper.unmount()
@@ -666,7 +651,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const sub = worthIt()
     sub.startedAt = '2026-12-20'
     sub.windows = (['7d', '30d', 'all'] as const).map(k => win(k, { from: started, days: 2.5, fee: 100 * 2.5 / 30, startKind: 'start-date' }))
-    sub.creditPeriod = null
+    sub.accountShare = null
     stub({ subscriptions: [sub], rows: [] })
     const wrapper = await mountPanel()
     try {
@@ -685,7 +670,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     sub.firstTurnAt = null
     sub.windows = [win('7d', {}), win('30d', {}),
       win('all', { from: '2026-12-22T12:00:00Z', days: 0, fee: 0, startKind: 'none' })]
-    sub.creditPeriod = null
+    sub.accountShare = null
     stub({ subscriptions: [sub], rows: [] })
     const wrapper = await mountPanel()
     try {
@@ -704,7 +689,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const resetAt = '2026-12-20T12:00:00Z'
     const sub = worthIt()
     sub.windows = (['7d', '30d', 'all'] as const).map(k => win(k, { from: resetAt, days: 2, fee: 100 * 2 / 30, startKind: 'reset' }))
-    sub.creditPeriod = null
+    sub.accountShare = null
     stub({ subscriptions: [sub], rows: [], resetAt })
     const wrapper = await mountPanel()
     try {
@@ -874,45 +859,19 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     return { ...row, amounts: squash(row.amounts) }
   }
 
-  it('weighs the credit Ollama counts as spent this period against the fee so far, with JClaw\'s estimate beside it', async () => {
+  it('weighs the credit Ollama counts as spent this period against the fee so far, as the whole account\'s figure', async () => {
     stub({ subscriptions: [worthIt()], plan: READ_FIVE_DAYS_IN })
     const wrapper = await mountPanel()
     try {
       expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Worth it',
-        figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far · JClaw\'s estimate $25.30' })
-      expect(wrapper.find('[data-testid="verdict-account-note"]').text())
-        .toBe('Ollama\'s count for the whole account: every key and device, use outside JClaw included.')
+        figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far' })
+      expect(wrapper.find('[data-testid="verdict-period"] [data-testid="scope-chip-account"]').text()).toBe('Whole account')
       expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
         'Billing period · 5 of 31 days: Worth it Credit spent $31.80 Fee so far $16.67 Ratio · net 1.91× · +$15.13 '
-        + 'JClaw\'s estimate $25.30 '
         + 'Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30. '
         + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $31.80 of $300.00, for the '
         + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
-        + 'this verdict is never Can\'t tell. '
-        + 'JClaw\'s estimate is what its own Ollama Cloud turns since Dec 17, 2026 would cost at Ollama\'s published rates.')
-    }
-    finally {
-      wrapper.unmount()
-    }
-  })
-
-  it('takes JClaw\'s estimate from the period start, past the reset, once measured from the start date, in Credits used too', async () => {
-    const sub = worthIt()
-    sub.creditPeriod = { from: RESET_AT, value: 4.10, unpricedTokens: 0, turns: 20 }
-    sub.measureFrom = 'start-date'
-    sub.verdictWindows = worthIt().windows
-    sub.verdictCreditPeriod = { from: '2026-12-17T12:00:00Z', value: 7.25, unpricedTokens: 0, turns: 35 }
-    stub({ subscriptions: [sub], resetAt: RESET_AT,
-      plan: { ...READ_FIVE_DAYS_IN, credit: { ...CREDIT_PLAN.credit, includedUsd: 290 } } })
-    const wrapper = await mountPanel()
-    try {
-      expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5 of 31 days', state: 'Not worth it',
-        figures: '0.60× · −$6.67', amounts: '$10.00 spent vs $16.67 fee so far · JClaw\'s estimate $7.25' })
-      const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
-      expect(await tipOf(card.find('[data-testid="subscription-credits-trigger"]').element as HTMLElement, 'subscription-credits-tip'))
-        .toBe('Ollama\'s own count of the plan\'s included credit used since Dec 17, 2026, for the whole account. '
-          + 'It renews Jan 17, 2027. JClaw\'s turns since Dec 17, 2026 come to $7.25 at the same rates. '
-          + 'The rest is use of the account outside JClaw, or turns JClaw could not price.')
+        + 'this verdict is never Can\'t tell.')
     }
     finally {
       wrapper.unmount()
@@ -930,35 +889,6 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     }
     finally {
       wrapper.unmount()
-    }
-  })
-
-  it('shows the billing period with no estimate without published rates, and a floor when turns had no price', async () => {
-    const unrated = worthIt()
-    unrated.creditPeriod = null
-    stub({ subscriptions: [unrated], plan: READ_FIVE_DAYS_IN })
-    const none = await mountPanel()
-    try {
-      expect((await billingRow(none)).amounts).toBe('$31.80 spent vs $16.67 fee so far')
-      expect(await tipOf(none.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
-        .not.toContain('JClaw\'s estimate')
-    }
-    finally {
-      none.unmount()
-    }
-
-    clearNuxtData()
-    const partly = worthIt()
-    partly.creditPeriod = { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 5_000_000, turns: 120 }
-    stub({ subscriptions: [partly], plan: READ_FIVE_DAYS_IN })
-    const floor = await mountPanel()
-    try {
-      expect((await billingRow(floor)).amounts).toBe('$31.80 spent vs $16.67 fee so far · JClaw\'s estimate ≥ $25.30')
-      expect(await tipOf(floor.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period'))
-        .toContain('JClaw\'s estimate ≥ $25.30')
-    }
-    finally {
-      floor.unmount()
     }
   })
 
@@ -998,7 +928,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
 
   function chargedLate(): SubscriptionValue {
     const sub = worthIt()
-    sub.creditPeriod = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12 }
+    sub.accountShare = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12, byModel: null }
     return sub
   }
 
@@ -1011,17 +941,15 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
     const wrapper = await mountPanel()
     try {
       expect(await billingRow(wrapper)).toEqual({ label: 'Billing period · 5.1 of 31 days', state: 'Worth it',
-        figures: '5.14× · +$6.48', amounts: `$8.04 spent vs $1.57 fee since charging began ${at} · JClaw's estimate $3.42` })
+        figures: '5.14× · +$6.48', amounts: `$8.04 spent vs $1.57 fee since charging began ${at}` })
       expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
         'Billing period · 5.1 of 31 days: Worth it Credit spent $8.04 Fee since charging began $1.57 '
-        + 'Ratio · net 5.14× · +$6.48 JClaw\'s estimate $3.42 '
+        + 'Ratio · net 5.14× · +$6.48 '
         + `Dec 17, 2026 – Jan 17, 2027, 5.1 days so far. Ollama began charging this account in dollars on ${at}, `
         + 'so the fee counts from then: $100.00/mo × 0.47 ÷ 30. '
         + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $8.04 of $300.00, for the '
         + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
-        + 'this verdict is never Can\'t tell. '
-        + `JClaw's estimate is what its own Ollama Cloud turns since ${formatDay('2026-12-22T03:00:00Z')} would cost at Ollama's `
-        + 'published rates.')
+        + 'this verdict is never Can\'t tell.')
     }
     finally {
       wrapper.unmount()
@@ -1035,15 +963,13 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       const wrapper = await mountPanel()
       try {
         expect(await billingRow(wrapper), String(creditChargedFrom)).toEqual({ label: 'Billing period · 5 of 31 days',
-          state: 'Worth it', figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far · JClaw\'s estimate $25.30' })
+          state: 'Worth it', figures: '1.91× · +$15.13', amounts: '$31.80 spent vs $16.67 fee so far' })
         expect(await tipOf(wrapper.find('[data-testid="verdict-period"]').element as HTMLElement, 'verdict-tip-period')).toBe(
           'Billing period · 5 of 31 days: Worth it Credit spent $31.80 Fee so far $16.67 Ratio · net 1.91× · +$15.13 '
-          + 'JClaw\'s estimate $25.30 '
           + 'Dec 17, 2026 – Jan 17, 2027, 5 days so far; the fee so far is $100.00/mo × 5 ÷ 30. '
           + 'Credit spent is Ollama\'s own count of the plan\'s included credit used this period, $31.80 of $300.00, for the '
           + 'whole account: every key and device, use outside JClaw included. It is Ollama\'s own count, not an estimate, so '
-          + 'this verdict is never Can\'t tell. '
-          + 'JClaw\'s estimate is what its own Ollama Cloud turns since Dec 17, 2026 would cost at Ollama\'s published rates.')
+          + 'this verdict is never Can\'t tell.')
       }
       finally {
         wrapper.unmount()
@@ -1074,14 +1000,14 @@ describe('Chat Cost — subscription tiles and their cards (JF-1400)', () => {
         win('all', { fee: fee20('all'), turns: 90, tokens: 30 * M, value: 30, unpricedTokens: 4 * M, unpricedModels: ['odd-model'],
           models: [planModel(26 * M, 30)] }),
       ],
-      creditPeriod: null, measureFrom: 'reset', verdictWindows: null, verdictCreditPeriod: null,
+      measureFrom: 'reset', verdictWindows: null, accountShare: null,
     }
   }
   function unrated(): SubscriptionValue {
     return {
       provider: 'custom-compat', monthlyUsd: 20, startedAt: null, firstTurnAt: null, ratesFetchedAt: null,
       windows: (['7d', '30d', 'all'] as const).map(k => win(k, { value: null, fee: fee20(k) })),
-      creditPeriod: null, measureFrom: 'reset', verdictWindows: null, verdictCreditPeriod: null,
+      measureFrom: 'reset', verdictWindows: null, accountShare: null,
     }
   }
   function stubThree() {
@@ -1250,6 +1176,205 @@ describe('Chat Cost — subscription tiles and their cards (JF-1400)', () => {
     }
     finally {
       gone.unmount()
+    }
+  })
+})
+
+/**
+ * JF-1428: this instance's share of what Ollama counts for the whole account, over the span Ollama's count covers, as
+ * mockup M7 draws it. Built on the live reading of 2026-12-22: Ollama counted $8.04 since charging began at 03:00Z.
+ */
+describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
+  beforeEach(() => {
+    clearNuxtData()
+    localStorage.clear()
+  })
+
+  const CHARGED_FROM = '2026-12-22T03:00:00Z'
+  const LIVE_READING = {
+    ...CREDIT_PLAN,
+    credit: { ...CREDIT_PLAN.credit, includedUsd: 291.95683, periodFrom: '2026-12-17T11:15:41Z', periodUntil: '2027-01-17T11:15:41Z' },
+    creditChargedFrom: CHARGED_FROM,
+    fetchedAt: '2026-12-22T14:16:20Z',
+  }
+
+  function live(): SubscriptionValue {
+    const sub = worthIt()
+    sub.accountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, byModel: {
+      from: CHARGED_FROM, to: '2026-12-22T14:16:20Z', models: [
+        { model: 'kimi-k3.1-pro', value: 2.78, unpricedTokens: 0, accountUsd: 4.20 },
+        { model: 'glm-5.3-flash', value: 0, unpricedTokens: 0, accountUsd: 1.75 },
+        { model: 'deepseek-v4.1-flash:1214', value: 0.64, unpricedTokens: 0, accountUsd: 1.56 },
+        { model: 'web_search', value: null, unpricedTokens: 0, accountUsd: 0.52 },
+      ] } }
+    return sub
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const section = (wrapper: any) => wrapper.find('[data-testid="subscription-card-ollama-cloud"] [data-testid="account-share"]')
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const cells = (table: any) => table.findAll('tr').map((r: any) => r.findAll('th, td').map((c: any) => squash(c.text())))
+
+  it('shows this instance\'s share of the account since charging began, split by model, each block naming its scope', async () => {
+    stub({ subscriptions: [live()], plan: LIVE_READING, timezone: 'Asia/Kuala_Lumpur' })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(s.find('[data-testid="account-share-span"]').text()).toBe('Since charging began · 22 Dec 2026 · 11 am · 11.3 hours')
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('43%')
+      expect(s.find('[data-testid="account-share-caption"]').text())
+        .toBe('of this Ollama Cloud account\'s spend came from this JClaw instance')
+      expect(s.find('[data-testid="share-bar"]').attributes('aria-label'))
+        .toBe('This instance 43%, $3.42; rest of the account 57%, $4.62')
+      expect(cells(s.find('[data-testid="account-share-ledger"]'))).toEqual([
+        ['Scope', 'Counted by', 'Spend', 'Share', 'Against the fee'],
+        ['This instance', 'JClaw, from its own turns at Ollama\'s rates', '$3.42', '43%', '2.18×'],
+        ['Rest of the account', 'The difference: other keys, and any use this instance did not price', '$4.62', '57%', '—'],
+        ['Whole account', 'Ollama, its own count for every key', '$8.04', '100%', '5.14×'],
+      ])
+      expect(squash(s.find('[data-testid="account-share-fee-note"]').text()))
+        .toBe('Against the fee: each spend ÷ $1.57, what the $100.00 monthly fee comes to over the span.')
+      expect(s.find('[data-testid="account-share-ahead"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-floor"]').exists()).toBe(false)
+
+      expect(cells(s.find('[data-testid="account-share-models"]'))).toEqual([
+        ['Model', 'This instance\'s share', 'This instance', 'Whole account'],
+        ['kimi-k3.1-pro', '66%', '$2.78', '$4.20'],
+        ['glm-5.3-flash', '0%', '$0.00', '$1.75'],
+        ['deepseek-v4.1-flash:1214', '41%', '$0.64', '$1.56'],
+        ['web_search', '—', '—', '$0.52'],
+      ])
+      const glm = s.find('[data-testid="account-share-model-glm-5.3-flash"]')
+      expect([glm.find('[data-testid="share-bar-instance"]').exists(), glm.find('[data-testid="share-bar-rest"]').exists()])
+        .toEqual([false, true])
+      expect(squash(s.find('[data-testid="account-share-dashes"]').text()))
+        .toBe('A dash for this instance: Ollama\'s rates do not list it, so JClaw does not count it.')
+
+      const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
+      expect(card.findAll('[data-testid="scope-chip-instance"]').map(c => c.text()))
+        .toEqual(['This instance', 'This instance', 'This instance'])
+      expect(card.findAll('[data-testid="scope-chip-account"]').map(c => c.text())).toEqual(['Whole account', 'Whole account'])
+
+      const tile = wrapper.find('[data-testid="subscription-provider-ollama-cloud"]')
+      expect(tile.find('[data-testid="subscription-tile-scope-ollama-cloud"]').text()).toBe('This instance')
+      expect(squash(tile.find('[data-testid="subscription-tile-share-ollama-cloud"]').text()))
+        .toBe('43% of the account\'s spend since charging began')
+
+      expect(squash(wrapper.find('[data-testid="subscription-table-scope"]').text())).toBe('This instance Turns since Nov 22, 2026')
+      const header = wrapper.find('[data-testid="subscription-table"] thead').findAll('th').map(th => squash(th.text()))
+      expect(header.at(-1)).toBe('Fee share')
+      expect(wrapper.find('button[aria-label="Fee share column information"]').exists()).toBe(true)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows no share, never 0%, while Ollama counts no spend for the account', async () => {
+    stub({ subscriptions: [worthIt()], plan: { ...CREDIT_PLAN, credit: { ...CREDIT_PLAN.credit, includedUsd: 300 } },
+      timezone: 'Asia/Kuala_Lumpur' })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(s.find('[data-testid="account-share-span"]').text()).toBe('This billing period · 17 Dec 2026 · 8 pm · 4.9 days')
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('—')
+      expect(s.find('[data-testid="account-share-caption"]').text()).toBe('no share yet')
+      expect(squash(s.find('[data-testid="account-share-none"]').text()))
+        .toBe('Ollama counts no spend for the account since 17 Dec 2026 · 8 pm, so there is no share to show.')
+      expect(s.find('[data-testid="share-bar"]').findAll('span').length).toBe(0)
+      expect(s.find('[data-testid="account-share-ledger"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('marks a floor for unpriced tokens, and shows 100% and a $0 rest while this instance\'s estimate is ahead', async () => {
+    const unpriced = worthIt()
+    unpriced.accountShare = { ...unpriced.accountShare!, unpricedTokens: 1_200_000 }
+    stub({ subscriptions: [unpriced] })
+    const floor = await mountPanel()
+    try {
+      await until(() => section(floor).exists())
+      const s = section(floor)
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 80%')
+      expect(cells(s.find('[data-testid="account-share-ledger"]'))[1]).toEqual(
+        ['This instance', 'JClaw, from its own turns at Ollama\'s rates', '≥ $25.30', '≥ 80%', '≥ 1.56×'])
+      expect(squash(s.find('[data-testid="account-share-floor"]').text()))
+        .toBe('1.2M of this instance\'s tokens have no published price, so its spend and its share are at least these.')
+    }
+    finally {
+      floor.unmount()
+    }
+
+    clearNuxtData()
+    const ahead = worthIt()
+    ahead.accountShare = { ...ahead.accountShare!, value: 40 }
+    stub({ subscriptions: [ahead] })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('100%')
+      expect(cells(s.find('[data-testid="account-share-ledger"]'))[2]).toEqual(
+        ['Rest of the account', 'The difference: other keys, and any use this instance did not price', '$0.00', '0%', '—'])
+      expect(squash(s.find('[data-testid="account-share-ahead"]').text())).toBe('This instance\'s estimate is $8.20 above '
+        + 'Ollama\'s count, so the share shows 100% and the rest of the account $0.00 until the two agree.')
+      expect(s.find('[data-testid="share-bar-rest"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('names where the rows by model start when the history\'s day does, and says when there are none yet', async () => {
+    const earlier = worthIt()
+    earlier.accountShare = { ...earlier.accountShare!, byModel: { from: '2026-12-17T00:00:00Z', to: '2026-12-22T09:00:00Z',
+      models: [{ model: 'kimi-k3.1-pro', value: 25.30, unpricedTokens: 0, accountUsd: 31.80 }] } }
+    stub({ subscriptions: [earlier], timezone: 'Asia/Kuala_Lumpur' })
+    const from = await mountPanel()
+    try {
+      await until(() => section(from).exists())
+      expect(squash(section(from).text())).toContain('How much of each model\'s spend is this instance, the most spent '
+        + 'first; from 17 Dec 2026 · 8 am, where Ollama\'s history starts the day')
+      expect(section(from).find('[data-testid="account-share-dashes"]').exists()).toBe(false)
+    }
+    finally {
+      from.unmount()
+    }
+
+    clearNuxtData()
+    stub({ subscriptions: [worthIt()] })
+    const none = await mountPanel()
+    try {
+      await until(() => section(none).exists())
+      expect(section(none).find('[data-testid="account-share-no-models"]').text())
+        .toBe('No figures by model from Ollama\'s history yet.')
+      expect(section(none).find('[data-testid="account-share-models"]').exists()).toBe(false)
+    }
+    finally {
+      none.unmount()
+    }
+  })
+
+  it('leaves the fee out of the share without a monthly fee', async () => {
+    const unpaid = worthIt()
+    unpaid.monthlyUsd = 0
+    unpaid.windows = unpaid.windows.map(w => ({ ...w, fee: 0 }))
+    stub({ subscriptions: [unpaid], providers: [{ name: 'ollama-cloud', monthly: 0 }] })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(cells(s.find('[data-testid="account-share-ledger"]'))[0]).toEqual(['Scope', 'Counted by', 'Spend', 'Share'])
+      expect(s.find('[data-testid="account-share-fee-note"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('80%')
+    }
+    finally {
+      wrapper.unmount()
     }
   })
 })

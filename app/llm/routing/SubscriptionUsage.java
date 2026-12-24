@@ -199,6 +199,8 @@ public final class SubscriptionUsage {
     private record Balance(Map<String, Double> windows, Map<String, Instant> resetsAt, @Nullable Credit credit) {}
 
     static final Duration TTL = Duration.ofSeconds(60);
+    /** A history read longer ago than this is too far behind the turns it would be set beside. */
+    static final Duration CACHED_HISTORY_MAX_AGE = Duration.ofMinutes(10);
     /** How long the router's own read stands while its provider reports neither quota windows nor included credit. */
     static final Duration GUARD_OFF_RECHECK = Duration.ofHours(1);
     static final Duration MODEL_QUOTA_COOLDOWN = Duration.ofMinutes(60);
@@ -292,6 +294,29 @@ public final class SubscriptionUsage {
         }
         var snapshot = fresh(config, range);
         return snapshot != null && snapshot.fetchedAt().plus(TTL).isAfter(AppClock.now()) ? snapshot : null;
+    }
+
+    /**
+     * {@code config}'s last request history over {@code range}, starting a read in the background once it is a minute
+     * old: for a page that polls, as Chat Cost does, and shows the next read on its next tick rather than wait on
+     * ollama.com. Null before a first read lands, once the last is older than {@link #CACHED_HISTORY_MAX_AGE}, and for
+     * a provider not on ollama.com.
+     */
+    public static @Nullable Snapshot cachedHistory(ProviderConfig config, Range range) {
+        if (!hasUsageSource(config)) return null;
+        var key = new Key(config.name(), range);
+        if (isStale(key) && IN_FLIGHT.add(key)) {
+            Thread.ofVirtual().name("router-usage").start(() -> {
+                try {
+                    fresh(config, range);
+                } finally {
+                    IN_FLIGHT.remove(key);
+                }
+            });
+        }
+        var snapshot = SNAPSHOTS.get(key);
+        return snapshot != null && snapshot.fetchedAt().plus(CACHED_HISTORY_MAX_AGE).isAfter(AppClock.now())
+                ? snapshot : null;
     }
 
     /** Fetch {@code config}'s usage now. Returns the stored snapshot, or null when the source gave nothing usable. */
@@ -716,6 +741,17 @@ public final class SubscriptionUsage {
     public static void putSnapshotForTest(String provider, Snapshot snapshot) {
         var key = new Key(provider, null);
         SNAPSHOTS.put(key, snapshot);
+        LAST_ATTEMPT.put(key, AppClock.now());
+    }
+
+    /**
+     * {@code snapshot} as a fresh read of {@code provider}'s history over {@code range}, or a read that found nothing when
+     * it is null: either way no read of ollama.com starts for a minute, which a test's canned transport could not reach.
+     */
+    public static void putHistoryForTest(String provider, Range range, @Nullable Snapshot snapshot) {
+        var key = new Key(provider, range);
+        if (snapshot != null) SNAPSHOTS.put(key, snapshot);
+        else SNAPSHOTS.remove(key);
         LAST_ATTEMPT.put(key, AppClock.now());
     }
 

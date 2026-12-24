@@ -6,6 +6,7 @@ import services.OllamaCloudRates.ModelRates;
 import services.OllamaCloudRates.Rates;
 import services.SubscriptionValue;
 import services.SubscriptionValue.MeasureFrom;
+import services.SubscriptionValue.ModelShare;
 import services.SubscriptionValue.Plan;
 import services.SubscriptionValue.ProviderValue;
 import services.SubscriptionValue.Turn;
@@ -23,8 +24,9 @@ import java.util.stream.Collectors;
 /**
  * JF-1353: each subscription window's fee and its turns' value at Ollama's published prices, each turn priced at the
  * rate for when it ran. JF-1375: the verdict windows a plan measured from its start date gets beside them. JF-1390: the
- * credit period's estimate from when its provider began charging in dollars. Pure: the clock, the prices and the turns
- * are the test's.
+ * credit period counted from when its provider began charging in dollars. JF-1428: this instance's part of the account's
+ * count, over the span that count covers, and by model beside Ollama's history. Pure: the clock, the prices, the history
+ * and the turns are the test's.
  */
 class SubscriptionValueTest extends UnitTest {
 
@@ -215,7 +217,7 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     @Test
-    void aResetAfterTheStartDateStartsEveryWindowItReachesAndTheCreditPeriod() {
+    void aResetAfterTheStartDateStartsEveryWindowItReachesButNotTheAccountShare() {
         var reset = Instant.parse("2026-12-20T00:00:00Z");
         var value = compute(plan("2026-03-17"), TURNS, reset, NOW);
 
@@ -226,21 +228,22 @@ class SubscriptionValueTest extends UnitTest {
             assertEquals(2.625, w.days(), CENT);
             assertEquals(4, w.turns(), key);
         }
-        var credit = value.creditPeriod();
-        assertEquals("2026-12-20T00:00:00Z", credit.from());
-        assertEquals(0.1848 + 0.24 + CLEF_INPUT, credit.value(), CENT);
-        assertEquals(310_000 + 10, credit.unpricedTokens());
-        assertEquals(4, credit.turns());
+        var share = value.accountShare();
+        assertEquals("2026-12-17T00:00:00Z", share.from(), "Ollama's count of the period knows of no reset");
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, share.value(), CENT);
+        assertEquals(310_000 + 10, share.unpricedTokens());
+        assertEquals(5, share.turns(), "the off-peak turn of Dec 19 ran before the reset and still counts");
     }
 
     @Test
-    void theCreditPeriodValuesJClawsTurnsSinceItBegan() {
-        var credit = compute(plan("2026-03-17"), TURNS, null, NOW).creditPeriod();
+    void theAccountShareValuesThisInstancesTurnsSinceTheCreditPeriodBegan() {
+        var share = compute(plan("2026-03-17"), TURNS, null, NOW).accountShare();
 
-        assertEquals("2026-12-17T00:00:00Z", credit.from());
-        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, credit.value(), CENT);
-        assertEquals(310_000 + 10, credit.unpricedTokens());
-        assertEquals(5, credit.turns());
+        assertEquals("2026-12-17T00:00:00Z", share.from());
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, share.value(), CENT);
+        assertEquals(310_000 + 10, share.unpricedTokens());
+        assertEquals(5, share.turns());
+        assertNull(share.byModel(), "no history read at hand");
     }
 
     @Test
@@ -250,32 +253,32 @@ class SubscriptionValueTest extends UnitTest {
                 100_000);
         var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom(periodFrom), MeasureFrom.RESET);
 
-        var credit = compute(plan, List.of(onItsFirstDay), null, NOW).creditPeriod();
+        var share = compute(plan, List.of(onItsFirstDay), null, NOW).accountShare();
 
-        assertEquals(periodFrom.toString(), credit.from());
-        assertEquals(1, credit.turns());
-        assertEquals(0.2, credit.value(), CENT);
+        assertEquals(periodFrom.toString(), share.from());
+        assertEquals(1, share.turns());
+        assertEquals(0.2, share.value(), CENT);
     }
 
     @Test
-    void aPeriodChargedLateCountsJClawsEstimateFromWhenChargingBegan() {
+    void aPeriodChargedLateCountsTheShareFromWhenChargingBeganWhateverTheResetOrTheChoice() {
         var periodFrom = periodFrom(Instant.parse("2026-12-17T00:00:00Z"));
         var chargedFrom = Instant.parse("2026-12-21T13:00:00Z");
 
         var value = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom, MeasureFrom.RESET, chargedFrom),
                 TURNS, null, NOW);
 
-        var credit = value.creditPeriod();
-        assertEquals("2026-12-21T13:00:00Z", credit.from());
-        assertEquals(3, credit.turns(), "the clef turns at 13:00 and 13:30 and the flash turn at 14:00; none before");
-        assertEquals(0.1848 + 0.24 + CLEF_INPUT, credit.value(), CENT);
-        assertEquals(10, credit.unpricedTokens());
+        var share = value.accountShare();
+        assertEquals("2026-12-21T13:00:00Z", share.from());
+        assertEquals(3, share.turns(), "the clef turns at 13:00 and 13:30 and the flash turn at 14:00; none before");
+        assertEquals(0.1848 + 0.24 + CLEF_INPUT, share.value(), CENT);
+        assertEquals(10, share.unpricedTokens());
 
-        var measured = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom, MeasureFrom.START_DATE,
-                chargedFrom), TURNS, Instant.parse("2026-12-21T13:30:00Z"), NOW);
-        assertEquals("2026-12-21T13:30:00Z", measured.creditPeriod().from(), "a later reset still cuts it");
-        assertEquals("2026-12-21T13:00:00Z", measured.verdictCreditPeriod().from(), "measured from the start date too");
-        assertEquals(3, measured.verdictCreditPeriod().turns());
+        for (var measureFrom : MeasureFrom.values()) {
+            var measured = compute(new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), periodFrom, measureFrom,
+                    chargedFrom), TURNS, Instant.parse("2026-12-21T13:30:00Z"), NOW);
+            assertEquals(share, measured.accountShare(), "a later reset, " + measureFrom);
+        }
     }
 
     @Test
@@ -295,10 +298,10 @@ class SubscriptionValueTest extends UnitTest {
         var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
                 periodFrom(Instant.parse("2026-11-01T00:00:00Z")), MeasureFrom.RESET);
 
-        var credit = compute(plan, TURNS, null, NOW).creditPeriod();
+        var share = compute(plan, TURNS, null, NOW).accountShare();
 
-        assertEquals("2026-11-21T15:00:00Z", credit.from());
-        assertEquals(6, credit.turns());
+        assertEquals("2026-11-21T15:00:00Z", share.from());
+        assertEquals(6, share.turns());
     }
 
     @Test
@@ -342,7 +345,7 @@ class SubscriptionValueTest extends UnitTest {
         assertEquals(30d * 7 / 30, week.fee(), CENT);
         assertNull(week.models().getFirst().value());
         assertNull(value.ratesFetchedAt());
-        assertNull(value.creditPeriod());
+        assertNull(value.accountShare());
     }
 
     @Test
@@ -417,7 +420,6 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals("reset", value.measureFrom());
         assertNull(value.verdictWindows());
-        assertNull(value.verdictCreditPeriod());
     }
 
     @Test
@@ -429,7 +431,7 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals("start-date", value.measureFrom());
         assertEquals(underReset.windows(), value.windows(), "the windows and fees Chat Cost's tables bill");
-        assertEquals(underReset.creditPeriod(), value.creditPeriod());
+        assertEquals(underReset.accountShare(), value.accountShare());
         assertEquals("reset", window(value, "all").startKind());
         assertEquals(5, window(value, "all").turns());
 
@@ -477,18 +479,17 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     @Test
-    void measuredFromTheStartDateJClawsCreditPeriodEstimateCountsFromThePeriodStartPastTheReset() {
-        var value = compute(plan("2026-03-17", MeasureFrom.START_DATE), TURNS, Instant.parse("2026-12-20T00:00:00Z"),
-                NOW);
+    void neitherTheResetNorTheMeasureFromChoiceMovesTheAccountShare() {
+        var unmoved = compute(plan("2026-03-17"), TURNS, null, NOW).accountShare();
 
-        var cut = value.creditPeriod();
-        assertEquals("2026-12-20T00:00:00Z", cut.from(), "creditPeriod keeps its meaning");
-        assertEquals(4, cut.turns());
-        var estimate = value.verdictCreditPeriod();
-        assertEquals("2026-12-17T00:00:00Z", estimate.from());
-        assertEquals(5, estimate.turns());
-        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT, estimate.value(), CENT);
-        assertEquals(310_000 + 10, estimate.unpricedTokens());
+        for (var measureFrom : MeasureFrom.values()) {
+            for (var reset : new Instant[] {null, Instant.parse("2026-12-20T00:00:00Z")}) {
+                var share = compute(plan("2026-03-17", measureFrom), TURNS, reset, NOW).accountShare();
+                assertEquals(unmoved, share, measureFrom + " with reset " + reset);
+            }
+        }
+        assertEquals("2026-12-17T00:00:00Z", unmoved.from());
+        assertEquals(5, unmoved.turns());
     }
 
     @Test
@@ -500,18 +501,144 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals("start-date", value.measureFrom());
         assertNull(value.verdictWindows());
-        assertNull(value.verdictCreditPeriod());
         assertEquals(underReset.windows(), value.windows());
     }
 
     @Test
-    void measuredFromAStartDateAfterThePeriodStartJClawsEstimateCountsFromTheStartDate() {
+    void aStartDateAfterThePeriodStartLeavesTheShareCountingFromThePeriodStart() {
         var value = compute(plan("2026-12-20", MeasureFrom.START_DATE), TURNS, null, NOW);
 
-        var estimate = value.verdictCreditPeriod();
-        assertEquals("2026-12-20T00:00:00Z", estimate.from());
-        assertEquals(4, estimate.turns(), "the off-peak turn of Dec 19 ran before the subscription began");
-        assertEquals(0.1848 + 0.24 + CLEF_INPUT, estimate.value(), CENT);
-        assertEquals("2026-12-17T00:00:00Z", value.creditPeriod().from(), "creditPeriod keeps its meaning");
+        var share = value.accountShare();
+        assertEquals("2026-12-17T00:00:00Z", share.from(), "Ollama counts the account from the period's start");
+        assertEquals(5, share.turns(), "the off-peak turn of Dec 19 is in Ollama's count, so it is in the share");
+        assertEquals("2026-12-20T00:00:00Z", verdict(value, "all").from(), "the verdicts still start at the start date");
+    }
+
+    private static final Instant READ_AT = Instant.parse("2026-12-22T14:59:00Z");
+
+    private static SubscriptionUsage.Group charged(String model, double usd) {
+        return new SubscriptionUsage.Group(model, 1, usd);
+    }
+
+    private static SubscriptionUsage.Group countsOnly(String model) {
+        return new SubscriptionUsage.Group(model, 1, null);
+    }
+
+    /** One UTC day of Ollama's history, still running when {@link #READ_AT} falls on it. */
+    private static SubscriptionUsage.Bucket day(String date, SubscriptionUsage.Group... groups) {
+        var from = Instant.parse(date + "T00:00:00Z");
+        var until = from.plus(Duration.ofDays(1));
+        return new SubscriptionUsage.Bucket(from, until, groups.length, until.isAfter(READ_AT), List.of(groups));
+    }
+
+    private static SubscriptionUsage.Snapshot history(SubscriptionUsage.Bucket... buckets) {
+        return new SubscriptionUsage.Snapshot(Map.of(), Map.of(), null,
+                new SubscriptionUsage.History("7d", buckets.length, List.of(buckets), List.of(), 0), READ_AT);
+    }
+
+    private static ProviderValue compute(Plan plan, List<Turn> turns, SubscriptionUsage.Snapshot history) {
+        return SubscriptionValue.compute(List.of(plan), turns, null, NOW, ZoneOffset.UTC,
+                name -> OLLAMA.equals(name) ? TABLE : null, name -> OLLAMA.equals(name) ? history : null).getFirst();
+    }
+
+    private static List<String> names(List<ModelShare> models) {
+        return models.stream().map(ModelShare::model).toList();
+    }
+
+    private static void assertModel(ModelShare actual, String model, Double value, long unpricedTokens,
+                                    Double accountUsd) {
+        assertEquals(model, actual.model());
+        if (value == null) assertNull(actual.value(), model);
+        else assertEquals(value, actual.value(), CENT, model);
+        assertEquals(unpricedTokens, actual.unpricedTokens(), model);
+        if (accountUsd == null) assertNull(actual.accountUsd(), model);
+        else assertEquals(accountUsd, actual.accountUsd(), CENT, model);
+    }
+
+    @Test
+    void byModelPairsEachModelWithWhatTheWholeAccountSpentOnItOverOneSpanMostSpentFirst() {
+        var turns = new ArrayList<>(TURNS);
+        turns.add(turn("2026-12-22T14:59:30Z", "deepseek-v4.1-flash", 100_000, 0, 0, 100_000));
+
+        var share = compute(plan("2026-03-17"), turns, history(
+                day("2026-12-17"),
+                day("2026-12-19", charged("deepseek-v4.1-flash", 0.10), charged("kimi-k3.1-pro", 1.00)),
+                day("2026-12-21", charged("deepseek-v4.1-flash", 0.20), charged("clef", 0.25),
+                        charged("web_search", 0.05)),
+                day("2026-12-22", charged("kimi-k3.1-pro", 0.50)))).accountShare();
+
+        assertEquals(6, share.turns(), "the share runs to now, past the history's read");
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.03, share.value(), CENT);
+        var byModel = share.byModel();
+        assertEquals("2026-12-17T00:00:00Z", byModel.from());
+        assertEquals("2026-12-22T14:59:00Z", byModel.to());
+        var models = byModel.models();
+        assertEquals(List.of("kimi-k3.1-pro", "deepseek-v4.1-flash", "clef", "web_search", "minimax-m3.5"),
+                names(models));
+        assertModel(models.get(0), "kimi-k3.1-pro", 0d, 0, 1.50);
+        assertModel(models.get(1), "deepseek-v4.1-flash", 0.1848 + 0.0924, 0, 0.30);
+        assertModel(models.get(2), "clef", 0.24 + CLEF_INPUT, 10, 0.25);
+        assertModel(models.get(3), "web_search", null, 0, 0.05);
+        assertModel(models.get(4), "minimax-m3.5", null, 310_000, null);
+    }
+
+    @Test
+    void aDayBucketStraddlingTheRenewalStartsTheRowsByModelWhereItDoesOnBothSides() {
+        var turns = new ArrayList<>(TURNS);
+        turns.add(turn("2026-12-21T09:00:00Z", "kimi-k3.1-pro", 100_000, 0, 0, 100_000));
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
+                periodFrom(Instant.parse("2026-12-21T11:15:00Z")), MeasureFrom.RESET);
+
+        var share = compute(plan, turns, history(
+                day("2026-12-20", charged("kimi-k3.1-pro", 9.00)),
+                day("2026-12-21", charged("kimi-k3.1-pro", 0.40), charged("clef", 0.30)))).accountShare();
+
+        assertEquals("2026-12-21T11:15:00Z", share.from());
+        assertEquals(3, share.turns(), "the two clef turns and the flash turn; the kimi turn ran in the last period");
+        var byModel = share.byModel();
+        assertEquals("2026-12-21T00:00:00Z", byModel.from(), "Ollama's day holds its charges from before 11:15");
+        assertEquals(List.of("kimi-k3.1-pro", "clef", "deepseek-v4.1-flash"), names(byModel.models()));
+        assertModel(byModel.models().get(0), "kimi-k3.1-pro", 0.20, 0, 0.40);
+        assertModel(byModel.models().get(1), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
+        assertModel(byModel.models().get(2), "deepseek-v4.1-flash", 0.1848, 0, null);
+    }
+
+    @Test
+    void chargingThatBeganInsideADayBucketStartsTheRowsByModelWhenItBegan() {
+        var plan = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"),
+                periodFrom(Instant.parse("2026-12-17T00:00:00Z")), MeasureFrom.RESET,
+                Instant.parse("2026-12-21T13:00:00Z"));
+
+        var byModel = compute(plan, TURNS, history(day("2026-12-21", charged("clef", 0.30)))).accountShare().byModel();
+
+        assertEquals("2026-12-21T13:00:00Z", byModel.from());
+        assertEquals(List.of("clef", "deepseek-v4.1-flash"), names(byModel.models()));
+        assertModel(byModel.models().get(0), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
+        assertModel(byModel.models().get(1), "deepseek-v4.1-flash", 0.1848, 0, null);
+    }
+
+    @Test
+    void finishedBucketsThatCountRequestsAndNoDollarsStartTheRowsByModelAfterThem() {
+        var byModel = compute(plan("2026-03-17"), TURNS, history(
+                day("2026-12-19", countsOnly("deepseek-v4.1-flash")),
+                day("2026-12-20", countsOnly("minimax-m3.5")),
+                day("2026-12-21", charged("clef", 0.30)),
+                day("2026-12-22", countsOnly("kimi-k3.1-pro")))).accountShare().byModel();
+
+        assertEquals("2026-12-21T00:00:00Z", byModel.from(), "the running day's requests may not be priced yet");
+        assertEquals(List.of("clef", "deepseek-v4.1-flash"), names(byModel.models()));
+        assertModel(byModel.models().get(0), "clef", 0.24 + CLEF_INPUT, 10, 0.30);
+        assertModel(byModel.models().get(1), "deepseek-v4.1-flash", 0.1848, 0, null);
+    }
+
+    @Test
+    void aHistoryWithNoDollarChargeInTheSpanGivesNoRowsByModel() {
+        var share = compute(plan("2026-03-17"), TURNS, history(
+                day("2026-12-16", charged("clef", 5.00)),
+                day("2026-12-20", countsOnly("clef")),
+                day("2026-12-22"))).accountShare();
+
+        assertEquals(5, share.turns());
+        assertNull(share.byModel(), "Dec 16 ended before the period began");
     }
 }

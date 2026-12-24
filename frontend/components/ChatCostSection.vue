@@ -20,6 +20,8 @@ import {
 import type { Agent, RouterStatus } from '~/types/api'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
+import ScopeChip from '~/components/ScopeChip.vue'
+import ShareBar from '~/components/ShareBar.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
@@ -38,8 +40,11 @@ import {
   type MessageUsage,
 } from '~/utils/usage-cost'
 import {
+  accountSplit,
   FIGURE_TRIGGER,
+  formatDay,
   formatRatePerMillion,
+  formatShare,
   formatTokensCompact,
   hasPublishedRates,
   planLine,
@@ -235,6 +240,14 @@ watch(pending, (p) => {
 const rows = computed<FleetCostRow[]>(() => splitFailoverRows(costData.value?.rows ?? []))
 
 const resetAt = computed(() => costData.value?.resetAt ?? null)
+// The subscription table's turns: the selected window's, cut at the reset as every row is; "all" asks from 1970.
+const subscriptionTableSpan = computed(() => {
+  const since = costData.value?.since
+  const reset = resetAt.value
+  if (reset && since === reset) return `Turns since the ${formatDay(reset)} reset`
+  if (!since || Date.parse(since) <= 0) return 'Every recorded turn'
+  return `Turns since ${formatDay(since)}`
+})
 const resetting = ref(false)
 const { saveError: resetError, attempt } = useSaveAttempt()
 
@@ -921,6 +934,7 @@ const subscriptionCards = computed(() =>
       value,
       plan: value ? planLine(subscriptionPlan(providerReading(routerStatus.value, p.name)), value.monthlyUsd) : null,
       verdicts: value ? tileVerdicts(value) : [],
+      split: value ? accountSplit(value, providerReading(routerStatus.value, p.name)) : null,
       publisher: RATE_PUBLISHERS[p.name] ?? p.displayName,
       effectivePerMillion,
       // Only surface break-even alongside an effective rate — a break-even
@@ -1043,6 +1057,12 @@ const providerPaletteByName = computed<Map<string, typeof PROVIDER_PALETTE[numbe
     map.set(name, PROVIDER_PALETTE[i % PROVIDER_PALETTE.length]!)
   })
   return map
+})
+
+// The table's scope chip wears its provider's color while one subscription shows, and a neutral one beside several.
+const subscriptionTableSwatch = computed(() => {
+  const only = subscriptionCards.value.length === 1 ? subscriptionCards.value[0] : undefined
+  return only ? providerSwatchColor(only.name) : 'bg-fg-muted'
 })
 
 function providerSwatchColor(provider: string | undefined): string {
@@ -1417,6 +1437,10 @@ defineExpose({ refresh })
                           class="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs"
                         >
                           <span
+                            class="text-fg-muted"
+                            :data-testid="`subscription-tile-scope-${p.name}`"
+                          >This instance</span>
+                          <span
                             v-for="v in p.verdicts"
                             :key="v.key"
                             class="inline-flex items-center gap-1 font-semibold"
@@ -1429,6 +1453,19 @@ defineExpose({ refresh })
                               aria-hidden="true"
                             />{{ v.window }}<span class="sr-only">{{ `: ${v.look.label}, ` }}</span><span class="font-mono font-normal">{{ v.ratio }}</span>
                           </span>
+                        </span>
+                        <span
+                          v-if="p.split && p.split.share !== null"
+                          class="mt-1.5 flex items-center gap-2 text-xs text-fg-primary"
+                          :data-testid="`subscription-tile-share-${p.name}`"
+                        >
+                          <ShareBar
+                            class="w-28 shrink-0"
+                            :share="p.split.share"
+                            :swatch-class="providerSwatchColor(p.name)"
+                          />
+                          <span><span class="font-mono text-fg-strong">{{ formatShare(p.split.share, p.split.unpricedTokens > 0) }}</span>
+                            of the account's spend {{ p.split.sinceCharging ? 'since charging began' : 'this billing period' }}</span>
                         </span>
                       </template>
                       <span
@@ -1524,6 +1561,16 @@ defineExpose({ refresh })
             data-testid="subscription-table"
             class="overflow-x-auto border-t border-border"
           >
+            <p
+              class="flex flex-wrap items-center gap-2 px-4 pt-2.5 pb-2 text-xs text-fg-muted"
+              data-testid="subscription-table-scope"
+            >
+              <ScopeChip
+                scope="instance"
+                :swatch-class="subscriptionTableSwatch"
+              />
+              {{ subscriptionTableSpan }}
+            </p>
             <table class="w-full min-w-[42rem] text-xs table-fixed">
               <thead class="text-fg-muted bg-muted/20">
                 <tr>
@@ -1578,7 +1625,7 @@ defineExpose({ refresh })
                     class="text-right px-3 py-2 font-medium"
                   >
                     <span class="inline-flex items-center justify-end gap-1">
-                      <span>Cost</span>
+                      <span>Fee share</span>
                       <!-- Tooltip rendered via a teleport to body below
                            so it escapes the table wrapper's overflow-x-auto
                            clip, which implicitly clips Y too in CSS.
@@ -1595,7 +1642,7 @@ defineExpose({ refresh })
                       <button
                         type="button"
                         class="inline-flex items-center justify-center min-h-6 min-w-6 -my-1 p-0 m-0 bg-transparent border-0 cursor-help"
-                        aria-label="Cost column information"
+                        aria-label="Fee share column information"
                         @mouseenter="showCostTooltip"
                         @mouseleave="scheduleHideCostTooltip"
                         @focus="showCostTooltip"
@@ -2309,8 +2356,9 @@ defineExpose({ refresh })
         @mouseenter="keepCostTooltip"
         @mouseleave="scheduleHideCostTooltip"
       >
-        Subscription cost allocated across models by total tokens (prompt + completion + reasoning).
-        Filtered by agent or channel, a model's share is of every agent's tokens on that provider.
+        The subscription fee for the window, split across models by their tokens (prompt + completion + reasoning). It
+        is not what the provider charged: a credit plan's card shows that. Filtered by agent or channel, a model's share is
+        of every agent's tokens on that provider.
       </div>
     </Teleport>
   </div>

@@ -61,11 +61,34 @@ export interface SubscriptionWindow {
   models: SubscriptionModel[]
 }
 
-export interface SubscriptionCreditPeriod {
+export interface SubscriptionModelShare {
+  model: string
+  /** This instance's turns at the published rates; null for what the rates do not list, such as `web_search`. */
+  value: number | null
+  unpricedTokens: number
+  /** What the provider charged the whole account; null when its history names no charge for it. */
+  accountUsd: number | null
+}
+
+/** The provider's history by model beside this instance's turns, both from `from` to `to`, when it was read. */
+export interface SubscriptionByModel {
+  from: string
+  to: string
+  /** The most the account spent on first. */
+  models: SubscriptionModelShare[]
+}
+
+/**
+ * This instance's turns since the credit period began, or since the provider began charging in dollars if later (JF-1428).
+ * Neither the reset nor the measure-from choice moves it: the provider's count knows of neither.
+ */
+export interface SubscriptionAccountShare {
   from: string
   value: number
   unpricedTokens: number
   turns: number
+  /** Null while no history read is at hand, or while it shows no dollar charge over the span. */
+  byModel: SubscriptionByModel | null
 }
 
 /** `provider.<name>.subscriptionMeasureFrom`: where the verdicts start. */
@@ -80,17 +103,12 @@ export interface SubscriptionValue {
   ratesFetchedAt: string | null
   /** 7d, 30d and all, in that order, cut at the reset: the fees Chat Cost's tables bill. */
   windows: SubscriptionWindow[]
-  /**
-   * JClaw's own value since the latest of the credit period's start, when its provider began charging in dollars, and
-   * the reset.
-   */
-  creditPeriod: SubscriptionCreditPeriod | null
   /** The operator's choice, as stored. */
   measureFrom: MeasureFrom
   /** 7d, 30d and all measured from the start date, ignoring the reset; null unless measured from a start date that is set. */
   verdictWindows: SubscriptionWindow[] | null
-  /** As `creditPeriod`, but cut at the start date instead of the reset; null where `verdictWindows` is. */
-  verdictCreditPeriod: SubscriptionCreditPeriod | null
+  /** Null without a credit reading or published rates. */
+  accountShare: SubscriptionAccountShare | null
 }
 
 export const WINDOW_ORDER: SubscriptionWindowKey[] = ['7d', '30d', 'all']
@@ -169,12 +187,10 @@ export function planLine(plan: SubscriptionPlan | null, monthlyUsd: number): str
   return `${label}${monthlyUsd > 0 ? `${money(monthlyUsd)}/mo` : 'no monthly fee set'}`
 }
 
-/** JClaw's own value over the billing period, measured from where the verdicts are. */
-export function periodEstimate(sub: SubscriptionValue): SubscriptionCreditPeriod | null {
-  return sub.measureFrom === 'start-date' && sub.verdictCreditPeriod ? sub.verdictCreditPeriod : sub.creditPeriod
-}
-
 const DAY_MS = 86_400_000
+
+/** The router's last reading of a provider: its credit, when it was read and when charging in dollars began. */
+type CreditReading = Pick<RouterProviderUsage, 'credit' | 'fetchedAt'> & Partial<Pick<RouterProviderUsage, 'creditChargedFrom'>>
 
 export interface BillingPeriod {
   from: string
@@ -189,8 +205,6 @@ export interface BillingPeriod {
   /** Null when the reading gives no end. */
   periodDays: number | null
   kind: Exclude<VerdictKind, 'cant-tell'>
-  /** JClaw's own turns over the period at the published rates; null without them. */
-  estimate: SubscriptionCreditPeriod | null
   /** When the provider began charging the account in dollars, set only when later than `from`. */
   chargedFrom?: string
   /** Fractional days the fee counts since `chargedFrom`, never past the period's end; set with it. */
@@ -203,9 +217,7 @@ export interface BillingPeriod {
  * start. The count is the provider's, not an estimate, and account-wide, so there is no Can't tell. Null unless the
  * reading is a credit plan with an allowance above 0, what is left of it and a period start, and a fee is set.
  */
-export function billingPeriod(sub: SubscriptionValue,
-  reading: Pick<RouterProviderUsage, 'credit' | 'fetchedAt'> & Partial<Pick<RouterProviderUsage, 'creditChargedFrom'>>
-    | null): BillingPeriod | null {
+export function billingPeriod(sub: SubscriptionValue, reading: CreditReading | null): BillingPeriod | null {
   const c = reading?.credit
   const asOf = reading?.fetchedAt
   if (!c || !asOf || c.allowanceUsd === null || c.allowanceUsd <= 0 || c.includedUsd === null || !c.periodFrom
@@ -229,9 +241,81 @@ export function billingPeriod(sub: SubscriptionValue,
     elapsedDays,
     periodDays,
     kind: spent >= feeSoFar ? 'worth' : 'not-worth',
-    estimate: periodEstimate(sub),
     ...(late && chargedFrom ? { chargedFrom, chargedDays: feeDays } : {}),
   }
+}
+
+/** This instance against the whole account over one span: the provider's count of the account, and the fee for it. */
+export interface AccountSplit {
+  from: string
+  /** This instance at the published rates; a floor while `unpricedTokens` is above 0. */
+  instance: number
+  unpricedTokens: number
+  /** The provider's count for the whole account: the billing period's credit spent. */
+  account: number
+  /** The account less this instance, never below 0. */
+  rest: number
+  /** This instance's part of the account, in [0, 1]; null while the provider counts no spend. */
+  share: number | null
+  /** This instance's estimate is above the provider's count. */
+  ahead: boolean
+  /** The fee over the span, as the billing period counts it; null with no monthly fee set. */
+  feeSoFar: number | null
+  /** The span starts when the provider began charging the account in dollars, later than the period's start. */
+  sinceCharging: boolean
+}
+
+/**
+ * This instance's share of the provider's count for the whole account, both over the span that count covers. Null
+ * without a share or a credit reading; a count of nothing gives a split with no share, never 0%.
+ */
+export function accountSplit(sub: SubscriptionValue, reading: CreditReading | null): AccountSplit | null {
+  const s = sub.accountShare
+  const c = reading?.credit
+  if (!s || !c || c.allowanceUsd === null || c.includedUsd === null || !c.periodFrom) return null
+  const account = Math.max(0, c.allowanceUsd - c.includedUsd)
+  const chargedFrom = reading?.creditChargedFrom ?? null
+  return {
+    from: s.from,
+    instance: s.value,
+    unpricedTokens: s.unpricedTokens,
+    account,
+    rest: Math.max(0, account - s.value),
+    share: account > 0 ? Math.min(1, s.value / account) : null,
+    ahead: account > 0 && s.value > account,
+    feeSoFar: billingPeriod(sub, reading)?.feeSoFar ?? null,
+    sinceCharging: !!chargedFrom && Date.parse(chargedFrom) > Date.parse(c.periodFrom),
+  }
+}
+
+export interface ModelSplit {
+  model: string
+  instance: number | null
+  account: number | null
+  /** In [0, 1]; null while either side has no figure or the account spent nothing on it. */
+  share: number | null
+  ahead: boolean
+  unpricedTokens: number
+}
+
+export function modelSplits(byModel: SubscriptionByModel): ModelSplit[] {
+  return byModel.models.map(({ model, value, accountUsd, unpricedTokens }) => {
+    const both = value !== null && accountUsd !== null
+    return {
+      model,
+      instance: value,
+      account: accountUsd,
+      share: both && accountUsd > 0 ? Math.min(1, value / accountUsd) : null,
+      ahead: both && value > accountUsd,
+      unpricedTokens,
+    }
+  })
+}
+
+/** A share as a percentage: "41%", "<1%" for a sliver above 0 that would round to none, "≥ 41%" for a floor. */
+export function formatShare(share: number, floor = false): string {
+  const shown = share > 0 && share < 0.005 ? '<1%' : `${Math.round(share * 100)}%`
+  return `${floor ? '≥ ' : ''}${shown}`
 }
 
 /**

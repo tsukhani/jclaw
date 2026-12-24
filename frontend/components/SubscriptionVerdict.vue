@@ -127,8 +127,8 @@ const startLine = computed(() => {
           The figures and tables below still count from the last reset, {{ formatDateTime(tablesFrom) }}.
         </p>
         <p class="text-fg-muted">
-          JClaw's turns only: use of the same {{ displayName }} account outside JClaw is not in the value. Fleet-wide:
-          the agent and channel filters do not change it.
+          This instance's turns only: the same {{ displayName }} account's use by other keys is not in the value. It
+          covers every agent and channel on this instance, so the agent and channel filters do not change it.
         </p>
       </div>
     </template>

@@ -135,6 +135,42 @@ class SubscriptionUsageTest extends UnitTest {
         return new ProviderConfig(provider, "https://ollama.com/v1", "sk-secret", List.of());
     }
 
+    private SubscriptionUsage.Snapshot historyReadAt(Instant at) {
+        var bucket = new SubscriptionUsage.Bucket(at.minus(Duration.ofHours(1)), at, 1, true,
+                List.of(new SubscriptionUsage.Group("kimi-k3.1-pro", 1, 0.25)));
+        return new SubscriptionUsage.Snapshot(Map.of(), Map.of(), null,
+                new SubscriptionUsage.History("24h", 1, List.of(bucket), List.of(), 0), at);
+    }
+
+    @Test
+    void cachedHistoryServesAReadUpToTenMinutesOldAndNothingOlder() {
+        var now = Instant.now();
+        var nineMinutesOld = historyReadAt(now.minus(Duration.ofMinutes(9)));
+        SubscriptionUsage.putHistoryForTest(provider, Range.DAY, nineMinutesOld);
+        assertEquals(nineMinutesOld, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+
+        SubscriptionUsage.putHistoryForTest(provider, Range.DAY, historyReadAt(now.minus(Duration.ofMinutes(11))));
+        assertNull(SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+    }
+
+    @Test
+    void cachedHistoryServesEachRangeItsOwnRead() {
+        var day = historyReadAt(Instant.now());
+        SubscriptionUsage.putHistoryForTest(provider, Range.DAY, day);
+        SubscriptionUsage.putHistoryForTest(provider, Range.WEEK, null);
+
+        assertEquals(day, SubscriptionUsage.cachedHistory(ollamaCloud(), Range.DAY));
+        assertNull(SubscriptionUsage.cachedHistory(ollamaCloud(), Range.WEEK), "a read that found nothing");
+    }
+
+    @Test
+    void cachedHistoryOfAProviderNotOnOllamaComIsNull() {
+        var elsewhere = new ProviderConfig(provider, "https://example.com/v1", "sk-secret", List.of());
+        SubscriptionUsage.putHistoryForTest(provider, Range.DAY, historyReadAt(Instant.now()));
+
+        assertNull(SubscriptionUsage.cachedHistory(elsewhere, Range.DAY));
+    }
+
     @Test
     void theLiveResponseParsesIntoItsTwoWindows() {
         var windows = SubscriptionUsage.parseWindows(LIVE_BODY);

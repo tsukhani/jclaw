@@ -1,16 +1,19 @@
 <script setup lang="ts">
 // A subscription with published per-model rates, on Chat Cost (M6-01, JF-1353): whether its fee is worth it in each
 // window, and what each model's turns would have cost pay-as-you-go. A group, not a button, since
-// its figures are tip triggers and a button cannot hold another (M6 D2). Fleet-wide: the agent and
-// channel filters narrow the tables below it, never these figures (D9).
+// its figures are tip triggers and a button cannot hold another (M6 D2). Every agent and channel of this instance: the
+// agent and channel filters narrow the tables below it, never these figures (D9). Each block names its scope, this
+// instance or the whole account, since the account's other keys count in the provider's figures (JF-1428).
 import { InformationCircleIcon } from '@heroicons/vue/16/solid'
+import ScopeChip from '~/components/ScopeChip.vue'
 import TextTip from '~/components/TextTip.vue'
+import SubscriptionAccountShare from '~/components/SubscriptionAccountShare.vue'
 import SubscriptionPeriodVerdict from '~/components/SubscriptionPeriodVerdict.vue'
 import SubscriptionVerdict from '~/components/SubscriptionVerdict.vue'
 import type { RouterStatus } from '~/types/api'
 import {
-  billingPeriod, bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
-  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, periodEstimate, planLine, providerReading,
+  accountSplit, billingPeriod, bound, FIGURE_TRIGGER, formatDay, formatPublishedRate, formatRatePerMillion, formatSpan,
+  formatTokensCompact, money, paygRatePerMillion, paysForItselfAt, percent, planLine, providerReading,
   subscriptionPlan, verdictWindows, WINDOW_ORDER, windowPeriod, windowTitle, type MeasureFrom, type SubscriptionModel,
   type SubscriptionValue, type SubscriptionWindowKey,
 } from '~/utils/subscription-value'
@@ -58,8 +61,7 @@ const allWindow = computed(() => props.sub.windows.find(w => w.key === 'all') ??
 // The reading Credits used shows, so the two never disagree.
 const billing = computed(() => billingPeriod(props.sub, reading.value))
 const zone = computed(() => props.status?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
-// Credits used and the billing-period row weigh one estimate of JClaw's own turns, measured as the verdicts are.
-const estimate = computed(() => periodEstimate(props.sub))
+const split = computed(() => accountSplit(props.sub, reading.value))
 // Measured from the start date, the figures and tables below still bill the windows the reset cuts.
 function tablesFrom(key: SubscriptionWindowKey): string | null {
   if (props.sub.measureFrom !== 'start-date' || !props.sub.verdictWindows) return null
@@ -108,12 +110,6 @@ const effective = computed(() =>
 const payg = computed(() => paygRatePerMillion(win.value))
 const paysOff = computed(() => paysForItselfAt(props.sub.monthlyUsd, payg.value))
 const monthlyPace = computed(() => (win.value.days > 0 ? win.value.tokens * 30 / win.value.days : null))
-// The rest of Ollama's count is use outside JClaw or unpriced turns only while JClaw's own value is below it.
-const creditsShortfall = computed(() => {
-  const c = credits.value
-  const jclaw = estimate.value
-  return c !== null && jclaw !== null && jclaw.value < c.used
-})
 
 const byModel = computed<SubscriptionModel[]>(() => [...win.value.models].sort((a, b) =>
   (b.value ?? -1) - (a.value ?? -1) || b.tokens - a.tokens || a.modelId.localeCompare(b.modelId)))
@@ -139,9 +135,9 @@ function offPeakLine(m: SubscriptionModel): string | null {
 }
 
 const filterNote = computed(() => {
-  if (props.agentFiltered && props.channelFiltered) return 'the agent and channel filters narrow the tables below'
-  if (props.agentFiltered) return 'the agent filter narrows the tables below'
-  if (props.channelFiltered) return 'the channel filter narrows the tables below'
+  if (props.agentFiltered && props.channelFiltered) return 'The agent and channel filters narrow only the tables below.'
+  if (props.agentFiltered) return 'The agent filter narrows only the tables below.'
+  if (props.channelFiltered) return 'The channel filter narrows only the tables below.'
   return null
 })
 </script>
@@ -172,9 +168,26 @@ const filterNote = computed(() => {
         >{{ planLine(plan, sub.monthlyUsd) }}</span>
       </div>
 
+      <SubscriptionAccountShare
+        v-if="split"
+        class="mt-3 mb-5"
+        :split="split"
+        :by-model="sub.accountShare?.byModel ?? null"
+        :monthly-usd="sub.monthlyUsd"
+        :display-name="displayName"
+        :publisher="publisher"
+        :swatch-class="swatchClass"
+        :zone="zone"
+        :as-of="reading?.fetchedAt ?? split.from"
+      />
+
       <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
+        <h4 class="inline-flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
           Money's worth
+          <ScopeChip
+            scope="instance"
+            :swatch-class="swatchClass"
+          />
         </h4>
         <div
           v-if="canChooseMeasureFrom"
@@ -253,14 +266,14 @@ const filterNote = computed(() => {
           :display-name="displayName"
           :publisher="publisher"
           :zone="zone"
+          :swatch-class="swatchClass"
         />
       </div>
       <p
-        v-if="filterNote"
         class="mt-1.5 text-xs text-fg-primary"
         data-testid="subscription-fleet-note"
       >
-        Fleet-wide: {{ filterNote }}, not this card.
+        {{ filterNote ? `Covers every agent and channel on this instance. ${filterNote}` : 'Covers every agent and channel on this instance.' }}
       </p>
       <p
         v-if="!sub.startedAt"
@@ -306,11 +319,12 @@ const filterNote = computed(() => {
         Rates read from {{ publisher }}'s pricing page {{ formatDay(sub.ratesFetchedAt) }}.
       </p>
 
-      <h4
-        class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide"
-        data-testid="subscription-window-heading"
-      >
-        {{ heading }}
+      <h4 class="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
+        <span data-testid="subscription-window-heading">{{ heading }}</span>
+        <ScopeChip
+          scope="instance"
+          :swatch-class="swatchClass"
+        />
       </h4>
       <dl
         class="mt-1.5 grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2"
@@ -435,7 +449,11 @@ const filterNote = computed(() => {
         class="mt-2 text-xs text-fg-primary"
         data-testid="subscription-credits"
       >
-        <span class="text-fg-muted">Credits used</span>{{ ' ' }}
+        <ScopeChip
+          class="mr-1.5"
+          scope="account"
+          :swatch-class="swatchClass"
+        />{{ ' ' }}<span class="text-fg-muted">Credits used</span>{{ ' ' }}
         <TextTip
           testid="subscription-credits-trigger"
           align="start"
@@ -451,22 +469,13 @@ const filterNote = computed(() => {
               <p>
                 {{ publisher }}'s own count of the plan's included credit used<template v-if="credits.from">
                   since {{ formatDay(credits.from) }}
-                </template>, for the whole account.<template v-if="credits.until">
+                </template>, for the whole account: every key and device.<template v-if="credits.until">
                   It renews {{ formatDay(credits.until) }}.
                 </template>
               </p>
-              <template v-if="estimate">
-                <p v-if="estimate.value > 0 || estimate.unpricedTokens > 0">
-                  JClaw's turns since {{ formatDay(estimate.from) }} come to
-                  {{ bound(estimate) }}{{ money(estimate.value) }} at the same rates.<template v-if="creditsShortfall">
-                    The rest is use of the account outside JClaw, or turns JClaw could not price.
-                  </template>
-                </p>
-                <p v-else>
-                  JClaw ran no {{ displayName }} turns since {{ formatDay(estimate.from) }}, so all of it is use
-                  of the account outside JClaw.
-                </p>
-              </template>
+              <p v-if="split">
+                How much of it is this instance: This instance and the whole account, at the top of this card.
+              </p>
             </div>
           </template>
         </TextTip>
@@ -476,8 +485,12 @@ const filterNote = computed(() => {
         > · {{ formatSpan(credits.from, credits.until) }}</span>
       </p>
 
-      <h4 class="mt-3 text-xs font-medium text-fg-muted uppercase tracking-wide">
+      <h4 class="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-fg-muted uppercase tracking-wide">
         By model, at {{ publisher }}'s rates
+        <ScopeChip
+          scope="instance"
+          :swatch-class="swatchClass"
+        />
       </h4>
       <p
         v-if="byModel.length === 0"

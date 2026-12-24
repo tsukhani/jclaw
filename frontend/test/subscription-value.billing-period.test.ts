@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest'
 import type { RouterProviderCredit } from '~/types/api'
 import {
-  billingPeriod, formatDays, money, periodEstimate, ratio, verdictWindows, type SubscriptionValue, type SubscriptionWindow,
+  accountSplit, billingPeriod, formatDays, formatShare, modelSplits, money, ratio, verdictWindows,
+  type SubscriptionAccountShare, type SubscriptionValue, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 
 /**
  * JF-1375: a credit plan's billing period weighs the credit the provider's reading counts as spent against the fee for
  * the days elapsed by that reading, and the operator's "Measure from" choice picks the windows the verdicts weigh.
+ * JF-1428: this instance's share of that count, over the span it covers.
  */
 
 const FROM = '2026-12-17T12:00:00Z'
@@ -22,13 +24,12 @@ function win(key: '7d' | '30d' | 'all', from: string): SubscriptionWindow {
 
 const CUT = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-12-16T12:00:00Z'), win('all', '2026-12-16T12:00:00Z')]
 const FROM_START = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-11-23T12:00:00Z'), win('all', '2026-03-17T00:00:00Z')]
-const CUT_PERIOD = { from: '2026-12-20T00:00:00Z', value: 4.10, unpricedTokens: 0, turns: 20 }
-const WHOLE_PERIOD = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35 }
+const SHARE: SubscriptionAccountShare = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35, byModel: null }
 
 function sub(overrides: Partial<SubscriptionValue> = {}): SubscriptionValue {
   return {
     provider: 'ollama-cloud', monthlyUsd: 100, startedAt: '2026-03-17', firstTurnAt: null, ratesFetchedAt: null,
-    windows: CUT, creditPeriod: CUT_PERIOD, measureFrom: 'reset', verdictWindows: null, verdictCreditPeriod: null,
+    windows: CUT, measureFrom: 'reset', verdictWindows: null, accountShare: SHARE,
     ...overrides,
   }
 }
@@ -46,7 +47,7 @@ describe('billingPeriod (JF-1375)', () => {
   it('is worth it when the credit spent is ahead of the fee so far', () => {
     expect(billingPeriod(sub(), reading(268.5))).toEqual({
       from: FROM, until: UNTIL, spent: 31.5, allowance: 300, feeSoFar: 20, elapsedDays: 6, periodDays: 31,
-      kind: 'worth', estimate: CUT_PERIOD,
+      kind: 'worth',
     })
   })
 
@@ -98,11 +99,6 @@ describe('billingPeriod (JF-1375)', () => {
   it('shows nothing without a monthly fee', () => {
     expect(billingPeriod(sub({ monthlyUsd: 0 }), reading(268.5))).toBeNull()
   })
-
-  it('takes JClaw\'s estimate from the period start once measured from the start date', () => {
-    const measured = sub({ measureFrom: 'start-date', verdictWindows: FROM_START, verdictCreditPeriod: WHOLE_PERIOD })
-    expect(billingPeriod(measured, reading(268.5))!.estimate).toEqual(WHOLE_PERIOD)
-  })
 })
 
 /**
@@ -113,7 +109,7 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
   const PERIOD_FROM = '2026-12-17T11:15:41Z'
   const PERIOD_UNTIL = '2027-01-17T11:15:41Z'
   const CHARGED_FROM = '2026-12-22T03:00:00Z'
-  const LIVE = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12 }
+  const LIVE: SubscriptionAccountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, byModel: null }
 
   function live(creditChargedFrom: string | null | undefined, fetchedAt = '2026-12-22T14:16:20Z') {
     return {
@@ -124,12 +120,18 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
   }
 
   it('counts the fee from when charging began, and the period\'s days from its start', () => {
-    const p = billingPeriod(sub({ creditPeriod: LIVE }), live(CHARGED_FROM))!
+    const p = billingPeriod(sub({ accountShare: LIVE }), live(CHARGED_FROM))!
     expect([money(p.spent), money(p.feeSoFar), ratio(p.spent, p.feeSoFar), p.kind]).toEqual(['$8.04', '$1.57', '5.14×', 'worth'])
     expect([formatDays(p.elapsedDays), formatDays(p.periodDays!), p.chargedFrom, formatDays(p.chargedDays!)])
       .toEqual(['5.1', '31', CHARGED_FROM, '0.5'])
     expect(p.feeSoFar).toBeCloseTo(100 * (11 * 3600 + 16 * 60 + 20) / 86_400 / 30, 12)
-    expect(p.estimate).toEqual(LIVE)
+  })
+
+  it('splits the live reading: this instance\'s $3.42 of Ollama\'s $8.04 since charging began', () => {
+    const split = accountSplit(sub({ accountShare: LIVE }), live(CHARGED_FROM))!
+    expect([money(split.instance), money(split.rest), money(split.account), formatShare(split.share!)])
+      .toEqual(['$3.42', '$4.62', '$8.04', '43%'])
+    expect([split.from, split.sinceCharging, split.ahead, money(split.feeSoFar!)]).toEqual([CHARGED_FROM, true, false, '$1.57'])
   })
 
   it('stops counting the fee at the period\'s end', () => {
@@ -144,7 +146,6 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
     expect(before).toEqual({
       from: PERIOD_FROM, until: PERIOD_UNTIL, spent: 300 - 291.95683, allowance: 300,
       feeSoFar: 100 * before.elapsedDays / 30, elapsedDays: before.elapsedDays, periodDays: 31, kind: 'not-worth',
-      estimate: CUT_PERIOD,
     })
     for (const moment of [null, PERIOD_FROM, '2026-12-17T11:15:40Z', 'not a time']) {
       expect(billingPeriod(sub(), live(moment)), String(moment)).toEqual(before)
@@ -154,17 +155,78 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
 
 describe('the windows the verdicts weigh (JF-1375)', () => {
   it('are the windows cut at the reset under the last reset', () => {
-    const s = sub()
-    expect([verdictWindows(s), periodEstimate(s)]).toEqual([CUT, CUT_PERIOD])
+    expect(verdictWindows(sub())).toEqual(CUT)
   })
 
   it('are the ones measured from the start date once chosen', () => {
-    const s = sub({ measureFrom: 'start-date', verdictWindows: FROM_START, verdictCreditPeriod: WHOLE_PERIOD })
-    expect([verdictWindows(s), periodEstimate(s)]).toEqual([FROM_START, WHOLE_PERIOD])
+    expect(verdictWindows(sub({ measureFrom: 'start-date', verdictWindows: FROM_START }))).toEqual(FROM_START)
   })
 
   it('are the reset\'s under a start-date choice the server could not measure, with no start date set', () => {
-    const s = sub({ measureFrom: 'start-date', startedAt: null })
-    expect([verdictWindows(s), periodEstimate(s)]).toEqual([CUT, CUT_PERIOD])
+    expect(verdictWindows(sub({ measureFrom: 'start-date', startedAt: null }))).toEqual(CUT)
+  })
+})
+
+describe('this instance\'s share of the whole account (JF-1428)', () => {
+  it('is this instance\'s spend over the provider\'s count, with the rest of the account the difference', () => {
+    const split = accountSplit(sub(), reading(268.5))!
+    expect(split).toEqual({
+      from: FROM, instance: 7.25, unpricedTokens: 0, account: 31.5, rest: 31.5 - 7.25, share: 7.25 / 31.5, ahead: false,
+      feeSoFar: 20, sinceCharging: false,
+    })
+    expect(formatShare(split.share!)).toBe('23%')
+  })
+
+  it('shows 100% and a rest of $0 when this instance\'s estimate is ahead of the provider\'s count', () => {
+    const split = accountSplit(sub({ accountShare: { ...SHARE, value: 40 } }), reading(268.5))!
+    expect([split.share, split.rest, split.ahead]).toEqual([1, 0, true])
+  })
+
+  it('gives no share, never 0%, while the provider counts no spend', () => {
+    const split = accountSplit(sub(), reading(300))!
+    expect([split.account, split.share, split.ahead, split.rest]).toEqual([0, null, false, 0])
+  })
+
+  it('stands without a monthly fee, with no fee to weigh it against', () => {
+    const split = accountSplit(sub({ monthlyUsd: 0 }), reading(268.5))!
+    expect([split.share, split.feeSoFar]).toEqual([7.25 / 31.5, null])
+  })
+
+  it('is absent without a share, a reading, a credit, an allowance, what is left of it or a period start', () => {
+    expect(accountSplit(sub({ accountShare: null }), reading(268.5))).toBeNull()
+    expect(accountSplit(sub(), null)).toBeNull()
+    expect(accountSplit(sub(), { credit: null, fetchedAt: SIX_DAYS_IN })).toBeNull()
+    expect(accountSplit(sub(), reading(268.5, SIX_DAYS_IN, { allowanceUsd: null }))).toBeNull()
+    expect(accountSplit(sub(), reading(null))).toBeNull()
+    expect(accountSplit(sub(), reading(268.5, SIX_DAYS_IN, { periodFrom: null }))).toBeNull()
+  })
+
+  it('prints a sliver as <1%, a floor with ≥ and whole percentages otherwise', () => {
+    expect([formatShare(0), formatShare(0.004), formatShare(0.005), formatShare(0.414), formatShare(1)])
+      .toEqual(['0%', '<1%', '1%', '41%', '100%'])
+    expect(formatShare(0.414, true)).toBe('≥ 41%')
+  })
+})
+
+describe('the share by model (JF-1428)', () => {
+  it('gives each model its share, and none where either side has no figure or the account spent nothing', () => {
+    const rows = modelSplits({ from: FROM, to: SIX_DAYS_IN, models: [
+      { model: 'glm-5.3-flash', value: 0.02, unpricedTokens: 0, accountUsd: 3.62 },
+      { model: 'deepseek-v4.1-flash:1214', value: 3.08, unpricedTokens: 0, accountUsd: 3.05 },
+      { model: 'kimi-k3.1-pro', value: 0.31, unpricedTokens: 5000, accountUsd: 0.98 },
+      { model: 'web_search', value: null, unpricedTokens: 0, accountUsd: 0.52 },
+      { model: 'minimax-m3.5', value: null, unpricedTokens: 310_000, accountUsd: null },
+      { model: 'clef', value: 0.10, unpricedTokens: 0, accountUsd: null },
+      { model: 'free-model', value: 0, unpricedTokens: 0, accountUsd: 0 },
+    ] })
+    expect(rows.map(r => [r.model, r.share === null ? null : formatShare(r.share, r.unpricedTokens > 0), r.ahead])).toEqual([
+      ['glm-5.3-flash', '1%', false],
+      ['deepseek-v4.1-flash:1214', '100%', true],
+      ['kimi-k3.1-pro', '≥ 32%', false],
+      ['web_search', null, false],
+      ['minimax-m3.5', null, false],
+      ['clef', null, false],
+      ['free-model', null, false],
+    ])
   })
 })

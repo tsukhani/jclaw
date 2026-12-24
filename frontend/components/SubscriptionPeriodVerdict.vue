@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // A credit plan's billing-period verdict: the provider's own count of the credit spent against the fee so far. The count
-// is the provider's, not an estimate, so it is never Can't tell; it is account-wide, so JClaw's estimate of its own turns
-// shows beside it.
+// is the provider's, not an estimate, so it is never Can't tell. It is the whole account's, every key's, as its chip
+// says; this instance's part of it is the card's share section (JF-1428).
+import ScopeChip from '~/components/ScopeChip.vue'
 import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
-  bound, formatDay, formatDays, formatSpan, money, ratio, signedMoney, VERDICT_LOOK, type BillingPeriod,
+  formatDay, formatDays, formatSpan, money, ratio, signedMoney, VERDICT_LOOK, type BillingPeriod,
 } from '~/utils/subscription-value'
 
 const props = defineProps<{
@@ -16,6 +17,8 @@ const props = defineProps<{
   publisher: string
   /** The zone Settings shows times in, which names when charging began. */
   zone: string
+  /** The provider's swatch, which the scope chip draws. */
+  swatchClass: string
 }>()
 
 const look = computed(() => VERDICT_LOOK[props.period.kind])
@@ -48,10 +51,16 @@ const charged = computed(() => {
     :trigger-class="`block w-full border px-2.5 py-2 text-left ${look.box}`"
   >
     <span class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-      <span
-        class="text-xs font-medium text-fg-primary"
-        data-testid="verdict-label"
-      >{{ label }}</span>
+      <span class="inline-flex flex-wrap items-center gap-2">
+        <span
+          class="text-xs font-medium text-fg-primary"
+          data-testid="verdict-label"
+        >{{ label }}</span>
+        <ScopeChip
+          scope="account"
+          :swatch-class="swatchClass"
+        />
+      </span>
       <span
         class="inline-flex items-center gap-1 text-xs font-semibold"
         :class="look.text"
@@ -71,12 +80,7 @@ const charged = computed(() => {
     <span
       class="block font-mono text-xs text-fg-primary"
       data-testid="verdict-amounts"
-    >{{ money(period.spent) }} spent vs {{ money(period.feeSoFar) }} {{ charged ? `fee since charging began ${charged.at}` : 'fee so far' }}<template v-if="period.estimate">
-      · JClaw's estimate {{ bound(period.estimate) }}{{ money(period.estimate.value) }}</template></span>
-    <span
-      class="mt-0.5 block text-xs text-fg-primary"
-      data-testid="verdict-account-note"
-    >{{ publisher }}'s count for the whole account: every key and device, use outside JClaw included.</span>
+    >{{ money(period.spent) }} spent vs {{ money(period.feeSoFar) }} {{ charged ? `fee since charging began ${charged.at}` : 'fee so far' }}</span>
     <template #content>
       <div
         class="space-y-1.5"
@@ -104,14 +108,6 @@ const charged = computed(() => {
           <dd class="text-right">
             {{ figures }}
           </dd>
-          <template v-if="period.estimate">
-            <dt class="font-sans">
-              JClaw's estimate
-            </dt>
-            <dd class="text-right">
-              {{ bound(period.estimate) }}{{ money(period.estimate.value) }}
-            </dd>
-          </template>
         </dl>
         <p v-if="charged">
           {{ span }}, {{ formatDays(period.elapsedDays) }} days so far. {{ publisher }} began charging this account in
@@ -126,10 +122,6 @@ const charged = computed(() => {
           Credit spent is {{ publisher }}'s own count of the plan's included credit used this period,
           {{ money(period.spent) }} of {{ money(period.allowance) }}, for the whole account: every key and device, use
           outside JClaw included. It is {{ publisher }}'s own count, not an estimate, so this verdict is never Can't tell.
-        </p>
-        <p v-if="period.estimate">
-          JClaw's estimate is what its own {{ displayName }} turns since {{ formatDay(period.estimate.from) }} would cost
-          at {{ publisher }}'s published rates.
         </p>
       </div>
     </template>

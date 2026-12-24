@@ -119,7 +119,7 @@ describe('ChatCostSection — cost-column tooltip', () => {
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
 
-    const infoBtn = wrapper.find('button[aria-label="Cost column information"]')
+    const infoBtn = wrapper.find('button[aria-label="Fee share column information"]')
     expect(infoBtn.exists()).toBe(true)
     expect(document.body.querySelector('[data-testid="cost-info-tooltip"]')).toBeNull()
 
@@ -127,7 +127,9 @@ describe('ChatCostSection — cost-column tooltip', () => {
     await nextTick()
     const tooltip = document.body.querySelector('[data-testid="cost-info-tooltip"]')
     expect(tooltip).not.toBeNull()
-    expect(tooltip!.textContent).toContain('allocated across models by total tokens')
+    expect(tooltip!.textContent!.replace(/\s+/g, ' ').trim()).toBe('The subscription fee for the window, split across '
+      + 'models by their tokens (prompt + completion + reasoning). It is not what the provider charged: a credit plan\'s card '
+      + 'shows that. Filtered by agent or channel, a model\'s share is of every agent\'s tokens on that provider.')
 
     await infoBtn.trigger('mouseleave')
     await nextTick()
@@ -142,7 +144,7 @@ describe('ChatCostSection — cost-column tooltip', () => {
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
 
-    const infoBtn = wrapper.find('button[aria-label="Cost column information"]')
+    const infoBtn = wrapper.find('button[aria-label="Fee share column information"]')
     await infoBtn.trigger('mouseenter')
     await nextTick()
     const tooltip = document.body.querySelector<HTMLElement>('[data-testid="cost-info-tooltip"]')!
@@ -163,7 +165,7 @@ describe('ChatCostSection — cost-column tooltip', () => {
     const wrapper = await mountSuspended(ChatCostSection, { props: { agents: STUB_AGENTS } })
     await flushPromises()
 
-    const infoBtn = wrapper.find('button[aria-label="Cost column information"]')
+    const infoBtn = wrapper.find('button[aria-label="Fee share column information"]')
     await infoBtn.trigger('focus')
     await nextTick()
     expect(document.body.querySelector('[data-testid="cost-info-tooltip"]')).not.toBeNull()
