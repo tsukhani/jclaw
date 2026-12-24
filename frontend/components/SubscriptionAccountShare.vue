@@ -24,12 +24,17 @@ const props = defineProps<{
 }>()
 
 const from = computed(() => formatDateTime(props.split.from, props.zone))
-const days = computed(() => Math.max(0, (Date.parse(props.asOf) - Date.parse(props.split.from)) / 86_400_000))
+const days = computed(() =>
+  Math.max(0, (Date.parse(props.split.to ?? props.asOf) - Date.parse(props.split.from)) / 86_400_000))
 const length = computed(() => (days.value < 1
   ? `${formatDays(days.value * 24)} hours`
   : `${formatDays(days.value)} days`))
-const spanLine = computed(() =>
-  `${props.split.sinceCharging ? 'Since charging began' : 'This billing period'} · ${from.value} · ${length.value}`)
+const spanLine = computed(() => {
+  const what = props.split.fromHistory
+    ? `From ${props.publisher}'s history`
+    : props.split.sinceCharging ? 'Since charging began' : 'This billing period'
+  return `${what} · ${from.value} · ${length.value}`
+})
 const floor = computed(() => props.split.floor)
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 const unpricedSearchesLine = computed(() => {
@@ -101,13 +106,25 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
     />
 
     <p
-      v-if="split.share === null"
+      v-if="split.fromHistory"
+      class="mt-2 text-xs text-fg-primary"
+      data-testid="account-share-used-up"
+    >
+      The plan's {{ money(split.allowance) }} of included credit for this period is used up, so Credits used stops there
+      and no longer counts the account's spend.<template v-if="split.share !== null">
+        Both sides come from {{ publisher }}'s history by model instead, from {{ from }}.
+      </template><template v-else>
+        {{ publisher }}'s history by model is not read yet, so there is no share to show.
+      </template>
+    </p>
+    <p
+      v-if="split.share === null && !split.fromHistory"
       class="mt-2 text-xs text-fg-primary"
       data-testid="account-share-none"
     >
       {{ publisher }} counts no spend for the account since {{ from }}, so there is no share to show.
     </p>
-    <template v-else>
+    <template v-if="split.share !== null">
       <div class="mt-2.5 overflow-x-auto border border-border bg-surface-elevated">
         <table
           class="w-full min-w-[34rem] text-xs"
@@ -221,7 +238,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                 Whole account
               </th>
               <td class="px-3 py-1.5 text-fg-muted">
-                {{ publisher }}, its own count for every key
+                {{ split.fromHistory ? `${publisher}'s history by model, every key` : `${publisher}, its own count for every key` }}
               </td>
               <td class="px-3 py-1.5 text-right font-mono font-semibold text-fg-strong">
                 {{ money(split.account) }}
@@ -240,6 +257,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
         </table>
       </div>
       <p
+        v-if="!split.fromHistory"
         class="mt-1.5 text-xs text-fg-muted"
         data-testid="account-share-counted"
       >

@@ -1406,6 +1406,47 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     }
   })
 
+  it('takes the share from Ollama\'s history once the included credit is used up, and shows none without it', async () => {
+    const usedUp = { ...LIVE_READING, credit: { ...LIVE_READING.credit, includedUsd: 0 } }
+    stub({ subscriptions: [live()], plan: usedUp, timezone: 'Asia/Kuala_Lumpur' })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(s.find('[data-testid="account-share-span"]').text()).toBe('From Ollama\'s history · 22 Dec 2026 · 11 am · 11.3 hours')
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 44%')
+      expect(squash(s.find('[data-testid="account-share-used-up"]').text())).toBe('The plan\'s $300.00 of included credit '
+        + 'for this period is used up, so Credits used stops there and no longer counts the account\'s spend. Both sides '
+        + 'come from Ollama\'s history by model instead, from 22 Dec 2026 · 11 am.')
+      expect(cells(s.find('[data-testid="account-share-ledger"]'))[3]).toEqual(
+        ['Whole account', 'Ollama\'s history by model, every key', '$8.03', '100%', '5.13×'])
+      expect(s.find('[data-testid="account-share-counted"]').exists()).toBe(false)
+      expect(squash(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').text()))
+        .toBe('≥ 44% of the account\'s spend from Ollama\'s history')
+    }
+    finally {
+      wrapper.unmount()
+    }
+
+    clearNuxtData()
+    const noHistory = live()
+    noHistory.accountShare = { ...noHistory.accountShare!, byModel: null }
+    stub({ subscriptions: [noHistory], plan: usedUp, timezone: 'Asia/Kuala_Lumpur' })
+    const none = await mountPanel()
+    try {
+      await until(() => section(none).exists())
+      const s = section(none)
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('—')
+      expect(squash(s.find('[data-testid="account-share-used-up"]').text())).toContain('Ollama\'s history by model is not '
+        + 'read yet, so there is no share to show.')
+      expect(s.find('[data-testid="account-share-none"]').exists()).toBe(false)
+      expect(none.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
+    }
+    finally {
+      none.unmount()
+    }
+  })
+
   it('leaves the fee out of the share without a monthly fee', async () => {
     const unpaid = worthIt()
     unpaid.monthlyUsd = 0

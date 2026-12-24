@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { RouterProviderCredit } from '~/types/api'
 import {
   accountSplit, billingPeriod, formatDays, formatShare, modelSplits, money, ratio, verdictWindows,
-  type SubscriptionAccountShare, type SubscriptionValue, type SubscriptionWindow,
+  type SubscriptionAccountShare, type SubscriptionModelShare, type SubscriptionValue, type SubscriptionWindow,
 } from '~/utils/subscription-value'
 
 /**
@@ -172,8 +172,8 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
     const split = accountSplit(sub(), reading(268.5))!
     expect(split).toEqual({
       from: FROM, instance: 7.25, unpricedTokens: 0, unpricedSearches: 0, floor: false, turns: 35, calls: 0, searches: 0,
-      outOfTurnFrom: null, account: 31.5, rest: 31.5 - 7.25, share: 7.25 / 31.5, ahead: false, feeSoFar: 20,
-      sinceCharging: false,
+      outOfTurnFrom: null, account: 31.5, allowance: 300, fromHistory: false, to: null, rest: 31.5 - 7.25,
+      share: 7.25 / 31.5, ahead: false, feeSoFar: 20, sinceCharging: false,
     })
     expect(formatShare(split.share!)).toBe('23%')
   })
@@ -235,5 +235,43 @@ describe('the share by model (JF-1428)', () => {
       ['clef', null, false],
       ['free-model', null, false],
     ])
+  })
+})
+
+/**
+ * JF-1438: once the included credit is used up, Ollama's count stops at the allowance while the account spends on, so the
+ * share takes both sides from the rows by model, over their span.
+ */
+describe('the share once the included credit is used up (JF-1438)', () => {
+  const ROWS = { from: '2026-12-21T00:00:00Z', to: '2026-12-23T00:00:00Z', models: [
+    { model: 'kimi-k3.1-pro', value: 6.00, unpricedTokens: 0, accountUsd: 30.00 },
+    { model: 'glm-5.3-flash', value: 0, unpricedTokens: 0, accountUsd: 9.00 },
+    { model: 'web_search', value: 1.00, unpricedTokens: 0, accountUsd: 1.00 },
+  ] }
+
+  it('counts both sides and the fee from the rows by model, over their span', () => {
+    const split = accountSplit(sub({ accountShare: { ...SHARE, byModel: ROWS } }), reading(0))!
+    expect(split).toMatchObject({ fromHistory: true, from: ROWS.from, to: ROWS.to, account: 40, instance: 7, rest: 33,
+      allowance: 300, sinceCharging: false, floor: false })
+    expect(split.share).toBeCloseTo(7 / 40, 12)
+    expect(split.feeSoFar).toBeCloseTo(100 * 2 / 30, 12)
+  })
+
+  it('gives no share while no history read is at hand', () => {
+    const split = accountSplit(sub(), reading(0))!
+    expect([split.fromHistory, split.share, split.account]).toEqual([true, null, 0])
+  })
+
+  it('reads the credit as before while a cent of it is left', () => {
+    const split = accountSplit(sub({ accountShare: { ...SHARE, byModel: ROWS } }), reading(0.01))!
+    expect([split.fromHistory, split.to, split.account, split.from]).toEqual([false, null, 300 - 0.01, FROM])
+  })
+
+  it('is a floor while a row has unpriced tokens or this instance\'s searches have no price', () => {
+    const withRow = (row: SubscriptionModelShare) => accountSplit(sub({ accountShare: { ...SHARE, unpricedSearches: 4,
+      byModel: { ...ROWS, models: [...ROWS.models.filter(m => m.model !== row.model), row] } } }), reading(0))!
+    expect(withRow({ model: 'minimax-m3.5', value: null, unpricedTokens: 900, accountUsd: null }).floor).toBe(true)
+    const unpriced = withRow({ model: 'web_search', value: null, unpricedTokens: 0, accountUsd: null })
+    expect([unpriced.floor, unpriced.unpricedSearches]).toEqual([true, 4])
   })
 })

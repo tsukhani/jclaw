@@ -268,8 +268,17 @@ export interface AccountSplit {
   searches: number
   /** When this instance began recording its calls and searches, while that is after `from`. */
   outOfTurnFrom: string | null
-  /** The provider's count for the whole account: the billing period's credit spent. */
+  /** The provider's count for the whole account: the billing period's credit spent, or its history's while `fromHistory`. */
   account: number
+  /** The included credit for the period. */
+  allowance: number
+  /**
+   * The included credit is used up, so the credit spent stops at the allowance while the account spends on (JF-1438):
+   * both sides then come from the provider's history by model, over its span.
+   */
+  fromHistory: boolean
+  /** Where the span ends while `fromHistory`: when the history was read. Null otherwise, when it ends at the reading. */
+  to: string | null
   /** The account less this instance, never below 0. */
   rest: number
   /** This instance's part of the account, in [0, 1]; null while the provider counts no spend. */
@@ -282,17 +291,26 @@ export interface AccountSplit {
   sinceCharging: boolean
 }
 
+/** Included credit at or below this is used up; what Ollama answers then is not yet seen (JF-1438). */
+const USED_UP_USD = 0.005
+
 /**
  * This instance's share of the provider's count for the whole account, both over the span that count covers. Null
- * without a share or a credit reading; a count of nothing gives a split with no share, never 0%.
+ * without a share or a credit reading; a count of nothing gives a split with no share, never 0%. Once the included credit
+ * is used up, that count stops at the allowance, so both sides come from the rows by model instead, or there is no share
+ * while no history read is at hand.
  */
 export function accountSplit(sub: SubscriptionValue, reading: CreditReading | null): AccountSplit | null {
   const s = sub.accountShare
   const c = reading?.credit
   if (!s || !c || c.allowanceUsd === null || c.includedUsd === null || !c.periodFrom) return null
+  if (c.includedUsd <= USED_UP_USD) return fromHistory(sub, s, c.allowanceUsd)
   const account = Math.max(0, c.allowanceUsd - c.includedUsd)
   const chargedFrom = reading?.creditChargedFrom ?? null
   return {
+    allowance: c.allowanceUsd,
+    fromHistory: false,
+    to: null,
     from: s.from,
     instance: s.value,
     unpricedTokens: s.unpricedTokens,
@@ -310,6 +328,41 @@ export function accountSplit(sub: SubscriptionValue, reading: CreditReading | nu
     sinceCharging: !!chargedFrom && Date.parse(chargedFrom) > Date.parse(c.periodFrom),
   }
 }
+
+function fromHistory(sub: SubscriptionValue, s: SubscriptionAccountShare, allowance: number): AccountSplit {
+  const b = s.byModel
+  const values = (b?.models ?? []).map(m => m.value).filter((v): v is number => v !== null)
+  const charged = (b?.models ?? []).map(m => m.accountUsd).filter((v): v is number => v !== null)
+  const instance = values.reduce((a, v) => a + v, 0)
+  const account = charged.reduce((a, v) => a + v, 0)
+  const unpricedTokens = (b?.models ?? []).reduce((a, m) => a + m.unpricedTokens, 0)
+  const searchesUnpriced = (b?.models ?? []).some(m => m.model === WEB_SEARCH && m.value === null)
+  const unpricedSearches = searchesUnpriced ? Math.max(1, s.unpricedSearches) : 0
+  const days = b ? Math.max(0, (Date.parse(b.to) - Date.parse(b.from)) / DAY_MS) : 0
+  return {
+    from: b?.from ?? s.from,
+    instance,
+    unpricedTokens,
+    unpricedSearches,
+    floor: unpricedTokens > 0 || unpricedSearches > 0,
+    turns: s.turns,
+    calls: s.calls,
+    searches: s.searches,
+    outOfTurnFrom: b && s.outOfTurnFrom && Date.parse(s.outOfTurnFrom) > Date.parse(b.from) ? s.outOfTurnFrom : null,
+    account,
+    allowance,
+    fromHistory: true,
+    to: b?.to ?? null,
+    rest: Math.max(0, account - instance),
+    share: b && account > 0 ? Math.min(1, instance / account) : null,
+    ahead: account > 0 && instance > account,
+    feeSoFar: b && sub.monthlyUsd > 0 ? sub.monthlyUsd * days / 30 : null,
+    sinceCharging: false,
+  }
+}
+
+/** The model Ollama bills a web search under, as its history and this instance's own records name it. */
+export const WEB_SEARCH = 'web_search'
 
 export interface ModelSplit {
   model: string
