@@ -30,6 +30,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
@@ -1283,9 +1284,31 @@ public final class HarnessSandbox {
             return !confines(ACP_SANDBOX_KEY, true) && isSourceCheckout(checkout);
         }
 
-        /** Whether {@code folder} is a source checkout rather than a bundle install: it has a {@code .git}, as {@link #around} tells them apart. */
+        /**
+         * Whether {@code folder} is a source checkout rather than a bundle install: its {@code .git} leads to a
+         * repository, a folder holding {@code HEAD} or, as in a git worktree, a file whose {@code gitdir:} line names
+         * one. An empty {@code .git} folder, or a gitdir that leads nowhere, is no checkout, and a bundle install never
+         * has a {@code .git} at all (the operator's ruling of 2026-12-24, JF-1384). Read from the files alone, so asking
+         * spawns no git.
+         */
         public static boolean isSourceCheckout(Path folder) {
-            return Files.exists(folder.resolve(".git"), LinkOption.NOFOLLOW_LINKS);
+            var git = folder.resolve(".git");
+            if (Files.isDirectory(git, LinkOption.NOFOLLOW_LINKS)) return holdsHead(git);
+            if (!Files.isRegularFile(git, LinkOption.NOFOLLOW_LINKS)) return false;
+            try (var reader = Files.newBufferedReader(git)) {
+                var first = reader.readLine();
+                if (first == null || !first.startsWith(GITDIR)) return false;
+                // A relative gitdir is relative to the folder holding the .git file, and resolve keeps an absolute one.
+                return holdsHead(folder.resolve(first.substring(GITDIR.length()).strip()));
+            } catch (IOException | InvalidPathException _) {
+                return false;
+            }
+        }
+
+        private static final String GITDIR = "gitdir:";
+
+        private static boolean holdsHead(Path gitDir) {
+            return Files.isRegularFile(gitDir.resolve("HEAD"));
         }
 
         /**
@@ -1328,7 +1351,8 @@ public final class HarnessSandbox {
          */
         public static JclawEditFence around(Path checkout, List<Path> hidden) {
             var root = SandboxHiddenRoots.canonical(checkout);
-            if (!isSourceCheckout(root)) return of(root, hidden, List.of());
+            // Any .git, a doubtful one too, goes to git, which refuses one it cannot read rather than fence it as a bundle.
+            if (!Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return of(root, hidden, List.of());
             var ignored = GitCheckout.ignoredPaths(root);
             if (ignored == null) {
                 throw new SandboxUnavailableException(("sandbox: git could not list what %s ignores, which the run may"

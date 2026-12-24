@@ -980,8 +980,11 @@ class JclawEditSpawnTest extends UnitTest {
     @Test
     void aFolderWhoseGitIsAFolderOrAWorktreesFileIsAGitCheckoutAndTheOperatorIsAsked() throws Exception {
         var clone = Files.createDirectories(dir.resolve("clone/.git")).getParent();
+        Files.writeString(clone.resolve(".git/HEAD"), "ref: refs/heads/main\n");
+        var admin = Files.createDirectories(dir.resolve("clone/.git/worktrees/w"));
+        Files.writeString(admin.resolve("HEAD"), "ref: refs/heads/w\n");
         var worktree = Files.createDirectories(dir.resolve("worktree"));
-        Files.writeString(worktree.resolve(".git"), "gitdir: " + dir.resolve("clone/.git/worktrees/w") + "\n");
+        Files.writeString(worktree.resolve(".git"), "gitdir: " + admin + "\n");
         assertTrue(Files.exists(checkout().resolve(".git"), LinkOption.NOFOLLOW_LINKS), "the runner's is a checkout");
         for (var folder : Arrays.asList(clone, worktree, null)) {
             var chat = chat("web");
@@ -992,6 +995,23 @@ class JclawEditSpawnTest extends UnitTest {
             answer(request.id(), "decline");
             reply.get(10, TimeUnit.SECONDS);
             assertNothingStarted(chat);
+        }
+    }
+
+    /**
+     * The operator's ruling of 2026-12-24 (JF-1384): an empty {@code .git} folder, or a worktree's {@code .git} file
+     * whose gitdir leads nowhere, is no git checkout, so the request is refused before the operator is asked.
+     */
+    @Test
+    void aDotGitThatLeadsToNoRepositoryIsRefusedBeforeAskingAsNoGitCheckout() throws Exception {
+        var empty = Files.createDirectories(dir.resolve("empty-git/.git")).getParent();
+        var dangling = Files.createDirectories(dir.resolve("dangling"));
+        Files.writeString(dangling.resolve(".git"), "gitdir: " + dir.resolve("gone/.git/worktrees/w") + "\n");
+        for (var folder : List.of(empty, dangling)) {
+            var chat = chat("web");
+            assertNotAsked(chat, inFolder(folder, turn(chat, new AtomicBoolean())), NOT_A_GIT_CHECKOUT,
+                    "not_git_checkout", null);
+            assertEquals(List.of(NOT_A_GIT_CHECKOUT_LINE), recordLines(chat.conversationId()), folder.toString());
         }
     }
 
@@ -1033,8 +1053,10 @@ class JclawEditSpawnTest extends UnitTest {
 
     @Test
     void aFolderThatStoppedBeingAGitCheckoutWhileTheRequestWaitedStartsNothing() throws Exception {
+        var admin = Files.createDirectories(dir.resolve("clone/.git/worktrees/w"));
+        Files.writeString(admin.resolve("HEAD"), "ref: refs/heads/w\n");
         var worktree = Files.createDirectories(dir.resolve("worktree"));
-        var git = Files.writeString(worktree.resolve(".git"), "gitdir: /nowhere\n");
+        var git = Files.writeString(worktree.resolve(".git"), "gitdir: " + admin + "\n");
         var chat = chat("web");
         assertApprovedButNotStarted(chat, inFolder(worktree, turn(chat, new AtomicBoolean())), () -> {
                     try {

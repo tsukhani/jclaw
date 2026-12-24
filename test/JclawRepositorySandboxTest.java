@@ -233,9 +233,8 @@ class JclawRepositorySandboxTest extends UnitTest {
     void aDevelopersFenceNeedsTheAcpSandboxOffAndASourceCheckout() throws IOException {
         var bundle = Files.createDirectories(session.resolve("bundle"));
         Files.createDirectories(bundle.resolve("precompiled"));
-        var checkout = Files.createDirectories(session.resolve("checkout/.git")).getParent();
-        var worktree = Files.createDirectories(session.resolve("worktree"));
-        Files.writeString(worktree.resolve(".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
+        var checkout = repository(session.resolve("checkout"));
+        var worktree = worktreeOf(checkout, Files.createDirectories(session.resolve("worktree")));
 
         for (var value : List.of("", "false", "untrusted", "true")) {
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, value);
@@ -247,6 +246,49 @@ class JclawRepositorySandboxTest extends UnitTest {
         assertFalse(HarnessSandbox.JclawEditFence.isSourceCheckout(bundle));
         assertTrue(HarnessSandbox.JclawEditFence.isSourceCheckout(checkout));
         assertTrue(HarnessSandbox.JclawEditFence.isSourceCheckout(worktree));
+    }
+
+    /**
+     * The operator's ruling of 2026-12-24 (JF-1384): a {@code .git} that leads to no repository is no source checkout,
+     * since a bundle install never has a {@code .git} at all.
+     */
+    @Test
+    void aDotGitThatLeadsToNoRepositoryIsNoSourceCheckout() throws IOException {
+        var empty = Files.createDirectories(session.resolve("empty/.git")).getParent();
+        var configOnly = Files.createDirectories(session.resolve("config-only/.git")).getParent();
+        Files.writeString(configOnly.resolve(".git/config"), "[core]\n");
+        var dangling = Files.createDirectories(session.resolve("dangling"));
+        Files.writeString(dangling.resolve(".git"), "gitdir: " + session.resolve("gone/.git/worktrees/x") + "\n");
+        var noGitdir = Files.createDirectories(session.resolve("no-gitdir"));
+        Files.writeString(noGitdir.resolve(".git"), "ref: refs/heads/main\n");
+        var repository = repository(session.resolve("repository"));
+        var absolute = worktreeOf(repository, Files.createDirectories(session.resolve("absolute")));
+        var relative = Files.createDirectories(session.resolve("relative"));
+        Files.createDirectories(repository.resolve(".git/worktrees/relative"));
+        Files.writeString(repository.resolve(".git/worktrees/relative/HEAD"), "ref: refs/heads/relative\n");
+        Files.writeString(relative.resolve(".git"), "gitdir: ../repository/.git/worktrees/relative\n");
+
+        for (var folder : List.of(empty, configOnly, dangling, noGitdir)) {
+            assertFalse(HarnessSandbox.JclawEditFence.isSourceCheckout(folder), folder.getFileName().toString());
+        }
+        for (var folder : List.of(repository, absolute, relative)) {
+            assertTrue(HarnessSandbox.JclawEditFence.isSourceCheckout(folder), folder.getFileName().toString());
+        }
+    }
+
+    /** {@code folder} as a clone's working tree looks to {@code isSourceCheckout}: a {@code .git} folder holding {@code HEAD}. */
+    private static Path repository(Path folder) throws IOException {
+        Files.createDirectories(folder.resolve(".git"));
+        Files.writeString(folder.resolve(".git/HEAD"), "ref: refs/heads/main\n");
+        return folder;
+    }
+
+    /** {@code folder} as a worktree of {@code repository}: a {@code .git} file naming its admin folder, which holds {@code HEAD}. */
+    private static Path worktreeOf(Path repository, Path folder) throws IOException {
+        var admin = Files.createDirectories(repository.resolve(".git/worktrees/" + folder.getFileName()));
+        Files.writeString(admin.resolve("HEAD"), "ref: refs/heads/" + folder.getFileName() + "\n");
+        Files.writeString(folder.resolve(".git"), "gitdir: " + admin + "\n");
+        return folder;
     }
 
     @Test
