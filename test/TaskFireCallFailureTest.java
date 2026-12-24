@@ -126,7 +126,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireWhoseEveryCallFailsEndsFailedWithTheProvidersErrorAndRetriesInThirtySeconds() throws Exception {
+    void aFireWhoseEveryCallFailsEndsFailedWithTheProvidersErrorAndRetriesInThirtySeconds() {
         var seeded = seed(false, 0, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
@@ -150,7 +150,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireWhoseFallbackFailsTooEndsFailedWithTheFallbacksErrorCarryingThePrimarys() throws Exception {
+    void aFireWhoseFallbackFailsTooEndsFailedWithTheFallbacksErrorCarryingThePrimarys() {
         var seeded = seed(true, 0, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
@@ -213,7 +213,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireWhoseRetriesAreSpentFailsTheTaskAndLogsTaskFailedOnce() throws Exception {
+    void aFireWhoseRetriesAreSpentFailsTheTaskAndLogsTaskFailedOnce() {
         var seeded = seed(false, 3, Task.Type.IMMEDIATE);
 
         var fired = fire(seeded);
@@ -233,7 +233,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aRecurringFireWhoseRetriesAreSpentFailsItsOccurrenceAndWaitsForTheNextOne() throws Exception {
+    void aRecurringFireWhoseRetriesAreSpentFailsItsOccurrenceAndWaitsForTheNextOne() {
         var seeded = seed(false, 3, Task.Type.CRON);
 
         var fired = fire(seeded);
@@ -261,7 +261,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireTheProviderRejectsFailsForGoodWithoutARetry() throws Exception {
+    void aFireTheProviderRejectsFailsForGoodWithoutARetry() {
         primaryMode = Primary.REJECTS;
         var seeded = seed(false, 0, Task.Type.IMMEDIATE);
 
@@ -284,7 +284,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireAnOpenBreakerRefusesRetriesOnTheBackoffWithoutCallingTheProvider() throws Exception {
+    void aFireAnOpenBreakerRefusesRetriesOnTheBackoffWithoutCallingTheProvider() {
         var breaker = LlmResilience.breakerFor(primary);
         for (var i = 0; i < 20 && breaker.state() != CircuitBreaker.State.OPEN; i++) breaker.recordFailure();
         assertEquals(CircuitBreaker.State.OPEN, breaker.state(), "test precondition: the primary's breaker is open");
@@ -310,7 +310,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireCancelledDuringItsFailingCallEndsCancelledAndIsNotRetried() throws Exception {
+    void aFireCancelledDuringItsFailingCallEndsCancelledAndIsNotRetried() {
         var seeded = seed(false, 0, Task.Type.IMMEDIATE);
         cancelFireOfTask = seeded.taskId();
 
@@ -331,7 +331,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
     }
 
     @Test
-    void aFireTheFallbackAnsweredCompletesAndDeliversItsAnswer() throws Exception {
+    void aFireTheFallbackAnsweredCompletesAndDeliversItsAnswer() {
         fallbackAnswers = true;
         var seeded = seed(true, 0, Task.Type.IMMEDIATE);
 

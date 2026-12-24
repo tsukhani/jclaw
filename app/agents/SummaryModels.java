@@ -224,7 +224,7 @@ public final class SummaryModels implements SessionCompactor.ModelCall {
         var room = ownRoom(messages, tools);
         if (room == null) return maxOutput;
         // The floor yields to a configured cap below it, where Math.clamp would throw.
-        return Math.clamp(room - ContextWindowManager.OUTPUT_SAFETY_MARGIN_TOKENS,
+        return Math.clamp((long) room - ContextWindowManager.OUTPUT_SAFETY_MARGIN_TOKENS,
                 Math.min(ContextWindowManager.MIN_OUTPUT_TOKENS, maxOutput), maxOutput);
     }
 
