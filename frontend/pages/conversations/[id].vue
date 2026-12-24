@@ -12,10 +12,12 @@ import ConversationTags from '~/components/ConversationTags.vue'
 import ConversationLinks from '~/components/ConversationLinks.vue'
 import BilledCostChip from '~/components/BilledCostChip.vue'
 import CostAmount from '~/components/CostAmount.vue'
+import TextTip from '~/components/TextTip.vue'
 import {
   addToBilledSplit, computeUsageCostBreakdown, emptyBilledSplit, formatBilledSplit, turnCost, turnTokens, usageParts,
   type MessageUsage,
 } from '~/utils/usage-cost'
+import { FIGURE_TRIGGER } from '~/utils/subscription-value'
 import { routeClassLabel, routeDescription } from '~/utils/model-route'
 import { syncVisualEnabled } from '~/utils/visual/spec'
 import { requestLabels, steeredOf, wordsOf } from '~/utils/steered-message'
@@ -370,15 +372,19 @@ function exportConversation() {
               {{ conversationStats.inputTokens.toLocaleString() }}
             </dd>
           </div>
-          <div
-            v-if="conversationStats.cachedTokens > 0"
-            :title="`${conversationStats.cachedTokens.toLocaleString()} of ${conversationStats.inputTokens.toLocaleString()} input tokens served from prompt cache`"
-          >
+          <div v-if="conversationStats.cachedTokens > 0">
             <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Cached
             </dt>
             <dd class="mt-1 text-sm font-mono text-amber-700 dark:text-amber-400 tabular-nums">
-              {{ conversationStats.cachedTokens.toLocaleString() }}
+              <TextTip
+                :text="`${conversationStats.cachedTokens.toLocaleString()} of ${conversationStats.inputTokens.toLocaleString()} input tokens served from prompt cache`"
+                testid="cached-tip-trigger"
+                align="start"
+                :trigger-class="FIGURE_TRIGGER"
+              >
+                {{ conversationStats.cachedTokens.toLocaleString() }}
+              </TextTip>
             </dd>
           </div>
           <div>
@@ -411,27 +417,35 @@ function exportConversation() {
               />
             </dd>
           </div>
-          <div
-            v-if="conversationStats.savings !== null"
-            :title="`Estimated savings vs. paying full input rate for every token (${conversationStats.savingsPct.toFixed(0)}% off)`"
-          >
+          <div v-if="conversationStats.savings !== null">
             <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Saved
             </dt>
             <dd class="mt-1 text-sm font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
-              {{ conversationStats.savings < 0.0001 ? '< $0.0001' : '$' + conversationStats.savings.toFixed(4) }}
-              <span class="text-fg-muted">({{ conversationStats.savingsPct.toFixed(0) }}%)</span>
+              <TextTip
+                :text="`Estimated savings vs. paying full input rate for every token (${conversationStats.savingsPct.toFixed(0)}% off)`"
+                testid="savings-tip-trigger"
+                align="start"
+                :trigger-class="FIGURE_TRIGGER"
+              >
+                {{ conversationStats.savings < 0.0001 ? '< $0.0001' : '$' + conversationStats.savings.toFixed(4) }}
+                <span class="text-fg-muted">({{ conversationStats.savingsPct.toFixed(0) }}%)</span>
+              </TextTip>
             </dd>
           </div>
-          <div
-            v-if="conversationStats.sideAnswerCount > 0"
-            title="Side questions asked with /btw. Their tokens and cost are in these totals."
-          >
+          <div v-if="conversationStats.sideAnswerCount > 0">
             <dt class="text-xs font-medium uppercase tracking-wider text-fg-muted">
               Side answers
             </dt>
             <dd class="mt-1 text-sm font-mono text-fg-primary tabular-nums">
-              {{ conversationStats.sideAnswerCount.toLocaleString() }}
+              <TextTip
+                text="Side questions asked with /btw. Their tokens and cost are in these totals."
+                testid="side-answers-tip-trigger"
+                align="start"
+                :trigger-class="FIGURE_TRIGGER"
+              >
+                {{ conversationStats.sideAnswerCount.toLocaleString() }}
+              </TextTip>
             </dd>
           </div>
         </dl>

@@ -230,6 +230,62 @@ describe('Conversation detail page', () => {
     expect(text).toContain('(35%)')
   })
 
+  it('explains the saving on keyboard focus and on a tap, with no mouse-only title (JF-1446)', async () => {
+    setupApi({ messages: [msg({ id: 2, usage: PRICED_USAGE })] })
+    const c = await mountPage({ attachTo: document.body })
+    try {
+      const cell = c.findAll('dl > div').find(d => d.find('dt').text() === 'Saved')!
+      expect(cell.attributes('title')).toBeUndefined()
+      expect(cell.findAll('[title]')).toHaveLength(0)
+      const tooltip = () => document.body.querySelector('[role="tooltip"]')?.textContent
+      const trigger = cell.find('[data-testid="savings-tip-trigger"]').element as HTMLButtonElement
+      expect(trigger.textContent!.replace(/\s+/g, ' ').trim()).toBe('$0.0360 (35%)')
+      const explanation = 'Estimated savings vs. paying full input rate for every token (35% off)'
+
+      trigger.focus()
+      trigger.dispatchEvent(new FocusEvent('focus'))
+      await until(() => tooltip() !== undefined)
+      expect(tooltip()).toBe(explanation)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await until(() => tooltip() === undefined)
+
+      trigger.blur()
+      trigger.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }))
+      await until(() => tooltip() !== undefined)
+      expect(tooltip()).toBe(explanation)
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
+  it('explains the cached and side-answer counts on keyboard focus, with no mouse-only title (JF-1446)', async () => {
+    setupApi({ messages: [msg({ id: 2, usage: PRICED_USAGE })], sideAnswers: [{ id: 3, usage: SIDE_USAGE }] })
+    const c = await mountPage({ attachTo: document.body })
+    try {
+      const tooltip = () => document.body.querySelector('[role="tooltip"]')?.textContent
+      const tips: Array<[string, string, string]> = [
+        ['Cached', 'cached-tip-trigger', '40,000 of 110,000 input tokens served from prompt cache'],
+        ['Side answers', 'side-answers-tip-trigger', 'Side questions asked with /btw. Their tokens and cost are in these totals.'],
+      ]
+      for (const [label, testid, explanation] of tips) {
+        const cell = c.findAll('dl > div').find(d => d.find('dt').text() === label)!
+        expect(cell.attributes('title')).toBeUndefined()
+        expect(cell.findAll('[title]')).toHaveLength(0)
+        const trigger = cell.find(`[data-testid="${testid}"]`).element as HTMLButtonElement
+        trigger.focus()
+        trigger.dispatchEvent(new FocusEvent('focus'))
+        await until(() => tooltip() !== undefined)
+        expect(tooltip()).toBe(explanation)
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await until(() => tooltip() === undefined)
+      }
+    }
+    finally {
+      c.unmount()
+    }
+  })
+
   it('sums usage over multiple priced turns', async () => {
     setupApi({ messages: [msg({ id: 1, usage: PRICED_USAGE }), msg({ id: 2, usage: PRICED_USAGE })] })
     const c = await mountPage()
