@@ -162,7 +162,7 @@ test("the Jenkinsfile finds candidate builds through this script, never by walki
   strictEqual(jenkinsfile.includes('src="$JENKINS_HOME/jobs/$CANDIDATE_JOB/builds/$CANDIDATE_BUILD/archive/dist"'), true);
 });
 
-test("a candidate takes its name from its branch, a vouched push build skips Package, and the open-issue check opens no Sonar env", () => {
+test("a candidate takes its name from its branch, a vouched push build skips Package, and the Sonar helpers read the host Jenkins is configured with", () => {
   const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
   strictEqual(jenkinsfile.includes("node bin/candidate-builds.mjs next-rc"), false, "the branch is the label's one source");
   strictEqual(jenkinsfile.includes("def label = params.CANDIDATE_BRANCH.substring('candidate/'.length())"), true);
@@ -172,9 +172,13 @@ test("a candidate takes its name from its branch, a vouched push build skips Pac
   strictEqual(/currentBuild\.displayName = "#/.test(jenkinsfile), false, "no candidate is named for its commit");
   const pack = jenkinsfile.slice(jenkinsfile.indexOf("stage('Package')"), jenkinsfile.indexOf("stage('Upgrade Rehearsal')"));
   strictEqual(pack.includes("expression { !params.RELEASE && !env.TESTED_CANDIDATE }"), true);
-  const check = jenkinsfile.slice(jenkinsfile.indexOf("def sonarOpenIssues()"), jenkinsfile.indexOf("pipeline {"));
-  strictEqual(check.includes("withSonarQubeEnv"), false);
-  strictEqual(check.includes("withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')])"), true);
+  // Without envOnly, withSonarQubeEnv looks for an analysis report these helpers never have (JF-465).
+  const helpers = jenkinsfile.slice(jenkinsfile.indexOf("def sonarOpenIssues()"), jenkinsfile.indexOf("pipeline {"));
+  const opens = helpers.split("withSonarQubeEnv(").length - 1;
+  strictEqual(opens, 2, "the open-issue check and the dashboard link each read the configured server");
+  strictEqual(helpers.split("withSonarQubeEnv(installationName: 'SonarQube', envOnly: true)").length - 1, opens);
+  strictEqual(helpers.includes('"${SONAR_HOST_URL%/}/api/issues/search?'), true, "the host comes from Jenkins, not the file");
+  strictEqual(helpers.includes("withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')])"), true);
 });
 
 test("a candidate rehearses its upgrade, small and large, and builds its image side by side, and a red branch lets the others finish", () => {
