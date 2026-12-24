@@ -6,7 +6,6 @@ import services.ConfigService;
 
 import java.util.Arrays;
 import java.util.Locale;
-import java.util.stream.Collectors;
 
 /**
  * The protocol a provider speaks, from {@code provider.<name>.type} (JF-1463). A type decides the client, the model
@@ -17,7 +16,8 @@ import java.util.stream.Collectors;
 public enum ProviderType {
 
     OPENAI_COMPATIBLE("openai-compatible"),
-    OLLAMA("ollama");
+    OLLAMA("ollama"),
+    ANTHROPIC_COMPATIBLE("anthropic-compatible");
 
     public static final String KEY_SUFFIX = ".type";
 
@@ -42,9 +42,10 @@ public enum ProviderType {
         return null;
     }
 
-    /** The values a type row may hold, as a refusal names them. */
+    /** The values a type row may hold, as a refusal names them: {@code a, b or c}. */
     public static String allowedValues() {
-        return Arrays.stream(values()).map(ProviderType::value).collect(Collectors.joining(" or "));
+        var names = Arrays.stream(values()).map(ProviderType::value).toList();
+        return String.join(", ", names.subList(0, names.size() - 1)) + " or " + names.getLast();
     }
 
     public static String key(String providerName) {
@@ -61,6 +62,7 @@ public enum ProviderType {
         return switch (this) {
             case OPENAI_COMPATIBLE -> new OpenAiProvider(config);
             case OLLAMA -> new OllamaProvider(config);
+            case ANTHROPIC_COMPATIBLE -> new AnthropicProvider(config);
         };
     }
 }

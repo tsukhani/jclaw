@@ -89,7 +89,7 @@ import java.util.regex.Pattern;
  * the streaming SSE path lives in {@code test/ChatStreamSseTest}.
  */
 public abstract sealed class LlmProvider implements LlmStreamCarriers
-        permits OpenAiProvider, OllamaProvider, OpenRouterProvider, TogetherAiProvider {
+        permits OpenAiProvider, OllamaProvider, OpenRouterProvider, TogetherAiProvider, AnthropicProvider {
 
     protected static final Gson gson = new GsonBuilder()
             .setFieldNamingPolicy(FieldNamingPolicy.LOWER_CASE_WITH_UNDERSCORES)
@@ -252,11 +252,20 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         return false;
     }
 
-    /** Whether {@code request} went out with {@link #disableReasoning}'s setting, and {@code failure} refused it. */
-    private boolean refusedReasoningOff(ChatRequest request, Throwable failure) {
+    /**
+     * Whether {@code failure} is the provider refusing the reasoning setting {@code request} went out with, which true
+     * asks once more, serialized afresh. By default only {@link #disableReasoning}'s setting can be refused; a provider
+     * whose reasoning-on settings also differ by model overrides this.
+     */
+    protected boolean refusedReasoningSetting(ChatRequest request, Throwable failure) {
         var thinkOff = request.thinkingMode() == null || request.thinkingMode().isBlank();
         return thinkOff && mandatoryThinkingLevel(request.model()).isEmpty()
                 && refusedReasoningOff(request.model(), failure);
+    }
+
+    /** The headers that authenticate a request to this provider: its key as a Bearer token, unless a subclass says otherwise. */
+    OkHttpLlmHttpDriver.Auth auth() {
+        return OkHttpLlmHttpDriver.Auth.bearer(config.apiKey());
     }
 
     /**
@@ -545,7 +554,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                            Consumer<ChatCompletionChunk> onChunk, Runnable onComplete, Consumer<Throwable> onError,
                            Consumer<Runnable> publishCancel, @Nullable String channel) {
             var warned = new AtomicBoolean();
-            OkHttpLlmHttpDriver.streamSse(client, uri(), HttpKeys.BEARER_PREFIX + config.apiKey(), json, site,
+            OkHttpLlmHttpDriver.streamSse(client, uri(), auth(), json, site,
                     data -> {
                         // The server closes the stream right after the [DONE]
                         // sentinel, so we skip parsing it here.
@@ -718,7 +727,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             return executeWithRetry(wire.uri(), wire.serialize(request), request.model(),
                     timeoutSeconds, channel, timeoutEndsCall);
         } catch (RuntimeException e) {
-            if (!refusedReasoningOff(request, e)) throw e;
+            if (!refusedReasoningSetting(request, e)) throw e;
             return executeWithRetry(wire.uri(), wire.serialize(request), request.model(),
                     timeoutSeconds, channel, timeoutEndsCall);
         }
@@ -909,7 +918,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         // yet, but the latch makes that a guarantee rather than an assumption.
         var emitted = new AtomicBoolean(false);
         Consumer<Throwable> handleFailure = t -> {
-            if (mayAskReasoningOffAgain && !emitted.get() && refusedReasoningOff(request, t)) {
+            if (mayAskReasoningOffAgain && !emitted.get() && refusedReasoningSetting(request, t)) {
                 streamOnce(wire, client, request, onChunk, onComplete, onError,
                         publishCancel, channel, mayRetryWithoutTools, false);
                 return;
@@ -1099,6 +1108,9 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (accumulator.secondToolCallNanos == 0 && toolCallAccumulator.size() >= 2) {
                 accumulator.secondToolCallNanos = now;
             }
+        }
+        if (delta.providerContent() != null) {
+            accumulator.providerContent = delta.providerContent();
         }
         if (choice.finishReason() != null) {
             accumulator.finishReason = choice.finishReason();
@@ -1916,7 +1928,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     /** The retry loop; with {@code timeoutEndsCall}, a timed-out attempt throws at once for the caller to fail over. */
     private String executeWithRetry(URI uri, String json, String model, @Nullable Integer timeoutSeconds,
                                     @Nullable String channel, boolean timeoutEndsCall) {
-        var auth = HttpKeys.BEARER_PREFIX + config.apiKey();
+        var auth = auth();
         var timeout = Duration.ofSeconds(timeoutSeconds != null ? timeoutSeconds : 180);
         var site = callSite(model);
         Exception lastException = null;
@@ -2019,7 +2031,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * non-retryable branch throws: a thrown {@code LlmException} aborts the retry loop.
      */
     @SuppressWarnings("java:S107") // one request's inputs, plus the identity its failure reports
-    private AttemptOutcome attemptRequest(URI uri, String auth, String json, Duration timeout,
+    private AttemptOutcome attemptRequest(URI uri, OkHttpLlmHttpDriver.Auth auth, String json, Duration timeout,
                                           @Nullable String channel, int attempt, CallSite site)
             throws InterruptedException {
         OkHttpLlmHttpDriver.HttpReply reply;

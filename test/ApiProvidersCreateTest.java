@@ -1,5 +1,6 @@
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.AnthropicProvider;
 import llm.OllamaProvider;
 import llm.OpenAiProvider;
 import llm.ProviderRegistry;
@@ -176,8 +177,8 @@ class ApiProvidersCreateTest extends FunctionalTest {
     @Test
     void anUnknownTypeOrFieldIsRefused() {
         var name = mint("jf1463-bad");
-        assertEquals("400 Field 'type' must be openai-compatible or ollama",
-                refusal(create("{\"name\": \"%s\", \"type\": \"anthropic-compatible\"}".formatted(name))));
+        assertEquals("400 Field 'type' must be openai-compatible, ollama or anthropic-compatible",
+                refusal(create("{\"name\": \"%s\", \"type\": \"anthropic\"}".formatted(name))));
         assertEquals("400 Unknown field(s) apikey, discoveryUrl; a provider takes apiKey, baseUrl, enabled, keepAlive, "
                         + "leaderboardUrl, local, models, name, paymentModality, subscriptionMeasureFrom, "
                         + "subscriptionMonthlyUsd, subscriptionStartedAt, type, useNativeApi",
@@ -225,6 +226,16 @@ class ApiProvidersCreateTest extends FunctionalTest {
         });
         ProviderRegistry.refreshNow();
         assertEquals(OllamaProvider.class, ProviderRegistry.get(untyped).getClass());
+    }
+
+    @Test
+    void anAnthropicCompatibleProviderGetsTheMessagesClient() {
+        var name = mint("ollama-claude");
+        assertEquals(201, create("""
+                {"name": "%s", "type": "anthropic-compatible", "baseUrl": "https://llm.example.test/v1", "apiKey": "%s"}
+                """.formatted(name, KEY)).status.intValue());
+        assertEquals("anthropic-compatible", rows(name).get(prefix(name) + "type"));
+        assertEquals(AnthropicProvider.class, ProviderRegistry.get(name).getClass());
     }
 
     @Test

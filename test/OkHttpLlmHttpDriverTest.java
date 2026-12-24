@@ -10,6 +10,7 @@ import utils.HttpFactories;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -140,21 +141,32 @@ class OkHttpLlmHttpDriverTest extends UnitTest {
         }
     }
 
+    private static Class<?> authType() throws Exception {
+        return Class.forName("llm.OkHttpLlmHttpDriver$Auth");
+    }
+
+    /** The driver's {@code Auth} for a Bearer key; the record is the driver's own, so it is built by reflection. */
+    private static Object bearer() throws Exception {
+        var ctor = authType().getDeclaredConstructor(Map.class, String.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(Map.of("Authorization", "Bearer jf75-key"), "jf75-key");
+    }
+
     private static LlmException inBandError(String payload) throws Exception {
         var m = Class.forName("llm.OkHttpLlmHttpDriver")
-                .getDeclaredMethod("inBandError", String.class, String.class, CallSite.class);
+                .getDeclaredMethod("inBandError", String.class, authType(), CallSite.class);
         m.setAccessible(true);
-        return (LlmException) m.invoke(null, payload, "Bearer jf75-key", new CallSite("jf75-driver", "m", null));
+        return (LlmException) m.invoke(null, payload, bearer(), new CallSite("jf75-driver", "m", null));
     }
 
     private static void streamSse(OkHttpClient client, String url, Consumer<String> onEvent, Runnable onComplete,
                                   Consumer<Throwable> onError) throws Exception {
         var m = Class.forName("llm.OkHttpLlmHttpDriver").getDeclaredMethod("streamSse", OkHttpClient.class,
-                URI.class, String.class, String.class, CallSite.class, Consumer.class, Runnable.class,
+                URI.class, authType(), String.class, CallSite.class, Consumer.class, Runnable.class,
                 Consumer.class, Consumer.class, String.class);
         m.setAccessible(true);
         Consumer<Runnable> publishCancel = _ -> { };
-        m.invoke(null, client, URI.create(url), "Bearer jf75-key", "{}",
+        m.invoke(null, client, URI.create(url), bearer(), "{}",
                 new CallSite("jf75-driver", "m", null), onEvent, onComplete, onError, publishCancel, null);
     }
 

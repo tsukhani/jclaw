@@ -31,13 +31,24 @@ public final class LlmTypes {
             @Nullable String thinkingMode
     ) {}
 
+    /**
+     * @param providerContent the assistant reply's content exactly as its provider returned it, for a provider that
+     *                        must be sent it back unchanged within the turn's tool loop (JF-1464); null on every other
+     *                        message, and on any message read back from the database
+     */
     public record ChatMessage(
             String role,
             @Nullable Object content,
             @Nullable List<ToolCall> toolCalls,
             @Nullable String toolCallId,
-            @Nullable String toolName
+            @Nullable String toolName,
+            @Nullable ProviderContent providerContent
     ) {
+        public ChatMessage(String role, @Nullable Object content, @Nullable List<ToolCall> toolCalls,
+                           @Nullable String toolCallId, @Nullable String toolName) {
+            this(role, content, toolCalls, toolCallId, toolName, null);
+        }
+
         public static ChatMessage system(String text) {
             return new ChatMessage(MessageRole.SYSTEM.value, text, null, null, null);
         }
@@ -52,6 +63,12 @@ public final class LlmTypes {
 
         public static ChatMessage assistant(String text, List<ToolCall> toolCalls) {
             return new ChatMessage(MessageRole.ASSISTANT.value, text, toolCalls, null, null);
+        }
+
+        /** A tool-calling reply that carries its provider's own content, when that provider gave any. */
+        public static ChatMessage assistant(String text, List<ToolCall> toolCalls,
+                                            @Nullable ProviderContent providerContent) {
+            return new ChatMessage(MessageRole.ASSISTANT.value, text, toolCalls, null, null, providerContent);
         }
 
         // toolName is the function name from the matching tool_call. Some adapters
@@ -102,6 +119,14 @@ public final class LlmTypes {
             String description,
             Map<String, Object> parameters
     ) {}
+
+    /**
+     * An assistant reply's content blocks, a JSON array, as {@code provider} returned them (JF-1464). The Anthropic
+     * Messages API refuses a tool loop's next request when the reply's thinking blocks come back altered, reordered or
+     * partly missing, so the reply rides through the loop in this form. Only the provider named reads it: any other
+     * provider, a fallback included, rebuilds the reply from its text and tool calls.
+     */
+    public record ProviderContent(String provider, String blocks) {}
 
     public record ToolCall(
             @Nullable String id,
@@ -287,6 +312,9 @@ public final class LlmTypes {
      *       OpenAI-compatible servers emit: LM Studio, vLLM, SGLang (JCLAW-850)</li>
      *   <li>{@code reasoningDetails} — structured array (OpenRouter)</li>
      * </ul>
+     *
+     * <p>{@code providerContent} rides on the frame that ends a reply, set by a wire that builds its chunks itself
+     * ({@link AnthropicMessagesWire}); no OpenAI-compatible frame carries it.
      */
     public record ChunkDelta(
             @Nullable String role,
@@ -294,8 +322,15 @@ public final class LlmTypes {
             @Nullable List<ToolCallChunk> toolCalls,
             @Nullable String reasoning,
             @Nullable String reasoningContent,
-            @Nullable List<ReasoningDetail> reasoningDetails
-    ) {}
+            @Nullable List<ReasoningDetail> reasoningDetails,
+            @Nullable ProviderContent providerContent
+    ) {
+        public ChunkDelta(@Nullable String role, @Nullable String content, @Nullable List<ToolCallChunk> toolCalls,
+                          @Nullable String reasoning, @Nullable String reasoningContent,
+                          @Nullable List<ReasoningDetail> reasoningDetails) {
+            this(role, content, toolCalls, reasoning, reasoningContent, reasoningDetails, null);
+        }
+    }
 
     public record ReasoningDetail(
             String type,

@@ -1,5 +1,6 @@
 package llm;
 
+import llm.LlmTypes.ProviderContent;
 import llm.LlmTypes.ProviderMetrics;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.Usage;
@@ -71,6 +72,8 @@ interface LlmStreamCarriers {
         private final ReentrantLock reasoningLock =
                 new ReentrantLock();
         volatile @Nullable Usage usage;
+        /** The reply as its provider returned it, for a provider that needs it back unchanged (JF-1464); null else. */
+        volatile @Nullable ProviderContent providerContent;
         /**
          * The provider and model the call was last sent to, which a failover moves to its fallback; null on a fixture
          * that names none.
@@ -143,6 +146,7 @@ interface LlmStreamCarriers {
         void forgetUnseenAttempt() {
             finishReason = null;
             usage = null;
+            providerContent = null;
             reasoningDetected = false;
             reasoningTokens = 0;
             lastToolCallChunkNanos = 0L;
@@ -277,6 +281,7 @@ interface LlmStreamCarriers {
         public List<ToolCall> toolCalls() { return toolCalls; }
         public @Nullable String finishReason() { return finishReason; }
         public @Nullable Usage usage() { return usage; }
+        public @Nullable ProviderContent providerContent() { return providerContent; }
         public @Nullable String servedProvider() { return servedProvider; }
         public @Nullable String servedModel() { return servedModel; }
         public @Nullable Exception error() { return error; }
@@ -297,6 +302,7 @@ interface LlmStreamCarriers {
             private final StreamAccumulator acc = new StreamAccumulator();
 
             public Builder usage(Usage usage) { acc.usage = usage; return this; }
+            public Builder providerContent(ProviderContent content) { acc.providerContent = content; return this; }
             public Builder servedBy(String provider, String model) {
                 acc.servedProvider = provider;
                 acc.servedModel = model;

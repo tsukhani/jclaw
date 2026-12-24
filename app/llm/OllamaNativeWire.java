@@ -24,7 +24,6 @@ import models.MessageRole;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.discovery.ModelCatalogParser;
-import utils.HttpKeys;
 import utils.LatencyStats;
 
 import java.net.URI;
@@ -312,7 +311,7 @@ public final class OllamaNativeWire implements ChatWire {
         var nextToolCallIndex = new AtomicInteger();
         var sawToolCalls = new AtomicBoolean();
         var warned = new AtomicBoolean();
-        OkHttpLlmHttpDriver.streamNdjson(client, uri(), HttpKeys.BEARER_PREFIX + provider.config().apiKey(), json, site,
+        OkHttpLlmHttpDriver.streamNdjson(client, uri(), provider.auth(), json, site,
                 line -> {
                     ChatCompletionChunk chunk;
                     try {

@@ -207,7 +207,11 @@ class LlmStreamTransportReleaseTest extends UnitTest {
                                   CompletableFuture<Runnable> publishCancel) {
         try {
             var cls = Class.forName("llm.OkHttpLlmHttpDriver");
-            var m = cls.getDeclaredMethod("streamSse", OkHttpClient.class, URI.class, String.class, String.class,
+            var authType = Class.forName("llm.OkHttpLlmHttpDriver$Auth");
+            var ctor = authType.getDeclaredConstructor(java.util.Map.class, String.class);
+            ctor.setAccessible(true);
+            var auth = ctor.newInstance(java.util.Map.of("Authorization", "Bearer sk-test"), "sk-test");
+            var m = cls.getDeclaredMethod("streamSse", OkHttpClient.class, URI.class, authType, String.class,
                     LlmFailureClassifier.CallSite.class, Consumer.class, Runnable.class,
                     Consumer.class, Consumer.class, String.class);
             m.setAccessible(true);
@@ -215,7 +219,7 @@ class LlmStreamTransportReleaseTest extends UnitTest {
             Runnable onComplete = () -> completed.set(true);
             Consumer<Throwable> onError = error::complete;
             Consumer<Runnable> onCancel = publishCancel::complete;
-            m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), "Bearer sk-test", "{}",
+            m.invoke(null, HttpFactories.llmStreamingGuarded(), URI.create(url), auth, "{}",
                     new LlmFailureClassifier.CallSite("stream-release", "m", null),
                     onEvent, onComplete, onError, onCancel, null);
         } catch (ReflectiveOperationException e) {

@@ -6,6 +6,7 @@ import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
 import llm.LlmTypes.ModelInfo;
+import llm.LlmTypes.ProviderContent;
 import llm.LlmTypes.ToolCall;
 import llm.LlmTypes.ToolDef;
 import llm.routing.SubscriptionUsage;
@@ -950,19 +951,29 @@ public final class ToolCallLoopRunner {
 
     static LoopOutcome handleToolCallsStreaming(StreamingTurnContext ctx, List<ChatMessage> messages,
                                                 List<ToolCall> toolCalls, String priorContent, int round) {
-        return handleToolCallsStreaming(ctx, messages, toolCalls, priorContent, round, AgentRunner.maxToolRounds());
+        return handleToolCallsStreaming(ctx, messages, toolCalls, priorContent, null, round, AgentRunner.maxToolRounds());
     }
 
     /** {@link #handleToolCallsStreaming} with the round cap passed in, so a test need not change the shared config key. */
     static LoopOutcome handleToolCallsStreaming(StreamingTurnContext ctx, List<ChatMessage> messages,
                                                 List<ToolCall> toolCalls, String priorContent, int round, int maxRounds) {
+        return handleToolCallsStreaming(ctx, messages, toolCalls, priorContent, null, round, maxRounds);
+    }
+
+    /**
+     * {@link #handleToolCallsStreaming} for a reply its provider also returned as {@code providerContent}, which rides on
+     * the round's assistant message so that provider is sent its reply back unchanged (JF-1464).
+     */
+    static LoopOutcome handleToolCallsStreaming(StreamingTurnContext ctx, List<ChatMessage> messages,
+                                                List<ToolCall> toolCalls, String priorContent,
+                                                @Nullable ProviderContent providerContent, int round, int maxRounds) {
         if (ctx.isCancelled().get()) return cancelled(ctx, priorContent, round);
         if (round >= maxRounds) return closeStreamAtRoundCap(ctx, messages, priorContent, round);
         EventLogger.info("tool", ctx.agent().name, null,
                 "Streaming round %d: executing %d tool call(s)".formatted(round + 1, toolCalls.size()));
 
         var currentMessages = new ArrayList<>(messages);
-        currentMessages.add(ChatMessage.assistant(priorContent, toolCalls));
+        currentMessages.add(ChatMessage.assistant(priorContent, toolCalls, providerContent));
 
         int streamingToolResultsAnchor = currentMessages.size();
         var toolRoundStartNs = System.nanoTime();
@@ -1022,7 +1033,7 @@ public final class ToolCallLoopRunner {
         // through too so buildDownloadSuffix can stay channel-aware.
         if (!accumulator.toolCalls().isEmpty()) {
             return handleToolCallsStreaming(ctx, currentMessages, accumulator.toolCalls(), accumulator.content(),
-                    round + 1, maxRounds);
+                    accumulator.providerContent(), round + 1, maxRounds);
         }
 
         // Some models (especially smaller/distilled ones) occasionally return zero tokens

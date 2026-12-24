@@ -21,6 +21,7 @@ import utils.Strings;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +54,20 @@ final class OkHttpLlmHttpDriver {
     /** Single-shot HTTP response. */
     record HttpReply(int statusCode, String body, Optional<Long> retryAfterSeconds) { }
 
+    /**
+     * The headers that authenticate one call, and the key among them that no error message may show: a provider error
+     * body can echo the request (JCLAW-730), whichever header carried the key.
+     */
+    record Auth(Map<String, String> headers, String key) {
+        static Auth bearer(String key) {
+            return new Auth(Map.of(HttpKeys.AUTHORIZATION, HttpKeys.BEARER_PREFIX + key), key);
+        }
+
+        void applyTo(Request.Builder builder) {
+            headers.forEach(builder::header);
+        }
+    }
+
     private OkHttpLlmHttpDriver() { }
 
     /**
@@ -60,12 +75,12 @@ final class OkHttpLlmHttpDriver {
      * (connection refused, timeout, malformed URL); HTTP errors are reflected
      * as non-200 status codes in the result, not thrown.
      */
-    static HttpReply send(URI uri, String authHeader, String jsonBody, Duration timeout,
+    static HttpReply send(URI uri, Auth auth, String jsonBody, Duration timeout,
                           @Nullable String channel) throws IOException {
         var builder = new Request.Builder()
                 .url(uri.toString())
-                .header(HttpKeys.AUTHORIZATION, authHeader)
                 .post(RequestBody.create(jsonBody, JSON));
+        auth.applyTo(builder);
         if (channel != null) builder.tag(String.class, channel);
         var req = builder.build();
         var call = OtelRuntime.traced(HttpFactories.llmSingleShotGuarded()).newCall(req);
@@ -108,14 +123,14 @@ final class OkHttpLlmHttpDriver {
      * as {@code onFailure}, so the await below unwinds through the ordinary path.
      */
     @SuppressWarnings("java:S107") // the client, the SSE callback surface, the cancel handle, and the call's identity
-    static void streamSse(OkHttpClient client, URI uri, String authHeader, String jsonBody, CallSite site,
+    static void streamSse(OkHttpClient client, URI uri, Auth auth, String jsonBody, CallSite site,
                           Consumer<String> onEvent, Runnable onComplete, Consumer<Throwable> onError,
                           Consumer<Runnable> publishCancel, @Nullable String channel) {
         var builder = new Request.Builder()
                 .url(uri.toString())
-                .header(HttpKeys.AUTHORIZATION, authHeader)
                 .header(HttpKeys.ACCEPT, "text/event-stream")
                 .post(RequestBody.create(jsonBody, JSON));
+        auth.applyTo(builder);
         if (channel != null) builder.tag(String.class, channel);
         var req = builder.build();
 
@@ -126,7 +141,7 @@ final class OkHttpLlmHttpDriver {
             @Override public void onEvent(EventSource es, @Nullable String id,
                                           @Nullable String type, String data) {
                 if (settled.get()) return;
-                var inBand = inBandError(data, authHeader, site);
+                var inBand = inBandError(data, auth, site);
                 if (inBand == null) {
                     onEvent.accept(data);
                 } else if (settled.compareAndSet(false, true)) {
@@ -149,7 +164,7 @@ final class OkHttpLlmHttpDriver {
                         var body = "";
                         try { body = resp.body().string(); }
                         catch (IOException _) { /* body already consumed or absent */ }
-                        onError.accept(classify(resp.code(), body, authHeader, site));
+                        onError.accept(classify(resp.code(), body, auth, site));
                     } else {
                         onError.accept(t != null ? reachingFailure(t, site)
                                 : new LlmProvider.LlmException("SSE failed without cause"));
@@ -186,26 +201,26 @@ final class OkHttpLlmHttpDriver {
      * the socket and unwinds the blocked read below as an {@link IOException}.
      */
     @SuppressWarnings("java:S107") // the client, the streaming callback surface, the cancel handle, and the call's identity
-    static void streamNdjson(OkHttpClient client, URI uri, String authHeader, String jsonBody, CallSite site,
+    static void streamNdjson(OkHttpClient client, URI uri, Auth auth, String jsonBody, CallSite site,
                              Consumer<String> onLine, Runnable onComplete, Consumer<Throwable> onError,
                              Consumer<Runnable> publishCancel, @Nullable String channel) {
         var builder = new Request.Builder()
                 .url(uri.toString())
-                .header(HttpKeys.AUTHORIZATION, authHeader)
                 .post(RequestBody.create(jsonBody, JSON));
+        auth.applyTo(builder);
         if (channel != null) builder.tag(String.class, channel);
         var call = OtelRuntime.traced(client).newCall(builder.build());
         publishCancel.accept(call::cancel);
         try (var resp = call.execute()) {
             if (resp.code() != 200) {
-                onError.accept(classify(resp.code(), resp.body().string(), authHeader, site));
+                onError.accept(classify(resp.code(), resp.body().string(), auth, site));
                 return;
             }
             var source = resp.body().source();
             String line;
             while ((line = source.readUtf8Line()) != null) {
                 if (line.isBlank()) continue;
-                var inBand = inBandError(line, authHeader, site);
+                var inBand = inBandError(line, auth, site);
                 if (inBand != null) {
                     onError.accept(inBand);
                     return;
@@ -233,9 +248,8 @@ final class OkHttpLlmHttpDriver {
      * single-shot one (JCLAW-1166), so a caller can tell a provider fault from a request of
      * ours, and attach the remedy it needs (JCLAW-1134).
      */
-    private static LlmProvider.LlmException classify(int status, String body, String authHeader,
-                                                     CallSite site) {
-        return failureOf(status, "HTTP %d: ".formatted(status), body, authHeader, site);
+    private static LlmProvider.LlmException classify(int status, String body, Auth auth, CallSite site) {
+        return failureOf(status, "HTTP %d: ".formatted(status), body, auth, site);
     }
 
     /**
@@ -245,7 +259,7 @@ final class OkHttpLlmHttpDriver {
      * an SSE frame, after the status has gone out. Its own numeric {@code code} stands in for the
      * status when it is an HTTP error code, else 500, so a crash mid-reply fails as a 5xx would.
      */
-    private static LlmProvider.@Nullable LlmException inBandError(String payload, String authHeader, CallSite site) {
+    private static LlmProvider.@Nullable LlmException inBandError(String payload, Auth auth, CallSite site) {
         // Every token chunk passes through here: parse again only a payload that names "error".
         if (!payload.contains("\"error\"")) return null;
         JsonElement parsed;
@@ -259,7 +273,7 @@ final class OkHttpLlmHttpDriver {
         if (error == null || !(error.isJsonObject() || error.isJsonPrimitive() && error.getAsJsonPrimitive().isString())) {
             return null;
         }
-        return failureOf(statusOf(error), "Stream error: ", payload, authHeader, site);
+        return failureOf(statusOf(error), "Stream error: ", payload, auth, site);
     }
 
     private static int statusOf(JsonElement error) {
@@ -277,10 +291,10 @@ final class OkHttpLlmHttpDriver {
      * message keeps the body text: {@code ToolCapabilityMemo} matches on it.
      */
     private static LlmProvider.LlmException failureOf(int status, String messagePrefix, String body,
-                                                      String authHeader, CallSite site) {
+                                                      Auth auth, CallSite site) {
         var failure = site.classifying(status, body);
         ReportedWindows.learn(failure);
-        var sanitized = sanitizeErrorBody(body, authHeader);
+        var sanitized = sanitizeErrorBody(body, auth);
         var message = messagePrefix + sanitized;
         if (status == 429) return new LlmProvider.LlmException.RateLimited(message, null, failure);
         if (status >= 500) return new LlmProvider.LlmException.ServerError(message, null, failure);
@@ -288,24 +302,18 @@ final class OkHttpLlmHttpDriver {
         return new LlmProvider.LlmException(message, null, failure);
     }
 
+    /**
+     * JCLAW-730: scrub the key and cap the length of a provider's error body, a non-200 answer's or one inside a stream,
+     * before it enters an {@link LlmProvider.LlmException} message (which flows into event logs and the UI): a provider
+     * that echoes the request could otherwise surface the raw key, and an oversized body would flood the logs.
+     */
+    private static String sanitizeErrorBody(String body, Auth auth) {
+        return Strings.redactAndTruncate(body, auth.key().isEmpty() ? null : auth.key());
+    }
+
     private static Optional<Long> parseRetryAfter(String value) {
         try { return Optional.of(Long.parseLong(value)); }
         catch (NumberFormatException _) { return Optional.empty(); }
     }
 
-    /**
-     * JCLAW-730: scrub the bearer key and cap the length of a provider's error
-     * body, a non-200 answer's or one inside a stream, before it enters an {@link LlmProvider.LlmException} message (which
-     * flows into event logs / the UI). {@code authHeader} is {@code "Bearer
-     * <key>"}; a provider that echoes the request could otherwise surface the raw
-     * key, and an oversized body would flood the logs.
-     */
-    private static String sanitizeErrorBody(String body, String authHeader) {
-        String key = null;
-        if (authHeader != null && authHeader.startsWith(HttpKeys.BEARER_PREFIX)) {
-            var extracted = authHeader.substring(HttpKeys.BEARER_PREFIX.length());
-            if (!extracted.isEmpty()) key = extracted;
-        }
-        return Strings.redactAndTruncate(body, key);
-    }
 }

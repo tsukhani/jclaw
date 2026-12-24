@@ -13,7 +13,8 @@ import java.util.Map;
  * entry rather than an edit to {@code ModelDiscoveryService.discover}.
  */
 public sealed interface DiscoveryStrategy
-        permits OllamaDiscoveryStrategy, LmStudioDiscoveryStrategy, LlamaCppDiscoveryStrategy, OpenAiCompatDiscoveryStrategy {
+        permits OllamaDiscoveryStrategy, LmStudioDiscoveryStrategy, LlamaCppDiscoveryStrategy, OpenAiCompatDiscoveryStrategy,
+        AnthropicDiscoveryStrategy {
 
     int DISCOVER_TIMEOUT_SECONDS = 15;
 
@@ -41,6 +42,7 @@ public sealed interface DiscoveryStrategy
                 "llama-cpp", new LlamaCppDiscoveryStrategy());
 
         static final DiscoveryStrategy OPENAI_COMPAT = new OpenAiCompatDiscoveryStrategy();
+        static final DiscoveryStrategy ANTHROPIC = new AnthropicDiscoveryStrategy();
 
         private RegistryHolder() {}
     }
@@ -64,6 +66,7 @@ public sealed interface DiscoveryStrategy
             return switch (type) {
                 case OLLAMA -> RegistryHolder.OLLAMA;
                 case OPENAI_COMPATIBLE -> RegistryHolder.OPENAI_COMPAT;
+                case ANTHROPIC_COMPATIBLE -> RegistryHolder.ANTHROPIC;
             };
         }
         var lower = providerName == null ? "" : providerName.toLowerCase();

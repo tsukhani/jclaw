@@ -1,3 +1,4 @@
+import llm.AnthropicProvider;
 import llm.LlmProvider;
 import llm.LlmTypes.ProviderConfig;
 import llm.OllamaProvider;
@@ -13,6 +14,7 @@ import services.EmbeddingModelKeepAlive;
 import services.EmbeddingModelKeepAlive.Strategy;
 import services.ProviderModelLists;
 import services.Tx;
+import services.discovery.AnthropicDiscoveryStrategy;
 import services.discovery.DiscoveryStrategy;
 import services.discovery.LmStudioDiscoveryStrategy;
 import services.discovery.OllamaDiscoveryStrategy;
@@ -57,14 +59,15 @@ class ProviderTypeTest extends UnitTest {
     void aTypeValueIsReadCaseBlindAndAnythingElseIsNoType() {
         assertEquals(ProviderType.OLLAMA, ProviderType.parse(" Ollama "));
         assertEquals(ProviderType.OPENAI_COMPATIBLE, ProviderType.parse("openai-compatible"));
-        assertNull(ProviderType.parse("anthropic-compatible"));
+        assertEquals(ProviderType.ANTHROPIC_COMPATIBLE, ProviderType.parse("anthropic-compatible"));
+        assertNull(ProviderType.parse("anthropic"));
         assertNull(ProviderType.parse(""));
         assertNull(ProviderType.parse(null));
     }
 
     @Test
     void aWriteOfATypeNoClientAnswersToIsRefused() {
-        assertEquals("provider.*.type must be openai-compatible or ollama.",
+        assertEquals("provider.*.type must be openai-compatible, ollama or anthropic-compatible.",
                 ConfigService.rejectionFor("provider.jf1463-any.type", "anthropic"));
         assertNull(ConfigService.rejectionFor("provider.jf1463-any.type", "ollama"));
         assertNull(ConfigService.rejectionFor("provider.jf1463-any.type", "OpenAI-Compatible"));
@@ -78,6 +81,8 @@ class ProviderTypeTest extends UnitTest {
         assertEquals(OllamaProvider.class, LlmProvider.forConfig(config("gpu-box"), ProviderType.OLLAMA).getClass());
         assertEquals(OpenAiProvider.class,
                 LlmProvider.forConfig(config("openrouter"), ProviderType.OPENAI_COMPATIBLE).getClass());
+        assertEquals(AnthropicProvider.class,
+                LlmProvider.forConfig(config("claude-direct"), ProviderType.ANTHROPIC_COMPATIBLE).getClass());
     }
 
     @Test
@@ -105,6 +110,8 @@ class ProviderTypeTest extends UnitTest {
         assertInstanceOf(OpenAiCompatDiscoveryStrategy.class,
                 DiscoveryStrategy.forProvider("lm-studio-2", ProviderType.OPENAI_COMPATIBLE));
         assertInstanceOf(OllamaDiscoveryStrategy.class, DiscoveryStrategy.forProvider("gpu-box", ProviderType.OLLAMA));
+        assertInstanceOf(AnthropicDiscoveryStrategy.class,
+                DiscoveryStrategy.forProvider("ollama-claude", ProviderType.ANTHROPIC_COMPATIBLE));
         assertInstanceOf(LmStudioDiscoveryStrategy.class, DiscoveryStrategy.forProvider("lm-studio-2", null));
     }
 
@@ -116,6 +123,8 @@ class ProviderTypeTest extends UnitTest {
                 EmbeddingModelKeepAlive.strategyFor("lm-studio-2", ProviderType.OPENAI_COMPATIBLE, LOCAL_URL, false));
         assertEquals(Strategy.OLLAMA_KEEP_ALIVE,
                 EmbeddingModelKeepAlive.strategyFor("gpu-box", ProviderType.OLLAMA, LOCAL_URL, false));
+        assertEquals(Strategy.NONE,
+                EmbeddingModelKeepAlive.strategyFor("ollama-claude", ProviderType.ANTHROPIC_COMPATIBLE, LOCAL_URL, false));
         assertEquals(Strategy.OLLAMA_KEEP_ALIVE,
                 EmbeddingModelKeepAlive.strategyFor("ollama-local", null, LOCAL_URL, false));
         // A hosted provider is never pinned, whatever its type.

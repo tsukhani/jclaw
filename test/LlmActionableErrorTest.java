@@ -581,12 +581,16 @@ class LlmActionableErrorTest extends UnitTest {
         return t.whatBroke() + " " + t.whatToCheck() + " " + t.howToRetry();
     }
 
+    /** The driver's classify for a call that sent {@code authHeader}, its {@code Auth} built by reflection. */
     private static LlmException driverClassify(int status, String body, String authHeader,
                                                CallSite site) throws Exception {
-        var cls = Class.forName("llm.OkHttpLlmHttpDriver");
-        Method m = cls.getDeclaredMethod("classify", int.class, String.class, String.class,
-                CallSite.class);
+        var authType = Class.forName("llm.OkHttpLlmHttpDriver$Auth");
+        var ctor = authType.getDeclaredConstructor(java.util.Map.class, String.class);
+        ctor.setAccessible(true);
+        var auth = ctor.newInstance(java.util.Map.of("Authorization", authHeader), authHeader.substring("Bearer ".length()));
+        Method m = Class.forName("llm.OkHttpLlmHttpDriver").getDeclaredMethod("classify", int.class, String.class,
+                authType, CallSite.class);
         m.setAccessible(true);
-        return (LlmException) m.invoke(null, status, body, authHeader, site);
+        return (LlmException) m.invoke(null, status, body, auth, site);
     }
 }

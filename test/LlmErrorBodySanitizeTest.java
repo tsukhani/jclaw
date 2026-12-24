@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
 import java.lang.reflect.Method;
+import java.util.Map;
 
 /**
  * JCLAW-730 regression: upstream provider error bodies must be scrubbed of the
@@ -40,26 +41,33 @@ class LlmErrorBodySanitizeTest extends UnitTest {
         assertEquals("plain body", providerSanitize("plain body", null));
     }
 
-    // ── OkHttpLlmHttpDriver.sanitizeErrorBody(body, authHeader) ──
+    // ── OkHttpLlmHttpDriver.sanitizeErrorBody(body, auth) ──
 
     @Test
     void driverScrubsBearerKeyFromBody() throws Exception {
         var key = "sk-stream-secret";
-        var out = driverSanitize("upstream said " + key + " is invalid", "Bearer " + key);
+        var out = driverSanitize("upstream said " + key + " is invalid", Map.of("Authorization", "Bearer " + key), key);
         assertFalse(out.contains(key), "the bearer key must not survive: " + out);
         assertTrue(out.contains("<redacted>"));
     }
 
     @Test
+    void driverScrubsAKeyWhicheverHeaderCarriedIt() throws Exception {
+        var key = "sk-header-secret";
+        var out = driverSanitize("echo: x-api-key=" + key, Map.of("x-api-key", key), key);
+        assertEquals("echo: x-api-key=<redacted>", out);
+    }
+
+    @Test
     void driverTruncatesOversizeBodies() throws Exception {
-        var out = driverSanitize("y".repeat(5000), "Bearer sk-x");
+        var out = driverSanitize("y".repeat(5000), Map.of("Authorization", "Bearer sk-x"), "sk-x");
         assertTrue(out.length() <= MAX + 1, "body must be length-capped: " + out.length());
         assertTrue(out.endsWith("…"));
     }
 
     @Test
-    void driverToleratesNullAuthHeader() throws Exception {
-        assertEquals("body only", driverSanitize("body only", null));
+    void driverToleratesAnEmptyKey() throws Exception {
+        assertEquals("body only", driverSanitize("body only", Map.of(), ""));
     }
 
     private static String providerSanitize(String body, String secret) throws Exception {
@@ -68,10 +76,12 @@ class LlmErrorBodySanitizeTest extends UnitTest {
         return (String) m.invoke(null, body, secret);
     }
 
-    private static String driverSanitize(String body, String authHeader) throws Exception {
-        var cls = Class.forName("llm.OkHttpLlmHttpDriver");
-        Method m = cls.getDeclaredMethod("sanitizeErrorBody", String.class, String.class);
+    private static String driverSanitize(String body, Map<String, String> headers, String key) throws Exception {
+        var authType = Class.forName("llm.OkHttpLlmHttpDriver$Auth");
+        var ctor = authType.getDeclaredConstructor(Map.class, String.class);
+        ctor.setAccessible(true);
+        Method m = Class.forName("llm.OkHttpLlmHttpDriver").getDeclaredMethod("sanitizeErrorBody", String.class, authType);
         m.setAccessible(true);
-        return (String) m.invoke(null, body, authHeader);
+        return (String) m.invoke(null, body, ctor.newInstance(headers, key));
     }
 }

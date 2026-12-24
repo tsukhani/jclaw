@@ -1465,7 +1465,8 @@ final class StreamingAgentRunner {
         }
 
         if (!accumulator.toolCalls().isEmpty()) {
-            var outcome = ToolCallLoopRunner.handleToolCallsStreaming(turn, messages, accumulator.toolCalls(), content, 0);
+            var outcome = ToolCallLoopRunner.handleToolCallsStreaming(turn, messages, accumulator.toolCalls(), content,
+                    accumulator.providerContent(), 0, AgentRunner.maxToolRounds());
             return new StreamingPostAccumulator(outcome.content(), outcome.truncated(), outcome.yieldedRunIds());
         }
         return new StreamingPostAccumulator(content, replyTruncated);
