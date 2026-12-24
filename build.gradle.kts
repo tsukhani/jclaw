@@ -13,6 +13,18 @@ plugins {
     id("net.ltgt.errorprone") version "5.2.0"
 }
 
+// JF-1320: old-style branching fails the compile of app/ and test/ alike, so the Java 25 idiom is
+// enforced rather than only swept. IfChainToSwitch reports chains of 4 or more branches and skips
+// String.equals chains (its 2.53.0 defaults), so /quality modernize still looks for the rest.
+val javaIdiomChecks = listOf(
+    "StatementSwitchToExpressionSwitch",
+    "TraditionalSwitchExpression",
+    "IfChainToSwitch",
+    "PatternMatchingInstanceof",
+    "UnnecessaryAnonymousClass",
+    "ForEachIterable",
+)
+
 // JCLAW-1149: nullness enforcement. Play's own javac compile inside the fork loads no javac
 // plugin (-proc:none, an empty processor path), so the checker rides the Gradle compileJava —
 // which Sonar, pre-push, Gradle's test task and, via the play CLI's task graph,
@@ -21,7 +33,7 @@ tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         // compileTestJava stays out of this block: test/ is 500+ default-package classes with
         // no nullness annotations, and the contracts being enforced are production ones. It is
-        // re-enabled below for MustBeClosed alone.
+        // re-enabled below for MustBeClosed and the Java idiom checks.
         enabled.set(name == "compileJava")
         // Error Prone's error-level checks fail the build too, its warning-level ones stay off: 589 warnings over 39
         // checks on 2026-11-16, against 27 errors fixed with this (JF-446).
@@ -30,6 +42,7 @@ tasks.withType<JavaCompile>().configureEach {
         // JCLAW-1156: an @MustBeClosed AutoCloseable whose result escapes without a
         // try-with-resources (or a @MustBeClosed caller that returns it on) fails the build.
         check("MustBeClosed", CheckSeverity.ERROR)
+        javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
         // Packages whose unannotated types default to non-null. `models` is deliberately
         // absent: JPA populates entity fields reflectively after construction, so every
         // non-null column would report as uninitialised. `com` (the vendored Aspose shim) is
@@ -50,6 +63,7 @@ tasks.named<JavaCompile>("compileTestJava") {
         disableAllChecks.set(true)
         check("NullAway", CheckSeverity.OFF)
         check("MustBeClosed", CheckSeverity.ERROR)
+        javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
     }
 }
 
