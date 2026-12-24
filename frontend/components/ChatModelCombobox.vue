@@ -10,7 +10,7 @@
  */
 import { ChevronDown, Search } from '@lucide/vue'
 import type { Provider } from '~/composables/useProviders'
-import { modelSupportsTools, providerLabel } from '~/composables/useProviders'
+import { modelSupportsTools, providerChoiceLabel } from '~/composables/useProviders'
 import {
   Popover, PopoverContent, PopoverTrigger,
 } from '~/components/ui/popover'
@@ -42,7 +42,7 @@ const rows = computed<Row[]>(() => {
         provider: p.name,
         model: m.id,
         label: m.name || m.id,
-        sublabel: providerLabel(p.name, p.displayName),
+        sublabel: providerChoiceLabel(p.name, p.displayName),
         toolIncapable: !modelSupportsTools(m),
       })
     }

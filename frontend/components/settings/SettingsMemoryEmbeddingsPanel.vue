@@ -14,7 +14,7 @@ import type { EmbeddingProbeResponse, MemoryReembedStatus, ProviderModelDef, Pro
 import { MemoryVectorKeys, looksLikeEmbeddingModel } from '~/utils/embeddingModels'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
-const providerLabelOf = useProviderLabels()
+const providerLabelOf = useProviderChoiceLabels()
 
 const { configValue, saveField, saving, providersData, getProviderModels } = useSettingsConfig()
 

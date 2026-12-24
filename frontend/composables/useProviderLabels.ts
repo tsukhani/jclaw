@@ -1,5 +1,5 @@
 import type { ProviderInfo } from '~/types/api'
-import { providerLabel } from '~/composables/useProviders'
+import { providerChoiceLabel, providerLabel } from '~/composables/useProviders'
 
 const STATE = 'provider-labels'
 
@@ -19,6 +19,17 @@ export function rememberProviderLabels(list: ProviderInfo[]): void {
  * no key yet, gets its built-in label or its name.
  */
 export function useProviderLabels(): (name: string | null | undefined) => string {
+  const list = providersRead()
+  return name => name ? providerLabel(name, list.value?.find(p => p.name === name)?.displayName) : ''
+}
+
+/** {@link useProviderLabels} for where a provider is chosen: {@link providerChoiceLabel}'s label. */
+export function useProviderChoiceLabels(): (name: string | null | undefined) => string {
+  const list = providersRead()
+  return name => name ? providerChoiceLabel(name, list.value?.find(p => p.name === name)?.displayName) : ''
+}
+
+function providersRead() {
   const list = labelsState()
   const asked = useState<boolean>(`${STATE}:asked`, () => false)
   if (!asked.value) {
@@ -30,5 +41,5 @@ export function useProviderLabels(): (name: string | null | undefined) => string
       () => { /* the labels fall back to the built-in ones and the names */ },
     )
   }
-  return name => name ? providerLabel(name, list.value?.find(p => p.name === name)?.displayName) : ''
+  return list
 }

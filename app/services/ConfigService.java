@@ -13,6 +13,7 @@ import jobs.EventLogCleanupJob;
 import jobs.ToolRegistrationJob;
 import llm.LlmResilience;
 import llm.OllamaProvider;
+import llm.ProviderLabels;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
 import llm.ProviderType;
@@ -634,6 +635,33 @@ public class ConfigService {
         if (name.length() > MAX_PROVIDER_DISPLAY_NAME || name.chars().anyMatch(Character::isISOControl)) {
             return PROVIDER_KEY_PREFIX + "*" + PROVIDER_DISPLAY_NAME_SUFFIX + " must be at most "
                     + MAX_PROVIDER_DISPLAY_NAME + " characters, with no line breaks or other control characters.";
+        }
+        var provider = key.substring(PROVIDER_KEY_PREFIX.length(), key.length() - PROVIDER_DISPLAY_NAME_SUFFIX.length());
+        var other = providerNamedBy(name, provider);
+        return other == null ? null : "'" + name + "' already names the provider " + other + ": a display name must "
+                + "differ from every other provider's name, built-in label and display name.";
+    }
+
+    /**
+     * The provider other than {@code provider} that {@code name} already names, case ignored: by its own name, its
+     * built-in label or its display name, or null when none does (JF-1471). A display name labels the provider in
+     * every picker, so one matching another provider would pass the one off as the other.
+     */
+    private static @Nullable String providerNamedBy(String name, String provider) {
+        for (var builtIn : ProviderLabels.BUILT_IN.entrySet()) {
+            if (!builtIn.getKey().equals(provider) && builtIn.getValue().equalsIgnoreCase(name)) return builtIn.getKey();
+        }
+        for (var row : entriesUnder(PROVIDER_KEY_PREFIX)) {
+            var rest = row.key().substring(PROVIDER_KEY_PREFIX.length());
+            var dot = rest.indexOf('.');
+            if (dot <= 0) continue;
+            var other = rest.substring(0, dot);
+            if (other.equals(provider)) continue;
+            if (other.equalsIgnoreCase(name)) return other;
+            if (row.key().endsWith(PROVIDER_DISPLAY_NAME_SUFFIX) && row.value() != null
+                    && row.value().trim().equalsIgnoreCase(name)) {
+                return other;
+            }
         }
         return null;
     }

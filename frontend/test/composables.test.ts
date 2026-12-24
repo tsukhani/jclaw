@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, type Ref } from 'vue'
 import { useConfirm } from '~/composables/useConfirm'
-import { useProviders, isLocalProvider, isOllamaProvider, providerLabel, configuredDisplayName, type ConfigData } from '~/composables/useProviders'
+import { useProviders, isLocalProvider, isOllamaProvider, providerLabel, providerChoiceLabel, configuredDisplayName, type ConfigData } from '~/composables/useProviders'
 
 // ---------------------------------------------------------------------------
 // useConfirm
@@ -350,6 +350,14 @@ describe('providerLabel', () => {
     expect(providerLabel('openrouter')).toBe('OpenRouter')
     expect(providerLabel('llama-cpp', null)).toBe('llama.cpp')
     expect(providerLabel('jf1471-custom')).toBe('jf1471-custom')
+  })
+
+  it('gives a provider chosen by a display name its own name beside it, and leaves a built-in label bare', () => {
+    expect(providerChoiceLabel('jf1471-claude', 'Team Claude')).toBe('Team Claude (jf1471-claude)')
+    expect(providerChoiceLabel('openrouter', 'Team Router')).toBe('Team Router (openrouter)')
+    expect(providerChoiceLabel('openrouter')).toBe('OpenRouter')
+    expect(providerChoiceLabel('jf1471-custom', '  ')).toBe('jf1471-custom')
+    expect(providerChoiceLabel('jf1471-custom', 'jf1471-custom')).toBe('jf1471-custom')
   })
 
   it('treats a blank display name as none', () => {

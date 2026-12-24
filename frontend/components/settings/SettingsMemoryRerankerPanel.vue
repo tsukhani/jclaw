@@ -11,7 +11,7 @@
 import type { ProviderModelDef, ProviderModelsResponse } from '~/types/api'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
-const providerLabelOf = useProviderLabels()
+const providerLabelOf = useProviderChoiceLabels()
 
 const { configValue, saveField, saving, providersData, getProviderModels } = useSettingsConfig()
 

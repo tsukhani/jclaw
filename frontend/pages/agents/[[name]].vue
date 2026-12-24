@@ -50,7 +50,7 @@ import type {
   WorkspaceFileContent,
   WorkspaceScanResponse,
 } from '~/types/api'
-import { effectiveThinkingLevels, findProviderModel, providerLabel, type ProviderModel } from '~/composables/useProviders'
+import { effectiveThinkingLevels, findProviderModel, providerChoiceLabel, providerLabel, type ProviderModel } from '~/composables/useProviders'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 import type { Capability } from '~/components/ModelCapabilityPills.vue'
 
@@ -2125,7 +2125,7 @@ const agentKinds = [
                 :key="p.name"
                 :value="p.name"
               >
-                {{ providerLabel(p.name, p.displayName) }}
+                {{ providerChoiceLabel(p.name, p.displayName) }}
               </option>
             </select>
           </label>
@@ -2163,7 +2163,7 @@ const agentKinds = [
                 :key="p.name"
                 :value="p.name"
               >
-                {{ providerLabel(p.name, p.displayName) }}
+                {{ providerChoiceLabel(p.name, p.displayName) }}
               </option>
             </select>
           </label>
@@ -2323,7 +2323,7 @@ const agentKinds = [
                   :key="p.name"
                   :value="p.name"
                 >
-                  {{ providerLabel(p.name, p.displayName) }}
+                  {{ providerChoiceLabel(p.name, p.displayName) }}
                 </option>
               </select>
             </label>
@@ -2393,7 +2393,7 @@ const agentKinds = [
                   :key="p.name"
                   :value="p.name"
                 >
-                  {{ providerLabel(p.name, p.displayName) }}
+                  {{ providerChoiceLabel(p.name, p.displayName) }}
                 </option>
               </select>
             </label>

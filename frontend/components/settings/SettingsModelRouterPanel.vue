@@ -13,7 +13,7 @@ import type { LayaDecisionStatus, OllamaDecisionStatus, RouterStatus } from '~/t
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 import { ROUTE_CLASS_LABELS } from '~/utils/model-route'
 
-const providerLabelOf = useProviderLabels()
+const providerLabelOf = useProviderChoiceLabels()
 
 interface RouterCandidate {
   provider: string

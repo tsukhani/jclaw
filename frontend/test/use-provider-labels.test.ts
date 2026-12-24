@@ -3,7 +3,7 @@ import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { clearNuxtData, clearNuxtState } from '#app'
-import { rememberProviderLabels, useProviderLabels } from '~/composables/useProviderLabels'
+import { rememberProviderLabels, useProviderChoiceLabels, useProviderLabels } from '~/composables/useProviderLabels'
 
 /**
  * useProviderLabels (JF-1471): every component labelling providers reads one shared providers list, and shows the
@@ -59,5 +59,24 @@ describe('useProviderLabels', () => {
       supportedModalities: [], local: false, displayName: 'Renamed Claude' }])
     await flushPromises()
     expect(page.text()).toBe('Renamed Claude')
+  })
+
+  it('labels a provider to choose with its own name beside a display name, from the same request', async () => {
+    const Chooser = defineComponent({
+      props: { name: { type: String, required: true } },
+      setup(props) {
+        const choice = useProviderChoiceLabels()
+        return () => h('span', { class: 'choice' }, choice(props.name))
+      },
+    })
+    const Page = defineComponent({
+      setup: () => () => h('div', [h(Chooser, { name: 'jf1471-claude' }), h(Chooser, { name: 'openrouter' }), h(Labeller, { name: 'jf1471-claude' })]),
+    })
+    const page = await mountSuspended(Page)
+    await flushPromises()
+
+    expect(page.findAll('.choice').map(l => l.text())).toEqual(['Team Claude (jf1471-claude)', 'OpenRouter'])
+    expect(page.find('.label').text()).toBe('Team Claude')
+    expect(requests).toBe(1)
   })
 })

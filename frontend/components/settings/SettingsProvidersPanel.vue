@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import { configuredDisplayName, isDeclaredToolIncapable, isLocalProvider, isOllamaProvider, providerLabel as labelFor } from '~/composables/useProviders'
+import { configuredDisplayName, isDeclaredToolIncapable, isLocalProvider, isOllamaProvider, providerChoiceLabel as choiceFor, providerLabel as labelFor } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
 import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
 import OllamaCloudQuota from './OllamaCloudQuota.vue'
@@ -133,7 +133,7 @@ async function togglePriceRefresh() {
 // The backend accepts only a provider the registry lists, which is what /api/providers returns.
 const primaryProviderOptions = computed(() => [
   { value: '', label: 'Not pinned (first in alphabetical order)' },
-  ...(providersData.value ?? []).map(p => ({ value: p.name, label: providerLabel(p.name) })),
+  ...(providersData.value ?? []).map(p => ({ value: p.name, label: choiceFor(p.name, displayNameOf(p.name)) })),
 ])
 
 const priceRefreshStatus = ref<string | null>(null)

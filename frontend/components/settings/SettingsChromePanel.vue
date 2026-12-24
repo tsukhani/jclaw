@@ -6,7 +6,7 @@
 import type { Agent } from '~/types/api'
 import type { SearchableOption } from '~/components/SearchableSelect.vue'
 
-const providerLabelOf = useProviderLabels()
+const providerLabelOf = useProviderChoiceLabels()
 
 const { configData, configValue, saving, refresh, getProviderModels } = useSettingsConfig()
 const { saveError, attempt } = useSaveAttempt()

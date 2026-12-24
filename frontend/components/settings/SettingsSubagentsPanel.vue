@@ -14,6 +14,7 @@ import {
 import type { Agent } from '~/types/api'
 
 const providerLabelOf = useProviderLabels()
+const providerChoiceOf = useProviderChoiceLabels()
 
 const { configData, saving, refresh, getProviderModels } = useSettingsConfig()
 
@@ -113,7 +114,7 @@ const subagentInheritLabel = computed(() => {
 
 const subagentModelOptions = computed(() => [
   { value: '', label: `Conversation default (inherit — ${subagentInheritLabel.value})` },
-  ...providerModelOptions(availableProviderNames.value, getProviderModels, providerLabelOf),
+  ...providerModelOptions(availableProviderNames.value, getProviderModels, providerChoiceOf),
 ])
 
 async function saveSubagentModel(value: string) {

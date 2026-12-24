@@ -53,7 +53,7 @@ describe('ChatModelCombobox — model selection', () => {
 })
 
 describe('ChatModelCombobox — provider labels (JF-1471)', () => {
-  it('heads a provider\'s models with its display name and keeps its name in the picked key', async () => {
+  it('heads a provider\'s models with its display name beside its own, and keeps its name in the picked key', async () => {
     const providers: Provider[] = [
       { name: 'jf1471-claude', displayName: 'Team Claude', models: [{ id: 'opus', name: 'Opus' }] },
       { name: 'openrouter', models: [{ id: 'gpt-x', name: 'GPT X' }] },
@@ -66,7 +66,7 @@ describe('ChatModelCombobox — provider labels (JF-1471)', () => {
     await component.find('button').trigger('click')
     await flushPromises()
     const headers = Array.from(document.body.querySelectorAll('div.uppercase')).map(d => d.textContent?.trim())
-    expect(headers).toEqual(['Team Claude', 'OpenRouter'])
+    expect(headers).toEqual(['Team Claude (jf1471-claude)', 'OpenRouter'])
 
     const opus = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('Opus'))
     opus!.dispatchEvent(new MouseEvent('click', { bubbles: true }))

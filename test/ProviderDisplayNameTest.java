@@ -147,6 +147,39 @@ class ProviderDisplayNameTest extends FunctionalTest {
                 refusal(rename("loadtest-mock", "{\"displayName\": \"Mock\"}")));
     }
 
+    private static String clash(String taken, String owner) {
+        return "400 '" + taken + "' already names the provider " + owner + ": a display name must differ from every "
+                + "other provider's name, built-in label and display name.";
+    }
+
+    @Test
+    void anotherProvidersNameOrDisplayNameIsRefusedCaseIgnored() {
+        var first = mintProvider();
+        var second = mintProvider();
+        assertEquals(clash(first.toUpperCase(), first), refusal(rename(second, "{\"displayName\": \"" + first.toUpperCase() + "\"}")));
+
+        assertIsOk(rename(first, "{\"displayName\": \"Team Claude\"}"));
+        assertEquals(clash("team claude", first), refusal(rename(second, "{\"displayName\": \"team claude\"}")));
+        assertNull(stored(second), "a refused name changes nothing");
+    }
+
+    @Test
+    void aBuiltInProvidersLabelIsRefusedToEveryOtherProvider() {
+        var name = mintProvider();
+        assertEquals(clash("OpenRouter", "openrouter"), refusal(rename(name, "{\"displayName\": \"OpenRouter\"}")));
+        assertEquals(clash("llama.CPP", "llama-cpp"), refusal(rename(name, "{\"displayName\": \"llama.CPP\"}")));
+        assertNull(stored(name));
+    }
+
+    @Test
+    void aProviderMayTakeItsOwnNameAndKeepItsOwnDisplayName() {
+        var name = mintProvider();
+        assertIsOk(rename(name, "{\"displayName\": \"" + name + "\"}"));
+        assertIsOk(rename(name, "{\"displayName\": \"Team Claude\"}"));
+        assertIsOk(rename(name, "{\"displayName\": \"TEAM CLAUDE\"}"));
+        assertEquals("TEAM CLAUDE", stored(name));
+    }
+
     @Test
     void aConfigWriteIsHeldToTheSameRule() {
         assertEquals("provider.*.displayName must be at most 64 characters, with no line breaks or other control "

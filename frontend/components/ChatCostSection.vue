@@ -24,7 +24,7 @@ import ShareBar from '~/components/ShareBar.vue'
 import SubscriptionValueCard from '~/components/SubscriptionValueCard.vue'
 import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
-import { providerLabel } from '~/composables/useProviders'
+import { providerChoiceLabel, providerLabel } from '~/composables/useProviders'
 import {
   channelLabel,
   computeFleetCost,
@@ -360,6 +360,11 @@ const configuredSubscriptionProviders = computed(() => {
 
 function displayNameOf(name: string): string {
   return providerLabel(name, providersInfo.value?.find(p => p.name === name)?.displayName)
+}
+
+// A swatch's hover tip, where the provider's own name shows beside a display name someone gave it (JF-1471).
+function choiceNameOf(name: string): string {
+  return providerChoiceLabel(name, providersInfo.value?.find(p => p.name === name)?.displayName)
 }
 // Who publishes a subscription's per-model rates, as the money's-worth card names them.
 const RATE_PUBLISHERS: Record<string, string> = {
@@ -1652,7 +1657,7 @@ defineExpose({ refresh })
                       <span
                         class="inline-block w-2 h-2 shrink-0 rounded-sm"
                         :class="providerSwatchColor(m.modelProvider)"
-                        :title="m.modelProvider ? displayNameOf(m.modelProvider) : ''"
+                        :title="m.modelProvider ? choiceNameOf(m.modelProvider) : ''"
                       />
                       <span>
                         <span
@@ -1770,7 +1775,7 @@ defineExpose({ refresh })
                 <div
                   class="w-2 h-2 shrink-0 rounded-sm"
                   :class="providerSwatchColor(r.modelProvider)"
-                  :title="r.modelProvider ? displayNameOf(r.modelProvider) : ''"
+                  :title="r.modelProvider ? choiceNameOf(r.modelProvider) : ''"
                 />
                 <span
                   class="font-mono text-fg-primary truncate"

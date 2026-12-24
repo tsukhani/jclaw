@@ -247,6 +247,15 @@ class ApiProvidersCreateTest extends FunctionalTest {
     }
 
     @Test
+    void aDisplayNameAnotherProviderGoesByIsRefusedAtCreation() {
+        var name = mint("jf1471-copycat");
+        assertEquals("403 'OpenRouter' already names the provider openrouter: a display name must differ from every "
+                + "other provider's name, built-in label and display name.",
+                refusal(create("{\"name\": \"%s\", \"displayName\": \"OpenRouter\"}".formatted(name))));
+        assertEquals(Map.of(), rows(name));
+    }
+
+    @Test
     void modelsAreStoredAsTheModelRouteStoresThem() {
         var created = mint("jf1463-models");
         assertEquals(201, create("""

@@ -127,7 +127,10 @@ export interface Provider {
   displayName?: string
 }
 
-/** The labels the providers a new install starts with ship with; any other provider is shown by its name. */
+/**
+ * The labels the providers a new install starts with ship with; any other provider is shown by its name. The server
+ * keeps the same map, `llm.ProviderLabels`, so no display name can take one: ProviderLabelsMirrorTest pins the two.
+ */
 const BUILT_IN_PROVIDER_LABELS: Record<string, string> = {
   'ollama-cloud': 'Ollama Cloud',
   'openrouter': 'OpenRouter',
@@ -144,6 +147,16 @@ const BUILT_IN_PROVIDER_LABELS: Record<string, string> = {
  */
 export function providerLabel(name: string, displayName?: string | null): string {
   return displayName?.trim() || BUILT_IN_PROVIDER_LABELS[name] || name
+}
+
+/**
+ * The label to choose a provider by (JF-1471): a display name the operator or main gave it comes with the provider's
+ * own name, as "Team Claude (anthropic-direct)", so a label cannot pass one provider off as another where one is
+ * picked; a built-in label, which JClaw sets, stays bare.
+ */
+export function providerChoiceLabel(name: string, displayName?: string | null): string {
+  const own = displayName?.trim()
+  return own && own !== name ? `${own} (${name})` : providerLabel(name)
 }
 
 /** The display name `provider.<name>.displayName` holds, or undefined when none is set. */

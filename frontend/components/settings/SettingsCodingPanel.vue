@@ -8,7 +8,7 @@ import {
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
 
-const providerLabelOf = useProviderLabels()
+const providerLabelOf = useProviderChoiceLabels()
 
 const { configData, saving, refresh, getProviderModels } = useSettingsConfig()
 
