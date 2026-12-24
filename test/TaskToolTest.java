@@ -23,7 +23,9 @@ import utils.AppClock;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -324,6 +326,38 @@ class TaskToolTest extends TransactionalUnitTest {
 
         assertEquals("Task 'tz-patch-iana' updated.", result);
         assertEquals("Asia/Kuala_Lumpur", findTaskByName("tz-patch-iana").timezone);
+    }
+
+    // JF-1452: a CRON task's next fire is computed in its zone, so a zone-only change must re-register its row.
+    // Tokyo (+09:00) and Kuala Lumpur (+08:00) keep no daylight saving, so 09:00 is one fixed instant in each.
+
+    private static final Clock JUNE_FIRST_NOON_UTC = Clock.fixed(Instant.parse("2026-06-01T12:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void updateTaskThatChangesOnlyTheZoneMovesTheNextCronFireToNineInTheNewZone() {
+        AppClock.runWith(JUNE_FIRST_NOON_UTC, () -> {
+            execute("""
+                    {"action":"createTask","name":"tz-rearm","schedule":"0 0 9 * * *","timezone":"Asia/Tokyo"}""");
+            commitAndReopen();
+        });
+        var taskId = findTaskByName("tz-rearm").id.toString();
+        assertEquals(List.of(Instant.parse("2026-06-02T00:00:00Z")), scheduledTimes());
+        stub.schedules.clear();
+
+        var result = new String[1];
+        AppClock.runWith(JUNE_FIRST_NOON_UTC, () -> {
+            result[0] = execute("""
+                    {"action":"updateTask","name":"tz-rearm","timezone":"Asia/Kuala_Lumpur"}""");
+            commitAndReopen();
+        });
+
+        assertEquals("Task 'tz-rearm' updated.", result[0]);
+        assertEquals(List.of(taskId), stub.cancels.stream().map(TaskInstanceId::getId).toList());
+        assertEquals(List.of(Instant.parse("2026-06-02T01:00:00Z")), scheduledTimes());
+    }
+
+    private List<Instant> scheduledTimes() {
+        return stub.schedules.stream().map(c -> c.when).toList();
     }
 
     @Test

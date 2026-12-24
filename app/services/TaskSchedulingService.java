@@ -165,6 +165,15 @@ public final class TaskSchedulingService {
     }
 
     /**
+     * Whether an edit that set {@code task}'s zone from {@code zoneBefore} moves its next fire, so the edit must
+     * {@link #update} it: only a CRON task's fire is computed in its zone, and re-registering an INTERVAL or
+     * IMMEDIATE task fires it at once.
+     */
+    public static boolean zoneChangeMovesTheFire(Task task, @Nullable String zoneBefore) {
+        return task.type == Task.Type.CRON && !Objects.equals(zoneBefore, task.timezone);
+    }
+
+    /**
      * Trigger the Task's next fire immediately. Three live cases the
      * implementation handles defensively:
      *

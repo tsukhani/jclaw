@@ -622,7 +622,7 @@ public class TaskTool implements ToolRegistry.Tool {
         if (!patch.anyChange()) {
             return "Error: No patchable fields provided in updateTask.";
         }
-        if (patch.scheduleChanged() && patch.task() != null) {
+        if (patch.fireMoved() && patch.task() != null) {
             // The Task was loaded, patched, and saved inside the patch Tx; its
             // EAGER agent relation is initialized so it stays usable after the
             // Tx closes. Reuse it for the reschedule instead of re-reading in a
@@ -641,10 +641,10 @@ public class TaskTool implements ToolRegistry.Tool {
     }
 
     /** Outcome of {@link #applyPatch}: whether anything changed, whether the
-     *  change touched the schedule (so the caller knows to re-arm the run), and
-     *  the saved {@link Task} (null when the task was gone) so the caller can
-     *  reschedule without a second Tx re-read. */
-    private record PatchResult(boolean anyChange, boolean scheduleChanged, @Nullable Task task) {}
+     *  change moved the next fire, its schedule or a CRON task's zone (so the caller
+     *  knows to re-arm the run), and the saved {@link Task} (null when the task was
+     *  gone) so the caller can reschedule without a second Tx re-read. */
+    private record PatchResult(boolean anyChange, boolean fireMoved, @Nullable Task task) {}
 
     /**
      * Apply the patch surface to the addressed Task inside the calling Tx.
@@ -654,6 +654,7 @@ public class TaskTool implements ToolRegistry.Tool {
                                           ScheduleShorthandParser.@Nullable ScheduleSpec spec) {
         var task = (Task) Task.findById(taskId);
         if (task == null) return new PatchResult(false, false, null);
+        var zoneBefore = task.timezone;
         boolean scheduleChanged = false;
         boolean anyChange = false;
 
@@ -695,7 +696,8 @@ public class TaskTool implements ToolRegistry.Tool {
             downgradeOrigin(task);
             task.save();
         }
-        return new PatchResult(anyChange, scheduleChanged, task);
+        return new PatchResult(anyChange,
+                scheduleChanged || TaskSchedulingService.zoneChangeMovesTheFire(task, zoneBefore), task);
     }
 
     /** Patch the optional-string fields. Returns true iff any were touched. */

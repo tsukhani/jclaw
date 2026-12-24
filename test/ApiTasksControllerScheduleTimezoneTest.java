@@ -1,17 +1,24 @@
+import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import models.Task;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http.Request;
 import play.mvc.Http.Response;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.TaskSchedulingServiceTestHooks;
 import services.Tx;
+import utils.AppClock;
 
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -23,14 +30,22 @@ import java.util.regex.Pattern;
  */
 class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
 
+    private final TaskToolTest.RecordingSchedulerStub stub = new TaskToolTest.RecordingSchedulerStub();
+
     @BeforeEach
     void setup() {
         Fixtures.deleteDatabase();
+        TaskSchedulingServiceTestHooks.setSchedulerClient(stub.proxy());
         AuthFixture.seedAdminPassword("changeme");
         var resp = POST("/api/auth/login", "application/json", """
                 {"username": "admin", "password": "changeme"}
                 """);
         assertIsOk(resp);
+    }
+
+    @AfterEach
+    void tearDown() {
+        TaskSchedulingServiceTestHooks.reset();
     }
 
     private Long seedAgent() {
@@ -231,6 +246,56 @@ class ApiTasksControllerScheduleTimezoneTest extends FunctionalTest {
         assertIsOk(resp);
         assertEquals("Asia/Kuala_Lumpur", json(resp).get("timezone").getAsString());
         assertEquals("Asia/Kuala_Lumpur", Tx.run(() -> Task.<Task>findById(Long.valueOf(taskId)).timezone));
+    }
+
+    // JF-1452: a CRON task's next fire is computed in its zone, so a zone-only patch re-registers its row. The request
+    // reads the clock on the server's thread, which AppClock.runWith does not reach, so the fire is checked by its
+    // local time: Tokyo (+09:00) and Kuala Lumpur (+08:00) keep no daylight saving, and 09:00 in Tokyo is 08:00 there.
+
+    private static final ZoneId KUALA_LUMPUR = ZoneId.of("Asia/Kuala_Lumpur");
+
+    @Test
+    void patchingOnlyTheZoneOfACronTaskReRegistersItsRowAtNineInTheNewZone() {
+        var taskId = seedTaskIn("Asia/Tokyo");
+        assertEquals(List.of(LocalTime.of(8, 0)), scheduledLocalTimesIn(KUALA_LUMPUR));
+        stub.schedules.clear();
+        var requestedAt = AppClock.now();
+
+        var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                {"timezone": "Asia/Kuala_Lumpur"}
+                """);
+
+        assertIsOk(resp);
+        assertEquals(List.of(taskId), stub.cancels.stream().map(TaskInstanceId::getId).toList());
+        assertEquals(List.of(LocalTime.of(9, 0)), scheduledLocalTimesIn(KUALA_LUMPUR));
+        var fire = stub.schedules.getFirst().when;
+        assertTrue(fire.isAfter(requestedAt) && !fire.isAfter(AppClock.now().plus(Duration.ofDays(1))),
+                "the next 09:00, not a later one: " + fire + " for a patch at " + requestedAt);
+    }
+
+    @Test
+    void patchingOnlyTheZoneOfAnIntervalTaskLeavesItsRowAlone() {
+        var created = POST("/api/tasks", "application/json", """
+                {"agentId": %d, "name": "tz-interval", "schedule": "every 1h", "timezone": "Asia/Tokyo"}
+                """.formatted(seedAgent()));
+        assertIsOk(created);
+        var taskId = extractId(getContent(created));
+        assertEquals(1, stub.schedules.size());
+        stub.schedules.clear();
+
+        var resp = PATCH("/api/tasks/" + taskId, "application/json", """
+                {"timezone": "Asia/Kuala_Lumpur"}
+                """);
+
+        assertIsOk(resp);
+        assertEquals("Asia/Kuala_Lumpur", Tx.run(() -> Task.<Task>findById(Long.valueOf(taskId)).timezone));
+        // Re-registering an INTERVAL task fires it at once, and its zone moves none of its fires.
+        assertEquals(List.of(), stub.cancels);
+        assertEquals(List.of(), stub.schedules);
+    }
+
+    private List<LocalTime> scheduledLocalTimesIn(ZoneId zone) {
+        return stub.schedules.stream().map(c -> c.when.atZone(zone).toLocalTime()).toList();
     }
 
     private String seedTaskIn(String zone) {

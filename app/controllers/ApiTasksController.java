@@ -526,11 +526,11 @@ public class ApiTasksController extends Controller {
         if (!RequestPrincipal.callerOwnerReadsAlone()) task.ownerReadsAlone = null;
 
         task.save();
-        // A zone change moves future fire times as surely as a schedule change does:
+        // A zone change moves a CRON task's future fire times as surely as a schedule change does:
         // register() resolves the zone when it computes the next fire, so without a
         // re-register the scheduled_tasks row would keep firing on the old zone until
         // some later change happened to rebuild it (JCLAW-1106).
-        if (scheduleChanged || !Objects.equals(timezoneBefore, task.timezone)) {
+        if (scheduleChanged || TaskSchedulingService.zoneChangeMovesTheFire(task, timezoneBefore)) {
             // cancel-then-register against db-scheduler. No-op in tests
             // where SchedulerClient isn't wired (null-soft per the
             // service's internal client() guard).
