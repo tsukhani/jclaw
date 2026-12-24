@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.ModelDiscoveryService;
 import services.discovery.DiscoveryResult;
 import services.discovery.DiscoveryStrategy;
@@ -12,6 +13,8 @@ import services.discovery.LmStudioDiscoveryStrategy;
 import services.discovery.ModelCatalogParser;
 import services.discovery.OllamaDiscoveryStrategy;
 import services.discovery.OpenAiCompatDiscoveryStrategy;
+
+import java.util.List;
 
 /**
  * Tests for ModelDiscoveryService static parsing and inference methods.
@@ -907,6 +910,22 @@ class ModelDiscoveryServiceTest extends UnitTest {
             assertEquals(502, err.statusCode());
             assertTrue(err.message().contains("401"),
                     "error message must echo the upstream status: " + err.message());
+        }
+    }
+
+    @Test
+    void aRefusedModelsPageIsLoggedWithoutTheKey() throws Exception {
+        var key = "jf1469-test-key";
+        try (var server = new MockWebServer()) {
+            server.start();
+            server.enqueue(jsonResponse(401, "{\"error\":\"invalid key " + key + "\"}"));
+            var result = new DiscoveryResult[1];
+            var events = EventLogger.captureForTest(() ->
+                    result[0] = ModelDiscoveryService.discover("jf1469-compat", baseUrlOf(server), key));
+
+            assertEquals(new DiscoveryResult.Error(502, "Provider returned HTTP 401"), result[0]);
+            assertEquals(List.of("[discover/jf1469-compat] upstream returned HTTP 401: {\"error\":\"invalid key <redacted>\"}"),
+                    events.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message).toList());
         }
     }
 

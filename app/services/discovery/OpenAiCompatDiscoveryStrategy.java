@@ -5,6 +5,7 @@ import com.google.gson.JsonSyntaxException;
 import okhttp3.Request;
 import play.Logger;
 import services.EmbeddingModelFilter;
+import services.EventLogger;
 import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.Strings;
@@ -47,8 +48,9 @@ public final class OpenAiCompatDiscoveryStrategy implements DiscoveryStrategy {
             }
 
             if (statusCode != 200) {
-                Logger.warn("[discover/%s] upstream returned HTTP %d: %s",
-                        providerName, statusCode, Strings.truncate(responseBody, Strings.ERROR_SNIPPET_MAX_CHARS));
+                // JCLAW-730: a provider's error body can echo the request, key included.
+                EventLogger.warn("llm", "[discover/%s] upstream returned HTTP %d: %s"
+                        .formatted(providerName, statusCode, Strings.redactAndTruncate(responseBody, apiKey)));
                 // JCLAW-778: status only — the upstream body is attacker-influenced
                 // (agent-settable base URL) and must not be reflected to the caller.
                 return new DiscoveryResult.Error(502, "Provider returned HTTP %d".formatted(statusCode));
