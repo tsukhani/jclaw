@@ -97,15 +97,24 @@ public final class SubscriptionValue {
     /**
      * A subscription as Chat Cost bills it.
      *
-     * @param credit      its provider's last credit reading; null without one
-     * @param chargedFrom when its provider began charging the account in dollars this credit period; null when not learned
+     * @param credit         its provider's last credit reading; null without one
+     * @param chargedFrom    when its provider began charging the account in dollars this credit period; null when not
+     *                       learned
+     * @param outOfTurnSince when this instance first recorded a call outside its turns ({@link OutOfTurnCalls}); null
+     *                       before it did
      */
     public record Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
-                       SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom, @Nullable Instant chargedFrom) {
+                       SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom, @Nullable Instant chargedFrom,
+                       @Nullable Instant outOfTurnSince) {
 
         public Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
                     SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom) {
             this(provider, monthlyUsd, startedAt, credit, measureFrom, null);
+        }
+
+        public Plan(String provider, double monthlyUsd, @Nullable LocalDate startedAt,
+                    SubscriptionUsage.@Nullable Credit credit, MeasureFrom measureFrom, @Nullable Instant chargedFrom) {
+            this(provider, monthlyUsd, startedAt, credit, measureFrom, chargedFrom, null);
         }
 
         /** When its provider's current credit period began, or began charging in dollars when that is later. */
@@ -147,15 +156,24 @@ public final class SubscriptionValue {
                          List<String> unpricedModels, List<ModelValue> models) {}
 
     /**
-     * This instance's part of what its provider counts for the whole account: its turns since the credit period's start,
-     * or since its provider began charging in dollars if that is later, at most a 31-day period ago. Neither the reset nor
-     * the measure-from choice cuts it, since the provider's count knows of neither and Chat Cost divides one by the other.
+     * This instance's part of what its provider counts for the whole account: its turns, and the calls and searches no
+     * turn records ({@link OutOfTurnCalls}), since the credit period's start, or since its provider began charging in
+     * dollars if that is later, at most a 31-day period ago. Neither the reset nor the measure-from choice cuts it, since
+     * the provider's count knows of neither and Chat Cost divides one by the other.
      *
-     * @param value          this instance's turns at the published prices
-     * @param unpricedTokens their tokens no published price covers, which make {@code value} a floor
-     * @param byModel        the span by model beside the provider's history; null while no history read is at hand
+     * @param value            this instance's turns and calls at the published prices, and its searches at what the
+     *                         provider charged the account for one on average over the rows by model
+     * @param unpricedTokens   their tokens no published price covers, which make {@code value} a floor
+     * @param calls            plain chat calls no turn records, such as a compaction summary or the Chrome bridge's finder
+     * @param searches         web searches through the provider's own search
+     * @param unpricedSearches searches left out of {@code value} while no charged search in the history gives a price,
+     *                         which make it a floor too
+     * @param outOfTurnFrom    when this instance began recording its calls and searches, set only while that is later
+     *                         than {@code from}: none before it is counted
+     * @param byModel          the span by model beside the provider's history; null while no history read is at hand
      */
-    public record AccountShare(String from, double value, long unpricedTokens, int turns, @Nullable ByModel byModel) {}
+    public record AccountShare(String from, double value, long unpricedTokens, int turns, int calls, int searches,
+                               int unpricedSearches, @Nullable String outOfTurnFrom, @Nullable ByModel byModel) {}
 
     /**
      * The provider's history by model beside this instance's turns, both from {@code from} to {@code to}, when the
@@ -168,8 +186,9 @@ public final class SubscriptionValue {
     public record ByModel(String from, String to, List<ModelShare> models) {}
 
     /**
-     * @param value      this instance's turns at the published prices; null for what the published prices do not list,
-     *                   such as {@code web_search}
+     * @param value      this instance's turns and calls at the published prices, or its web searches at the account's
+     *                   average charge for one; null for a model the published prices do not list, and for searches
+     *                   while no charged search gives a price
      * @param accountUsd what the provider charged the whole account; null when its history names no charge for it
      */
     public record ModelShare(String model, @Nullable Double value, long unpricedTokens, @Nullable Double accountUsd) {}
@@ -227,7 +246,8 @@ public final class SubscriptionValue {
             var periodFrom = credit != null ? credit.periodFrom() : null;
             plans.add(new Plan(config.name(), config.subscriptionMonthlyUsd().doubleValue(),
                     config.subscriptionStartedAt(), credit, measureFrom(config.name()),
-                    periodFrom != null ? SubscriptionUsage.chargedFrom(config.name(), periodFrom) : null));
+                    periodFrom != null ? SubscriptionUsage.chargedFrom(config.name(), periodFrom) : null,
+                    OutOfTurnCalls.recordingSince()));
             configs.put(config.name(), config);
         }
         if (plans.isEmpty()) return List.of();
@@ -255,10 +275,13 @@ public final class SubscriptionValue {
             if (history != null) histories.put(plan.provider(), history);
         }
         var recent = parts(turns(reader.since(recentFrom), names));
+        var outOfTurn = OutOfTurnCalls.since(recentFrom);
         var out = new ArrayList<ProviderValue>();
         for (var plan : plans) {
-            out.add(value(plan, Objects.requireNonNull(mine.get(plan.provider())), recent,
-                    ratesFor.apply(plan.provider()), histories.get(plan.provider()), resetAt, now, zone));
+            var rates = ratesFor.apply(plan.provider());
+            out.add(value(plan, Objects.requireNonNull(mine.get(plan.provider())), recent, rates,
+                    histories.get(plan.provider()), unrecorded(plan.provider(), outOfTurn, rates, now), resetAt, now,
+                    zone));
         }
         return out;
     }
@@ -423,23 +446,48 @@ public final class SubscriptionValue {
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
                                               Function<String, OllamaCloudRates.@Nullable Table> ratesFor) {
-        return compute(plans, turns, resetAt, now, zone, ratesFor, _ -> null);
+        return compute(plans, turns, resetAt, now, zone, ratesFor, _ -> null, List.of());
     }
 
-    /** As {@link #compute(List, List, Instant, Instant, ZoneId, Function)}, with each provider's history read, or null. */
+    /**
+     * As {@link #compute(List, List, Instant, Instant, ZoneId, Function)}, with each provider's history read, or null,
+     * and the calls no turn records.
+     */
+    @SuppressWarnings("java:S107") // compute's own arguments and the two the share adds
     public static List<ProviderValue> compute(List<Plan> plans, List<Turn> turns, @Nullable Instant resetAt, Instant now,
                                               ZoneId zone,
                                               Function<String, OllamaCloudRates.@Nullable Table> ratesFor,
-                                              Function<String, SubscriptionUsage.@Nullable Snapshot> historyFor) {
+                                              Function<String, SubscriptionUsage.@Nullable Snapshot> historyFor,
+                                              List<OutOfTurnCalls.Call> outOfTurn) {
         var parts = parts(turns);
         var earliest = earliestTurn(turns, now);
         var out = new ArrayList<ProviderValue>();
         for (var plan : plans) {
             var table = ratesFor.apply(plan.provider());
             var held = hold(plan, parts, earliest, table, resetAt, now, zone);
-            out.add(value(plan, held, parts, table, historyFor.apply(plan.provider()), resetAt, now, zone));
+            out.add(value(plan, held, parts, table, historyFor.apply(plan.provider()),
+                    unrecorded(plan.provider(), outOfTurn, table, now), resetAt, now, zone));
         }
         return out;
+    }
+
+    /** {@code provider}'s calls and searches outside its turns, up to {@code now}: the calls priced as a turn's parts are. */
+    private record Unrecorded(List<PricedPart> calls, List<Instant> searches) {}
+
+    private static Unrecorded unrecorded(String provider, List<OutOfTurnCalls.Call> outOfTurn,
+                                         OllamaCloudRates.@Nullable Table table, Instant now) {
+        var calls = new ArrayList<PricedPart>();
+        var searches = new ArrayList<Instant>();
+        for (var c : outOfTurn) {
+            if (!c.provider().equals(provider) || c.at().isAfter(now)) continue;
+            if (c.search()) {
+                searches.add(c.at());
+                continue;
+            }
+            var tokens = new Tokens(c.promptTokens() - c.cachedTokens(), c.cachedTokens(), c.completionTokens());
+            if (tokens.total() > 0) calls.add(price(new Part(c.at(), provider, c.modelId(), tokens, false), table));
+        }
+        return new Unrecorded(List.copyOf(calls), List.copyOf(searches));
     }
 
     private static Held hold(Plan plan, List<Part> parts, @Nullable Instant earliestAny,
@@ -479,9 +527,10 @@ public final class SubscriptionValue {
         return new Held(key(plan, table, resetAt), builtAt, firstTurn, from, kind, acc, fromStart);
     }
 
+    @SuppressWarnings("java:S107") // the windows' arguments and the share's
     private static ProviderValue value(Plan plan, Held held, List<Part> recent, OllamaCloudRates.@Nullable Table table,
-                                       SubscriptionUsage.@Nullable Snapshot history, @Nullable Instant resetAt,
-                                       Instant now, ZoneId zone) {
+                                       SubscriptionUsage.@Nullable Snapshot history, Unrecorded unrecorded,
+                                       @Nullable Instant resetAt, Instant now, ZoneId zone) {
         var own = recent.stream()
                 .filter(p -> p.provider().equals(plan.provider()) && !p.at().isAfter(now))
                 .map(p -> price(p, table))
@@ -513,7 +562,8 @@ public final class SubscriptionValue {
         var firstTurn = held.firstTurn();
         return new ProviderValue(plan.provider(), plan.monthlyUsd(), started != null ? started.toString() : null,
                 firstTurn != null ? firstTurn.toString() : null, fetchedAt != null ? fetchedAt.toString() : null,
-                windows, plan.measureFrom().value(), verdictWindows, accountShare(plan, own, table, history, now));
+                windows, plan.measureFrom().value(), verdictWindows,
+                accountShare(plan, own, unrecorded, table, history, now));
     }
 
     private record From(Instant at, String kind) {}
@@ -542,26 +592,39 @@ public final class SubscriptionValue {
                 List.copyOf(acc.unpricedModels), acc.models(table));
     }
 
-    private static @Nullable AccountShare accountShare(Plan plan, List<PricedPart> own,
+    private static @Nullable AccountShare accountShare(Plan plan, List<PricedPart> own, Unrecorded unrecorded,
                                                        OllamaCloudRates.@Nullable Table table,
                                                        SubscriptionUsage.@Nullable Snapshot history, Instant now) {
         var from = creditFloor(plan, now);
         if (from == null || table == null) return null;
+        var span = history != null ? historySpan(plan, history, from, now) : null;
+        var perSearch = span != null ? perSearch(span) : null;
         var acc = new Acc();
         own.stream().filter(p -> !p.at().isBefore(from)).forEach(acc::add);
-        return new AccountShare(from.toString(), acc.value, acc.unpricedTokens, acc.turns,
-                byModel(plan, own, table, history, from, now));
+        var calls = unrecorded.calls().stream().filter(p -> !p.at().isBefore(from)).toList();
+        calls.forEach(acc::add);
+        int searches = (int) unrecorded.searches().stream().filter(at -> !at.isBefore(from)).count();
+        var value = acc.value + (perSearch != null ? searches * perSearch : 0);
+        var since = plan.outOfTurnSince();
+        return new AccountShare(from.toString(), value, acc.unpricedTokens, acc.turns, calls.size(), searches,
+                perSearch != null ? 0 : searches, since != null && since.isAfter(from) ? since.toString() : null,
+                span != null ? byModel(span, own, unrecorded, perSearch, table) : null);
     }
 
-    private static final Comparator<ModelShare> MOST_SPENT_FIRST = Comparator
-            .comparing(ModelShare::accountUsd, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
-            .thenComparing(ModelShare::value, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
-            .thenComparing(ModelShare::model);
+    /**
+     * The provider's history over the rows by model: from the start of the bucket holding the share's start, moved on to
+     * when charging began and past each finished bucket that counts requests and no dollars, to when it was read; and
+     * what it charged, with the requests it charged for, by model. Null while the span is empty or charged nothing.
+     */
+    private record HistorySpan(Instant from, Instant to, Map<String, Double> charged, Map<String, Long> requests) {
 
-    private static @Nullable ByModel byModel(Plan plan, List<PricedPart> own, OllamaCloudRates.Table table,
-                                             SubscriptionUsage.@Nullable Snapshot history, Instant shareFrom,
-                                             Instant now) {
-        if (history == null) return null;
+        boolean holds(Instant at) {
+            return !at.isBefore(from) && !at.isAfter(to);
+        }
+    }
+
+    private static @Nullable HistorySpan historySpan(Plan plan, SubscriptionUsage.Snapshot history, Instant shareFrom,
+                                                     Instant now) {
         var to = history.fetchedAt().isAfter(now) ? now : history.fetchedAt();
         var buckets = history.buckets().stream()
                 .filter(b -> b.until().isAfter(shareFrom) && b.from().isBefore(to))
@@ -578,29 +641,57 @@ public final class SubscriptionValue {
             if (countsOnly && b.until().isAfter(from)) from = b.until();
         }
         if (!from.isBefore(to)) return null;
-        var start = from;
-        var account = new HashMap<String, Double>();
+        var charged = new HashMap<String, Double>();
+        var requests = new HashMap<String, Long>();
         for (var b : buckets) {
-            if (!b.until().isAfter(start)) continue;
+            if (!b.until().isAfter(from)) continue;
             for (var g : b.groups()) {
                 var usd = g.usageUsd();
-                if (usd != null) account.merge(g.model(), usd, Double::sum);
+                if (usd == null) continue;
+                charged.merge(g.model(), usd, Double::sum);
+                requests.merge(g.model(), g.requestCount(), Long::sum);
             }
         }
-        if (account.isEmpty()) return null;
+        return charged.isEmpty() ? null : new HistorySpan(from, to, Map.copyOf(charged), Map.copyOf(requests));
+    }
+
+    /**
+     * What the provider charged the account for one web search, on average over the span: its price per search varies
+     * (from $0.009 to $0.015 an hour on 2026-12-23 and 24), and no published table gives it. Null without one charged.
+     */
+    private static @Nullable Double perSearch(HistorySpan span) {
+        var usd = span.charged().get(OutOfTurnCalls.WEB_SEARCH);
+        long requests = span.requests().getOrDefault(OutOfTurnCalls.WEB_SEARCH, 0L);
+        return usd != null && requests > 0 ? usd / requests : null;
+    }
+
+    private static final Comparator<ModelShare> MOST_SPENT_FIRST = Comparator
+            .comparing(ModelShare::accountUsd, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
+            .thenComparing(ModelShare::value, Comparator.nullsLast(Comparator.<Double>reverseOrder()))
+            .thenComparing(ModelShare::model);
+
+    private static ByModel byModel(HistorySpan span, List<PricedPart> own, Unrecorded unrecorded,
+                                   @Nullable Double perSearch, OllamaCloudRates.Table table) {
         var mine = new Acc();
-        own.stream().filter(p -> !p.at().isBefore(start) && !p.at().isAfter(to)).forEach(mine::add);
-        var models = new TreeSet<>(account.keySet());
+        own.stream().filter(p -> span.holds(p.at())).forEach(mine::add);
+        unrecorded.calls().stream().filter(p -> span.holds(p.at())).forEach(mine::add);
+        long searches = unrecorded.searches().stream().filter(span::holds).count();
+        var models = new TreeSet<>(span.charged().keySet());
         models.addAll(mine.byModel.keySet());
+        if (searches > 0) models.add(OutOfTurnCalls.WEB_SEARCH);
         var out = new ArrayList<ModelShare>();
         for (var model : models) {
             var m = mine.byModel.get(model);
             Double value = null;
-            if (table.lookup(model) != null) value = m != null ? m.inputCost + m.cachedCost + m.outputCost : 0d;
-            out.add(new ModelShare(model, value, m != null ? m.unpriced : 0, account.get(model)));
+            if (OutOfTurnCalls.WEB_SEARCH.equals(model)) {
+                if (perSearch != null) value = searches * perSearch;
+            } else if (table.lookup(model) != null) {
+                value = m != null ? m.inputCost + m.cachedCost + m.outputCost : 0d;
+            }
+            out.add(new ModelShare(model, value, m != null ? m.unpriced : 0, span.charged().get(model)));
         }
         out.sort(MOST_SPENT_FIRST);
-        return new ByModel(start.toString(), to.toString(), List.copyOf(out));
+        return new ByModel(span.from().toString(), span.to().toString(), List.copyOf(out));
     }
 
     /** A window's sums over its priced parts, mergeable so held figures and newer turns add up. */

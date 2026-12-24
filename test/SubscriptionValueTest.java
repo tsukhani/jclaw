@@ -4,6 +4,7 @@ import play.test.UnitTest;
 import services.OllamaCloudRates;
 import services.OllamaCloudRates.ModelRates;
 import services.OllamaCloudRates.Rates;
+import services.OutOfTurnCalls;
 import services.SubscriptionValue;
 import services.SubscriptionValue.MeasureFrom;
 import services.SubscriptionValue.ModelShare;
@@ -537,9 +538,34 @@ class SubscriptionValueTest extends UnitTest {
     }
 
     private static ProviderValue compute(Plan plan, List<Turn> turns, SubscriptionUsage.Snapshot history) {
-        return SubscriptionValue.compute(List.of(plan), turns, null, NOW, ZoneOffset.UTC,
-                name -> OLLAMA.equals(name) ? TABLE : null, name -> OLLAMA.equals(name) ? history : null).getFirst();
+        return compute(plan, turns, history, List.of());
     }
+
+    private static ProviderValue compute(Plan plan, List<Turn> turns, SubscriptionUsage.Snapshot history,
+                                         List<OutOfTurnCalls.Call> outOfTurn) {
+        return SubscriptionValue.compute(List.of(plan), turns, null, NOW, ZoneOffset.UTC,
+                name -> OLLAMA.equals(name) ? TABLE : null, name -> OLLAMA.equals(name) ? history : null, outOfTurn)
+                .getFirst();
+    }
+
+    private static SubscriptionUsage.Group charged(String model, long requests, double usd) {
+        return new SubscriptionUsage.Group(model, requests, usd);
+    }
+
+    private static OutOfTurnCalls.Call call(String at, String provider, String model, long prompt, long completion) {
+        return new OutOfTurnCalls.Call(Instant.parse(at), provider, model, prompt, 0, completion);
+    }
+
+    private static OutOfTurnCalls.Call search(String at) {
+        return new OutOfTurnCalls.Call(Instant.parse(at), OLLAMA, OutOfTurnCalls.WEB_SEARCH, 0, 0, 0);
+    }
+
+    // Monday 10:00 UTC: kimi has no off-peak price, 100k × $2 + 10k × $10 = $0.30.
+    private static final List<OutOfTurnCalls.Call> OUTSIDE_TURNS = List.of(
+            call("2026-12-21T10:00:00Z", OLLAMA, "kimi-k3.1-pro", 100_000, 10_000),
+            search("2026-12-21T11:00:00Z"), search("2026-12-21T11:05:00Z"), search("2026-12-21T11:10:00Z"),
+            search("2026-12-16T11:00:00Z"),
+            call("2026-12-21T10:00:00Z", "openrouter", "kimi-k3.1-pro", 100_000, 10_000));
 
     private static List<String> names(List<ModelShare> models) {
         return models.stream().map(ModelShare::model).toList();
@@ -578,7 +604,7 @@ class SubscriptionValueTest extends UnitTest {
         assertModel(models.get(0), "kimi-k3.1-pro", 0d, 0, 1.50);
         assertModel(models.get(1), "deepseek-v4.1-flash", 0.1848 + 0.0924, 0, 0.30);
         assertModel(models.get(2), "clef", 0.24 + CLEF_INPUT, 10, 0.25);
-        assertModel(models.get(3), "web_search", null, 0, 0.05);
+        assertModel(models.get(3), "web_search", 0d, 0, 0.05);
         assertModel(models.get(4), "minimax-m3.5", null, 310_000, null);
     }
 
@@ -640,5 +666,60 @@ class SubscriptionValueTest extends UnitTest {
 
         assertEquals(5, share.turns());
         assertNull(share.byModel(), "Dec 16 ended before the period began");
+    }
+
+    @Test
+    void theShareCountsTheCallsAndSearchesNoTurnRecordsAndPricesSearchesAtTheAccountsAverageForOne() {
+        var share = compute(plan("2026-03-17"), TURNS, history(
+                day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00), charged("web_search", 30, 0.30))), OUTSIDE_TURNS)
+                .accountShare();
+
+        assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30 + 3 * 0.01, share.value(), CENT,
+                "the turns, the kimi call and three searches at $0.30 ÷ 30 each");
+        assertEquals(List.of(5, 1, 3, 0), List.of(share.turns(), share.calls(), share.searches(), share.unpricedSearches()),
+                "the Dec 16 search ran before the period began, and another provider's call is not this one's");
+        var models = share.byModel().models();
+        assertEquals(List.of("kimi-k3.1-pro", "web_search", "clef", "deepseek-v4.1-flash"), names(models));
+        assertModel(models.get(0), "kimi-k3.1-pro", 0.30, 0, 1.00);
+        assertModel(models.get(1), "web_search", 0.03, 0, 0.30);
+        assertModel(models.get(2), "clef", 0.24 + CLEF_INPUT, 10, null);
+        assertModel(models.get(3), "deepseek-v4.1-flash", 0.1848, 0, null);
+    }
+
+    @Test
+    void withNoChargedSearchToPriceThemTheSearchesAreLeftOutAndMakeTheShareAFloor() {
+        var noSearchCharged = compute(plan("2026-03-17"), TURNS, history(
+                day("2026-12-21", charged("kimi-k3.1-pro", 4, 1.00))), OUTSIDE_TURNS).accountShare();
+        var noHistory = SubscriptionValue.compute(List.of(plan("2026-03-17")), TURNS, null, NOW, ZoneOffset.UTC,
+                name -> TABLE, _ -> null, OUTSIDE_TURNS).getFirst().accountShare();
+
+        for (var share : List.of(noSearchCharged, noHistory)) {
+            assertEquals(0.1848 + 0.0924 + 0.24 + CLEF_INPUT + 0.30, share.value(), CENT, "the call counts, the searches not");
+            assertEquals(List.of(3, 3), List.of(share.searches(), share.unpricedSearches()));
+        }
+        assertModel(noSearchCharged.byModel().models().stream().filter(m -> m.model().equals("web_search")).findFirst()
+                .orElseThrow(), "web_search", null, 0, null);
+        assertNull(noHistory.byModel());
+    }
+
+    @Test
+    void theCallsAndSearchesNoTurnRecordsLeaveTheMoneysWorthWindowsAlone() {
+        var history = history(day("2026-12-21", charged("web_search", 30, 0.30)));
+
+        assertEquals(compute(plan("2026-03-17"), TURNS, history).windows(),
+                compute(plan("2026-03-17"), TURNS, history, OUTSIDE_TURNS).windows());
+    }
+
+    @Test
+    void theShareSaysWhenRecordingCallsOutsideTurnsBeganWhileThatIsAfterItsStart() {
+        var credit = periodFrom(Instant.parse("2026-12-17T00:00:00Z"));
+        var later = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), credit, MeasureFrom.RESET, null,
+                Instant.parse("2026-12-21T09:30:00Z"));
+        var earlier = new Plan(OLLAMA, 100, LocalDate.parse("2026-03-17"), credit, MeasureFrom.RESET, null,
+                Instant.parse("2026-12-16T09:30:00Z"));
+
+        assertEquals("2026-12-21T09:30:00Z", compute(later, TURNS, null, NOW).accountShare().outOfTurnFrom());
+        assertNull(compute(earlier, TURNS, null, NOW).accountShare().outOfTurnFrom());
+        assertNull(compute(plan("2026-03-17"), TURNS, null, NOW).accountShare().outOfTurnFrom(), "none recorded yet");
     }
 }

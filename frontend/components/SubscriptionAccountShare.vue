@@ -30,7 +30,18 @@ const length = computed(() => (days.value < 1
   : `${formatDays(days.value)} days`))
 const spanLine = computed(() =>
   `${props.split.sinceCharging ? 'Since charging began' : 'This billing period'} · ${from.value} · ${length.value}`)
-const floor = computed(() => props.split.unpricedTokens > 0)
+const floor = computed(() => props.split.floor)
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
+const unpricedSearchesLine = computed(() => {
+  const n = props.split.unpricedSearches
+  const searches = n === 1 ? 'web search has' : `${n.toLocaleString('en-US')} web searches have`
+  return `This instance's ${searches} no price yet: ${props.publisher}'s history shows no charged search to price `
+    + `${n === 1 ? 'it' : 'them'} by, so its spend and its share are at least these.`
+})
+// A turn's own calls are in its record; the others are compaction, topics, the Chrome bridge's finder and the like.
+const counted = computed(() => `${plural(props.split.turns, 'turn', 'turns')}, `
+  + `${plural(props.split.calls, 'other model call', 'other model calls')} and `
+  + `${plural(props.split.searches, `${props.publisher} web search`, `${props.publisher} web searches`)}`)
 const shareText = computed(() => (props.split.share === null ? '—' : formatShare(props.split.share, floor.value)))
 const restShare = computed(() => (props.split.share === null ? null : 1 - props.split.share))
 const barLabel = computed(() => (props.split.share === null
@@ -153,7 +164,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                 />This instance</span>
               </th>
               <td class="px-3 py-1.5 text-fg-muted">
-                JClaw, from its own turns at {{ publisher }}'s rates
+                JClaw, from its own turns, calls and searches at {{ publisher }}'s rates
               </td>
               <td class="px-3 py-1.5 text-right font-mono text-fg-strong">
                 {{ floor ? '≥ ' : '' }}{{ money(split.instance) }}
@@ -229,8 +240,18 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
         </table>
       </div>
       <p
-        v-if="split.feeSoFar !== null"
         class="mt-1.5 text-xs text-fg-muted"
+        data-testid="account-share-counted"
+      >
+        This instance's figure counts {{ counted }}. A model call outside a turn is one a summary, a conversation's topics,
+        the Chrome bridge's finder or memory capture makes.<template v-if="split.outOfTurnFrom">
+          JClaw began recording those calls and searches on {{ formatDateTime(split.outOfTurnFrom, zone) }}, so none before
+          then is counted.
+        </template>
+      </p>
+      <p
+        v-if="split.feeSoFar !== null"
+        class="mt-1 text-xs text-fg-muted"
         data-testid="account-share-fee-note"
       >
         Against the fee: each spend ÷ {{ money(split.feeSoFar) }}, what the {{ money(monthlyUsd) }} monthly fee comes to
@@ -245,12 +266,19 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
         shows 100% and the rest of the account $0.00 until the two agree.
       </p>
       <p
-        v-if="floor"
+        v-if="split.unpricedTokens > 0"
         class="mt-1 text-xs text-fg-primary"
         data-testid="account-share-floor"
       >
         {{ formatTokensCompact(split.unpricedTokens) }} of this instance's tokens have no published price, so its spend and
         its share are at least these.
+      </p>
+      <p
+        v-if="split.unpricedSearches > 0"
+        class="mt-1 text-xs text-fg-primary"
+        data-testid="account-share-unpriced-searches"
+      >
+        {{ unpricedSearchesLine }}
       </p>
 
       <div class="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
@@ -349,7 +377,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
         data-testid="account-share-dashes"
       >
         <template v-if="anyUnpriced">
-          A dash for this instance: {{ publisher }}'s rates do not list it, so JClaw does not count it.
+          A dash for this instance: JClaw has no price for it, as {{ publisher }}'s rates do not list it.
         </template>
         <template v-if="anyUncharged">
           A dash for the whole account: {{ publisher }}'s history names no charge for it.

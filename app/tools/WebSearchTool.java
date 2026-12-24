@@ -13,6 +13,8 @@ import okhttp3.RequestBody;
 import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
+import services.OllamaCloudRates;
+import services.OutOfTurnCalls;
 import utils.GsonHolder;
 import utils.HttpFactories;
 import utils.HttpKeys;
@@ -239,6 +241,9 @@ public class WebSearchTool implements ToolRegistry.Tool {
                         responseBody.substring(0, Math.min(responseBody.length(), ERROR_BODY_SNIPPET_CHARS))));
             }
 
+            // Ollama bills its searches to the account of the key, which on 2026-12-24 was the subscription's own: its
+            // web_search count matched this instance's Ollama searches hour by hour (JF-1437).
+            if (provider instanceof OllamaProvider) OutOfTurnCalls.recordWebSearch(OllamaCloudRates.PROVIDER);
             var results = provider.parseResults(responseBody);
             var markdown = provider.formatResults(responseBody, results);
             EventLogger.info(ACTION_SEARCH, Agent.nameOf(agent), null,

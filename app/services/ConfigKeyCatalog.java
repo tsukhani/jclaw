@@ -301,6 +301,8 @@ public final class ConfigKeyCatalog {
             upload.maxFiles
             upload.maxImageBytes
             usage.*.chargedFrom
+            usage.outOfTurn.retentionDays
+            usage.outOfTurn.since
             verification.enabled
             verification.skipTools
             video.maxInlineMb

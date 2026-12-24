@@ -24,7 +24,7 @@ function win(key: '7d' | '30d' | 'all', from: string): SubscriptionWindow {
 
 const CUT = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-12-16T12:00:00Z'), win('all', '2026-12-16T12:00:00Z')]
 const FROM_START = [win('7d', '2026-12-16T12:00:00Z'), win('30d', '2026-11-23T12:00:00Z'), win('all', '2026-03-17T00:00:00Z')]
-const SHARE: SubscriptionAccountShare = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35, byModel: null }
+const SHARE: SubscriptionAccountShare = { from: FROM, value: 7.25, unpricedTokens: 0, turns: 35, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
 
 function sub(overrides: Partial<SubscriptionValue> = {}): SubscriptionValue {
   return {
@@ -109,7 +109,7 @@ describe('billingPeriod from when charging began (JF-1390)', () => {
   const PERIOD_FROM = '2026-12-17T11:15:41Z'
   const PERIOD_UNTIL = '2027-01-17T11:15:41Z'
   const CHARGED_FROM = '2026-12-22T03:00:00Z'
-  const LIVE: SubscriptionAccountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, byModel: null }
+  const LIVE: SubscriptionAccountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
 
   function live(creditChargedFrom: string | null | undefined, fetchedAt = '2026-12-22T14:16:20Z') {
     return {
@@ -171,10 +171,17 @@ describe('this instance\'s share of the whole account (JF-1428)', () => {
   it('is this instance\'s spend over the provider\'s count, with the rest of the account the difference', () => {
     const split = accountSplit(sub(), reading(268.5))!
     expect(split).toEqual({
-      from: FROM, instance: 7.25, unpricedTokens: 0, account: 31.5, rest: 31.5 - 7.25, share: 7.25 / 31.5, ahead: false,
-      feeSoFar: 20, sinceCharging: false,
+      from: FROM, instance: 7.25, unpricedTokens: 0, unpricedSearches: 0, floor: false, turns: 35, calls: 0, searches: 0,
+      outOfTurnFrom: null, account: 31.5, rest: 31.5 - 7.25, share: 7.25 / 31.5, ahead: false, feeSoFar: 20,
+      sinceCharging: false,
     })
     expect(formatShare(split.share!)).toBe('23%')
+  })
+
+  it('is a floor while some tokens or some searches have no price', () => {
+    const floor = (unpricedTokens: number, unpricedSearches: number) =>
+      accountSplit(sub({ accountShare: { ...SHARE, unpricedTokens, unpricedSearches } }), reading(268.5))!.floor
+    expect([floor(0, 0), floor(500, 0), floor(0, 3), floor(500, 3)]).toEqual([false, true, true, true])
   })
 
   it('shows 100% and a rest of $0 when this instance\'s estimate is ahead of the provider\'s count', () => {

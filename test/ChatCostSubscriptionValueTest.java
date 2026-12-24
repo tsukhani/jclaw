@@ -6,6 +6,7 @@ import controllers.RequestPrincipal;
 import llm.routing.SubscriptionUsage;
 import models.Agent;
 import models.MessageRole;
+import models.OutOfTurnCall;
 import models.SideAnswerUsage;
 import models.Task;
 import models.TaskRun;
@@ -19,6 +20,7 @@ import play.test.FunctionalTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.OllamaCloudRates;
+import services.OutOfTurnCalls;
 import services.SubscriptionValue;
 import services.TimezoneResolver;
 import services.Tx;
@@ -698,9 +700,51 @@ class ChatCostSubscriptionValueTest extends FunctionalTest {
         assertEquals(List.of(
                 "kimi-k3.1-pro 0.0000 / 1.2500 unpriced 0",
                 "deepseek-v4.1-flash 0.2772 / 0.5000 unpriced 0",
-                "web_search - / 0.1000 unpriced 0",
+                "web_search 0.0000 / 0.1000 unpriced 0",
                 "deepseek-v4.1-flash:1214 0.0300 / - unpriced 0",
                 "minimax-m3.5 - / - unpriced 310000"), rows);
+    }
+
+    @Test
+    void theShareCountsTheCallsAndSearchesNoTurnRecordsAsThisInstances() {
+        seedTurns();
+        SubscriptionUsage.putSnapshotForTest(OLLAMA, new SubscriptionUsage.Snapshot(Map.of(), Map.of(),
+                new SubscriptionUsage.Credit(270d, 300d, weekday.minus(1, ChronoUnit.DAYS), null, null), null,
+                Instant.now()));
+        var day = new SubscriptionUsage.Bucket(weekday, weekday.plus(1, ChronoUnit.DAYS), 21, false, List.of(
+                new SubscriptionUsage.Group("kimi-k3.1-pro", 1, 1.25),
+                new SubscriptionUsage.Group("web_search", 20, 0.24)));
+        var history = new SubscriptionUsage.Snapshot(Map.of(), Map.of(), null,
+                new SubscriptionUsage.History("7d", 21, List.of(day), List.of(), 0), Instant.now());
+        for (var range : SubscriptionUsage.Range.values()) SubscriptionUsage.putHistoryForTest(OLLAMA, range, history);
+        Tx.run(() -> {
+            outOfTurn(at(9), "kimi-k3.1-pro", 100_000, 10_000);
+            for (int i = 0; i < 4; i++) outOfTurn(at(10), OutOfTurnCalls.WEB_SEARCH, 0, 0);
+        });
+
+        var share = ollama(cost("")).getAsJsonObject("accountShare");
+
+        assertEquals(List.of(4, 1, 4, 0), List.of(share.get("turns").getAsInt(), share.get("calls").getAsInt(),
+                share.get("searches").getAsInt(), share.get("unpricedSearches").getAsInt()));
+        assertEquals(0.1848 + 0.0924 + 0.03 + 0.30 + 4 * 0.012, share.get("value").getAsDouble(), CENT,
+                "the three priced turns of the weekday, the kimi call and four searches at $0.24 ÷ 20");
+        var rows = new ArrayList<String>();
+        for (var m : share.getAsJsonObject("byModel").getAsJsonArray("models")) {
+            var row = m.getAsJsonObject();
+            rows.add(row.get("model").getAsString() + " " + money(row.get("value")) + " / " + money(row.get("accountUsd")));
+        }
+        assertEquals(List.of("kimi-k3.1-pro 0.3000 / 1.2500", "web_search 0.0480 / 0.2400",
+                "deepseek-v4.1-flash 0.2772 / -", "deepseek-v4.1-flash:1214 0.0300 / -", "minimax-m3.5 - / -"), rows);
+    }
+
+    private static void outOfTurn(Instant at, String model, long prompt, long completion) {
+        var call = new OutOfTurnCall();
+        call.provider = OLLAMA;
+        call.modelId = model;
+        call.promptTokens = prompt;
+        call.completionTokens = completion;
+        call.createdAt = at;
+        call.save();
     }
 
     private static String money(JsonElement usd) {

@@ -33,6 +33,7 @@ import models.MessageRole;
 import okhttp3.OkHttpClient;
 import org.jspecify.annotations.Nullable;
 import services.EventLogger;
+import services.OutOfTurnCalls;
 import services.telemetry.GenAiSpans;
 import utils.HttpFactories;
 import utils.HttpKeys;
@@ -656,6 +657,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             noteCachedCall(LatencyTrace.current(), response.usage());
             call.response(response.id(), response.model(), response.usage(), finishReasons(response));
             call.succeeded();
+            // No turn's usage record counts a plain chat call: only chatStreamed rounds fold into one (JF-1437).
+            OutOfTurnCalls.recordChat(config.name(), model, response.usage());
             return response;
         } catch (RuntimeException e) {
             call.failed(e);

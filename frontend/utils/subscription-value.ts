@@ -79,14 +79,23 @@ export interface SubscriptionByModel {
 }
 
 /**
- * This instance's turns since the credit period began, or since the provider began charging in dollars if later (JF-1428).
- * Neither the reset nor the measure-from choice moves it: the provider's count knows of neither.
+ * This instance's turns, and the calls and searches no turn records (JF-1437), since the credit period began, or since the
+ * provider began charging in dollars if later (JF-1428). Neither the reset nor the measure-from choice moves it: the
+ * provider's count knows of neither.
  */
 export interface SubscriptionAccountShare {
   from: string
+  /** The turns and calls at the published rates, and the searches at the account's average charge for one. */
   value: number
   unpricedTokens: number
   turns: number
+  /** Plain chat calls no turn records: compaction, topics, the Chrome bridge's finder, memory capture. */
+  calls: number
+  searches: number
+  /** Searches left out of `value` while no charged search gives a price. */
+  unpricedSearches: number
+  /** When this instance began recording calls and searches, set only while that is after `from`. */
+  outOfTurnFrom: string | null
   /** Null while no history read is at hand, or while it shows no dollar charge over the span. */
   byModel: SubscriptionByModel | null
 }
@@ -248,9 +257,17 @@ export function billingPeriod(sub: SubscriptionValue, reading: CreditReading | n
 /** This instance against the whole account over one span: the provider's count of the account, and the fee for it. */
 export interface AccountSplit {
   from: string
-  /** This instance at the published rates; a floor while `unpricedTokens` is above 0. */
+  /** This instance at the published rates; a floor while `floor` says so. */
   instance: number
   unpricedTokens: number
+  unpricedSearches: number
+  /** Some tokens or searches have no price, so `instance` and `share` are at least what they say. */
+  floor: boolean
+  turns: number
+  calls: number
+  searches: number
+  /** When this instance began recording its calls and searches, while that is after `from`. */
+  outOfTurnFrom: string | null
   /** The provider's count for the whole account: the billing period's credit spent. */
   account: number
   /** The account less this instance, never below 0. */
@@ -279,6 +296,12 @@ export function accountSplit(sub: SubscriptionValue, reading: CreditReading | nu
     from: s.from,
     instance: s.value,
     unpricedTokens: s.unpricedTokens,
+    unpricedSearches: s.unpricedSearches,
+    floor: s.unpricedTokens > 0 || s.unpricedSearches > 0,
+    turns: s.turns,
+    calls: s.calls,
+    searches: s.searches,
+    outOfTurnFrom: s.outOfTurnFrom,
     account,
     rest: Math.max(0, account - s.value),
     share: account > 0 ? Math.min(1, s.value / account) : null,

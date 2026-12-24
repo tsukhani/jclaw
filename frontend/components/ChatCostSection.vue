@@ -1464,7 +1464,7 @@ defineExpose({ refresh })
                             :share="p.split.share"
                             :swatch-class="providerSwatchColor(p.name)"
                           />
-                          <span><span class="font-mono text-fg-strong">{{ formatShare(p.split.share, p.split.unpricedTokens > 0) }}</span>
+                          <span><span class="font-mono text-fg-strong">{{ formatShare(p.split.share, p.split.floor) }}</span>
                             of the account's spend {{ p.split.sinceCharging ? 'since charging began' : 'this billing period' }}</span>
                         </span>
                       </template>

@@ -3,12 +3,19 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import models.OutOfTurnCall;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.OllamaCloudRates;
+import services.OutOfTurnCalls;
+import services.Tx;
 import tools.WebSearchTool;
+import utils.AppClock;
+
+import java.time.Instant;
 
 /**
  * JCLAW-312: HTTP-level coverage for {@link WebSearchTool}.
@@ -48,9 +55,12 @@ class WebSearchToolHttpTest extends UnitTest {
 
     private MockWebServer server;
     private WebSearchTool tool;
+    /** When the test began: its own searches are the Ollama ones recorded since, and tearDown deletes them. */
+    private Instant started;
 
     @BeforeEach
     void setUp() throws Exception {
+        started = AppClock.now();
         server = new MockWebServer();
         server.start();
         tool = new WebSearchTool();
@@ -72,6 +82,8 @@ class WebSearchToolHttpTest extends UnitTest {
         for (var k : ALL_KEYS) ConfigService.delete(k);
         ConfigService.clearCache();
         server.close();
+        Tx.run(() -> OutOfTurnCall.delete("provider = ?1 and modelId = ?2 and createdAt >= ?3",
+                OllamaCloudRates.PROVIDER, OutOfTurnCalls.WEB_SEARCH, started));
     }
 
     // ==================== Brave: happy path ====================
@@ -985,6 +997,39 @@ class WebSearchToolHttpTest extends UnitTest {
         assertTrue(body.contains("\"max_results\""),
                 "Ollama request must use max_results key: " + body);
         assertTrue(body.contains("\"query\""), "body must include query: " + body);
+    }
+
+    /** The Ollama Cloud account's web searches this instance recorded since {@code from} (JF-1437). */
+    private static long ollamaSearchesSince(Instant from) {
+        return Tx.run(() -> OutOfTurnCalls.since(from).stream()
+                .filter(c -> c.provider().equals(OllamaCloudRates.PROVIDER) && c.search()).count());
+    }
+
+    @Test
+    void anOllamaSearchThatAnswersIsRecordedAsOneWebSearchOnTheOllamaCloudAccount() {
+        enableOllamaAtMock();
+        server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                .body("{\"results\":[{\"title\":\"t\",\"url\":\"https://example.test/t\",\"content\":\"c\"}]}")
+                .build());
+
+        tool.execute("{\"query\":\"x\"}", null);
+
+        assertEquals(1, ollamaSearchesSince(started));
+    }
+
+    @Test
+    void anOllamaSearchThatFailsAndAnotherProvidersSearchRecordNothing() {
+        enableOllamaAtMock();
+        server.enqueue(new MockResponse.Builder().code(500).body("{\"error\":\"down\"}").build());
+        assertTrue(tool.execute("{\"query\":\"x\"}", null).startsWith("Error:"));
+        ConfigService.set("search.ollama.enabled", "false");
+        enableBraveAtMock();
+        server.enqueue(new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
+                .body("{\"web\":{\"results\":[{\"title\":\"t\",\"url\":\"https://example.test/t\",\"description\":\"d\"}]}}")
+                .build());
+        assertFalse(tool.execute("{\"query\":\"x\"}", null).startsWith("Error:"));
+
+        assertEquals(0, ollamaSearchesSince(started));
     }
 
     @Test

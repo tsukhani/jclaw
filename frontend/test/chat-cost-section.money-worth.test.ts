@@ -79,7 +79,7 @@ function worthIt(): SubscriptionValue {
     ],
     measureFrom: 'reset',
     verdictWindows: null,
-    accountShare: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120, byModel: null },
+    accountShare: { from: '2026-12-17T12:00:00Z', value: 25.30, unpricedTokens: 0, turns: 120, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null },
   }
 }
 
@@ -312,7 +312,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
   it('judges a quiet week not worth it and says no Ollama Cloud turn ran in it', async () => {
     const sub = worthIt()
     sub.windows[0] = win('7d', {})
-    sub.accountShare = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0, byModel: null }
+    sub.accountShare = { from: '2026-12-17T12:00:00Z', value: 0, unpricedTokens: 0, turns: 0, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
     stub({ subscriptions: [sub], plan: { ...CREDIT_PLAN, credit: { ...CREDIT_PLAN.credit, includedUsd: 295.90 } } })
     const wrapper = await mountPanel()
     try {
@@ -928,7 +928,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
 
   function chargedLate(): SubscriptionValue {
     const sub = worthIt()
-    sub.accountShare = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12, byModel: null }
+    sub.accountShare = { from: '2026-12-22T03:00:00Z', value: 3.42, unpricedTokens: 0, turns: 12, calls: 0, searches: 0, unpricedSearches: 0, outOfTurnFrom: null, byModel: null }
     return sub
   }
 
@@ -1200,13 +1200,15 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
 
   function live(): SubscriptionValue {
     const sub = worthIt()
-    sub.accountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, byModel: {
-      from: CHARGED_FROM, to: '2026-12-22T14:16:20Z', models: [
-        { model: 'kimi-k3.1-pro', value: 2.78, unpricedTokens: 0, accountUsd: 4.20 },
-        { model: 'glm-5.3-flash', value: 0, unpricedTokens: 0, accountUsd: 1.75 },
-        { model: 'deepseek-v4.1-flash:1214', value: 0.64, unpricedTokens: 0, accountUsd: 1.56 },
-        { model: 'web_search', value: null, unpricedTokens: 0, accountUsd: 0.52 },
-      ] } }
+    sub.accountShare = { from: CHARGED_FROM, value: 3.42, unpricedTokens: 0, turns: 12, calls: 3, searches: 9,
+      unpricedSearches: 0, outOfTurnFrom: '2026-12-22T06:30:00Z', byModel: {
+        from: CHARGED_FROM, to: '2026-12-22T14:16:20Z', models: [
+          { model: 'kimi-k3.1-pro', value: 2.78, unpricedTokens: 0, accountUsd: 4.20 },
+          { model: 'glm-5.3-flash', value: 0, unpricedTokens: 0, accountUsd: 1.75 },
+          { model: 'deepseek-v4.1-flash:1214', value: 0.64, unpricedTokens: 0, accountUsd: 1.56 },
+          { model: 'web_search', value: 0.09, unpricedTokens: 0, accountUsd: 0.52 },
+          { model: 'minimax-m3.5', value: null, unpricedTokens: 1000, accountUsd: null },
+        ] } }
     return sub
   }
 
@@ -1229,7 +1231,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
         .toBe('This instance 43%, $3.42; rest of the account 57%, $4.62')
       expect(cells(s.find('[data-testid="account-share-ledger"]'))).toEqual([
         ['Scope', 'Counted by', 'Spend', 'Share', 'Against the fee'],
-        ['This instance', 'JClaw, from its own turns at Ollama\'s rates', '$3.42', '43%', '2.18×'],
+        ['This instance', 'JClaw, from its own turns, calls and searches at Ollama\'s rates', '$3.42', '43%', '2.18×'],
         ['Rest of the account', 'The difference: other keys, and any use this instance did not price', '$4.62', '57%', '—'],
         ['Whole account', 'Ollama, its own count for every key', '$8.04', '100%', '5.14×'],
       ])
@@ -1243,13 +1245,20 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
         ['kimi-k3.1-pro', '66%', '$2.78', '$4.20'],
         ['glm-5.3-flash', '0%', '$0.00', '$1.75'],
         ['deepseek-v4.1-flash:1214', '41%', '$0.64', '$1.56'],
-        ['web_search', '—', '—', '$0.52'],
+        ['web_search', '17%', '$0.09', '$0.52'],
+        ['minimax-m3.5', '—', '—', '—'],
       ])
+      expect(squash(s.find('[data-testid="account-share-counted"]').text())).toBe('This instance\'s figure counts 12 turns, '
+        + '3 other model calls and 9 Ollama web searches. A model call outside a turn is one a summary, a conversation\'s '
+        + 'topics, the Chrome bridge\'s finder or memory capture makes. JClaw began recording those calls and searches on '
+        + '22 Dec 2026 · 2:30 pm, so none before then is counted.')
       const glm = s.find('[data-testid="account-share-model-glm-5.3-flash"]')
       expect([glm.find('[data-testid="share-bar-instance"]').exists(), glm.find('[data-testid="share-bar-rest"]').exists()])
         .toEqual([false, true])
-      expect(squash(s.find('[data-testid="account-share-dashes"]').text()))
-        .toBe('A dash for this instance: Ollama\'s rates do not list it, so JClaw does not count it.')
+      expect(squash(s.find('[data-testid="account-share-dashes"]').text())).toBe('A dash for this instance: JClaw has no '
+        + 'price for it, as Ollama\'s rates do not list it. A dash for the whole account: Ollama\'s history names no '
+        + 'charge for it.')
+      expect(s.find('[data-testid="account-share-unpriced-searches"]').exists()).toBe(false)
 
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       expect(card.findAll('[data-testid="scope-chip-instance"]').map(c => c.text()))
@@ -1292,6 +1301,27 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     }
   })
 
+  it('marks a floor while some of this instance\'s searches have no price, and says one search when there is one', async () => {
+    const sub = worthIt()
+    sub.accountShare = { ...sub.accountShare!, calls: 1, searches: 1, unpricedSearches: 1 }
+    stub({ subscriptions: [sub] })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 80%')
+      expect(squash(s.find('[data-testid="account-share-unpriced-searches"]').text())).toBe('This instance\'s web search has '
+        + 'no price yet: Ollama\'s history shows no charged search to price it by, so its spend and its share are at '
+        + 'least these.')
+      expect(squash(s.find('[data-testid="account-share-counted"]').text())).toContain('counts 120 turns, 1 other model '
+        + 'call and 1 Ollama web search.')
+      expect(s.find('[data-testid="account-share-floor"]').exists()).toBe(false)
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
   it('marks a floor for unpriced tokens, and shows 100% and a $0 rest while this instance\'s estimate is ahead', async () => {
     const unpriced = worthIt()
     unpriced.accountShare = { ...unpriced.accountShare!, unpricedTokens: 1_200_000 }
@@ -1302,7 +1332,7 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       const s = section(floor)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 80%')
       expect(cells(s.find('[data-testid="account-share-ledger"]'))[1]).toEqual(
-        ['This instance', 'JClaw, from its own turns at Ollama\'s rates', '≥ $25.30', '≥ 80%', '≥ 1.56×'])
+        ['This instance', 'JClaw, from its own turns, calls and searches at Ollama\'s rates', '≥ $25.30', '≥ 80%', '≥ 1.56×'])
       expect(squash(s.find('[data-testid="account-share-floor"]').text()))
         .toBe('1.2M of this instance\'s tokens have no published price, so its spend and its share are at least these.')
     }
