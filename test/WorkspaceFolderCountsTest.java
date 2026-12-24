@@ -158,8 +158,9 @@ class WorkspaceFolderCountsTest extends UnitTest {
         AwaitFixture.await().untilAsserted(() -> assertEquals(2, walk.walksOf(dir("data"))));
         assertEquals(8L, sizeAt(T0.plus(MAX_AGE), dir("data")), "the failed recount left the last count");
 
-        walk.fail = false;
+        // Size first: a recount seeing the recovery with the old size would stamp it at this time, never due again.
         walk.sizes.put(dir("data"), 13L);
+        walk.fail = false;
         AwaitFixture.await().untilAsserted(() -> assertEquals(13L, sizeAt(T0.plus(MAX_AGE), dir("data"))));
     }
 
