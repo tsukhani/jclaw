@@ -2,8 +2,9 @@
 // A subscription with published per-model rates, on Chat Cost (M6-01, JF-1353): whether its fee is worth it in each
 // window, and what each model's turns would have cost pay-as-you-go. A group, not a button, since
 // its figures are tip triggers and a button cannot hold another (M6 D2). Every agent and channel of this instance: the
-// agent and channel filters narrow the tables below it, never these figures (D9). Each block names its scope, this
-// instance or the whole account, since the account's other keys count in the provider's figures (JF-1428).
+// agent and channel filters narrow the tables below it, never these figures (D9). A block whose figures are the whole
+// account's says so, since the account's other keys count in the provider's figures (JF-1428); every other is this
+// instance's. Explanations sit in tips, so the card reads as figures, tables and bars (operator, 2026-12-24).
 import { InformationCircleIcon } from '@heroicons/vue/16/solid'
 import ScopeChip from '~/components/ScopeChip.vue'
 import TextTip from '~/components/TextTip.vue'
@@ -33,6 +34,7 @@ const props = defineProps<{
 const emit = defineEmits<{ measureFromSaved: [] }>()
 
 const TIP = 'w-80 max-w-[calc(100vw-16px)]'
+const INFO_TRIGGER = 'inline-flex items-center justify-center min-h-6 min-w-6 -my-1'
 
 const reading = computed(() => providerReading(props.status, props.sub.provider))
 const plan = computed(() => subscriptionPlan(reading.value))
@@ -140,6 +142,12 @@ const filterNote = computed(() => {
   if (props.channelFiltered) return 'The channel filter narrows only the tables below.'
   return null
 })
+const ratesNote = computed(() => [
+  plan.value === 'credit'
+    ? `${props.publisher}'s published rates, which a credit plan spends its credits at.`
+    : `${props.publisher}'s published rates, per model.`,
+  props.sub.ratesFetchedAt ? `Read from ${props.publisher}'s pricing page ${formatDay(props.sub.ratesFetchedAt)}.` : null,
+].filter(line => line !== null).join('\n'))
 </script>
 
 <template>
@@ -182,8 +190,20 @@ const filterNote = computed(() => {
       />
 
       <div class="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
+        <h4 class="inline-flex items-center gap-0.5 text-xs font-medium text-fg-muted uppercase tracking-wide">
           Money's worth
+          <TextTip
+            :text="ratesNote"
+            testid="subscription-rates-trigger"
+            align="start"
+            content-class="w-72 normal-case tracking-normal font-normal whitespace-pre-line"
+            :trigger-class="INFO_TRIGGER"
+          >
+            <InformationCircleIcon
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            /><span class="sr-only">About the rates</span>
+          </TextTip>
         </h4>
         <div
           v-if="canChooseMeasureFrom"
@@ -266,10 +286,11 @@ const filterNote = computed(() => {
         />
       </div>
       <p
+        v-if="filterNote"
         class="mt-1.5 text-xs text-fg-primary"
         data-testid="subscription-fleet-note"
       >
-        {{ filterNote ? `Covers every agent and channel on this instance. ${filterNote}` : 'Covers every agent and channel on this instance.' }}
+        {{ filterNote }}
       </p>
       <p
         v-if="!sub.startedAt"
@@ -293,26 +314,12 @@ const filterNote = computed(() => {
         for an exact figure.
       </p>
       <p
+        v-if="plan === 'session'"
         class="mt-1.5 text-xs text-fg-muted"
         data-testid="subscription-plan-note"
       >
-        <template v-if="plan === 'credit'">
-          {{ publisher }}'s published rates, which a credit plan spends its credits at.
-        </template>
-        <template v-else-if="plan === 'session'">
-          {{ publisher }}'s published rates. A session and weekly plan is not billed at them: they show what the same
-          turns would cost pay-as-you-go.
-        </template>
-        <template v-else>
-          {{ publisher }}'s published rates, per model.
-        </template>
-      </p>
-      <p
-        v-if="sub.ratesFetchedAt"
-        class="text-xs text-fg-muted"
-        data-testid="subscription-rates-read"
-      >
-        Rates read from {{ publisher }}'s pricing page {{ formatDay(sub.ratesFetchedAt) }}.
+        A session and weekly plan is not billed at {{ publisher }}'s rates: they show what the same turns would cost
+        pay-as-you-go.
       </p>
 
       <h4

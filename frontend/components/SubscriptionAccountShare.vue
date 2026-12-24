@@ -1,10 +1,13 @@
 <script setup lang="ts">
 // This instance against the whole account (JF-1428): the share of the provider's own count that this instance's turns
 // make up, over the span that count covers. Amber is this instance and gray the rest of the account wherever they show.
+// The section is drawn, not told (operator, 2026-12-24): one bar with the fee marked on it, and every explanation in a tip.
+import { InformationCircleIcon } from '@heroicons/vue/16/solid'
 import ShareBar from '~/components/ShareBar.vue'
+import TextTip from '~/components/TextTip.vue'
 import { formatDateTime } from '~/utils/schedule'
 import {
-  formatAccountShare, formatDays, formatTokensCompact, modelSplits, money, ratio,
+  FIGURE_TRIGGER, formatAccountShare, formatDays, formatTokensCompact, modelSplits, money, ratio,
   type AccountSplit, type SubscriptionByModel,
 } from '~/utils/subscription-value'
 
@@ -23,6 +26,9 @@ const props = defineProps<{
   asOf: string
 }>()
 
+const TIP = 'w-80 max-w-[calc(100vw-16px)]'
+const INFO_TRIGGER = 'inline-flex items-center justify-center min-h-6 min-w-6 -my-1'
+
 const from = computed(() => formatDateTime(props.split.from, props.zone))
 const days = computed(() =>
   Math.max(0, (Date.parse(props.split.to ?? props.asOf) - Date.parse(props.split.from)) / 86_400_000))
@@ -36,6 +42,7 @@ const spanLine = computed(() => {
   return `${what} · ${from.value} · ${length.value}`
 })
 const floor = computed(() => props.split.floor)
+const atLeast = computed(() => (floor.value ? '≥ ' : ''))
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 const unpricedSearchesLine = computed(() => {
   const n = props.split.unpricedSearches
@@ -43,13 +50,11 @@ const unpricedSearchesLine = computed(() => {
   return `This instance's ${searches} no price yet: ${props.publisher}'s history shows no charged search to price `
     + `${n === 1 ? 'it' : 'them'} by, so its spend and its share are at least these.`
 })
-// A turn's own calls are in its record; the others are compaction, topics, the Chrome bridge's finder and the like.
-const counted = computed(() => {
-  const search = `${props.publisher} web search`
-  return `${plural(props.split.turns, 'turn', 'turns')}, `
-    + `${plural(props.split.calls, 'other model call', 'other model calls')} and `
-    + plural(props.split.searches, search, `${search}es`)
-})
+const counts = computed(() => [
+  plural(props.split.turns, 'turn', 'turns'),
+  plural(props.split.calls, 'call', 'calls'),
+  plural(props.split.searches, 'search', 'searches'),
+].join(' · '))
 const shareText = computed(() => (props.split.share === null ? '—' : formatAccountShare(props.split.share, floor.value)))
 const restShare = computed(() => (props.split.share === null ? null : 1 - props.split.share))
 const barLabel = computed(() => (props.split.share === null
@@ -57,19 +62,33 @@ const barLabel = computed(() => (props.split.share === null
   : `This instance ${formatAccountShare(props.split.share, floor.value)}, ${money(props.split.instance)}; rest of the account `
     + `${formatAccountShare(restShare.value ?? 0)}, ${money(props.split.rest)}`))
 
+const fee = computed(() => (props.split.feeSoFar !== null && props.split.feeSoFar > 0 ? props.split.feeSoFar : null))
+// The track spans the larger of the account's spend and the fee, so a fee the account has not reached lies past the bar.
+const scale = computed(() => Math.max(props.split.account, fee.value ?? 0))
+const barWidth = computed(() => (scale.value > 0 ? (props.split.account / scale.value) * 100 : 100))
+const feeAt = computed(() => (fee.value === null || scale.value <= 0 ? null : (fee.value / scale.value) * 100))
+// The fee's label centers on its tick, and sits beside it near either end so it stays over the track.
+const feeLabelStyle = computed(() => {
+  const at = feeAt.value ?? 0
+  let shift = '-50%'
+  if (at < 12) shift = '0'
+  else if (at > 88) shift = '-100%'
+  return { left: `${at}%`, transform: `translateX(${shift})` }
+})
+
 const rows = computed(() => (props.byModel ? modelSplits(props.byModel) : []))
 // The rows start before the share where a day bucket holds a renewal, and after it where the provider's days carry no
 // dollars, as its day of first charges does.
 const rowsFrom = computed(() => {
   const b = props.byModel
   if (!b || b.from === props.split.from) return null
-  const at = formatDateTime(b.from, props.zone)
-  return Date.parse(b.from) < Date.parse(props.split.from)
-    ? `; from ${at}, where ${props.publisher}'s history starts the day`
-    : `; from ${at}, as ${props.publisher}'s history by model has no dollar figures before then`
+  return {
+    at: formatDateTime(b.from, props.zone),
+    why: Date.parse(b.from) < Date.parse(props.split.from)
+      ? `${props.publisher}'s history comes in days, so the rows start where its day starts.`
+      : `${props.publisher}'s history by model has no dollar figures before then.`,
+  }
 })
-const anyUnpriced = computed(() => rows.value.some(r => r.instance === null))
-const anyUncharged = computed(() => rows.value.some(r => r.account === null))
 </script>
 
 <template>
@@ -87,7 +106,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
       >{{ spanLine }}</span>
     </div>
 
-    <div class="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+    <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
       <span
         class="font-mono text-4xl font-semibold leading-none"
         :class="split.share === null ? 'text-fg-muted' : 'text-fg-strong'"
@@ -96,29 +115,55 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
       <span
         class="text-sm text-fg-primary"
         data-testid="account-share-caption"
-      >{{ split.share === null
-        ? 'no share yet'
-        : `of this ${displayName} account's spend came from this JClaw instance` }}</span>
+      >{{ split.share === null ? 'no share yet' : 'of the account\'s spend' }}</span>
+      <TextTip
+        v-if="split.share !== null"
+        testid="account-share-about-trigger"
+        align="start"
+        :content-class="TIP"
+        :trigger-class="INFO_TRIGGER"
+      >
+        <InformationCircleIcon
+          class="w-3.5 h-3.5 text-fg-muted"
+          aria-hidden="true"
+        /><span class="sr-only">About this share</span>
+        <template #content>
+          <div
+            class="space-y-1"
+            data-testid="account-share-about"
+          >
+            <p>This instance: JClaw's own turns, calls and searches, at {{ publisher }}'s rates.</p>
+            <p>Rest of the account: the difference, other keys and any use this instance did not price.</p>
+            <p>
+              Whole account: {{ split.fromHistory ? `${publisher}'s history by model, every key.` : `${publisher}'s own count for every key.` }}
+            </p>
+            <p v-if="split.fromHistory">
+              The plan's {{ money(split.allowance) }} of included credit for this period is used up, so Credits used
+              stops there. Both sides come from {{ publisher }}'s history by model instead, from {{ from }}.
+            </p>
+            <p v-if="split.unpricedTokens > 0">
+              {{ formatTokensCompact(split.unpricedTokens) }} of this instance's tokens have no published price, so its
+              spend and its share are at least these.
+            </p>
+            <p v-if="split.unpricedSearches > 0">
+              {{ unpricedSearchesLine }}
+            </p>
+            <p v-if="split.ahead">
+              This instance's estimate is {{ money(split.instance - split.account) }} above {{ publisher }}'s count, so
+              the share shows 100% and the rest of the account $0.00 until the two agree.
+            </p>
+          </div>
+        </template>
+      </TextTip>
     </div>
-    <ShareBar
-      class="mt-2.5"
-      :share="split.share"
-      :swatch-class="swatchClass"
-      :label="barLabel"
-      height-class="h-3.5"
-    />
 
     <p
-      v-if="split.fromHistory"
+      v-if="split.share === null && split.fromHistory"
       class="mt-2 text-xs text-fg-primary"
       data-testid="account-share-used-up"
     >
-      The plan's {{ money(split.allowance) }} of included credit for this period is used up, so Credits used stops there
-      and no longer counts the account's spend.<template v-if="split.share !== null">
-        Both sides come from {{ publisher }}'s history by model instead, from {{ from }}.
-      </template><template v-else>
-        {{ publisher }}'s history by model is not read yet, so there is no share to show.
-      </template>
+      The plan's {{ money(split.allowance) }} of included credit for this period is used up, and {{ publisher }}'s history
+      by model is not read yet, so there is no share to show.
     </p>
     <p
       v-if="split.share === null && !split.fromHistory"
@@ -127,186 +172,176 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
     >
       {{ publisher }} counts no spend for the account since {{ from }}, so there is no share to show.
     </p>
-    <template v-if="split.share !== null">
-      <div class="mt-2.5 overflow-x-auto border border-border bg-surface-elevated">
-        <table
-          class="w-full min-w-[34rem] text-xs"
-          data-testid="account-share-ledger"
-        >
-          <thead class="text-fg-muted bg-muted/20">
-            <tr>
-              <th
-                scope="col"
-                class="text-left px-3 py-2 font-medium"
-              >
-                Scope
-              </th>
-              <th
-                scope="col"
-                class="text-left px-3 py-2 font-medium"
-              >
-                Counted by
-              </th>
-              <th
-                scope="col"
-                class="text-right px-3 py-2 font-medium"
-              >
-                Spend
-              </th>
-              <th
-                scope="col"
-                class="text-right px-3 py-2 font-medium"
-              >
-                Share
-              </th>
-              <th
-                v-if="split.feeSoFar !== null"
-                scope="col"
-                class="text-right px-3 py-2 font-medium"
-              >
-                Against the fee
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              class="border-t border-border"
-              data-testid="account-share-instance"
-            >
-              <th
-                scope="row"
-                class="text-left px-3 py-1.5 font-medium text-fg-strong"
-              >
-                <span class="inline-flex items-center gap-2"><span
-                  class="size-2.5 shrink-0"
-                  :class="swatchClass"
-                  aria-hidden="true"
-                />This instance</span>
-              </th>
-              <td class="px-3 py-1.5 text-fg-muted">
-                JClaw, from its own turns, calls and searches at {{ publisher }}'s rates
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono text-fg-strong">
-                {{ floor ? '≥ ' : '' }}{{ money(split.instance) }}
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono text-fg-strong">
-                {{ shareText }}
-              </td>
-              <td
-                v-if="split.feeSoFar !== null"
-                class="px-3 py-1.5 text-right font-mono"
-              >
-                {{ floor ? '≥ ' : '' }}{{ ratio(split.instance, split.feeSoFar) }}
-              </td>
-            </tr>
-            <tr
-              class="border-t border-border"
-              data-testid="account-share-rest"
-            >
-              <th
-                scope="row"
-                class="text-left px-3 py-1.5 font-medium text-fg-primary"
-              >
-                <span class="inline-flex items-center gap-2"><span
-                  class="size-2.5 shrink-0 bg-neutral-500"
-                  aria-hidden="true"
-                />Rest of the account</span>
-              </th>
-              <td class="px-3 py-1.5 text-fg-muted">
-                The difference: other keys, and any use this instance did not price
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono">
-                {{ money(split.rest) }}
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono">
-                {{ formatAccountShare(restShare ?? 0) }}
-              </td>
-              <td
-                v-if="split.feeSoFar !== null"
-                class="px-3 py-1.5 text-right font-mono text-fg-muted"
-              >
-                —
-              </td>
-            </tr>
-          </tbody>
-          <tfoot>
-            <tr
-              class="border-t border-border"
-              data-testid="account-share-account"
-            >
-              <th
-                scope="row"
-                class="text-left px-3 py-1.5 font-semibold text-fg-strong"
-              >
-                Whole account
-              </th>
-              <td class="px-3 py-1.5 text-fg-muted">
-                {{ split.fromHistory ? `${publisher}'s history by model, every key` : `${publisher}, its own count for every key` }}
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono font-semibold text-fg-strong">
-                {{ money(split.account) }}
-              </td>
-              <td class="px-3 py-1.5 text-right font-mono">
-                100%
-              </td>
-              <td
-                v-if="split.feeSoFar !== null"
-                class="px-3 py-1.5 text-right font-mono"
-              >
-                {{ ratio(split.account, split.feeSoFar) }}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-      <p
-        v-if="!split.fromHistory"
-        class="mt-1.5 text-xs text-fg-muted"
-        data-testid="account-share-counted"
-      >
-        This instance's figure counts {{ counted }}. A model call outside a turn is one a summary, a conversation's topics,
-        the Chrome bridge's finder or memory capture makes.<template v-if="split.outOfTurnFrom">
-          JClaw began recording those calls and searches on {{ formatDateTime(split.outOfTurnFrom, zone) }}, so none before
-          then is counted.
-        </template>
-      </p>
-      <p
-        v-if="split.feeSoFar !== null"
-        class="mt-1 text-xs text-fg-muted"
-        data-testid="account-share-fee-note"
-      >
-        Against the fee: each spend ÷ {{ money(split.feeSoFar) }}, what the {{ money(monthlyUsd) }} monthly fee comes to
-        over the span.
-      </p>
-      <p
-        v-if="split.ahead"
-        class="mt-1 text-xs text-fg-primary"
-        data-testid="account-share-ahead"
-      >
-        This instance's estimate is {{ money(split.instance - split.account) }} above {{ publisher }}'s count, so the share
-        shows 100% and the rest of the account $0.00 until the two agree.
-      </p>
-      <p
-        v-if="split.unpricedTokens > 0"
-        class="mt-1 text-xs text-fg-primary"
-        data-testid="account-share-floor"
-      >
-        {{ formatTokensCompact(split.unpricedTokens) }} of this instance's tokens have no published price, so its spend and
-        its share are at least these.
-      </p>
-      <p
-        v-if="split.unpricedSearches > 0"
-        class="mt-1 text-xs text-fg-primary"
-        data-testid="account-share-unpriced-searches"
-      >
-        {{ unpricedSearchesLine }}
-      </p>
+    <ShareBar
+      v-if="split.share === null"
+      class="mt-2.5"
+      :share="null"
+      :swatch-class="swatchClass"
+      :label="barLabel"
+      height-class="h-3.5"
+    />
 
-      <div class="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+    <template v-else>
+      <div
+        class="mt-2.5"
+        data-testid="account-share-chart"
+      >
+        <div
+          v-if="feeAt !== null"
+          class="relative h-5"
+        >
+          <span
+            class="absolute bottom-0.5 whitespace-nowrap text-xs text-fg-primary"
+            :style="feeLabelStyle"
+          >
+            <TextTip
+              testid="account-share-fee-trigger"
+              align="center"
+              :content-class="TIP"
+              :trigger-class="FIGURE_TRIGGER"
+            >
+              Fee <span class="font-mono">{{ money(fee ?? 0) }}</span>
+              <template #content>
+                <div data-testid="account-share-fee-tip">
+                  <p>
+                    What the {{ money(monthlyUsd) }} monthly fee comes to over the span. Each × below is a spend ÷ this
+                    fee.
+                  </p>
+                </div>
+              </template>
+            </TextTip>
+          </span>
+        </div>
+        <div class="relative">
+          <div
+            class="flex"
+            data-testid="account-share-track"
+          >
+            <ShareBar
+              :share="split.share"
+              :swatch-class="swatchClass"
+              :label="barLabel"
+              height-class="h-3.5"
+              :style="{ width: `${barWidth}%` }"
+            />
+            <span
+              v-if="barWidth < 100"
+              class="ml-0.5 flex-1 h-3.5 border border-dashed border-border"
+              aria-hidden="true"
+              data-testid="account-share-short-of-fee"
+            />
+          </div>
+          <span
+            v-if="feeAt !== null"
+            class="absolute -top-1 -bottom-1 w-0.5 bg-fg-strong"
+            :style="{ left: `calc(${feeAt}% - 1px)` }"
+            aria-hidden="true"
+            data-testid="account-share-fee-tick"
+          />
+        </div>
+      </div>
+
+      <div
+        class="mt-2 flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5 text-xs"
+        data-testid="account-share-legend"
+      >
+        <div class="flex flex-wrap items-start gap-x-5 gap-y-1.5">
+          <div data-testid="account-share-instance">
+            <span class="flex items-center gap-1.5">
+              <span
+                class="size-2.5 shrink-0"
+                :class="swatchClass"
+                aria-hidden="true"
+              />
+              <span class="text-fg-primary">This instance</span>
+              <span class="font-mono text-fg-strong">{{ atLeast }}{{ money(split.instance) }}</span>
+              <span
+                v-if="fee !== null"
+                class="font-mono text-fg-muted"
+              >· {{ atLeast }}{{ ratio(split.instance, fee) }}</span>
+            </span>
+            <span
+              v-if="!split.fromHistory"
+              class="mt-0.5 ml-4 flex items-center gap-0.5 text-fg-muted"
+              data-testid="account-share-counted"
+            >
+              <span data-testid="account-share-counts">{{ counts }}</span>
+              <TextTip
+                testid="account-share-counted-trigger"
+                align="start"
+                :content-class="TIP"
+                :trigger-class="INFO_TRIGGER"
+              >
+                <InformationCircleIcon
+                  class="w-3.5 h-3.5"
+                  aria-hidden="true"
+                /><span class="sr-only">About these counts</span>
+                <template #content>
+                  <div
+                    class="space-y-1"
+                    data-testid="account-share-counted-tip"
+                  >
+                    <p>
+                      Its turns, the model calls no turn records (a summary, a conversation's topics, the Chrome bridge's
+                      finder, memory capture) and its {{ publisher }} web searches.
+                    </p>
+                    <p v-if="split.outOfTurnFrom">
+                      JClaw began recording those calls and searches on {{ formatDateTime(split.outOfTurnFrom, zone) }},
+                      so none before then is counted.
+                    </p>
+                  </div>
+                </template>
+              </TextTip>
+            </span>
+          </div>
+          <span
+            class="flex items-center gap-1.5"
+            data-testid="account-share-rest"
+          >
+            <span
+              class="size-2.5 shrink-0 bg-neutral-500"
+              aria-hidden="true"
+            />
+            <span class="text-fg-primary">Rest of the account</span>
+            <span class="font-mono">{{ money(split.rest) }}</span>
+          </span>
+        </div>
+        <span
+          class="flex items-center gap-1.5"
+          data-testid="account-share-account"
+        >
+          <span class="font-medium text-fg-strong">Whole account</span>
+          <span class="font-mono font-semibold text-fg-strong">{{ money(split.account) }}</span>
+          <span
+            v-if="fee !== null"
+            class="font-mono text-fg-muted"
+          >· {{ ratio(split.account, fee) }}</span>
+        </span>
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center gap-x-2 gap-y-0.5">
         <h4 class="text-xs font-medium text-fg-muted uppercase tracking-wide">
           By model
         </h4>
-        <span class="text-xs text-fg-muted">How much of each model's spend is this instance, the most spent first{{ rowsFrom ?? '' }}</span>
+        <span
+          v-if="rowsFrom"
+          class="inline-flex items-center gap-0.5 text-xs text-fg-muted"
+          data-testid="account-share-rows-from"
+        >
+          <span data-testid="account-share-rows-from-at">from {{ rowsFrom.at }}</span>
+          <TextTip
+            :text="rowsFrom.why"
+            testid="account-share-rows-from-trigger"
+            align="start"
+            content-class="w-64"
+            :trigger-class="INFO_TRIGGER"
+          >
+            <InformationCircleIcon
+              class="w-3.5 h-3.5"
+              aria-hidden="true"
+            /><span class="sr-only">Why the rows start there</span>
+          </TextTip>
+        </span>
       </div>
       <p
         v-if="!byModel"
@@ -335,7 +370,7 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                 scope="col"
                 class="text-left px-3 py-2 font-medium w-[40%]"
               >
-                This instance's share
+                Share
               </th>
               <th
                 scope="col"
@@ -383,27 +418,37 @@ const anyUncharged = computed(() => rows.value.some(r => r.account === null))
                 >—</span>
               </td>
               <td class="px-3 py-1.5 text-right font-mono">
-                {{ r.instance === null ? '—' : `${r.unpricedTokens > 0 ? '≥ ' : ''}${money(r.instance)}` }}
+                <TextTip
+                  v-if="r.instance === null"
+                  :text="`No price: ${publisher}'s rates do not list it.`"
+                  :testid="`account-share-unpriced-${r.model}`"
+                  content-class="w-64"
+                  :trigger-class="`${FIGURE_TRIGGER} text-fg-muted`"
+                >
+                  —
+                </TextTip>
+                <template v-else>
+                  {{ `${r.unpricedTokens > 0 ? '≥ ' : ''}${money(r.instance)}` }}
+                </template>
               </td>
               <td class="px-3 py-1.5 text-right font-mono text-fg-strong">
-                {{ r.account === null ? '—' : money(r.account) }}
+                <TextTip
+                  v-if="r.account === null"
+                  :text="`No charge for it in ${publisher}'s history.`"
+                  :testid="`account-share-uncharged-${r.model}`"
+                  content-class="w-64"
+                  :trigger-class="`${FIGURE_TRIGGER} text-fg-muted`"
+                >
+                  —
+                </TextTip>
+                <template v-else>
+                  {{ money(r.account) }}
+                </template>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p
-        v-if="byModel && (anyUnpriced || anyUncharged)"
-        class="mt-1.5 text-xs text-fg-muted"
-        data-testid="account-share-dashes"
-      >
-        <template v-if="anyUnpriced">
-          A dash for this instance: JClaw has no price for it, as {{ publisher }}'s rates do not list it.
-        </template>
-        <template v-if="anyUncharged">
-          A dash for the whole account: {{ publisher }}'s history names no charge for it.
-        </template>
-      </p>
     </template>
   </section>
 </template>

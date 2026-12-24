@@ -221,15 +221,16 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
 
       await until(() => card.find('[data-testid="subscription-credits"]').exists())
       expect(card.find('[data-testid="subscription-plan"]').text()).toBe('Credit plan · $100.00/mo')
-      expect(card.find('[data-testid="subscription-plan-note"]').text()).toBe('Ollama\'s published rates, which a credit plan spends its credits at.')
+      expect(card.find('[data-testid="subscription-plan-note"]').exists()).toBe(false)
       expect(card.find('[data-testid="subscription-fee"]').text()).toBe('$100.00')
       expect(card.find('[data-testid="subscription-value"]').text()).toBe('$139.73')
       expect(card.find('[data-testid="effective-rate"]').text()).toBe('≈ $0.049/1M')
       expect(card.find('[data-testid="pays-for-itself"]').text()).toBe('1.5B tokens/mo')
       expect(squash(card.find('[data-testid="subscription-credits"]').text())).toBe('Whole account Credits used $31.80 of $300.00 · Dec 17, 2026 – Jan 17, 2027')
       expect(card.find('[data-testid="no-start-date-note"]').exists()).toBe(false)
-      expect(card.find('[data-testid="subscription-fleet-note"]').text()).toBe('Covers every agent and channel on this instance.')
-      expect(squash(card.find('[data-testid="subscription-rates-read"]').text())).toBe('Rates read from Ollama\'s pricing page Dec 22, 2026.')
+      expect(card.find('[data-testid="subscription-fleet-note"]').exists()).toBe(false)
+      expect(await textTipOf(card.find('[data-testid="subscription-rates-trigger"]').element as HTMLElement)).toBe(
+        'Ollama\'s published rates, which a credit plan spends its credits at. Read from Ollama\'s pricing page Dec 22, 2026.')
       expect(card.find('[data-testid="subscription-window-heading"]').text()).toBe('Last 30 days')
 
       const rows = card.findAll('[data-testid="subscription-models"] tbody tr')
@@ -365,8 +366,7 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       await wrapper.find('select[aria-label="Filter by agent"]').setValue('1')
       await flushPromises()
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
-      expect(card.find('[data-testid="subscription-fleet-note"]').text())
-        .toBe('Covers every agent and channel on this instance. The agent filter narrows only the tables below.')
+      expect(card.find('[data-testid="subscription-fleet-note"]').text()).toBe('The agent filter narrows only the tables below.')
       expect(verdict(wrapper, '30d')).toEqual({ label: 'Last 30 days', state: 'Worth it', figures: '1.40× · +$39.73', amounts: '$139.73 vs $100.00' })
       expect(card.find('[data-testid="subscription-fee"]').text()).toBe('$100.00')
     }
@@ -382,8 +382,10 @@ describe('Chat Cost — Ollama Cloud money\'s worth (JF-1353)', () => {
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       await until(() => card.find('[data-testid="subscription-plan"]').text().startsWith('Session'))
       expect(card.find('[data-testid="subscription-plan"]').text()).toBe('Session and weekly plan · $100.00/mo')
-      expect(squash(card.find('[data-testid="subscription-plan-note"]').text())).toBe('Ollama\'s published rates. A session and weekly '
-        + 'plan is not billed at them: they show what the same turns would cost pay-as-you-go.')
+      expect(squash(card.find('[data-testid="subscription-plan-note"]').text())).toBe('A session and weekly plan is not billed at '
+        + 'Ollama\'s rates: they show what the same turns would cost pay-as-you-go.')
+      expect(await textTipOf(card.find('[data-testid="subscription-rates-trigger"]').element as HTMLElement)).toBe(
+        'Ollama\'s published rates, per model. Read from Ollama\'s pricing page Dec 22, 2026.')
       expect(card.find('[data-testid="subscription-credits"]').exists()).toBe(false)
     }
     finally {
@@ -1216,6 +1218,15 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
   const section = (wrapper: any) => wrapper.find('[data-testid="subscription-card-ollama-cloud"] [data-testid="account-share"]')
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
   const cells = (table: any) => table.findAll('tr').map((r: any) => r.findAll('th, td').map((c: any) => squash(c.text())))
+  const parts = (el: Element) => [...el.children].map(c => squash(c.textContent)).filter(t => t !== '')
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const legend = (s: any) => [
+    parts(s.find('[data-testid="account-share-instance"] > span').element),
+    parts(s.find('[data-testid="account-share-rest"]').element),
+    parts(s.find('[data-testid="account-share-account"]').element),
+  ]
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Reason: mountSuspended returns a proxy wrapper.
+  const el = (s: any, testid: string) => s.find(`[data-testid="${testid}"]`).element as HTMLElement
 
   it('shows this instance\'s share of the account since charging began, split by model, marking only the whole account\'s blocks', async () => {
     stub({ subscriptions: [live()], plan: LIVE_READING, timezone: 'Asia/Kuala_Lumpur' })
@@ -1225,44 +1236,49 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       const s = section(wrapper)
       expect(s.find('[data-testid="account-share-span"]').text()).toBe('Since charging began · 22 Dec 2026 · 11 am · 11.3 hours')
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('43%')
-      expect(s.find('[data-testid="account-share-caption"]').text())
-        .toBe('of this Ollama Cloud account\'s spend came from this JClaw instance')
+      expect(s.find('[data-testid="account-share-caption"]').text()).toBe('of the account\'s spend')
+      expect(await tipOf(el(s, 'account-share-about-trigger'), 'account-share-about')).toBe('This instance: JClaw\'s own '
+        + 'turns, calls and searches, at Ollama\'s rates. Rest of the account: the difference, other keys and any use this '
+        + 'instance did not price. Whole account: Ollama\'s own count for every key.')
       expect(s.find('[data-testid="share-bar"]').attributes('aria-label'))
         .toBe('This instance 43%, $3.42; rest of the account 57%, $4.62')
-      expect(cells(s.find('[data-testid="account-share-ledger"]'))).toEqual([
-        ['Scope', 'Counted by', 'Spend', 'Share', 'Against the fee'],
-        ['This instance', 'JClaw, from its own turns, calls and searches at Ollama\'s rates', '$3.42', '43%', '2.18×'],
-        ['Rest of the account', 'The difference: other keys, and any use this instance did not price', '$4.62', '57%', '—'],
-        ['Whole account', 'Ollama, its own count for every key', '$8.04', '100%', '5.14×'],
+      expect(legend(s)).toEqual([
+        ['This instance', '$3.42', '· 2.18×'],
+        ['Rest of the account', '$4.62'],
+        ['Whole account', '$8.04', '· 5.14×'],
       ])
-      expect(squash(s.find('[data-testid="account-share-fee-note"]').text()))
-        .toBe('Against the fee: each spend ÷ $1.57, what the $100.00 monthly fee comes to over the span.')
-      expect(s.find('[data-testid="account-share-ahead"]').exists()).toBe(false)
-      expect(s.find('[data-testid="account-share-floor"]').exists()).toBe(false)
+      expect(squash(s.find('[data-testid="account-share-fee-trigger"]').text())).toBe('Fee $1.57')
+      expect(await tipOf(el(s, 'account-share-fee-trigger'), 'account-share-fee-tip'))
+        .toBe('What the $100.00 monthly fee comes to over the span. Each × below is a spend ÷ this fee.')
+      // The account has spent more than the fee, so the bar fills the track and the fee's tick falls inside it.
+      expect(s.find('[data-testid="account-share-short-of-fee"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-fee-tick"]').attributes('style')).toMatch(/^left: calc\(19\.\d+% - 1px\);$/)
+      expect(s.find('[data-testid="account-share-counts"]').text()).toBe('12 turns · 3 calls · 9 searches')
+      expect(await tipOf(el(s, 'account-share-counted-trigger'), 'account-share-counted-tip')).toBe('Its turns, the model '
+        + 'calls no turn records (a summary, a conversation\'s topics, the Chrome bridge\'s finder, memory capture) and its '
+        + 'Ollama web searches. JClaw began recording those calls and searches on 22 Dec 2026 · 2:30 pm, so none before then '
+        + 'is counted.')
 
+      expect(s.find('[data-testid="account-share-rows-from"]').exists()).toBe(false)
       expect(cells(s.find('[data-testid="account-share-models"]'))).toEqual([
-        ['Model', 'This instance\'s share', 'This instance', 'Whole account'],
+        ['Model', 'Share', 'This instance', 'Whole account'],
         ['kimi-k3.1-pro', '66%', '$2.78', '$4.20'],
         ['glm-5.3-flash', '0%', '$0.00', '$1.75'],
         ['deepseek-v4.1-flash:1214', '41%', '$0.64', '$1.56'],
         ['web_search', '17%', '$0.09', '$0.52'],
         ['minimax-m3.5', '—', '—', '—'],
       ])
-      expect(squash(s.find('[data-testid="account-share-counted"]').text())).toBe('This instance\'s figure counts 12 turns, '
-        + '3 other model calls and 9 Ollama web searches. A model call outside a turn is one a summary, a conversation\'s '
-        + 'topics, the Chrome bridge\'s finder or memory capture makes. JClaw began recording those calls and searches on '
-        + '22 Dec 2026 · 2:30 pm, so none before then is counted.')
       const glm = s.find('[data-testid="account-share-model-glm-5.3-flash"]')
       expect([glm.find('[data-testid="share-bar-instance"]').exists(), glm.find('[data-testid="share-bar-rest"]').exists()])
         .toEqual([false, true])
-      expect(squash(s.find('[data-testid="account-share-dashes"]').text())).toBe('A dash for this instance: JClaw has no '
-        + 'price for it, as Ollama\'s rates do not list it. A dash for the whole account: Ollama\'s history names no '
-        + 'charge for it.')
-      expect(s.find('[data-testid="account-share-unpriced-searches"]').exists()).toBe(false)
+      expect(await textTipOf(el(s, 'account-share-unpriced-minimax-m3.5'))).toBe('No price: Ollama\'s rates do not list it.')
+      expect(await textTipOf(el(s, 'account-share-uncharged-minimax-m3.5'))).toBe('No charge for it in Ollama\'s history.')
+      expect(s.find('[data-testid="account-share-unpriced-kimi-k3.1-pro"]').exists()).toBe(false)
 
       const card = wrapper.find('[data-testid="subscription-card-ollama-cloud"]')
       expect(card.findAll('h4').map(h => squash(h.text())))
-        .toEqual(['This instance and the whole account', 'By model', 'Money\'s worth', 'Last 30 days', 'By model, at Ollama\'s rates'])
+        .toEqual(['This instance and the whole account', 'By model', 'Money\'s worth About the rates', 'Last 30 days',
+          'By model, at Ollama\'s rates'])
       expect(card.findAll('[data-testid="scope-chip-account"]').map(c => c.text())).toEqual(['Whole account', 'Whole account'])
 
       expect([...wrapper.find('[data-testid="subscription-filter-ollama-cloud"]').element.children].map(line => squash(line.textContent)))
@@ -1291,7 +1307,9 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       expect(squash(s.find('[data-testid="account-share-none"]').text()))
         .toBe('Ollama counts no spend for the account since 17 Dec 2026 · 8 pm, so there is no share to show.')
       expect(s.find('[data-testid="share-bar"]').findAll('span')).toHaveLength(0)
-      expect(s.find('[data-testid="account-share-ledger"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-chart"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-legend"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-about-trigger"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
     }
     finally {
@@ -1308,12 +1326,12 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       await until(() => section(wrapper).exists())
       const s = section(wrapper)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 80%')
-      expect(squash(s.find('[data-testid="account-share-unpriced-searches"]').text())).toBe('This instance\'s web search has '
-        + 'no price yet: Ollama\'s history shows no charged search to price it by, so its spend and its share are at '
-        + 'least these.')
-      expect(squash(s.find('[data-testid="account-share-counted"]').text())).toContain('counts 120 turns, 1 other model '
-        + 'call and 1 Ollama web search.')
-      expect(s.find('[data-testid="account-share-floor"]').exists()).toBe(false)
+      expect(await tipOf(el(s, 'account-share-about-trigger'), 'account-share-about')).toBe('This instance: JClaw\'s own '
+        + 'turns, calls and searches, at Ollama\'s rates. Rest of the account: the difference, other keys and any use this '
+        + 'instance did not price. Whole account: Ollama\'s own count for every key. This instance\'s web search has no '
+        + 'price yet: Ollama\'s history shows no charged search to price it by, so its spend and its share are at least '
+        + 'these.')
+      expect(s.find('[data-testid="account-share-counts"]').text()).toBe('120 turns · 1 call · 1 search')
     }
     finally {
       wrapper.unmount()
@@ -1329,10 +1347,10 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       await until(() => section(floor).exists())
       const s = section(floor)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 80%')
-      expect(cells(s.find('[data-testid="account-share-ledger"]'))[1]).toEqual(
-        ['This instance', 'JClaw, from its own turns, calls and searches at Ollama\'s rates', '≥ $25.30', '≥ 80%', '≥ 1.56×'])
-      expect(squash(s.find('[data-testid="account-share-floor"]').text()))
-        .toBe('1.2M of this instance\'s tokens have no published price, so its spend and its share are at least these.')
+      expect(legend(s)[0]).toEqual(['This instance', '≥ $25.30', '· ≥ 1.56×'])
+      expect(await tipOf(el(s, 'account-share-about-trigger'), 'account-share-about')).toContain('Ollama\'s own count '
+        + 'for every key. 1.2M of this instance\'s tokens have no published price, so its spend and its share are at least '
+        + 'these.')
     }
     finally {
       floor.unmount()
@@ -1347,10 +1365,10 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       await until(() => section(wrapper).exists())
       const s = section(wrapper)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('100%')
-      expect(cells(s.find('[data-testid="account-share-ledger"]'))[2]).toEqual(
-        ['Rest of the account', 'The difference: other keys, and any use this instance did not price', '$0.00', '0%', '—'])
-      expect(squash(s.find('[data-testid="account-share-ahead"]').text())).toBe('This instance\'s estimate is $8.20 above '
-        + 'Ollama\'s count, so the share shows 100% and the rest of the account $0.00 until the two agree.')
+      expect(legend(s)[1]).toEqual(['Rest of the account', '$0.00'])
+      expect(await tipOf(el(s, 'account-share-about-trigger'), 'account-share-about')).toContain('Ollama\'s own count '
+        + 'for every key. This instance\'s estimate is $8.20 above Ollama\'s count, so the share shows 100% and the rest '
+        + 'of the account $0.00 until the two agree.')
       expect(s.find('[data-testid="share-bar-rest"]').exists()).toBe(false)
     }
     finally {
@@ -1366,9 +1384,9 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     const from = await mountPanel()
     try {
       await until(() => section(from).exists())
-      expect(squash(section(from).text())).toContain('How much of each model\'s spend is this instance, the most spent '
-        + 'first; from 17 Dec 2026 · 8 am, where Ollama\'s history starts the day')
-      expect(section(from).find('[data-testid="account-share-dashes"]').exists()).toBe(false)
+      expect(section(from).find('[data-testid="account-share-rows-from-at"]').text()).toBe('from 17 Dec 2026 · 8 am')
+      expect(await textTipOf(el(section(from), 'account-share-rows-from-trigger')))
+        .toBe('Ollama\'s history comes in days, so the rows start where its day starts.')
     }
     finally {
       from.unmount()
@@ -1383,8 +1401,9 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     const after = await mountPanel()
     try {
       await until(() => section(after).exists())
-      expect(squash(section(after).text())).toContain('How much of each model\'s spend is this instance, the most spent '
-        + 'first; from 18 Dec 2026 · 8 am, as Ollama\'s history by model has no dollar figures before then')
+      expect(section(after).find('[data-testid="account-share-rows-from-at"]').text()).toBe('from 18 Dec 2026 · 8 am')
+      expect(await textTipOf(el(section(after), 'account-share-rows-from-trigger')))
+        .toBe('Ollama\'s history by model has no dollar figures before then.')
     }
     finally {
       after.unmount()
@@ -1413,11 +1432,11 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       const s = section(wrapper)
       expect(s.find('[data-testid="account-share-span"]').text()).toBe('From Ollama\'s history · 22 Dec 2026 · 11 am · 11.3 hours')
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('≥ 44%')
-      expect(squash(s.find('[data-testid="account-share-used-up"]').text())).toBe('The plan\'s $300.00 of included credit '
-        + 'for this period is used up, so Credits used stops there and no longer counts the account\'s spend. Both sides '
-        + 'come from Ollama\'s history by model instead, from 22 Dec 2026 · 11 am.')
-      expect(cells(s.find('[data-testid="account-share-ledger"]'))[3]).toEqual(
-        ['Whole account', 'Ollama\'s history by model, every key', '$8.03', '100%', '5.13×'])
+      expect(s.find('[data-testid="account-share-used-up"]').exists()).toBe(false)
+      expect(await tipOf(el(s, 'account-share-about-trigger'), 'account-share-about')).toContain('Whole account: '
+        + 'Ollama\'s history by model, every key. The plan\'s $300.00 of included credit for this period is used up, so '
+        + 'Credits used stops there. Both sides come from Ollama\'s history by model instead, from 22 Dec 2026 · 11 am.')
+      expect(legend(s)[2]).toEqual(['Whole account', '$8.03', '· 5.13×'])
       expect(s.find('[data-testid="account-share-counted"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
     }
@@ -1434,8 +1453,8 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
       await until(() => section(none).exists())
       const s = section(none)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('—')
-      expect(squash(s.find('[data-testid="account-share-used-up"]').text())).toContain('Ollama\'s history by model is not '
-        + 'read yet, so there is no share to show.')
+      expect(squash(s.find('[data-testid="account-share-used-up"]').text())).toBe('The plan\'s $300.00 of included credit '
+        + 'for this period is used up, and Ollama\'s history by model is not read yet, so there is no share to show.')
       expect(s.find('[data-testid="account-share-none"]').exists()).toBe(false)
       expect(none.find('[data-testid="subscription-tile-share-ollama-cloud"]').exists()).toBe(false)
     }
@@ -1479,6 +1498,30 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     expect(await tileShare(history, usedUp)).toBe('≥ 81% of the account\'s spend from Ollama\'s history')
   })
 
+  it('draws the fee past the bar while the account has spent less than it', async () => {
+    const sub = worthIt()
+    sub.accountShare = { ...sub.accountShare!, value: 5 }
+    stub({ subscriptions: [sub], plan: { ...CREDIT_PLAN, credit: { ...CREDIT_PLAN.credit, includedUsd: 290 } } })
+    const wrapper = await mountPanel()
+    try {
+      await until(() => section(wrapper).exists())
+      const s = section(wrapper)
+      // $10.00 spent against a $16.25 fee so far: the bar takes 10/16.25 of the track and the fee's tick its end.
+      expect(squash(s.find('[data-testid="account-share-fee-trigger"]').text())).toBe('Fee $16.25')
+      expect(s.find('[data-testid="share-bar"]').attributes('style')).toMatch(/^width: 61\.5\d*%;$/)
+      expect(s.find('[data-testid="account-share-short-of-fee"]').exists()).toBe(true)
+      expect(s.find('[data-testid="account-share-fee-tick"]').attributes('style')).toBe('left: calc(100% - 1px);')
+      expect(legend(s)).toEqual([
+        ['This instance', '$5.00', '· 0.31×'],
+        ['Rest of the account', '$5.00'],
+        ['Whole account', '$10.00', '· 0.62×'],
+      ])
+    }
+    finally {
+      wrapper.unmount()
+    }
+  })
+
   it('leaves the fee out of the share without a monthly fee', async () => {
     const unpaid = worthIt()
     unpaid.monthlyUsd = 0
@@ -1488,8 +1531,9 @@ describe('Chat Cost — this instance and the whole account (JF-1428)', () => {
     try {
       await until(() => section(wrapper).exists())
       const s = section(wrapper)
-      expect(cells(s.find('[data-testid="account-share-ledger"]'))[0]).toEqual(['Scope', 'Counted by', 'Spend', 'Share'])
-      expect(s.find('[data-testid="account-share-fee-note"]').exists()).toBe(false)
+      expect(legend(s)).toEqual([['This instance', '$25.30'], ['Rest of the account', '$6.50'], ['Whole account', '$31.80']])
+      expect(s.find('[data-testid="account-share-fee-trigger"]').exists()).toBe(false)
+      expect(s.find('[data-testid="account-share-fee-tick"]').exists()).toBe(false)
       expect(s.find('[data-testid="account-share-figure"]').text()).toBe('80%')
     }
     finally {
