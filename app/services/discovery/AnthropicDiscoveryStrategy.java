@@ -8,6 +8,7 @@ import okhttp3.HttpUrl;
 import okhttp3.Request;
 import org.jspecify.annotations.Nullable;
 import play.Logger;
+import services.EventLogger;
 import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.Strings;
@@ -97,8 +98,9 @@ public final class AnthropicDiscoveryStrategy implements DiscoveryStrategy {
         try (var response = call.execute()) {
             var body = response.body().string();
             if (response.code() != 200) {
-                Logger.warn("[discover/%s] upstream returned HTTP %d: %s",
-                        providerName, response.code(), Strings.truncate(body, Strings.ERROR_SNIPPET_MAX_CHARS));
+                // JCLAW-730: a provider's error body can echo the request, key included.
+                EventLogger.warn("llm", "[discover/%s] upstream returned HTTP %d: %s"
+                        .formatted(providerName, response.code(), Strings.redactAndTruncate(body, apiKey)));
                 throw new RefusedPage(response.code());
             }
             return JsonParser.parseString(body).getAsJsonObject();

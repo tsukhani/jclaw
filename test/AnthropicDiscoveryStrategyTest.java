@@ -5,6 +5,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.EventLogger;
 import services.discovery.DiscoveryResult;
 import services.discovery.DiscoveryStrategy;
 
@@ -77,7 +78,10 @@ class AnthropicDiscoveryStrategyTest extends UnitTest {
     }
 
     private DiscoveryResult discover() {
-        var name = "jf1464-" + UUID.randomUUID().toString().substring(0, 8);
+        return discover("jf1464-" + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    private DiscoveryResult discover(String name) {
         return DiscoveryStrategy.forProvider(name, ProviderType.ANTHROPIC_COMPATIBLE)
                 .discover(name, "http://127.0.0.1:" + server.getAddress().getPort() + "/v1", KEY);
     }
@@ -113,10 +117,14 @@ class AnthropicDiscoveryStrategyTest extends UnitTest {
     }
 
     @Test
-    void aRefusedPageAnswersItsStatusAndNotItsBody() {
+    void aRefusedPageAnswersItsStatusAndLogsItsBodyWithoutTheKey() {
         status = 401;
-        var result = discover();
+        var name = "jf1464-" + UUID.randomUUID().toString().substring(0, 8);
+        var result = new DiscoveryResult[1];
+        var events = EventLogger.captureForTest(() -> result[0] = discover(name));
 
-        assertEquals(new DiscoveryResult.Error(502, "Provider returned HTTP 401"), result);
+        assertEquals(new DiscoveryResult.Error(502, "Provider returned HTTP 401"), result[0]);
+        assertEquals(List.of("[discover/" + name + "] upstream returned HTTP 401: {\"error\":\"<redacted>\"}"),
+                events.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message).toList());
     }
 }
