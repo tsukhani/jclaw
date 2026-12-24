@@ -103,7 +103,6 @@ const repairManifest = {
     { name: 'PUBLIC.PROMPT', expected: 20, staged: 20, restored: 20 },
     { name: 'PUBLIC.MESSAGE', expected: 170_000, staged: 170_000, restored: 170_000 },
   ],
-  enumCastTables: ['PUBLIC.PROMPT'],
   referenceAvailable: true,
   referenceError: null,
   unrecoveredRows: 0,
@@ -298,7 +297,6 @@ describe('Settings → Database', () => {
     const result = c.find('[data-testid="db-repair-result"]')
     expect(result.text()).toContain('60 tables, 174802 rows restored')
     expect(result.text()).toContain('PUBLIC.PROMPT')
-    expect(result.text()).toContain('(enum cast)')
     expect(result.text()).toContain('2 files, 310.9 MB')
     expect(c.find('[data-testid="db-clean"]').attributes('disabled')).toBeDefined()
     expect(c.find('[data-testid="db-clean-reason"]').text()).toContain('not healthy')

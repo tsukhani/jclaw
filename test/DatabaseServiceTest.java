@@ -260,9 +260,9 @@ class DatabaseServiceTest extends UnitTest {
         var healthy = DatabaseHealth.assess(new DatabaseHealth.TraceSummary(0, 0, null), 1L, null);
         var attention = DatabaseHealth.assess(new DatabaseHealth.TraceSummary(1, 1, null), 1L, null);
         var ok = new H2Maintenance.Manifest("20260909T120000Z", true, "all good", "x", null,
-                List.of(), List.of(), List.of(), true, null, 0, 0, List.of(), 0);
+                List.of(), List.of(), true, null, 0, 0, List.of(), 0);
         var incomplete = new H2Maintenance.Manifest("20260909T120000Z", false, "1 table short", "x", null,
-                List.of(), List.of(), List.of(), true, null, 0, 0, List.of(), 0);
+                List.of(), List.of(), true, null, 0, 0, List.of(), 0);
         var after = List.of(new DatabaseHealth.CorruptionEvent(Instant.parse("2026-09-09T13:00:00Z"), "File corrupted"));
         var before = List.of(new DatabaseHealth.CorruptionEvent(Instant.parse("2026-09-09T11:00:00Z"), "File corrupted"));
 

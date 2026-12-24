@@ -551,10 +551,9 @@ class H2MaintenanceTest extends UnitTest {
         assertEquals(40, note.staged());
         assertEquals(40, note.restored());
 
-        // Recover stages ENUM values as ordinals even from an intact file. Under H2 2.6.260 they sit in an INTEGER
-        // column that the copy turns back into labels itself, so no table needed the cast.
+        // Recover stages ENUM values as ordinals even from an intact file, in an INTEGER column that the copy turns
+        // back into labels itself.
         assertEquals(List.of("WRITING", "OTHER", "CODING"), categories(dir));
-        assertEquals(List.of(), m.enumCastTables());
         assertEquals(40, count(dir, "note"));
 
         // What the repair created is listed with a checksum that matches the file on disk.
@@ -714,7 +713,7 @@ class H2MaintenanceTest extends UnitTest {
         buildDatabase(dir, 5);
         var incomplete = new H2Maintenance.Manifest("s", false, "1 table short: PUBLIC.NOTE 0 of 5", "x", null,
                 List.of(new H2Maintenance.FileEntry("jclaw.h2.sql", 1, "00")),
-                List.of(), List.of(), true, null, 0, 0, List.of(), 0);
+                List.of(), true, null, 0, 0, List.of(), 0);
         Files.writeString(dir.resolve("jclaw.h2.sql"), "-- kept");
         var result = H2Maintenance.clean(dir, incomplete, false);
         assertFalse(result.ok());
@@ -728,36 +727,14 @@ class H2MaintenanceTest extends UnitTest {
         buildDatabase(dir, 5);
         var hostile = new H2Maintenance.Manifest("s", true, "", "x", null,
                 List.of(new H2Maintenance.FileEntry(H2Maintenance.DATA_FILE, 1, "00")),
-                List.of(), List.of(), true, null, 0, 0, List.of(), 0);
+                List.of(), true, null, 0, 0, List.of(), 0);
         var result = H2Maintenance.clean(dir, hostile, false);
         assertFalse(result.ok());
         assertTrue(Files.exists(dataFile(dir)));
         var traversal = new H2Maintenance.Manifest("s", true, "", "x", null,
                 List.of(new H2Maintenance.FileEntry("../escape", 1, "00")),
-                List.of(), List.of(), true, null, 0, 0, List.of(), 0);
+                List.of(), true, null, 0, 0, List.of(), 0);
         assertFalse(H2Maintenance.clean(dir, traversal, false).ok());
-    }
-
-    // ---- parsing ----
-
-    @Test
-    void parseColumnsKeepsDeclaredOrderAndFindsEnumLabelLists() {
-        var create = """
-                CREATE CACHED TABLE "PUBLIC"."MCP_SERVER"(
-                    "ID" BIGINT DEFAULT NEXT VALUE FOR "PUBLIC"."SYSTEM_SEQUENCE_1" NOT NULL,
-                    "NAME" CHARACTER VARYING(255) NOT NULL,
-                    "STATUS" ENUM('CONNECTED', 'DISCONNECTED', 'ERROR') NOT NULL,
-                    "TRANSPORT" ENUM('STDIO', 'HTTP'),
-                    "META" CHARACTER VARYING(2000) DEFAULT 'a,b',
-                    CONSTRAINT "CONSTRAINT_9" PRIMARY KEY("ID")
-                )""";
-        var columns = H2Maintenance.parseColumns(create);
-        assertEquals(List.of("ID", "NAME", "STATUS", "TRANSPORT", "META"),
-                columns.stream().map(H2Maintenance.ColumnDef::name).toList());
-        assertNull(columns.get(0).enumList());
-        assertEquals("'CONNECTED', 'DISCONNECTED', 'ERROR'", columns.get(2).enumList());
-        assertEquals("'STDIO', 'HTTP'", columns.get(3).enumList());
-        assertNull(columns.get(4).enumList(), "a quoted comma inside a default is not a column break");
     }
 
     // ---- the command line jclaw.sh drives ----

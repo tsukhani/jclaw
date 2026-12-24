@@ -34,9 +34,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -96,16 +98,13 @@ public final class H2Maintenance {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
-    // Recover writes the rows of "SCHEMA"."TABLE" into a positional VARCHAR staging table
-    // O_n(C0, C1, ...) and copies them across at the end; the copy is what the ENUM cast rewrites.
+    // Recover writes the rows of "SCHEMA"."TABLE" into a positional staging table O_n(C0, C1, ...)
+    // and copies them across at the end.
     private static final Pattern COPY_STATEMENT = Pattern.compile(
             "(?is)^INSERT INTO (\"?)(\\w+)\\1\\.(\"?)(\\w+)\\3 SELECT \\* FROM (O_\\d+)$");
     private static final Pattern CREATE_TABLE = Pattern.compile(
             "(?is)^CREATE (?:CACHED |MEMORY )?TABLE (?:IF NOT EXISTS )?(\"?)(\\w+)\\1\\.(\"?)(\\w+)\\3\\s*\\(");
     private static final Pattern STAGING_INSERT = Pattern.compile("(?is)^INSERT INTO (O_\\d+) VALUES");
-    private static final Pattern ENUM_TYPE = Pattern.compile("(?i)\\bENUM\\s*\\(([^)]*)\\)");
-    private static final Pattern CONSTRAINT_CLAUSE = Pattern.compile(
-            "(?i)^(CONSTRAINT|PRIMARY|UNIQUE|FOREIGN|CHECK|INDEX|KEY)\\b");
 
     private H2Maintenance() {}
 
@@ -160,7 +159,7 @@ public final class H2Maintenance {
      */
     public record Manifest(String stamp, boolean ok, String summary,
                            String damagedFile, @Nullable String damagedTrace,
-                           List<FileEntry> files, List<TableResult> tables, List<String> enumCastTables,
+                           List<FileEntry> files, List<TableResult> tables,
                            boolean referenceAvailable, @Nullable String referenceError,
                            long unrecoveredRows, int scriptErrors, List<Failure> failures,
                            long restoredBytes) {
@@ -657,7 +656,7 @@ public final class H2Maintenance {
         var ok = !tables.isEmpty() && rebuild.failures.isEmpty() && scriptErrors == 0
                 && tables.stream().allMatch(TableResult::matches);
         var manifest = new Manifest(stamp, ok, summarize(tables, unrecovered, scriptErrors, rebuild.failures, reference),
-                damaged, damagedTrace, List.copyOf(files), tables, List.copyOf(rebuild.enumCastTables),
+                damaged, damagedTrace, List.copyOf(files), tables,
                 reference.error() == null, reference.error(),
                 unrecovered, scriptErrors, List.copyOf(rebuild.failures), Files.size(dataFile));
         Files.writeString(dataDir.resolve(MANIFEST_PREFIX + stamp + MANIFEST_SUFFIX), GSON.toJson(manifest),
@@ -668,7 +667,7 @@ public final class H2Maintenance {
     /** The script-replay state: what was staged, what was copied, what the rebuild refused. */
     private static final class Rebuild {
         final Map<String, Long> reference;
-        final Map<String, List<ColumnDef>> columnsByTable = new LinkedHashMap<>();
+        final Set<String> createdTables = new LinkedHashSet<>();
 
         Rebuild(Map<String, Long> reference) {
             this.reference = reference;
@@ -676,7 +675,6 @@ public final class H2Maintenance {
         final Map<String, Long> stagedByStaging = new LinkedHashMap<>();
         final Map<String, String> tableByStaging = new HashMap<>();
         final Map<String, Long> restoredByTable = new LinkedHashMap<>();
-        final List<String> enumCastTables = new ArrayList<>();
         final List<Failure> failures = new ArrayList<>();
         long failedStagingRows;
 
@@ -686,7 +684,7 @@ public final class H2Maintenance {
             }
             var create = CREATE_TABLE.matcher(statement);
             if (create.find()) {
-                columnsByTable.put(create.group(2) + "." + create.group(4), parseColumns(statement));
+                createdTables.add(create.group(2) + "." + create.group(4));
             }
             var staging = STAGING_INSERT.matcher(statement);
             var copy = COPY_STATEMENT.matcher(statement);
@@ -699,9 +697,6 @@ public final class H2Maintenance {
                     stagedByStaging.merge(staging.group(1), 1L, Long::sum);
                 }
             } catch (SQLException e) {
-                if (copy.matches() && retryWithEnumCast(connection, copy.group(2), copy.group(4), copy.group(5))) {
-                    return;
-                }
                 if (staging.find()) {
                     failedStagingRows++;
                 }
@@ -709,40 +704,10 @@ public final class H2Maintenance {
             }
         }
 
-        /**
-         * H2 2.5.252's Recover staged an ENUM value as its 1-based ordinal in a VARCHAR column,
-         * which the final copy refused (22030); the same select with each ENUM column cast through
-         * INT is what the incident procedure ran by hand. 2.6.260 stages the ordinal in an INTEGER
-         * column that the copy converts itself, so this runs only when a copy still refuses one.
-         */
-        private boolean retryWithEnumCast(Connection connection, String schema, String table, String staging) {
-            var columns = columnsByTable.get(schema + "." + table);
-            if (columns == null || columns.stream().noneMatch(c -> c.enumList() != null)) {
-                return false;
-            }
-            var select = new StringBuilder();
-            for (int i = 0; i < columns.size(); i++) {
-                if (!select.isEmpty()) {
-                    select.append(", ");
-                }
-                var enumList = columns.get(i).enumList();
-                select.append(enumList == null ? "C" + i
-                        : "CAST(CAST(C" + i + " AS INT) AS ENUM(" + enumList + "))");
-            }
-            var sql = "INSERT INTO \"" + schema + "\".\"" + table + "\" SELECT " + select + " FROM " + staging;
-            try (var s = connection.createStatement()) {
-                s.execute(sql);
-                enumCastTables.add(schema + "." + table);
-                return true;
-            } catch (SQLException _) {
-                return false;
-            }
-        }
-
         void verifyCounts(Connection connection) {
             var tables = new TreeSet<String>(reference.keySet());
             tables.addAll(tableByStaging.values());
-            tables.addAll(columnsByTable.keySet().stream().filter(t -> !t.startsWith("INFORMATION_SCHEMA.")).toList());
+            tables.addAll(createdTables.stream().filter(t -> !t.startsWith("INFORMATION_SCHEMA.")).toList());
             for (var table : tables) {
                 var dot = table.indexOf('.');
                 var sql = "SELECT COUNT(*) FROM \"" + table.substring(0, dot) + "\".\"" + table.substring(dot + 1) + "\"";
@@ -767,7 +732,7 @@ public final class H2Maintenance {
                 stagedByTable.merge(e.getValue(), stagedByStaging.getOrDefault(e.getKey(), 0L), Long::sum);
             }
             var names = new TreeSet<String>(reference.keySet());
-            names.addAll(columnsByTable.keySet().stream().filter(t -> !t.startsWith("INFORMATION_SCHEMA.")).toList());
+            names.addAll(createdTables.stream().filter(t -> !t.startsWith("INFORMATION_SCHEMA.")).toList());
             names.addAll(stagedByTable.keySet());
             var out = new ArrayList<TableResult>();
             for (var name : names) {
@@ -780,56 +745,6 @@ public final class H2Maintenance {
         long unrecoveredRows() {
             return failedStagingRows;
         }
-    }
-
-    public record ColumnDef(String name, @Nullable String enumList) {}
-
-    /** The columns of a CREATE TABLE, in declared order, each with its ENUM label list if it has one. */
-    public static List<ColumnDef> parseColumns(String createStatement) {
-        var open = createStatement.indexOf('(');
-        var close = createStatement.lastIndexOf(')');
-        if (open < 0 || close < open) {
-            return List.of();
-        }
-        var out = new ArrayList<ColumnDef>();
-        for (var part : splitTopLevel(createStatement.substring(open + 1, close))) {
-            var def = part.strip();
-            if (def.isEmpty() || CONSTRAINT_CLAUSE.matcher(def).find()) {
-                continue;
-            }
-            var name = def.startsWith("\"") ? def.substring(1, def.indexOf('"', 1)) : def.split("\\s+")[0];
-            var enumType = ENUM_TYPE.matcher(def);
-            out.add(new ColumnDef(name, enumType.find() ? enumType.group(1).strip() : null));
-        }
-        return List.copyOf(out);
-    }
-
-    /** Split on commas outside parentheses and quotes — a column list, not a CSV line. */
-    private static List<String> splitTopLevel(String s) {
-        var parts = new ArrayList<String>();
-        var current = new StringBuilder();
-        var depth = 0;
-        char quote = 0;
-        for (var c : s.toCharArray()) {
-            if (quote != 0) {
-                if (c == quote) {
-                    quote = 0;
-                }
-            } else if (c == '\'' || c == '"') {
-                quote = c;
-            } else if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-            } else if (c == ',' && depth == 0) {
-                parts.add(current.toString());
-                current.setLength(0);
-                continue;
-            }
-            current.append(c);
-        }
-        parts.add(current.toString());
-        return parts;
     }
 
     /** Per-table counts from the damaged file, or the reason it gave none. */
@@ -1298,8 +1213,7 @@ public final class H2Maintenance {
         out.println((m.ok() ? "repaired: " : "repair incomplete: ") + m.summary());
         for (var t : m.tables()) {
             out.println("  " + (t.matches() ? "ok   " : "SHORT") + " " + t.name() + "  " + t.restored()
-                    + (t.matches() ? "" : " of " + (t.expected() != null ? t.expected() : t.staged())) + " rows"
-                    + (m.enumCastTables().contains(t.name()) ? "  (enum cast)" : ""));
+                    + (t.matches() ? "" : " of " + (t.expected() != null ? t.expected() : t.staged())) + " rows");
         }
         if (!m.referenceAvailable()) {
             out.println("  no reference counts: " + m.referenceError()

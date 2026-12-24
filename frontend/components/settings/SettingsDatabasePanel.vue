@@ -35,7 +35,6 @@ interface RepairManifest {
   summary: string
   files: Array<{ name: string, bytes: number }>
   tables: TableResult[]
-  enumCastTables: string[]
   referenceAvailable: boolean
   referenceError: string | null
   unrecoveredRows: number
@@ -1044,10 +1043,7 @@ const lastOp = computed(() => {
                 :class="(t.expected !== null ? t.restored === t.expected : t.restored === t.staged) ? '' : 'text-amber-700 dark:text-amber-400'"
               >
                 <td class="pr-4 font-mono">
-                  {{ t.name }}<span
-                    v-if="status.repair.enumCastTables.includes(t.name)"
-                    class="text-fg-muted"
-                  > (enum cast)</span>
+                  {{ t.name }}
                 </td>
                 <td class="pr-4">
                   {{ t.restored }}
