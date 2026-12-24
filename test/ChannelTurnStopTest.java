@@ -5,12 +5,14 @@ import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.TurnCancellation;
 import channels.ChannelStreamingSink;
+import channels.TelegramApprovalService;
 import channels.TelegramChannel;
 import channels.TelegramReactionNotifier;
 import channels.TelegramStreamingSink;
 import channels.WhatsAppStreamingSink;
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -49,6 +51,7 @@ import services.voice.VoiceTurnMetrics;
 import services.voice.VoiceTurnSpeaker;
 import services.voice.WaitingBeat;
 import slash.Commands;
+import tools.ConfirmationRequestTool;
 import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 import utils.CircuitBreakers;
@@ -103,6 +106,9 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     /** The subagent result a yield-resume answers, as the run's end saves it. */
     private static final String ANNOUNCE = "[subagent reply] The forecast is sunny.";
     private static final String RESUMED = "The forecast is sunny.";
+    private static final String CONFIRM_QUESTION = "Book Friday at 3pm?";
+    /** {@link #CONFIRM_QUESTION} as a Telegram DM is asked it, with no name. */
+    private static final String CONFIRM_PROMPT = "<b>Please confirm:</b>\nBook Friday at 3pm?";
 
     private interface Responder {
         void respond(HttpExchange exchange) throws Exception;
@@ -2340,6 +2346,52 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aSecondTelegramMessageFromTheSameSenderWithdrawsTheConfirmationItsTurnWaitsOn() throws Exception {
+        var peer = "777001";
+        var convo = seedConversation("telegram", provider, peer);
+        var token = "channel-stop-confirm-" + System.nanoTime();
+        bindTelegram(convo, token);
+        first = exchange -> LlmReplyFixture.send(exchange, confirmationCall(CONFIRM_QUESTION));
+        var turn = new RecordingSink();
+        var next = new RecordingSink();
+        var answer = new RecordingSink();
+        try (var telegram = new MockTelegramServer()) {
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            try {
+                streamInGroup(convo, ASK, turn, peer, true);
+                AwaitFixture.await().untilAsserted(() -> assertEquals(1, telegram.countRequests("sendMessage")));
+                var prompt = telegramBodies(telegram, "sendMessage").getFirst();
+                assertEquals(CONFIRM_PROMPT, prompt.get("text").getAsString(), "test precondition: the question is asked");
+                var approvalId = prompt.getAsJsonObject("reply_markup").getAsJsonArray("inline_keyboard").get(0)
+                        .getAsJsonArray().get(0).getAsJsonObject().get("callback_data").getAsString()
+                        .substring("a:o:".length());
+
+                streamInGroup(convo, NEXT, next, answer, peer, true);
+                next.awaitEnd();
+                turn.awaitEnd();
+                AwaitFixture.awaitIdle(convo.id);
+                // The stop's own thread retires the question, after the answer it completed.
+                AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(CONFIRM_PROMPT + "\n\n⏲ No answer in time."),
+                        telegramBodies(telegram, "editMessageText").stream().map(b -> b.get("text").getAsString())
+                                .toList()));
+
+                assertFalse(TelegramApprovalService.isPending(approvalId), "a later tap answers nothing");
+                assertEquals(List.of("retract"), turn.events(),
+                        "the turn waiting on the question is taken back, as the new message is answered in its place");
+                assertEquals(List.of("seal "), next.events());
+                answer.awaitEnd();
+                assertEquals(List.of("update " + REPLY, "seal " + REPLY), answer.events());
+                assertEquals(2, calls.get(), "the stopped turn asks the model nothing more");
+                assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                        "user " + NEXT, "assistant " + REPLY), rows(convo.id));
+            } finally {
+                TelegramChannel.clearForTest(token);
+            }
+        }
+    }
+
+    @Test
     void aSecondSlackMessageFromTheSameSenderStopsTheReplyAndIsAnsweredNext() throws Exception {
         var convo = seedConversation("slack");
         var release = new CountDownLatch(1);
@@ -3014,6 +3066,24 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 {"id":"call_1","type":"function","function":{"name":"%s","arguments":"{}"}}]},
                 "finish_reason":"tool_calls"}],
                 "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(tool);
+    }
+
+    /** One round that asks {@code question} through {@code confirmation_request}. */
+    private static String confirmationCall(String question) {
+        return """
+                {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[
+                {"id":"call_confirm","type":"function","function":{"name":"%s","arguments":"{\\"question\\":\\"%s\\"}"}}]},
+                "finish_reason":"tool_calls"}],
+                "usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105}}""".formatted(
+                ConfirmationRequestTool.TOOL_NAME, question);
+    }
+
+    /** The bodies of the Bot API calls of {@code method} the chat received, in order. */
+    private static List<JsonObject> telegramBodies(MockTelegramServer telegram, String method) {
+        return telegram.requests().stream()
+                .filter(r -> r.method().equalsIgnoreCase(method))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject())
+                .toList();
     }
 
     private void bindTelegram(Conversation convo, String token) {
