@@ -90,6 +90,9 @@ public final class ToolCallLoopRunner {
     private static final String NO_MODEL_CONFIGURED = "agent has no model configured";
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
+    private static final String NO_RESPONSE_REPLY = "No response received from the AI provider.";
+    /** Worded so {@code TransientErrorClassifier} retries it: the provider answered 200 and sent nothing to read. */
+    private static final String NO_CHOICES_FAILURE = "The AI provider answered with no choices";
     /** The reply of a turn that used every tool round when the closing call failed or answered nothing. */
     private static final String ROUND_CAP_REPLY =
             "I reached the maximum number of tool execution rounds. Please try a simpler request.";
@@ -123,8 +126,8 @@ public final class ToolCallLoopRunner {
      * @param yieldedRunIds the runs a {@code subagent_yield} suspended the
      *                  loop on, in call order; empty otherwise
      * @param failure   the exception of a model call that failed with nothing left to try, whether the provider
-     *                  refused it outright or it failed through whatever retries and fallback it had, when
-     *                  {@code content} is the provider-error reply standing in for an answer; a task fire throws it
+     *                  refused it outright, failed through whatever retries and fallback it had, or answered with no
+     *                  choices, when {@code content} is the reply standing in for an answer; a task fire throws it
      *                  so the run fails and the task's failure policy decides. Null on every other outcome.
      */
     public record LoopOutcome(String content, boolean truncated, List<Long> yieldedRunIds,
@@ -452,7 +455,8 @@ public final class ToolCallLoopRunner {
                     : RoundAttempt.terminal(retryOutcome.terminalOutcome());
         }
         if (response.choices() == null || response.choices().isEmpty()) {
-            return RoundAttempt.terminal(new LoopOutcome("No response received from the AI provider."));
+            return RoundAttempt.terminal(LoopOutcome.failed(NO_RESPONSE_REPLY,
+                    new LlmProvider.LlmException(NO_CHOICES_FAILURE)));
         }
         return RoundAttempt.ok(response);
     }

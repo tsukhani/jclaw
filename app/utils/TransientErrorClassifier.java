@@ -112,7 +112,7 @@ public final class TransientErrorClassifier {
             // Streaming / provider stop-reason variants — split out so the
             // core network-message pattern stays under Sonar's regex
             // complexity ceiling without losing coverage.
-            Pattern.compile("without sending (?:any )?chunks?|"
+            Pattern.compile("without sending (?:any )?chunks?|answered with no choices|"
                     + "stop reason:\\s*(?:abort|error|malformed_response|network_error)|"
                     + "request failed after repeated internal retries",
                     Pattern.CASE_INSENSITIVE),
