@@ -391,15 +391,24 @@ it into one of four lists:
 
 Each entry has the test, how many of the builds it failed in and which, the first line of its failure message and the
 builds that passed it. A test that flaked in two or more builds also gets the summary of a Bug to file, cut to Jira's
-255 characters. A build that passed a class counts as passing a failure the class no longer reports, since a class that
-fails before its tests start reports one case in their place.
+255 characters. A test that failed, passed and failed again, with none of its failures certain and at most one
+suspected, gets no summary, since a change may have fixed it each time. A list of its own, **perhaps flakes**, names
+it: look for one cause behind its failures before calling it fixed. A build that passed a class counts as passing a
+failure the class no longer reports, since a class that fails before its tests start reports one case in their place.
 
 What reaches a backend test is what `select-tests.mjs` picks it for, at any number of hops and with the edges inside a
 package that it leaves out: a file it names, a route it calls, a class it depends on, or a build or `conf/` file, which
-reaches every test. A rule check, or a test that imports all of `app/`, is reached by any Java source. For a vitest
-file it is any file under `frontend/` but another spec, any page of the user guide, or a file it names, since Nuxt's
-auto-imports leave no imports to follow. Three limits follow:
+reaches every test. A rule check, or a test that imports all of `app/`, is reached by any Java source. A file in a
+folder reaches a rule check that names the folder in quotes, and any other test that opens it with `Path.of("…")`. For
+a vitest file it is any file under `frontend/` but another spec, any page of the user guide, or a file it names, since
+Nuxt's auto-imports leave no imports to follow. Five limits follow:
 
+- Most ranges reach most of the suite, so a flake is more often listed as not counted than as suspected. Of the 19
+  ranges between the 20 candidates Jenkins held on 2026-12-25, 14 reached 910 or more of the 1,090 backend classes, a
+  two-file one among them, and 12 reached every vitest file. A Bug summary therefore comes late or never for some
+  recurring flakes, which is what the perhaps list is for.
+- A test that reads a folder some other way, such as through a helper class, is not reached by the files in it, and a
+  fix to one of them leaves the test suspected.
 - The class graph is this checkout's, standing in for the older commits', and needs
   `./gradlew compileJava compileTestJava` first. Without it, only certain flakes and vitest's are judged.
 - A range is compared end to end, so a change undone within it does not count.
@@ -412,8 +421,8 @@ without the jenkins server, a Jenkins that could not be asked, or no finished bu
 
 ## jenkins-results.mjs
 
-The one place a script reads a Jenkins job's builds and test results from, so that all of them tie a build to the same
-commit (JF-966). It takes the job by name:
+The one reader of a Jenkins job's test results, and of the builds they belong to, for the scripts that judge those
+results, so that all of them tie a build to the same commit (JF-966). It takes the job by name:
 
 - `jenkinsAt(configPath)`: Jenkins' URL and header, found as `candidate-vouch.mjs` finds them, or null.
 - `listBuilds(jenkins, job, count)`: the newest builds, newest first, each with the `commit` it ran on and

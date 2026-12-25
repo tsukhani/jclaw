@@ -121,15 +121,30 @@ const RULE_INPUT = /^(?:(?:app|test)\/.+\.java$|archunit_store\/)/;
 const REASONS = { changed: "its class changed", "depends on a changed class": "it depends on a class that changed" };
 
 /**
- * What of {@code changes} reaches the backend test class {@code cls}, or null, by the {@code selection} select-tests.mjs
- * made for them. {@code treeReaders} are the classes that import all of app/, which no class graph shows.
+ * The folder holding {@code path} that the test class {@code cls} names, so may read whole, or undefined. Outside the
+ * rule checks a folder's bare name is mostly one in an agent's workspace, so there only a path to it counts.
  */
-export function backendCause(cls, changes, { mode, fullBecause, reasons }, treeReaders) {
+function namedFolder(cls, source, path) {
+  const folders = path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
+  return folders.find((f) => source.includes(isRuleCheck(cls) ? `"${f}"` : `Path.of("${f}")`));
+}
+
+/**
+ * What of {@code changes} reaches the backend test class {@code cls}, or null, by the {@code selection} select-tests.mjs
+ * made for them and the test's {@code source}. {@code treeReaders} are the classes that import all of app/, which no
+ * class graph shows.
+ */
+export function backendCause(cls, changes, { mode, fullBecause, reasons }, { treeReaders, source }) {
   if (mode === "all") return `${fullBecause[0]} changed, which can reach any test`;
   const reason = reasons[cls];
   if (reason && reason !== "rule check") return REASONS[reason] ?? `it ${reason}, which changed`;
   const read = isRuleCheck(cls) || treeReaders.has(cls) ? changes.find(({ path }) => RULE_INPUT.test(path)) : undefined;
-  return read ? `it reads the whole source tree, and ${read.path} changed` : null;
+  if (read) return `it reads the whole source tree, and ${read.path} changed`;
+  for (const { path } of changes) {
+    const folder = namedFolder(cls, source, path);
+    if (folder) return `it names the folder ${folder}, and ${path} changed`;
+  }
+  return null;
 }
 
 // Vitest runs each file with modules of its own, so a change to one spec reaches no other.
@@ -179,7 +194,7 @@ function codeAt(root) {
     } catch (error) {
       return { unjudged: `what it depends on is unknown: ${error.message}` };
     }
-    return { files, cause: backendCause(cls, changes, selectionIn(range), treeReaders()) };
+    return { files, cause: backendCause(cls, changes, selectionIn(range), { treeReaders: treeReaders(), source: graph().testSources.get(cls) ?? "" }) };
   };
   return { treeOf, causeBetween };
 }
@@ -188,6 +203,7 @@ const labelOf = ({ className, name }) => `${className}${isBackendClass(className
 const named = (b) => `#${b.number}${b.displayName && b.displayName !== `#${b.number}` ? ` (${b.displayName})` : ""}`;
 const plural = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const numbers = (builds) => builds.map((b) => `#${b.number}`).join(", ");
+const failedIn = (label, failures) => `${label}: failed in ${plural(failures.length, "build")}, ${numbers(failures.map((f) => f.build))}`;
 
 /** A Jira summary for a test that flaked in {@code builds}, oldest first: the newest ones named, the test's name cut to fit. */
 export function bugSummary(label, builds) {
@@ -223,9 +239,15 @@ function reportLines(builds, failures) {
     if (tests.length === 0 && verdict !== "certain" && verdict !== "suspected") continue;
     lines.push("", `${title}: ${tests.length || "none"}`);
     for (const { label, all, judged } of tests) {
-      lines.push(`  ${label}: failed in ${plural(all.length, "build")}, ${numbers(all.map((f) => f.build))}`);
+      lines.push(`  ${failedIn(label, all)}`);
       for (const f of judged) lines.push(`    ${named(f.build)}: ${f.message || "no failure message"}`, `      ${DETAIL[verdict](f)}`);
     }
+  }
+  // Unless a failure is "repeated", the test passed before it failed again. A certain flake needs no "perhaps".
+  const perhaps = [...byTest].filter(([, all]) => all.every((f) => f.verdict !== "certain")
+    && all.filter((f) => f.verdict === "suspected").length < 2 && all.filter((f) => f.verdict !== "repeated").length > 1);
+  if (perhaps.length) {
+    lines.push("", `Perhaps flakes, which failed, passed and failed again but were not judged flakes twice: ${perhaps.length}`, ...perhaps.map(([label, all]) => `  ${failedIn(label, all)}`));
   }
   const recurring = [...byTest].map(([label, all]) => [label, all.filter((f) => f.verdict === "certain" || f.verdict === "suspected").map((f) => f.build)])
     .filter(([, flaked]) => flaked.length > 1);

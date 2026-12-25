@@ -117,6 +117,7 @@ const short = (sha) => sha.slice(0, 12);
 const CERTAIN = "Certain flakes, which failed in one build and passed in another of the same git tree";
 const SUSPECTED = "Suspected flakes, which failed in one build and passed in the next with no change between them that reaches the test";
 const CHANGED = "Not counted as flakes, since a change between the failure and the pass reaches the test";
+const PERHAPS = "Perhaps flakes, which failed, passed and failed again but were not judged flakes twice";
 const BUGS = "Bug summaries to file, one for each test that flaked in two or more builds:";
 const WAITING = "org.opentest4j.AssertionFailedError: expected: <1 until 2026-12-21T09:05:00Z> but was: <none>";
 const WAITING_TESTS = ["aSelfEditRequestMarksItsOwnRowAloneUntilTheOperatorDeclinesIt()",
@@ -232,6 +233,36 @@ test("a test that flaked in two builds gets a Bug summary, and one that flaked i
     "",
     BUGS,
     "  ApiConversationsWaitingTest.twice() is flaky: it failed in 2 JClaw-candidate builds (#2, #4) and passed again with no change that reaches it",
+  ]);
+});
+
+test("a test that failed again after passing is pointed out when a change that reaches it kept it from being judged a flake twice", async () => {
+  const clocks = (n) => commit(base, { "app/services/Clocks.java": `${JAVA["app/services/Clocks.java"]} // ${n}` });
+  const second = clocks(2);
+  const third = clocks(3);
+  const fourth = commit(third, { "app/services/Unrelated.java": `${JAVA["app/services/Unrelated.java"]} // 4` });
+  // No change of these reaches DangerousActionGateTest, so its two failures are both suspected.
+  const report = ({ flaky, ...outcomes }) => ({ suites: [...one("DangerousActionGateTest", "flaky", flaky, "late").suites,
+    ...Object.entries(outcomes).flatMap(([name, status]) => one("ApiConversationsWaitingTest", name, status, "late").suites)] });
+  const [P, F, S] = ["PASSED", "FAILED", "SKIPPED"];
+  const lines = await reportOn([
+    { number: 4, sha: fourth, report: report({ flaky: P, cameBack: P, stillFails: S, brokenOnce: P }) },
+    { number: 3, sha: third, report: report({ flaky: F, cameBack: F, stillFails: F, brokenOnce: F }) },
+    { number: 2, sha: second, report: report({ flaky: P, cameBack: P, stillFails: P, brokenOnce: F }) },
+    { number: 1, sha: base, report: report({ flaky: F, cameBack: F, stillFails: F, brokenOnce: F }) },
+  ]);
+  deepStrictEqual(lines.slice(lines.indexOf("Not judged: 1")), [
+    "Not judged: 1",
+    "  ApiConversationsWaitingTest.stillFails: failed in 2 builds, #1, #3",
+    "    #3: late",
+    "      no later build has run it",
+    "",
+    `${PERHAPS}: 2`,
+    "  ApiConversationsWaitingTest.cameBack: failed in 2 builds, #1, #3",
+    "  ApiConversationsWaitingTest.stillFails: failed in 2 builds, #1, #3",
+    "",
+    BUGS,
+    "  DangerousActionGateTest.flaky is flaky: it failed in 2 JClaw-candidate builds (#1, #3) and passed again with no change that reaches it",
   ]);
 });
 
@@ -414,14 +445,24 @@ test("a class that failed before its tests started passed in the next build only
 test("a backend test is reached by what select-tests.mjs picks it for, and a rule check by the sources and ArchUnit's stores", () => {
   const some = (reasons) => ({ mode: "some", fullBecause: [], reasons });
   const none = { mode: "none", fullBecause: [], reasons: {} };
-  const file = (path) => [{ status: "M", path }];
-  strictEqual(backendCause("ATest", file("jclaw.sh"), some({ ATest: "names jclaw.sh" }), new Set()), "it names jclaw.sh, which changed");
-  strictEqual(backendCause("ATest", file("app/controllers/C.java"), some({ ATest: "calls /api/status" }), new Set()), "it calls /api/status, which changed");
-  strictEqual(backendCause("ATest", file("app/x/Y.java"), some({ BTest: "changed" }), new Set()), null);
+  const cause = (cls, path, selection) => backendCause(cls, [{ status: "M", path }], selection, { treeReaders: new Set(), source: "" });
+  strictEqual(cause("ATest", "jclaw.sh", some({ ATest: "names jclaw.sh" })), "it names jclaw.sh, which changed");
+  strictEqual(cause("ATest", "app/controllers/C.java", some({ ATest: "calls /api/status" })), "it calls /api/status, which changed");
+  strictEqual(cause("ATest", "app/x/Y.java", some({ BTest: "changed" })), null);
   const rule = some({ AConformanceTest: "rule check" });
-  strictEqual(backendCause("AConformanceTest", file("test/BTest.java"), rule, new Set()), "it reads the whole source tree, and test/BTest.java changed");
-  strictEqual(backendCause("AConformanceTest", file("archunit_store/stored.rules"), none, new Set()), "it reads the whole source tree, and archunit_store/stored.rules changed");
-  strictEqual(backendCause("AConformanceTest", file("jclaw.sh"), rule, new Set()), null);
+  strictEqual(cause("AConformanceTest", "test/BTest.java", rule), "it reads the whole source tree, and test/BTest.java changed");
+  strictEqual(cause("AConformanceTest", "archunit_store/stored.rules", none), "it reads the whole source tree, and archunit_store/stored.rules changed");
+  strictEqual(cause("AConformanceTest", "jclaw.sh", rule), null);
+});
+
+test("a folder a test reads whole reaches it: one a rule check names, and for another test one it opens by path", () => {
+  const cause = (cls, source, ...paths) => backendCause(cls, paths.map((path) => ({ status: "M", path })), { mode: "none", fullBecause: [], reasons: {} }, { treeReaders: new Set(), source });
+  strictEqual(cause("AConformanceTest", 'repo("frontend")', "docs/a.md", "frontend/pages/chat.vue"), "it names the folder frontend, and frontend/pages/chat.vue changed");
+  strictEqual(cause("AConformanceTest", 'repo("frontend/pages")', "frontend/pages/a/b.vue"), "it names the folder frontend/pages, and frontend/pages/a/b.vue changed");
+  strictEqual(cause("AConformanceTest", 'repo("frontend/pages")', "frontend/pages2/a.vue", "frontend/app.vue"), null);
+  strictEqual(cause("ATest", 'Files.list(Path.of("skills"))', "skills/git/SKILL.md"), "it names the folder skills, and skills/git/SKILL.md changed");
+  // An agent's workspace has a skills folder too, which most tests that name one mean.
+  strictEqual(cause("ATest", 'workspace.resolve("skills")', "skills/git/SKILL.md"), null);
 });
 
 test("a vitest file is reached by any frontend file but another spec, by the user guide, and by a file it names", () => {
