@@ -103,6 +103,9 @@ also starts the stand-in's environment with variables as if the JVM's own carrie
 `AcpCapabilityCatalog.setLaunchCommandForTest` sets the ACP launch command a coding run of a harness starts, or none, so
 a test drives a run against a stand-in ACP agent or down the `claude -p` path whatever this host has installed;
 process-wide, since the run starts on a thread of its own, and `clearLaunchCommandsForTest` undoes it (JF-1249).
+`SubagentSpawnTool.setStopGraceForTest` sets how long a subagent run that spent a budget gets to stop before its spawn
+goes on, in place of 3 s, or puts the 3 s back on null, so a test of a timeout does not wait it out; process-wide too,
+since an async run is awaited on a thread of its own (JF-971).
 `BackgroundProcesses.callWithLsofForTest` runs another program in place of macOS's
 `lsof`, so a test has the listing of what agents' commands left running fail to start or outlast its timeout
 (JF-799), a timeout it may also shorten (JF-1386). `ShellExecTool.callWithSentinelGraceForTest` shortens the second a

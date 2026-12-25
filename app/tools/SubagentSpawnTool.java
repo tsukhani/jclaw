@@ -1204,6 +1204,14 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     }
 
     /**
+     * Test seam: how long a run that spent a budget gets to stop; null puts the shipped 3 s back. Process-wide, since an
+     * async run is awaited on a thread of its own.
+     */
+    public static void setStopGraceForTest(@Nullable Duration grace) {
+        SubagentSyncRunner.setStopGraceForTest(grace);
+    }
+
+    /**
      * JCLAW-270: async-spawn body. Public facade delegator over
      * {@link SubagentAsyncRunner#runAsyncAndAnnounce}; kept on the facade because
      * {@code SubagentSpawnToolTest} and {@code SubagentYieldToolTest} drive it

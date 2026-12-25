@@ -12,6 +12,7 @@ import services.SubagentRegistry;
 import services.Tx;
 import tools.SubagentSpawnTool.SyncRunOutcome;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -29,16 +30,20 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class SubagentSyncRunner {
 
-    /** JCLAW-424: idle-await poll cadence — how often the await loop wakes to
-     *  re-check the inactivity and ceiling budgets while the child runs. */
-    private static final long IDLE_POLL_INTERVAL_MS = 1000;
-
     /** JCLAW-424: bounded grace after a timeout flips the cooperative-stop flag,
      *  giving the child's next checkpoint a chance to observe it and stop cleanly
-     *  before the spawn path unregisters the run. */
-    private static final long STOP_GRACE_MS = 3000;
+     *  before the spawn path unregisters the run. A child inside a model call
+     *  meets no checkpoint until the call returns, so it takes the whole grace. */
+    private static final Duration STOP_GRACE = Duration.ofSeconds(3);
+
+    private static volatile Duration stopGrace = STOP_GRACE;
 
     private SubagentSyncRunner() {}
+
+    /** {@link SubagentSpawnTool#setStopGraceForTest}'s seam. */
+    static void setStopGraceForTest(@Nullable Duration grace) {
+        stopGrace = Objects.requireNonNullElse(grace, STOP_GRACE);
+    }
 
     /**
      * Step 4: dispatch the child run to a virtual thread, enforce the
@@ -91,11 +96,10 @@ final class SubagentSyncRunner {
     }
 
     /**
-     * JCLAW-424: await the child future on an IDLE-timeout model. The future is
-     * polled every {@link #IDLE_POLL_INTERVAL_MS}; the run times out only when
-     * it has been INACTIVE (no {@link services.SubagentRegistry#touch}) for
-     * longer than {@code idleBudgetSeconds}, or when its total runtime exceeds
-     * the operator-configured {@link SubagentSpawnTool#MAX_WALLCLOCK_KEY} ceiling.
+     * JCLAW-424: await the child future on an IDLE-timeout model. The run times
+     * out only once it has been INACTIVE (no {@link services.SubagentRegistry#touch})
+     * for {@code idleBudgetSeconds}, or once its total runtime reaches the
+     * operator-configured {@link SubagentSpawnTool#MAX_WALLCLOCK_KEY} ceiling.
      * An actively-working child resets the idle clock at every LLM round / tool
      * call (see {@link agents.AgentRunner#checkSubagentCancel}) and so never trips
      * the idle budget — fixing the prior failure mode where a child still producing
@@ -117,22 +121,24 @@ final class SubagentSyncRunner {
                 SubagentRegistry.kill(runId, SubagentSpawnTool.PARENT_STOPPED_REASON);
             });
              var _ = SubagentRegistry.waitingOn(List.of(runId))) {
+            // Activity only moves the idle budget's end later, so neither budget can run out before this wait does.
+            long untilABudgetEnds = Math.min(idleBudgetNanos, ceilingNanos);
             while (true) {
                 try {
-                    return endedOutcome(future.get(IDLE_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS), runId);
+                    return endedOutcome(future.get(untilABudgetEnds, TimeUnit.NANOSECONDS), runId);
                 } catch (TimeoutException _) {
-                    // Poll tick — the child is still running. Check the two budgets.
+                    long elapsedNanos = System.nanoTime() - startNanos;
                     long idleNanos = SubagentRegistry.nanosSinceActivity(runId);
-                    if (idleNanos < 0) idleNanos = System.nanoTime() - startNanos; // unregistered fallback
-                    if (idleNanos > idleBudgetNanos) {
+                    if (idleNanos < 0) idleNanos = elapsedNanos; // unregistered fallback
+                    if (idleNanos >= idleBudgetNanos) {
                         return stopChildOnTimeout(future, runId,
                                 "Subagent run exceeded its %d-second idle budget (no activity)".formatted(idleBudgetSeconds));
                     }
-                    if (System.nanoTime() - startNanos > ceilingNanos) {
+                    if (elapsedNanos >= ceilingNanos) {
                         return stopChildOnTimeout(future, runId,
                                 "Subagent run exceeded the absolute %d-second ceiling".formatted(ceilingSeconds));
                     }
-                    // budgets intact — keep polling
+                    untilABudgetEnds = Math.min(idleBudgetNanos - idleNanos, ceilingNanos - elapsedNanos);
                 } catch (InterruptedException _) {
                     Thread.currentThread().interrupt();
                     var reason = "Parent thread interrupted while awaiting subagent";
@@ -195,7 +201,7 @@ final class SubagentSyncRunner {
 
     /**
      * JCLAW-424: on idle/ceiling timeout, flip the cooperative-stop flag and
-     * give the child a bounded grace ({@link #STOP_GRACE_MS}) to observe it at
+     * give the child a bounded grace ({@link #STOP_GRACE}) to observe it at
      * its next checkpoint and unwind cleanly — so the absolute ceiling actually
      * halts a runaway rather than orphaning its VT — then return the TIMEOUT
      * outcome.
@@ -203,7 +209,7 @@ final class SubagentSyncRunner {
     private static SyncRunOutcome stopChildOnTimeout(
             CompletableFuture<AgentRunner.RunResult> future, Long runId, String reason) {
         SubagentRegistry.requestStop(runId);
-        long graceDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_GRACE_MS);
+        long graceDeadline = System.nanoTime() + stopGrace.toNanos();
         while (!future.isDone() && System.nanoTime() < graceDeadline) {
             try {
                 future.get(200, TimeUnit.MILLISECONDS);

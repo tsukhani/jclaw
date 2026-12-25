@@ -65,10 +65,13 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         ConfigService.clearCache();
         llm.ProviderRegistry.refresh();
         new jobs.ToolRegistrationJob().doJob();
+        // The timed-out children here sit in a model call, or are no thread at all, so none stops in any grace.
+        SubagentSpawnTool.setStopGraceForTest(Duration.ofMillis(100));
     }
 
     @AfterEach
     void teardown() {
+        SubagentSpawnTool.setStopGraceForTest(null);
         if (llmServer != null) {
             llmServer.stop(0);
             llmServer = null;
@@ -1465,7 +1468,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
     }
 
     /**
-     * Awaits a run on a 1 s idle budget while that run waits on a child of its own, which works for ~2.5 s or stays
+     * Awaits a run on a 1 s idle budget while that run waits on a child of its own, which works for ~1.5 s or stays
      * silent until the wait ends. The helpers are platform threads: with every virtual-thread carrier held for 2 s, a
      * copy of this wait was cut in 2 of 50 trials with virtual helpers and in none with platform ones (JF-805).
      */
@@ -1487,7 +1490,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             // A silent child gets no worker: one that only completed it ended the run COMPLETED under such a stall.
             if (childWorks) helpers.start(() -> {
                 try {
-                    for (int i = 0; i < 10; i++) {
+                    for (int i = 0; i < 6; i++) {
                         // The child's pace: the idle budget runs on the wall clock, so no latch can stand in for it.
                         SimulatedDelay.of(250);
                         SubagentRegistry.touch(child);
@@ -1537,6 +1540,32 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             assertEquals(SubagentRun.Status.TIMEOUT, outcome.terminalStatus());
             assertTrue(outcome.terminalOutcome().toLowerCase().contains("idle"),
                     "idle-timeout reason should mention idleness: " + outcome.terminalOutcome());
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void aSilentRunIsCutAsItsIdleBudgetEndsThoughItWasActiveOnceTheWaitBegan() {
+        Long runId = 90013L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                // The budget runs on the wall clock, so no latch can stand in for the run's pace: active 100 ms into
+                // the wait, then silent past its 1 s budget, with an answer 700 ms too late.
+                SimulatedDelay.of(100);
+                SubagentRegistry.touch(runId);
+                SimulatedDelay.of(1_700);
+                future.complete(new AgentRunner.RunResult("too late", null));
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            var outcome = SubagentSpawnTool.awaitFuture(future, 1, 1800, runId);
+            assertEquals(SubagentRun.Status.TIMEOUT, outcome.terminalStatus(), outcome.reply());
+            assertEquals("Subagent run exceeded its 1-second idle budget (no activity)", outcome.terminalOutcome());
         } finally {
             SubagentRegistry.unregister(runId);
         }
@@ -1607,6 +1636,28 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                     "timeout reply must surface the child's partial output, got: " + outcome.reply());
         } finally {
             SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void aChildThatStopsWithinTheGraceHasTheLastWordsItSavedReported() {
+        SubagentSpawnTool.setStopGraceForTest(null);
+        var run = seedRunningRun("p-grace", "c-grace");
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(run.id, future);
+        Thread.ofPlatform().daemon().start(() -> {
+            AwaitFixture.await().until(() -> SubagentRegistry.isCancelled(run.id));
+            Tx.run(() -> ConversationService.appendAssistantMessage(
+                    ConversationService.findById(run.childConversation.id), "as far as I got", null));
+            future.completeExceptionally(new agents.RunCancelledException(run.id));
+        });
+        try {
+            var reason = "Subagent run exceeded its 1-second idle budget (no activity)";
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("as far as I got", SubagentRun.Status.TIMEOUT, reason,
+                            reason, false, false),
+                    SubagentSpawnTool.awaitFuture(future, 1, 1800, run.id));
+        } finally {
+            SubagentRegistry.unregister(run.id);
         }
     }
 
