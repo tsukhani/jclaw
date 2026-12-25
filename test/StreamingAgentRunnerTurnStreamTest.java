@@ -423,6 +423,7 @@ class StreamingAgentRunnerTurnStreamTest extends TransactionalUnitTest {
         assertDoesNotThrow(() -> Instant.parse(field(heard.get(0), "startedAt")));
         assertEquals(String.valueOf(savedRequestId(convo.id)), field(heard.get(0), "messageId"),
                 "the id of the message the turn saved, which the page's reply bubble pairs by (JF-942)");
+        assertNull(field(heard.get(0), "after"), "a turn that saved its request names no other row (JF-1472)");
         assertEquals(json(TurnFrames.status("Using tool: datetime")), heard.get(1));
         assertEquals(json(TurnFrames.status(FIRST_CALL_STARTS)), heard.get(2));
         assertEquals("datetime", field(heard.get(4), "name"));

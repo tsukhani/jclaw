@@ -1305,6 +1305,15 @@ public class ConversationService {
         return Conversation.findById(id);
     }
 
+    /**
+     * The id of {@code conversationId}'s newest saved row, or null when it has none: a turn that saves no request, as a
+     * notice's woken turn, takes its rows after it, whatever rows its notice was saved among (JF-1472).
+     */
+    public static @Nullable Long newestMessageId(Long conversationId) {
+        return JPA.em().createQuery("SELECT MAX(m.id) FROM Message m WHERE m.conversation.id = :c", Long.class)
+                .setParameter("c", conversationId).getSingleResult();
+    }
+
     /** The id of the agent the conversation belongs to, or null when there is no such conversation. */
     public static @Nullable Long agentIdOf(Long conversationId) {
         var owners = JPA.em().createQuery("SELECT c.agent.id FROM Conversation c WHERE c.id = :id", Long.class)

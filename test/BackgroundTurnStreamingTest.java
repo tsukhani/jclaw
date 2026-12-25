@@ -623,6 +623,34 @@ class BackgroundTurnStreamingTest extends UnitTest {
     }
 
     @Test
+    void aWokenTurnsInitNamesTheNewestRowSavedBeforeItNotItsNoticeSavedWhileTheTurnBeforeRan() {
+        script.add(json(reply("Read it.")));
+        var convo = seedConversation("web");
+        seedRequest(convo, "ONE");
+        // The notice is saved while ONE's turn runs, so ONE's reply, saved after it, is the newest row the woken turn finds.
+        var notice = postNotice(convo, ScrapeJobService.MESSAGE_KIND_COMPLETE, JOB_DONE);
+        Long oneReply = Tx.run(() -> ConversationService.appendAssistantMessage(Conversation.findById(convo.id), "One.",
+                null).id);
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        try {
+            BackgroundCompletion.wake(convo.agent, convo, notice, true);
+
+            var events = sink.awaitUntil(all -> types(all).contains("complete"), "heard the woken turn end");
+            var init = events.stream().map(ConversationTurnStreamTest.Event::data)
+                    .filter(data -> "init".equals(field(data, "type"))).findFirst().orElseThrow();
+            assertEquals(String.valueOf(oneReply), field(init, "after"),
+                    "the row the woken turn's own rows come after, which its reply bubble pairs by (JF-1472)");
+            assertEquals("", field(init, "messageId"), "the woken turn saved no request");
+            // Taking the notice moves its time to the end, not its id, which still sorts before ONE's reply.
+            assertEquals(List.of("user: ONE", "assistant: One.", "user: " + JOB_DONE, "assistant: Read it."), rows(convo.id));
+            assertTrue(notice < oneReply, "test precondition: the notice's id predates ONE's reply");
+        } finally {
+            unsubscribe.run();
+        }
+    }
+
+    @Test
     void aWakeWhoseNoticeWasWithdrawnBeforeItsTurnTookItRunsNothingAndFreesTheConversation() throws Exception {
         var convo = seedConversation("voice");
         var notice = postNotice(convo, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE, ANNOUNCE);

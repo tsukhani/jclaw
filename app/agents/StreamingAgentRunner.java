@@ -770,6 +770,7 @@ final class StreamingAgentRunner {
         sinkRef[0] = sink;
         if (skipsUserAppend(turn.ownership())) {
             sink.answers(answeredRow(turn.ownership(), conversation.id));
+            broadcast.rowsAfter(Tx.run(() -> ConversationService.newestMessageId(conversation.id)));
         } else if (!saveRequest(turn, conversation.id, generation, sink)) {
             return conversationGone(admission, cb);
         }

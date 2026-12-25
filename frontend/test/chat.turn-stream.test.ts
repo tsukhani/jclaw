@@ -315,6 +315,43 @@ describe('Chat page — every turn renders from the conversation stream (JF-202)
     expect(times(component, 'Two.')).toBe(1)
   })
 
+  it('late stream: a turn a notice woke behind ONE, both saved before their frames came, shows each reply once, ONE\'s in ONE\'s bubble (JF-1472)', async () => {
+    const rows = [row(1, 'user', 'earlier')]
+    serveConversation(5, rows)
+    serveQueue(5)
+    serveTurnStart(() => {
+      rows.push(row(2, 'user', 'ONE'))
+      setQueue(5, { busy: true, stoppable: true })
+      return { status: 'started', conversationId: 5 }
+    })
+    const { component, stream } = await openConversation(5)
+    const ids = () => vmOf(component).messages.map(m => m.id)
+
+    await type(component, 'ONE')
+    // A task's notice saved while ONE ran, ONE's reply, then the reply of the turn the notice woke.
+    rows.push(row(3, 'system', 'A task reported in.', { messageKind: 'task_run_result' }), row(4, 'assistant', 'One.'),
+      row(5, 'assistant', 'The task finished.'))
+    stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), messageId: 2 })
+    stream.send({ type: 'token', content: 'One.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 5, undefined]))
+    await vi.waitFor(() => expect(times(component, 'One.')).toBe(1))
+    stream.send({ type: 'complete', content: 'One.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    expect(times(component, 'One.')).toBe(1)
+
+    // The woken turn saved no request: its init names the row its rows come after, ONE's reply.
+    stream.send({ type: 'init', conversationId: 5, startedAt: new Date().toISOString(), after: 4 })
+    stream.send({ type: 'token', content: 'The task finished.' })
+    await vi.waitFor(() => expect(progressLine(component).exists()).toBe(true))
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    expect(times(component, 'The task finished.')).toBe(1)
+    setQueue(5, { busy: false, stoppable: false })
+    stream.send({ type: 'complete', content: 'The task finished.' })
+    await vi.waitFor(() => expect(ids()).toEqual([1, 2, 3, 4, 5]))
+    expect(times(component, 'One.')).toBe(1)
+    expect(times(component, 'The task finished.')).toBe(1)
+  })
+
   it('channel turn: a Telegram conversation opened in Chat renders live, without Stop', async () => {
     serveConversation(8, [row(1, 'user', 'from telegram')])
     serveQueue(8, { busy: true, stoppable: false })

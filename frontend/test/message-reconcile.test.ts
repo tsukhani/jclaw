@@ -267,6 +267,43 @@ describe('backfillServerIds', () => {
     expect(local.map(r => r.id)).toEqual([2, 3])
   })
 
+  describe('a turn a notice woke, its notice saved while the turn before it ran (JF-1472)', () => {
+    const exec = (id: string) => [{ id, type: 'function', function: { name: 'exec', arguments: '{}' } }] as unknown as ToolCall[]
+    // ONE's round and its result, the task's notice saved before ONE's reply, ONE's reply, and the woken turn's reply.
+    const rows = () => [m({ id: 10, role: 'assistant', content: null, toolCalls: exec('tc1') }),
+      m({ id: 11, role: 'tool', content: 'ran', toolResults: 'tc1' } as Partial<Message>),
+      m({ id: 12, role: 'user', content: 'Task \'probe\' completed.', messageKind: 'task_run_result' }),
+      m({ id: 13, role: 'assistant', content: 'BRAVO' }), m({ id: 14, role: 'assistant', content: 'The run finished.' })]
+
+    it('pairs each ended bubble with its own turn\'s reply, the woken one with none of its own to go by', () => {
+      const local = [m({ id: 9, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'BRAVO', _answers: 9 }),
+        m({ role: 'assistant', content: 'The run finished.' })]
+
+      backfillServerIds(local, rows())
+
+      expect(local.map(r => [r.id, r.content])).toEqual([[9, 'ONE'], [13, 'BRAVO'], [14, 'The run finished.']])
+    })
+
+    it('pairs the woken bubble by the row its turn came after, ONE\'s reply', () => {
+      const local = [m({ id: 9, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'BRAVO', _answers: 9 }),
+        m({ role: 'assistant', content: 'The run finished.', _answers: 13 })]
+
+      backfillServerIds(local, rows())
+
+      expect(local.map(r => r.id)).toEqual([9, 13, 14])
+    })
+
+    it('pairs them in either order of the bubbles, the woken one found from the notice shown above it', () => {
+      const local = [m({ id: 9, role: 'user', content: 'ONE' }), m({ role: 'assistant', content: 'BRAVO' }),
+        m({ id: 12, role: 'user', content: 'Task \'probe\' completed.', messageKind: 'task_run_result' }),
+        m({ role: 'assistant', content: 'The run finished.' })]
+
+      backfillServerIds(local, rows())
+
+      expect(local.map(r => r.id)).toEqual([9, 13, 12, 14])
+    })
+  })
+
   it('pairs the bubble of a turn a notice started, the notice not shown yet, with that turn\'s reply', () => {
     const local = [m({ id: 2, role: 'user', content: 'ONE' }), m({ id: 3, role: 'assistant', content: 'One.' }),
       m({ role: 'assistant', content: 'The run finished.' })]
@@ -741,6 +778,31 @@ describe('mergeNewRows', () => {
 
       expect(texts(closed.rows)).toEqual([[3, 'One.'], [4, 'TWO'], [5, 'Two.']])
       expect(closed.rows[2]).toBe(bubble)
+    })
+
+    it('holds back its own turn\'s reply, not that of a turn a notice saved inside it woke, and the woken bubble gives way to its shown reply (JF-1472)', () => {
+      const one = m({ _key: 'one', role: 'assistant', content: 'BRAVO', _answers: 9 })
+      const fresh = [m({ id: 9, role: 'user', content: 'ONE' }),
+        m({ id: 12, role: 'user', content: 'Task \'probe\' completed.', messageKind: 'task_run_result' }),
+        m({ id: 13, role: 'assistant', content: 'BRAVO' }), m({ id: 14, role: 'assistant', content: 'The run finished.' })]
+
+      const open = mergeNewRows([m({ id: 9, role: 'user', content: 'ONE' }), one], fresh, r => r !== one)
+
+      expect(texts(open.rows)).toEqual([[9, 'ONE'], [12, 'Task \'probe\' completed.'], [14, 'The run finished.'],
+        [undefined, 'BRAVO']])
+
+      const ended = mergeNewRows(open.rows, fresh)
+
+      expect(texts(ended.rows)).toEqual([[9, 'ONE'], [12, 'Task \'probe\' completed.'], [13, 'BRAVO'],
+        [14, 'The run finished.']])
+      expect(ended.rows[2]).toBe(one)
+
+      // The woken turn's frames come last: its bubble, anchored after ONE's reply, steps aside for the row it streams.
+      const woken = m({ _key: 'woken', role: 'assistant', content: 'The run finished.', _answers: 13 })
+      const late = mergeNewRows([...ended.rows, woken], fresh, r => r !== woken)
+
+      expect(texts(late.rows)).toEqual([[9, 'ONE'], [12, 'Task \'probe\' completed.'], [13, 'BRAVO'],
+        [14, 'The run finished.']])
     })
 
     it('holds back only its own turn\'s reply, and shows a later turn\'s', () => {

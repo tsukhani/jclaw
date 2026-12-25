@@ -68,14 +68,17 @@ public final class TurnFrames {
      * the turn's id, which the page's Stop names ({@link services.ConversationQueue#ownerTurn}, JF-226), and which a
      * turn that owned no conversation as it began lacks; and the id of the message the turn saved as its request, which
      * the page's reply bubble pairs by, since rows saved after it can sort above the bubble (JF-942), and which a turn
-     * that saved none lacks.
+     * that saved none lacks. A turn that saved none, as a notice's woken turn, names instead {@code after}, the newest row
+     * saved before it began, which its own rows all follow: its notice may have been saved before the reply of the turn
+     * ahead of it, so the notice cannot say where its rows start (JF-1472).
      */
     public static Map<String, Object> init(Agent agent, Conversation conversation, Instant startedAt,
-                                           @Nullable Long turn, @Nullable Long messageId) {
+                                           @Nullable Long turn, @Nullable Long messageId, @Nullable Long after) {
         var initData = new HashMap<>(init(agent, conversation));
         initData.put("startedAt", startedAt.toString());
         if (turn != null) initData.put("turn", turn);
         if (messageId != null) initData.put("messageId", messageId);
+        else if (after != null) initData.put("after", after);
         return initData;
     }
 

@@ -751,8 +751,10 @@ export function useChatStream(deps: UseChatStreamDeps): UseChatStream {
       dropTurn()
       messages.value = messages.value.filter(m => m !== stale)
     }
+    // A turn that saved no request, as a notice's woken turn, names instead the row its own rows come after (JF-1472).
+    const anchor = typeof event.messageId === 'number' ? event.messageId : event.after
     const bubble: StreamingMessage = { _key: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString(),
-      ...(typeof event.messageId === 'number' ? { _answers: event.messageId } : {}) }
+      ...(typeof anchor === 'number' ? { _answers: anchor } : {}) }
     turn = { bubble, initId: eventId, turnId: typeof event.turn === 'number' ? event.turn : null, unsaved: new Map() }
     shownTurnId = turn.turnId
     inits++

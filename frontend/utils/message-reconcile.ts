@@ -148,21 +148,36 @@ function pairBelowSaved(local: Message[], replies: number[], turns: Turns, pair:
 interface Turns {
   /** Ids of the saved messages that start a turn, ascending. */
   starts: number[]
-  /** Ids of the saved assistant rows, ascending; a turn's latest is its reply. */
+  /** Ids of the saved assistant rows, ascending. */
   replies: number[]
+  /** The assistant rows that end a turn: no tool calls, and no tool result after them. */
+  finals: Set<number>
 }
 
 /**
  * Only a message with no kind, or a side's answer the operator included, which waits in line as any request does
  * (JF-692), starts a turn where it is saved: a steered request is saved inside the turn it joined (JF-205), and a notice
- * can be saved while another turn runs.
+ * can be saved while another turn runs. A notice that wakes a turn of its own is saved while the turn before it still
+ * runs, so the woken turn's rows follow that turn's reply, not the notice (JF-1472): a turn's reply is the first row
+ * after its start that ends a turn, and the rows after it, up to the next start, are turns the notices woke.
  */
 function turnsOf(rows: Message[]): Turns {
-  const ids = (keep: (r: Message) => boolean) => [...new Set(rows.filter(r => typeof r.id === 'number' && keep(r))
-    .map(r => r.id!))].sort((a, b) => a - b)
+  // The later copy of a row wins: the fetched one, not the shown one hydrating hung the turn's earlier calls on.
+  const byId = new Map<number, Message>()
+  for (const r of rows) if (typeof r.id === 'number') byId.set(r.id, r)
+  const ids = [...byId.keys()].sort((a, b) => a - b)
+  const finals = new Set(ids.filter((id, i) => {
+    const r = byId.get(id)!
+    const next = ids[i + 1]
+    return r.role === 'assistant' && !r.toolCalls?.length && (next === undefined || byId.get(next)!.role !== 'tool')
+  }))
   return {
-    starts: ids(r => r.role === 'user' && (!r.messageKind || r.messageKind === INCLUDED_KIND)),
-    replies: ids(r => r.role === 'assistant'),
+    starts: ids.filter((id) => {
+      const r = byId.get(id)!
+      return r.role === 'user' && (!r.messageKind || r.messageKind === INCLUDED_KIND)
+    }),
+    replies: ids.filter(id => byId.get(id)!.role === 'assistant'),
+    finals,
   }
 }
 
@@ -172,18 +187,35 @@ function turnsOf(rows: Message[]): Turns {
  */
 function replyIndex(free: number[], start: number, turns: Turns): number {
   for (let from = start; ;) {
-    const reply = ownReply(from, turns)
-    const at = reply === undefined ? -1 : free.indexOf(reply)
+    const at = repliesFrom(from, turns).map(id => free.indexOf(id)).find(i => i >= 0) ?? -1
     const next = turns.starts.find(s => s > from)
     if (at >= 0 || next === undefined) return at
     from = next
   }
 }
 
-/** The latest assistant row of the turn saved message `start` began, which is its reply once it ends. */
-function ownReply(start: number, { starts, replies }: Turns): number | undefined {
+/** The reply of the turn whose rows follow saved row `start`: the first to end a turn, else its latest round. */
+function ownReply(start: number, turns: Turns): number | undefined {
+  return repliesFrom(start, turns)[0]
+}
+
+/**
+ * The replies of the turns between saved row `start` and the next start, in order: each row that ends a turn, then the
+ * latest round of a turn still running.
+ */
+function repliesFrom(start: number, { starts, replies, finals }: Turns): number[] {
   const next = starts.find(s => s > start) ?? Infinity
-  return replies.findLast(id => id > start && id < next)
+  const ended: number[] = []
+  let running: number | undefined
+  for (const id of replies) {
+    if (id <= start || id >= next) continue
+    if (finals.has(id)) {
+      ended.push(id)
+      running = undefined
+    }
+    else running = id
+  }
+  return running === undefined ? ended : [...ended, running]
 }
 
 /**
