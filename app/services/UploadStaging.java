@@ -2,6 +2,7 @@ package services;
 
 import models.Agent;
 import models.MessageAttachment;
+import org.apache.tika.io.TikaInputStream;
 import org.jspecify.annotations.Nullable;
 import play.data.Upload;
 import utils.ApiResponses;
@@ -16,6 +17,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 import static utils.TikaHolder.TIKA;
@@ -51,6 +53,9 @@ public final class UploadStaging {
             "zip", "tar", "gz",
             "doc", "docx", "xls", "xlsx", "ppt", "pptx"
     };
+
+    /** What the bytes of a Matroska or an Ogg file say it is, a video or a recording: which of the two, its name says. */
+    private static final Set<String> EITHER_KIND_CONTAINERS = Set.of("application/x-matroska", "application/ogg");
 
     /**
      * Validate + stage every uploaded file, returning the staged inputs. Fails
@@ -127,19 +132,20 @@ public final class UploadStaging {
 
     /**
      * Stages a copy of {@code file}, a regular file the caller has resolved inside a workspace, as an upload named
-     * {@code name} for {@code agentName}, whose turn no browser sent it (JF-1006). Only an image, audio or video by its
-     * own bytes, within the upload limit of its kind.
+     * {@code name} for {@code agentName}, whose turn no browser sent it (JF-1006). Only an image, audio or video within
+     * the upload limit of its kind, and its bytes must say so: {@link #sniffMime} takes the name's word for bytes it does
+     * not recognize, and a model given those would see nothing.
      *
      * @throws IOException when the file cannot be read or copied; no partial copy is left
      */
     public static StagedMedia stageMedia(String agentName, Path file, String name) throws IOException {
         var size = Files.size(file);
         if (size == 0) return new StagedMedia(null, "the file is empty");
+        var content = contentMime(file);
+        if (!EITHER_KIND_CONTAINERS.contains(content) && isNoMedia(content)) return noMedia(content);
         var mime = sniffMime(file.toFile(), null);
+        if (isNoMedia(mime)) return noMedia(mime);
         var kind = MessageAttachment.kindForMime(mime);
-        if (MessageAttachment.KIND_FILE.equals(kind)) {
-            return new StagedMedia(null, "it is " + mime + ", and only an image, audio or video can be attached");
-        }
         var cap = UploadLimits.forKind(kind);
         if (size > cap) {
             return new StagedMedia(null, "it is %d bytes, over the limit of %d for %s"
@@ -163,10 +169,25 @@ public final class UploadStaging {
                 Files.size(target), kind), null);
     }
 
+    private static boolean isNoMedia(String mime) {
+        return MessageAttachment.KIND_FILE.equals(MessageAttachment.kindForMime(mime));
+    }
+
+    private static StagedMedia noMedia(String mime) {
+        return new StagedMedia(null, "its content is " + mime + ", and only an image, audio or video can be attached");
+    }
+
+    /** The type of {@code file} by its bytes alone, its name unseen. */
+    private static String contentMime(Path file) throws IOException {
+        try (var in = TikaInputStream.get(file)) {
+            return TIKA.detect(in);
+        }
+    }
+
     /**
-     * Tika reads file magic bytes — authoritative over the browser-declared
-     * Content-Type. The one exception is WebM/Matroska audio-vs-video, resolved by
-     * {@link MatroskaTracks#disambiguate}.
+     * Tika reads file magic bytes, and the file's name where those say nothing or too
+     * little — authoritative over the browser-declared Content-Type. The one exception
+     * is WebM/Matroska audio-vs-video, resolved by {@link MatroskaTracks#disambiguate}.
      */
     private static String sniffMime(File f, @Nullable String browserMime) throws IOException {
         var sniffedMime = TIKA.detect(f);

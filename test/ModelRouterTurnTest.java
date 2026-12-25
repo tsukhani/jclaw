@@ -447,7 +447,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         configure("", ",\"supportsVision\":true,\"supportsVideo\":true");
         var agent = persistAgent();
         var convo = ConversationService.create(agent, "web", "u-clip");
-        seedClip(agent, convo);
+        var clip = seedClip(agent, convo);
         commit();
         try {
             var harness = streamAndAwait(agent, convo, "hello there");
@@ -455,7 +455,9 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertNull(harness.error.get(), () -> "unexpected error: " + harness.error.get());
             assertEquals("from the subscription", harness.completed.get());
             assertEquals(1, subscriptionBodies.size());
-            assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
+            assertEquals(List.of(message("user", CLIP_QUESTION + "\n[The video sent here is in your workspace at \"" + clip
+                            + "\" — use that path with the documents or filesystem tools]\n\n" + CLIP_SUMMARY),
+                    message("assistant", "Noted."),
                     message("user", "hello there")), afterThePromptBeforeTheClock(subscriptionBodies.getFirst()));
         } finally {
             deleteDir(AgentService.workspacePath(agent.name));
@@ -807,8 +809,11 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     private static final String CLIP_SUMMARY = "Video summary (duration 00:00:04, 2 frames sampled):\n"
             + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
 
-    /** An earlier exchange whose question carries a clip with its stored summary, as a summarized upload leaves it. */
-    private static void seedClip(Agent agent, Conversation convo) throws IOException {
+    /**
+     * An earlier exchange whose question carries a clip with its stored summary, as a summarized upload leaves it; the
+     * clip's workspace path.
+     */
+    private static String seedClip(Agent agent, Conversation convo) throws IOException {
         var question = new Message();
         question.conversation = convo;
         question.role = MessageRole.USER.value;
@@ -834,6 +839,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         answer.role = MessageRole.ASSISTANT.value;
         answer.content = "Noted.";
         answer.save();
+        return relative;
     }
 
     /** {@code body}'s messages after its system prompt and before the clock the turn appends to them. */

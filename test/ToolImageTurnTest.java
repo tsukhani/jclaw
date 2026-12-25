@@ -957,7 +957,7 @@ class ToolImageTurnTest extends UnitTest {
         script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, then a test pattern."))));
         var convo = seedConversation(provider, blindProvider);
         var picture = seedPicture(convo);
-        addClip(convo, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP_SUMMARY);
 
         var outcome = streamed(convo);
 
@@ -965,7 +965,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(2, bodies.size());
         var primary = messages(bodies.get(0));
         var parts = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
-        var upload = pictureAsPixels(picture).getAsJsonArray("content");
+        var upload = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         assertEquals(upload.get(0), parts.get(0));
         assertEquals(upload.get(1), parts.get(1), "the upload's pixels come before the clip's frames");
         assertEquals(3, imageParts(bodies.get(0)), "the primary got the picture and the clip's two frames");
@@ -973,7 +973,7 @@ class ToolImageTurnTest extends UnitTest {
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
-                .get("text").getAsString() + "\n\n" + CLIP_SUMMARY);
+                .get("text").getAsString() + clipNote(clip) + "\n\n" + CLIP_SUMMARY);
         expected.set(pictureIndex(expected), question);
         assertEquals(expected, messages(bodies.get(1)));
         assertFalse(bodies.get(1).contains("image_url") || bodies.get(1).contains("video_url"), bodies.get(1));
@@ -1000,7 +1000,7 @@ class ToolImageTurnTest extends UnitTest {
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
-                .get("text").getAsString() + "\n\n" + summary);
+                .get("text").getAsString() + clipNote(clip) + "\n\n" + summary);
         expected.set(pictureIndex(expected), question);
         assertEquals(expected, messages(bodies.get(1)));
         assertEquals(2, captionRequests.size(), "one caption for each of the clip's frames");
@@ -1168,7 +1168,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(2, bodies.size());
         var primary = messages(bodies.get(0));
         var sent = primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content");
-        var upload = pictureAsPixels(picture).getAsJsonArray("content");
+        var upload = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         assertEquals(List.of(upload.get(0), upload.get(1)), List.of(sent.get(0), sent.get(1)));
         assertEquals(List.of("text", "image_url", "video_url"), partTypes(sent), "the primary got the whole clip");
         var expected = primary.deepCopy();
@@ -1253,7 +1253,7 @@ class ToolImageTurnTest extends UnitTest {
         script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, a pattern and noon."))));
         var convo = seedConversation(blindProvider, taking);
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP, CLIP_SUMMARY);
         var recording = seedRecording(convo, TRANSCRIPT);
 
         assertEquals("A bicycle, a pattern and noon.", engine.reply(this, convo));
@@ -1263,7 +1263,7 @@ class ToolImageTurnTest extends UnitTest {
         assertFalse(bodies.get(0).contains("_url") || bodies.get(0).contains("input_audio"),
                 "precondition: the primary got them as text");
         var expected = primary.deepCopy();
-        expected.set(textIndex(expected, PICTURE_QUESTION), wholePictureAndClip(picture));
+        expected.set(textIndex(expected, PICTURE_QUESTION), wholePictureAndClip(picture, clip));
         expected.set(textIndex(expected, RECORDING_QUESTION), recordingAsAudio(recording));
         assertEquals(expected, messages(bodies.get(1)));
     }
@@ -1867,7 +1867,7 @@ class ToolImageTurnTest extends UnitTest {
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
-                .get("text").getAsString() + "\n\n" + DESCRIBED + WATERFALL);
+                .get("text").getAsString() + clipNote(clip) + "\n\n" + DESCRIBED + WATERFALL);
         assertEquals(turnAfter(question), betweenPromptAndClock(bodies.get(0)));
         assertEquals(question, betweenPromptAndClock(bodies.get(1)).get(0), "the second turn's request carried the same");
         assertEquals(List.of(WATERFALL, "openrouter/" + VIDEO_MODEL), Tx.run(() -> {
@@ -1892,7 +1892,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(List.of(List.of("ffprobe", "ffmpeg", "ffmpeg"), List.of()), runs,
                 "the first turn sampled the clip's two frames and the second ran neither program");
         assertEquals(2, bodies.size());
-        var frames = pictureAsPixels(picture).getAsJsonArray("content").deepCopy();
+        var frames = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         framesOf(clip).forEach(frames::add);
         var question = new JsonObject();
         question.addProperty("role", "user");
@@ -1950,12 +1950,12 @@ class ToolImageTurnTest extends UnitTest {
             throws Exception {
         var convo = pickedFrom(registered("-watching", VISION + VIDEO), blindProvider);
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP, CLIP_SUMMARY);
 
         var outcome = streamed(convo);
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
-        assertSentAsItsSummary(picture);
+        assertSentAsItsSummary(picture, clip);
     }
 
     @Test
@@ -1963,36 +1963,36 @@ class ToolImageTurnTest extends UnitTest {
             throws Exception {
         var convo = pickedFrom(registered("-watching", VISION + VIDEO), blindProvider);
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP, CLIP_SUMMARY);
 
         var result = AgentRunner.run(convo.agent, convo, ASK);
 
         assertEquals("A bicycle, then a test pattern.", result.response());
-        assertSentAsItsSummary(picture);
+        assertSentAsItsSummary(picture, clip);
     }
 
     @Test
     void aStreamedTurnPickedToAModelWithVideoWatchesTheClipTheAgentsModelWouldGetAsItsSummary() throws Exception {
         var convo = pickedFrom(blindProvider, registered("-watching", VISION + VIDEO));
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP, CLIP_SUMMARY);
 
         var outcome = streamed(convo);
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
-        assertSentWhole(picture);
+        assertSentWhole(picture, clip);
     }
 
     @Test
     void aSyncTurnPickedToAModelWithVideoWatchesTheClipTheAgentsModelWouldGetAsItsSummary() throws Exception {
         var convo = pickedFrom(blindProvider, registered("-watching", VISION + VIDEO));
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clip = addClip(convo, CLIP, CLIP_SUMMARY);
 
         var result = AgentRunner.run(convo.agent, convo, ASK);
 
         assertEquals("A bicycle, then a test pattern.", result.response());
-        assertSentWhole(picture);
+        assertSentWhole(picture, clip);
     }
 
     @Test
@@ -2007,7 +2007,7 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
         assertEquals(1, bodies.size());
-        var frames = pictureAsPixels(picture).getAsJsonArray("content").deepCopy();
+        var frames = besideClip(pictureAsPixels(picture), clip).getAsJsonArray("content");
         framesOf(clip).forEach(frames::add);
         var question = new JsonObject();
         question.addProperty("role", "user");
@@ -2031,7 +2031,7 @@ class ToolImageTurnTest extends UnitTest {
         var outcome = withConfig("video.maxInlineMb", "1", () -> streamed(convo));
 
         assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
-        assertSentAsItsSummary(picture);
+        assertSentAsItsSummary(picture, clip);
     }
 
     /**
@@ -2053,24 +2053,24 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     /** The one call carried the picture's caption and the clip's stored summary as one text, as text models take it. */
-    private void assertSentAsItsSummary(String picture) {
+    private void assertSentAsItsSummary(String picture, Long clip) {
         assertEquals(1, bodies.size());
         var question = new JsonObject();
         question.addProperty("role", "user");
         question.addProperty("content", pictureAsCaption(picture).getAsJsonArray("content").get(0).getAsJsonObject()
-                .get("text").getAsString() + "\n\n" + CLIP_SUMMARY);
+                .get("text").getAsString() + clipNote(clip) + "\n\n" + CLIP_SUMMARY);
         assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
     }
 
     /** The one call carried the picture's pixels and the whole clip, as a model with vision and video takes them. */
-    private void assertSentWhole(String picture) {
+    private void assertSentWhole(String picture, Long clip) {
         assertEquals(1, bodies.size());
-        assertEquals(turnAfter(wholePictureAndClip(picture)), betweenPromptAndClock(bodies.getFirst()));
+        assertEquals(turnAfter(wholePictureAndClip(picture, clip)), betweenPromptAndClock(bodies.getFirst()));
     }
 
-    /** The picture's question with its pixels and the whole of {@link #CLIP}. */
-    private static JsonObject wholePictureAndClip(String picture) {
-        var question = pictureAsPixels(picture);
+    /** The picture's question with its pixels and the whole of {@link #CLIP}, attached as {@code clip}. */
+    private static JsonObject wholePictureAndClip(String picture, Long clip) {
+        var question = besideClip(pictureAsPixels(picture), clip);
         var url = new JsonObject();
         url.addProperty("url", "data:video/mp4;base64," + Base64.getEncoder().encodeToString(CLIP));
         var video = new JsonObject();
@@ -2135,6 +2135,20 @@ class ToolImageTurnTest extends UnitTest {
         audio.add("input_audio", inner);
         return userParts(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording.path()
                 + "\" — use that path with the documents, filesystem or diarize_audio tools]", audio);
+    }
+
+    /** What ends the text of the message the clip {@code clipId} came with, whatever form the clip is sent in. */
+    private static String clipNote(Long clipId) {
+        String stored = Tx.run(() -> ((MessageAttachment) MessageAttachment.findById(clipId)).storagePath);
+        return "\n[The video sent here is in your workspace at \"" + stored.substring(stored.indexOf('/') + 1)
+                + "\" — use that path with the documents or filesystem tools]";
+    }
+
+    /** {@code question}, whose text is its first part, as it is sent when the clip {@code clipId} came with it. */
+    private static JsonObject besideClip(JsonObject question, Long clipId) {
+        var text = question.getAsJsonArray("content").get(0).getAsJsonObject();
+        text.addProperty("text", text.get("text").getAsString() + clipNote(clipId));
+        return question;
     }
 
     /** The parts a model with vision but no video is sent for the clip {@code clipId}: its sampled frames. */

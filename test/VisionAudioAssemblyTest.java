@@ -231,7 +231,8 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
 
     @Test
     void aSpokenTurnGetsNoAudioPathBecauseItsFileIsSessionScoped() throws Exception {
-        // Blank content beside audio marks a spoken turn; its WAV dies with the session.
+        conversation.channelType = "voice";
+        conversation.save();
         message.content = "";
         message.save();
         persistAttachment("voice.wav", "audio/wav",
@@ -249,6 +250,19 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         // The audio itself still reaches the model — only its path is withheld.
         assertNotNull(firstPartOfType(parts, "input_audio"),
                 "the spoken audio must still ride as an input_audio part");
+    }
+
+    @Test
+    void aVoiceNoteSentWithoutWordsOutsideAVoiceSessionGetsItsPath() throws Exception {
+        message.content = "";
+        message.save();
+        var note = persistAttachment("voice.ogg", "audio/ogg", MessageAttachment.KIND_AUDIO, new byte[]{1, 2});
+
+        var parts = (List<?>) VisionAudioAssembler.userMessageFor(Message.<Message>findById(message.id)).content();
+
+        assertEquals(List.of("text", "input_audio"), parts.stream().map(p -> ((Map<?, ?>) p).get("type")).toList());
+        assertEquals("\n[The audio above is in your workspace at \"" + workspacePath(note) + "\" — use that path with the "
+                + "documents, filesystem or diarize_audio tools]", firstPartOfType(parts, "text").get("text"));
     }
 
     @Test

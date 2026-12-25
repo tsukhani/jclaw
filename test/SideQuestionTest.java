@@ -1070,7 +1070,7 @@ class SideQuestionTest extends UnitTest {
         try (var fallback = recording(reachedTheFallback)) {
             model.listing(HeldModel.Capability.VISION, HeldModel.Capability.VIDEO);
             var convo = seed("web");
-            seedClip(convo);
+            var clip = seedClip(convo);
             withFallback(convo, fallback.provider, HeldModel.OTHER_MODEL);
             answer = _ -> null;
 
@@ -1078,12 +1078,12 @@ class SideQuestionTest extends UnitTest {
 
             assertEquals(Commands.SIDE_ANSWER_LABEL + FALLBACK_ANSWER, result.responseText());
             assertEquals(1, requests.size());
-            assertEquals(List.of(userParts(CLIP_QUESTION, videoPart(CLIP)), message("assistant", "Noted."),
-                    message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+            assertEquals(List.of(userParts(CLIP_QUESTION + videoNote(clip), videoPart(CLIP)),
+                    message("assistant", "Noted."), message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                     afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
             assertEquals(1, reachedTheFallback.size());
-            assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
-                    message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+            assertEquals(List.of(message("user", CLIP_QUESTION + videoNote(clip) + "\n\n" + CLIP_SUMMARY),
+                    message("assistant", "Noted."), message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                     afterTheSystemPrompt(reachedTheFallback.getFirst().getAsJsonArray("messages"), convo));
         }
     }
@@ -1092,7 +1092,7 @@ class SideQuestionTest extends UnitTest {
     void aClipTheAgentsOwnModelWouldWatchReachesAModelPickedWithoutVideoAsItsSummary() {
         model.listing(HeldModel.Capability.VISION, HeldModel.Capability.VIDEO);
         var convo = seed("web");
-        seedClip(convo);
+        var clip = seedClip(convo);
         Tx.run(() -> {
             Conversation conversation = ConversationService.findById(convo.id);
             conversation.modelProviderOverride = model.provider;
@@ -1106,8 +1106,8 @@ class SideQuestionTest extends UnitTest {
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
         assertEquals(1, requests.size());
         assertEquals(HeldModel.OTHER_MODEL, requests.getFirst().get("model").getAsString());
-        assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
-                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+        assertEquals(List.of(message("user", CLIP_QUESTION + videoNote(clip) + "\n\n" + CLIP_SUMMARY),
+                message("assistant", "Noted."), message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                 afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
     }
 
@@ -1115,7 +1115,7 @@ class SideQuestionTest extends UnitTest {
     void aModelPickedWithVideoWatchesAClipTheAgentsOwnModelWouldGetAsItsSummary() {
         model.listing(HeldModel.Capability.VIDEO);
         var convo = seedAgentOn(model.provider, HeldModel.OTHER_MODEL, "web");
-        seedClip(convo);
+        var clip = seedClip(convo);
         Tx.run(() -> {
             Conversation conversation = ConversationService.findById(convo.id);
             conversation.modelProviderOverride = model.provider;
@@ -1128,8 +1128,8 @@ class SideQuestionTest extends UnitTest {
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
         assertEquals(1, requests.size());
         assertEquals(HeldModel.MODEL, requests.getFirst().get("model").getAsString());
-        assertEquals(List.of(userParts(CLIP_QUESTION, videoPart(CLIP)), message("assistant", "Noted."),
-                message("user", SideQuestion.QUESTION_PREFIX + ASK)),
+        assertEquals(List.of(userParts(CLIP_QUESTION + videoNote(clip), videoPart(CLIP)),
+                message("assistant", "Noted."), message("user", SideQuestion.QUESTION_PREFIX + ASK)),
                 afterTheSystemPrompt(requests.getFirst().getAsJsonArray("messages"), convo));
     }
 
@@ -1801,15 +1801,19 @@ class SideQuestionTest extends UnitTest {
         });
     }
 
-    /** An earlier exchange whose question carries a clip with its stored summary, as a summarized upload leaves it. */
-    private static void seedClip(Conversation convo) {
-        Tx.run(() -> {
+    /**
+     * An earlier exchange whose question carries a clip with its stored summary, as a summarized upload leaves it; the
+     * clip's workspace path.
+     */
+    private static String seedClip(Conversation convo) {
+        return Tx.run(() -> {
             Conversation conversation = ConversationService.findById(convo.id);
             var message = ConversationService.appendUserMessage(conversation, CLIP_QUESTION);
             var clip = attach(message, MessageAttachment.KIND_VIDEO, "video/mp4", "clip.mp4", CLIP);
             clip.videoSummary = CLIP_SUMMARY;
             clip.save();
             ConversationService.appendAssistantMessage(conversation, "Noted.", null);
+            return AttachmentService.workspaceRelativePath(clip);
         });
     }
 
@@ -1912,6 +1916,12 @@ class SideQuestionTest extends UnitTest {
     private static String audioNote(String note) {
         return "\n[The audio above is in your workspace at \"" + note + "\" — use that path with the documents, "
                 + "filesystem or diarize_audio tools]";
+    }
+
+    /** What follows a question's text for each clip, whatever form a model is sent it in. */
+    private static String videoNote(String clip) {
+        return "\n[The video sent here is in your workspace at \"" + clip + "\" — use that path with the documents or "
+                + "filesystem tools]";
     }
 
     private static int tokens(ChatMessage message) {

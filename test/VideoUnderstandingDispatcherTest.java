@@ -197,7 +197,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var request = overCap(() -> assembledAs(att, agent));
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + UNINTERPRETED)), request);
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + UNINTERPRETED)), request);
     }
 
     @Test
@@ -329,7 +329,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var request = assembled(att, agent);
         assertTrue(pixelParts(request, "image_url") >= 2, "the fixture sends the frames as images");
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)),
                 VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
@@ -341,7 +341,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var request = assembled(att, agent);
         assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)),
                 VisionAudioAssembler.forModel(request, TEXT_ONLY));
     }
 
@@ -351,7 +351,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var agent = agent("vis");
         var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent);
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + UNINTERPRETED)),
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + UNINTERPRETED)),
                 VisionAudioAssembler.forModel(request, TEXT_ONLY), "no caption model is set, so no summary can be made");
     }
 
@@ -385,7 +385,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             var agent = agent("gemini-pro");
             var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent);
             assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
-            var expected = withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED));
+            var expected = withQuestion(request, ChatMessage.user(asked() + "\n\n" + INTERPRETED));
 
             assertEquals(expected, VisionAudioAssembler.forModel(request, TEXT_ONLY));
             assertEquals(expected, VisionAudioAssembler.forModel(request, TEXT_ONLY));
@@ -404,7 +404,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             assertEquals(1, pixelParts(request, "image_url"), "the primary got the picture's pixels and the video as text");
             assertEquals(1, server.getRequestCount());
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + captionBlock(image) + "\n\n" + INTERPRETED)),
+            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + captionBlock(image) + clipNote + "\n\n" + INTERPRETED)),
                     VisionAudioAssembler.forModel(request, TEXT_ONLY));
             assertEquals(1, server.getRequestCount(), "the text the primary got is the text the fallback gets");
         });
@@ -421,7 +421,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         deleteRows(video.message);
 
         assertEquals(withQuestion(request, userParts(
-                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", asked() + pathNote(image)),
                         Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
                         Map.of("type", "text", "text", "The following 2 images are evenly-spaced frames sampled from a "
                                 + "single video of duration 00:00:04. They are in chronological order at timestamps "
@@ -442,7 +442,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         deleteRows(video.message);
 
         assertEquals(withQuestion(request, userParts(
-                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", asked() + pathNote(image)),
                         Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
                         Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
                 VisionAudioAssembler.forModel(request, TEXT_ONLY));
@@ -459,7 +459,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var request = assembled(att, agent);
         assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
         var frames = new ArrayList<Map<String, ?>>();
-        frames.add(Map.of("type", "text", "text", QUESTION));
+        frames.add(Map.of("type", "text", "text", asked()));
         var vis = agent("vis");
         frames.addAll(VideoUnderstandingDispatcher.dispatch(att, listed(vis), vis));
 
@@ -478,7 +478,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
         Files.delete(AgentService.workspaceRoot().resolve(att.storagePath));
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)),
                 VisionAudioAssembler.forModel(request, VISION_ONLY));
     }
 
@@ -490,7 +490,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             var agent = agent("gemini-pro");
             var request = assembled(videoAttachmentWithFile(agent, "web", 4), agent);
             assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
-            var expected = withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED));
+            var expected = withQuestion(request, ChatMessage.user(asked() + "\n\n" + INTERPRETED));
 
             assertEquals(expected, VisionAudioAssembler.forModel(request, VISION_ONLY));
             assertEquals(expected, VisionAudioAssembler.forModel(request, VISION_ONLY));
@@ -529,7 +529,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         deleteRows(video.message);
 
         assertEquals(withQuestion(request, userParts(
-                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", asked() + pathNote(image)),
                         Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AQID")),
                         Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
                 VisionAudioAssembler.forModel(request, VISION_ONLY));
@@ -546,7 +546,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         var promoted = VisionAudioAssembler.forModel(request, VISION_ONLY);
         assertEquals(2, pixelParts(promoted, "image_url"), "the model with vision but no video gets the frames");
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)),
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)),
                 VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
     }
 
@@ -560,7 +560,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
             var promoted = VisionAudioAssembler.forModel(request, VISION_ONLY);
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + INTERPRETED)),
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + INTERPRETED)),
                     VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
             assertEquals(1, server.getRequestCount(), "the clip is interpreted once");
         });
@@ -580,7 +580,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         assertEquals(1, pixelParts(promoted, "image_url"), "the model with vision keeps the picture");
 
         assertEquals(withQuestion(request, userParts(
-                        Map.of("type", "text", "text", QUESTION + pathNote(image)),
+                        Map.of("type", "text", "text", asked() + pathNote(image)),
                         Map.of("type", "text", "text", IMAGE_UNAVAILABLE),
                         Map.of("type", "text", "text", VIDEO_UNAVAILABLE))),
                 VisionAudioAssembler.forModel(promoted, TEXT_ONLY));
@@ -720,7 +720,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var request = assembledAs(summarized(videoAttachmentWithFile(agent, "web", 4)), agent);
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)), request);
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)), request);
     }
 
     @Test
@@ -731,7 +731,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var request = overCap(() -> assembledAs(att, agent));
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + SUMMARY)), request);
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + SUMMARY)), request);
     }
 
     @Test
@@ -742,7 +742,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_NOT_VIEWED)), request);
             assertEquals(0, server.getRequestCount());
         });
     }
@@ -756,7 +756,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             var request = assembledAs(copied, agent);
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_NOT_VIEWED)), request);
             assertEquals(0, server.getRequestCount());
         });
     }
@@ -779,7 +779,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var request = overCap(() -> assembledAs(att, agent));
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_UNAVAILABLE)), request);
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_UNAVAILABLE)), request);
     }
 
     @Test
@@ -789,7 +789,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
         var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
 
-        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+        assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_NOT_VIEWED)), request);
     }
 
     @Test
@@ -801,7 +801,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
             var request = assembledAs(videoAttachmentWithFile(agent, "web", 4), agent);
             assertEquals(1, pixelParts(request, "video_url"), "the fixture sends the whole clip");
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_UNAVAILABLE)),
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_UNAVAILABLE)),
                     VisionAudioAssembler.forModel(request, VISION_ONLY, MediaAccess.of(agent)));
             assertEquals(0, server.getRequestCount());
         });
@@ -817,7 +817,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         deleteRows(video.message);
         var cannotView = new MediaAccess(new MediaSwitches(true, true, true, true, false, false), true, true, false);
 
-        assertEquals(withQuestion(request, userParts(Map.of("type", "text", "text", QUESTION),
+        assertEquals(withQuestion(request, userParts(Map.of("type", "text", "text", asked()),
                         Map.of("type", "text", "text", VIDEO_NOT_VIEWED))),
                 VisionAudioAssembler.forModel(request, VISION_ONLY, cannotView));
     }
@@ -833,7 +833,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             var request = assembledAs(att, agent);
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + reloaded(att).videoSummary)),
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + reloaded(att).videoSummary)),
                     request);
             assertEquals(CAPTIONED_SUMMARY, reloaded(att).videoSummary);
             assertEquals(3, server.getRequestCount(), "two frames captioned, then the overview");
@@ -849,7 +849,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
             var request = assembledAs(att, agent);
 
-            assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + VIDEO_NOT_VIEWED)), request);
+            assertEquals(withQuestion(request, ChatMessage.user(asked() + "\n\n" + VIDEO_NOT_VIEWED)), request);
             assertEquals(0, server.getRequestCount());
             assertNull(reloaded(att).videoSummary);
         });
@@ -1065,6 +1065,14 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         return att;
     }
 
+    /** What the model is told of the clip {@link #videoAttachmentWithFile} made, whatever form it is sent in. */
+    private String clipNote = "";
+
+    /** The question as the model is sent it, with the clip's path. */
+    private String asked() {
+        return QUESTION + clipNote;
+    }
+
     private static String pathNote(MessageAttachment image) {
         return "\n[The image above is in your workspace at \"" + AttachmentService.workspaceRelativePath(image)
                 + "\" — use that path with the printer, documents or filesystem tools]";
@@ -1144,6 +1152,8 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         att.uuid = uuid;
         att.originalFilename = "clip.mp4";
         att.storagePath = agent.name + "/attachments/" + conv.id + "/" + uuid + ".mp4";
+        clipNote = "\n[The video sent here is in your workspace at \"attachments/" + conv.id + "/" + uuid + ".mp4\" — use "
+                + "that path with the documents or filesystem tools]";
         att.mimeType = "video/mp4";
         att.sizeBytes = Files.size(videoPath);
         att.kind = MessageAttachment.KIND_VIDEO;

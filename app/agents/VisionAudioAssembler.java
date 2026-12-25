@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
 import models.Agent;
+import models.ChannelType;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
@@ -391,11 +392,11 @@ public final class VisionAudioAssembler {
         // description instead of an image_url part it can't accept.
         var captionBlocks = supportsVision ? "" : collectCaptionBlocks(atts, access);
         // Counterpart to the two blocks above, which carry the file's path but are
-        // suppressed exactly when the model can consume that medium itself. Blank text
-        // beside audio marks a spoken turn (VoiceController passes ""); its WAV dies
-        // with the session, so naming it would cite a path that is about to vanish.
-        var mediaPaths = collectNativeMediaPathNotes(
-                atts, supportsAudio && !text.isBlank(), supportsVision);
+        // suppressed exactly when the model can consume that medium itself. A spoken
+        // utterance's WAV dies with its voice session, so naming it would cite a path
+        // that is about to vanish.
+        var mediaPaths = collectMediaPathNotes(atts, supportsAudio && !(text.isBlank() && inVoiceSession(msg)),
+                supportsVision);
         var combinedText = text + fileNotes + transcriptBlocks + captionBlocks + mediaPaths;
         STORED_TEXT.put(combinedText, text.length());
 
@@ -622,28 +623,36 @@ public final class VisionAudioAssembler {
         return transcriptBlocks.toString();
     }
 
+    private static boolean inVoiceSession(Message msg) {
+        return msg.conversation != null && ChannelType.VOICE.value.equals(msg.conversation.channelType);
+    }
+
     /**
-     * Workspace paths for media the model receives natively. Never the original
-     * filename — {@code mixedAttachmentsEmitOrderedContentParts} pins that a
+     * Workspace paths for the images and audio the model receives natively, and for every video: no form a video is sent
+     * in says where its file is, so a model could not name it to a tool, {@code subagent_spawn} included (JF-1006).
+     * Never the original filename — {@code mixedAttachmentsEmitOrderedContentParts} pins that a
      * natively-carried file's name stays out of the text part; the stored leaf is a
      * UUID, so the path itself is safe.
      */
-    private static String collectNativeMediaPathNotes(List<MessageAttachment> atts,
-                                                      boolean includeAudio, boolean includeImage) {
+    private static String collectMediaPathNotes(List<MessageAttachment> atts,
+                                                boolean includeAudio, boolean includeImage) {
         var notes = new StringBuilder();
         for (var a : atts) {
-            String kind;
+            String file;
             String tools;
             if (a.isImage() && includeImage) {
-                kind = "image";
+                file = "image above";
                 tools = "printer, documents or filesystem";
             } else if (a.isAudio() && includeAudio) {
-                kind = "audio";
+                file = "audio above";
                 tools = "documents, filesystem or diarize_audio";
+            } else if (a.isVideo()) {
+                file = "video sent here";
+                tools = "documents or filesystem";
             } else {
                 continue;
             }
-            notes.append("\n[The ").append(kind).append(" above is in your workspace at \"")
+            notes.append("\n[The ").append(file).append(" is in your workspace at \"")
                     .append(AttachmentService.workspaceRelativePath(a))
                     .append("\" — use that path with the ").append(tools).append(" tools]");
         }
