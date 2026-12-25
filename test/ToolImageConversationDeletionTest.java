@@ -9,6 +9,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
@@ -27,12 +28,14 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,6 +55,9 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
     private static final AtomicLong SHOT_TIME = new AtomicLong(1_700_000_000_000L);
 
     private static final int RACED_IMAGES = 300;
+    private static final int RACED_DELETES = 40;
+    private static final int RACED_DELETE_FILES = 300;
+    private static final Duration SHORT_WAIT = Duration.ofMillis(50);
 
     private final List<String> agentNames = new ArrayList<>();
 
@@ -414,6 +420,107 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         assertTrue(refusals.get() > 0, "no refused write ran beside the others");
     }
 
+    /** A refused write takes its file and folders back while the delete is listing the same workspace to remove it. */
+    @Test
+    void anAgentDeleteRemovesTheWholeWorkspaceWhileAToolKeepsSavingImagesThere() throws Exception {
+        var png = ToolImagesTest.png(4, 3);
+        var left = new ArrayList<String>();
+        var warnings = new ArrayList<String>();
+        var refusals = new AtomicInteger();
+        for (var round = 0; round < RACED_DELETES; round++) {
+            var agent = agent();
+            var conversation = conversation(agent, "web");
+            var workspace = AgentService.workspacePath(agent.name);
+            for (var i = 0; i < RACED_DELETE_FILES; i++) Files.writeString(workspace.resolve(i + ".txt"), "x");
+            var stop = new AtomicBoolean();
+            var tool = Thread.ofPlatform().start(() -> {
+                while (!stop.get()) {
+                    try {
+                        screenshot(agent, conversation, png);
+                    } catch (IOException _) {
+                        refusals.incrementAndGet();
+                    }
+                }
+            });
+            try {
+                EventLogger.captureForTest(() -> Tx.run(() -> AgentService.delete(Agent.findById(agent.id)))).stream()
+                        .filter(event -> "WARN".equals(event.level()))
+                        .forEach(event -> warnings.add(event.message()));
+            } finally {
+                stop.set(true);
+                tool.join();
+            }
+            if (Files.exists(workspace)) left.add(agent.name);
+        }
+        assertEquals(List.of(), left, "deleted agents whose workspace stayed");
+        assertEquals(List.of(), warnings);
+        assertTrue(refusals.get() > 0, "no refused write ran beside a delete");
+    }
+
+    @Test
+    void anAgentDeleteRemovesTheWorkspaceOnlyOnceAnImageWriteUnderWayThereEnds() throws Exception {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+        var deleting = Thread.ofPlatform().unstarted(() -> Tx.run(() -> AgentService.delete(Agent.findById(agent.id))));
+
+        whileAnImageWriteHolds(workspace, () -> {
+            deleting.start();
+            AwaitFixture.await().untilAsserted(() -> assertNull(Tx.run(() -> Agent.findById(agent.id))));
+            AwaitFixture.await().untilAsserted(() -> assertEquals(Thread.State.TIMED_WAITING, deleting.getState()));
+            assertTrue(Files.exists(workspace.resolve("AGENT.md")), "the workspace went from under the write");
+        });
+        deleting.join();
+
+        assertFalse(Files.exists(workspace));
+    }
+
+    /** A write can be held for good, as by a FIFO swapped in at its folder, which must not hold the delete with it. */
+    @Test
+    void anAgentDeleteRemovesTheWorkspaceOfAnImageWriteThatNeverEnds() throws Exception {
+        var agent = agent();
+        var workspace = AgentService.workspacePath(agent.name);
+
+        whileAnImageWriteHolds(workspace, () -> {
+            var events = EventLogger.captureForTest(() -> ToolImages.callWithLockWaitForTest(SHORT_WAIT, () -> {
+                Tx.run(() -> AgentService.delete(Agent.findById(agent.id)));
+                return null;
+            }));
+
+            assertEquals(List.of("Agent deleted"), events.stream().map(EventLogger.Captured::message).toList());
+            assertFalse(Files.exists(workspace));
+        });
+    }
+
+    @Test
+    void aScreenshotIsRefusedWhileAnotherImageWriteNeverEndsAndSavedOnceItHas() throws Exception {
+        var agent = agent();
+        var conversation = conversation(agent, "web");
+
+        whileAnImageWriteHolds(AgentService.workspacePath(agent.name), () -> {
+            var refused = assertThrows(IOException.class, () -> ToolImages.callWithLockWaitForTest(SHORT_WAIT,
+                    () -> screenshot(agent, conversation)));
+
+            assertEquals("the workspace stayed busy for too long", refused.getMessage());
+            assertEquals(List.of(), filesIn(agent));
+        });
+
+        assertEquals(List.of(screenshot(agent, conversation)), filesIn(agent));
+    }
+
+    /** The check reads committed rows alone: it never joins a transaction the write's caller holds open. */
+    @Test
+    void aScreenshotOfAConversationItsCallerHasNotCommittedIsRefusedAndMakesNoFolder() {
+        var agent = agent();
+
+        Tx.run(() -> {
+            var conversation = ConversationService.create(Agent.findById(agent.id), "web", "peer").id;
+            assertRefused(agent.name, ToolContext.withConversation(conversation, ToolImages::screenshotFile));
+            return null;
+        });
+
+        assertFalse(Files.exists(AgentService.workspacePath(agent.name).resolve(ToolImages.FOLDER)));
+    }
+
     @Test
     void anImageSavedBeforeItsAgentsDeleteCommitsGoesWithTheWorkspaceOnceItDoes() {
         var agent = agent();
@@ -451,6 +558,36 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
                 false, Agent.findById(root.id)));
         agentNames.add(subagent.name);
         return subagent;
+    }
+
+    /**
+     * Runs {@code body} while another thread holds {@code workspace} as an image write under way there does. It lets go
+     * after 30 s, so a wait that lost its bound fails its test rather than hang the run.
+     */
+    private static void whileAnImageWriteHolds(Path workspace, Executable body) throws Exception {
+        var holding = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var write = new FutureTask<>(() -> ToolImages.removeBetweenWrites(workspace, () -> {
+            holding.countDown();
+            try {
+                var _ = ended.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }), null);
+        Thread.ofPlatform().start(write);
+        try {
+            assertTrue(holding.await(30, TimeUnit.SECONDS));
+            body.execute();
+            assertFalse(write.isDone(), "the test waited for the write to end");
+        } catch (Exception | Error e) {
+            throw e;
+        } catch (Throwable t) {
+            throw new IllegalStateException(t);
+        } finally {
+            ended.countDown();
+        }
+        write.get(30, TimeUnit.SECONDS);
     }
 
     /** The name a screenshot took in a turn of {@code agent}'s whose conversation has been deleted since. */
@@ -500,10 +637,14 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
 
     /** A browser screenshot saved in a turn of {@code conversationId}, as the screenshot tools save one. */
     private static String screenshot(Agent agent, Long conversationId) throws IOException {
+        return screenshot(agent, conversationId, ToolImagesTest.png(4, 3));
+    }
+
+    private static String screenshot(Agent agent, Long conversationId, byte[] png) throws IOException {
         var clock = Clock.fixed(Instant.ofEpochMilli(SHOT_TIME.getAndIncrement()), ZoneOffset.UTC);
         var file = AppClock.callWith(clock, () -> ToolContext.withConversation(conversationId,
                 ToolImages::screenshotFile));
-        ToolImages.write(agent.name, file, ToolImagesTest.png(4, 3));
+        ToolImages.write(agent.name, file, png);
         return file;
     }
 

@@ -1,5 +1,6 @@
 package services;
 
+import agents.ToolImages;
 import com.google.gson.annotations.SerializedName;
 import mcp.LoosenedServerPrograms;
 import models.Agent;
@@ -17,10 +18,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -428,27 +431,55 @@ public final class WorkspaceFiles {
 
     /**
      * Depth-first removal that goes on past an entry it cannot delete and then throws the first such failure, so one
-     * stuck file leaves only itself and its parents behind. {@link Files#walk} does not follow symlinks, so a link is
-     * unlinked, not chased.
+     * stuck file leaves only itself and its parents behind. An entry something else deletes meanwhile counts as
+     * deleted. A link is unlinked, not chased.
      */
     private static void deleteRecursively(Path target) throws IOException {
-        if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
-            Files.delete(target);
-            return;
-        }
-        List<Path> paths;
-        try (Stream<Path> walk = Files.walk(target)) {
-            paths = walk.sorted(Comparator.reverseOrder()).toList();
-        }
         IOException first = null;
-        for (var path : paths) {
+        for (var path : contentsFirst(target)) {
             try {
-                Files.delete(path);
+                Files.deleteIfExists(path);
             } catch (IOException e) {
                 if (first == null) first = e;
             }
         }
         if (first != null) throw first;
+    }
+
+    /**
+     * {@code target} and everything under it in reverse order of path, which puts each folder after what it holds, no
+     * link followed. {@link Files#walk} would fail the whole listing over an entry deleted while it lists; this leaves
+     * that entry out.
+     *
+     * @throws UncheckedIOException when a folder cannot be read, as {@link Files#walk} throws it
+     */
+    private static List<Path> contentsFirst(Path target) throws IOException {
+        var paths = new ArrayList<Path>();
+        Files.walkFileTree(target, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                paths.add(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException e) {
+                return pastAMissingEntry(e);
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, @Nullable IOException e) {
+                paths.add(dir);
+                return e == null ? FileVisitResult.CONTINUE : pastAMissingEntry(e);
+            }
+
+            private static FileVisitResult pastAMissingEntry(IOException e) {
+                if (e instanceof NoSuchFileException) return FileVisitResult.CONTINUE;
+                throw new UncheckedIOException(e);
+            }
+        });
+        paths.sort(Comparator.reverseOrder());
+        return paths;
     }
 
     /**
@@ -1225,10 +1256,14 @@ public final class WorkspaceFiles {
     /**
      * Remove {@code dir}, the workspace of deleted agent {@code agentName}, best-effort: a failure is logged, not
      * thrown. Called once the delete has committed, which frees the name: an agent that has it again by now keeps the
-     * folder, whose files it already uses.
+     * folder, whose files it already uses. One whose create commits only after that check can lose files it wrote.
      */
     static void deleteWorkspaceDirectory(String agentName, Path dir) {
         if (!Files.exists(dir)) return;
+        ToolImages.removeBetweenWrites(dir, () -> deleteUnlessTakenAgain(agentName, dir));
+    }
+
+    private static void deleteUnlessTakenAgain(String agentName, Path dir) {
         try {
             if (Tx.inOwnTransaction(() -> Agent.count("name = ?1", agentName)) > 0) {
                 EventLogger.info(LOG_CATEGORY, "Kept the workspace of deleted agent %s: a new agent has its name"

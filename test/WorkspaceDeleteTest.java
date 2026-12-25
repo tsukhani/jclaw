@@ -11,12 +11,15 @@ import services.WorkspaceFiles;
 import services.WorkspaceFiles.DeleteOutcome;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.stream.Stream;
 
 /**
@@ -24,6 +27,8 @@ import java.util.stream.Stream;
  * agent directory under {@code workspace-test}, which earlier classes in the JVM fill too.
  */
 class WorkspaceDeleteTest extends UnitTest {
+
+    private static final int RACED_DELETES = 20;
 
     private String agentName;
     private Path root;
@@ -202,6 +207,36 @@ class WorkspaceDeleteTest extends UnitTest {
         assertEquals(agentName, Tx.run(() -> Agent.<Agent>findById(agent.id).name));
         assertTrue(Files.exists(root.resolve("AGENT.md")), "the agent is still there without its workspace");
         assertEquals(List.of(), events.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    /** A tool still at work for the agent deletes files of its own, some between the removal's listing and its delete. */
+    @Test
+    void anAgentDeleteRemovesAWorkspaceSomethingElseIsDeletingFilesFrom() throws Exception {
+        for (var round = 0; round < RACED_DELETES; round++) {
+            var agent = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1"));
+            var files = new ArrayList<Path>();
+            for (var i = 0; i < 300; i++) files.add(Files.writeString(root.resolve(i + ".txt"), "x"));
+            var rowsDeleted = new CountDownLatch(1);
+            var alsoDeleting = Thread.ofPlatform().start(() -> {
+                try {
+                    rowsDeleted.await();
+                    for (var file : files) Files.deleteIfExists(file);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            var events = EventLogger.captureForTest(() -> Tx.run(() -> {
+                AgentService.delete(Agent.findById(agent.id));
+                rowsDeleted.countDown();
+            }));
+            alsoDeleting.join();
+
+            assertEquals(List.of("Agent deleted"), events.stream().map(EventLogger.Captured::message).toList());
+            assertFalse(Files.exists(root), "the deleted agent's workspace stayed");
+        }
     }
 
     /** The commit frees the name, so a create can take it, and its folder, before the delete's removal runs. */

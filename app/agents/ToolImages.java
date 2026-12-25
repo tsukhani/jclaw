@@ -39,6 +39,7 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -48,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -119,8 +121,14 @@ public final class ToolImages {
     private static final Set<String> NAMED_SUBTYPES = Set.of("png", "jpeg", "gif", "bmp", "tiff", "webp", "svg", "avif",
             "heic", "heif", "jxl");
     private static final AtomicLong SEQUENCE = new AtomicLong();
-    /** One write at a time in a workspace: a refused one removes the folders it made, which another could be using. */
+    /**
+     * One write at a time in a workspace, and none while an agent's delete removes it: a refused write removes the
+     * folders it made, which another write or the removal could be using.
+     */
     private static final ConcurrentHashMap<Path, ReentrantLock> WRITE_LOCKS = new ConcurrentHashMap<>();
+    /** Past {@code db.pool.timeout} in production (5 s), the longest a write that is not stuck waits for its check. */
+    private static final Duration LOCK_WAIT = Duration.ofSeconds(10);
+    private static final ScopedValue<Duration> LOCK_WAIT_OVERRIDE = ScopedValue.newInstance();
     /**
      * Each message {@link #weave} built with pixels, by instance, and the same round as captions: a fallback without
      * vision is sent those in its place ({@link #withCaptions}).
@@ -308,13 +316,15 @@ public final class ToolImages {
      * named for a conversation or a task run that is gone by the time it is written is deleted again, and so are the
      * folders this made for it: a turn runs on past its conversation's delete, and a fire until its next check after
      * its task's, while the deletion's sweep has already passed. That check reads in a transaction of its own, so a
-     * conversation or a run the caller has not committed counts as gone. Call it with no transaction open: it waits for
-     * another write in the same workspace, whose check needs a connection the caller could be holding.
+     * conversation or a run the caller has not committed counts as gone. Call it with no transaction open: it waits, at
+     * most {@link #LOCK_WAIT}, for another write in the same workspace, whose check needs a connection the caller could
+     * be holding.
      *
      * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
      *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; when the
-     *                     file system cannot open a folder relative to another; or when {@code file} is named for a
-     *                     conversation or a task run that no longer exists
+     *                     file system cannot open a folder relative to another; when another write, or the workspace's
+     *                     removal, outlasts the wait; or when {@code file} is named for a conversation or a task run
+     *                     that no longer exists
      */
     public static void write(String agentName, String file, byte[] bytes) throws IOException {
         var name = file.startsWith(FOLDER + "/") ? file.substring(FOLDER.length() + 1) : "";
@@ -327,13 +337,51 @@ public final class ToolImages {
         } catch (SecurityException e) {
             throw new IOException(e.getMessage(), e);
         }
-        var lock = WRITE_LOCKS.computeIfAbsent(workspace, _ -> new ReentrantLock());
-        lock.lock();
+        var lock = writeLock(workspace);
+        if (!lockInTime(lock)) throw new IOException("the workspace stayed busy for too long");
         try {
             writeAndRecheck(agentName, workspace, file, Path.of(name), bytes);
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Runs {@code removal}, which removes {@code workspace}, between the {@link #write}s there. A write that outlasts
+     * {@link #LOCK_WAIT} is stuck, as on a FIFO ({@link #openFolder}), and does not hold it back.
+     */
+    public static void removeBetweenWrites(Path workspace, Runnable removal) {
+        var lock = writeLock(workspace);
+        var held = lockInTime(lock);
+        try {
+            removal.run();
+        } finally {
+            if (held) lock.unlock();
+        }
+    }
+
+    private static ReentrantLock writeLock(Path workspace) {
+        return WRITE_LOCKS.computeIfAbsent(workspace, _ -> new ReentrantLock());
+    }
+
+    private static boolean lockInTime(ReentrantLock lock) {
+        try {
+            return lock.tryLock(LOCK_WAIT_OVERRIDE.orElse(LOCK_WAIT).toNanos(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * Test seam: a {@link #write} or a {@link #removeBetweenWrites} inside {@code body} on this thread waits at most
+     * {@code wait} for a write under way in its workspace, in place of {@link #LOCK_WAIT}. {@code CapabilityRulesTest}
+     * fails the build if anything in {@code app/} calls it.
+     */
+    public static <T extends @Nullable Object, X extends Throwable> T callWithLockWaitForTest(
+            Duration wait, ScopedValue.CallableOp<T, X> body) throws X {
+        if (wait.isZero() || wait.isNegative()) throw new IllegalArgumentException("wait must be positive: " + wait);
+        return ScopedValue.where(LOCK_WAIT_OVERRIDE, wait).call(body);
     }
 
     private static void writeAndRecheck(String agentName, Path workspace, String file, Path path, byte[] bytes)
@@ -514,8 +562,8 @@ public final class ToolImages {
      * {@link #FOLDER} of {@code workspace}, the workspace and the folder each opened relative to the one above and never
      * through a link, and only once the handle above reads it as a folder: an open of a FIFO waits for a writer in
      * native code, where no cancel reaches. The JDK exposes no {@code O_DIRECTORY} or {@code O_NONBLOCK} for this open,
-     * so a FIFO swapped in during the few microseconds between that read and the open still holds it, and every later
-     * {@link #write} in the workspace behind it.
+     * so a FIFO swapped in during the few microseconds between that read and the open still holds it, and each later
+     * {@link #write} in the workspace is refused once it has waited {@link #LOCK_WAIT}.
      *
      * @throws NoSuchFileException when the workspace or the folder is absent
      * @throws IOException         when the file system cannot open a folder relative to another, or a link or a file of
