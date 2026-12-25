@@ -11,6 +11,7 @@ import channels.TelegramChannel;
 import channels.TelegramClientCache;
 import channels.TelegramForwardCoalesceBuffer;
 import channels.TelegramInboundTurn;
+import channels.TelegramSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -22,7 +23,6 @@ import models.Task;
 import models.TaskRun;
 import models.TelegramAnswer;
 import models.TelegramBinding;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +31,7 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
 import services.AgentService;
+import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.DeliveryDispatcher;
@@ -40,7 +41,6 @@ import services.Tx;
 import utils.AppClock;
 
 import java.lang.reflect.Method;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -865,6 +865,8 @@ class TelegramInboundTurnTest extends UnitTest {
                 return binding.id;
             });
             try {
+                // One forward has nothing to be joined to, so the window it waits out need not be the default second.
+                Tx.run(() -> ConfigService.set(TelegramSettings.FORWARD_COALESCE_WINDOW_MS, "50"));
                 mock.respondWith("getMe", 200, """
                         {"ok":true,"result":{"id":555,"is_bot":true,"first_name":"Clawdia","username":"jclaw_bot"}}""");
 
@@ -888,6 +890,7 @@ class TelegramInboundTurnTest extends UnitTest {
                         String.class).setParameter("id", conversationId).getResultList()));
                 AwaitFixture.awaitIdle(conversationId);
             } finally {
+                Tx.run(() -> ConfigService.delete(TelegramSettings.FORWARD_COALESCE_WINDOW_MS));
                 Tx.run(() -> {
                     TelegramBinding binding = TelegramBinding.findById(bindingId);
                     if (binding != null) binding.delete();
@@ -998,10 +1001,10 @@ class TelegramInboundTurnTest extends UnitTest {
                                      int answers) {
         TelegramInboundTurn.run(bindingId, token, "42", agent, message);
         long conversationId = conversationOf(agent);
-        Awaitility.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertEquals(answers,
+        AwaitFixture.await().untilAsserted(() -> assertEquals(answers,
                 (long) Tx.run(() -> Message.count("conversation.id = ?1 AND role = ?2 AND content = ?3",
                         conversationId, "assistant", answer))));
-        Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> !ConversationQueue.isBusy(conversationId));
+        AwaitFixture.awaitIdle(conversationId);
         return conversationId;
     }
 
@@ -1071,13 +1074,12 @@ class TelegramInboundTurnTest extends UnitTest {
         TelegramInboundTurn.run(bindingId, TOKEN, "42", agent, parsed(ownersDm("\"text\":\"is it time?\"")));
         assertTrue(model.called.await(30, TimeUnit.SECONDS), "the first DM's turn never reached the model");
         TelegramInboundTurn.run(bindingId, TOKEN, "42", agent, parsed(ownersDm("\"text\":\"and tomorrow?\"")));
-        Awaitility.await().atMost(Duration.ofSeconds(30))
-                .untilAsserted(() -> assertEquals(List.of(QUEUED_NOTICE), sentTexts()));
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(QUEUED_NOTICE), sentTexts()));
         model.release();
         long conversationId = conversationOf(agent);
-        Awaitility.await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertEquals(
+        AwaitFixture.await().untilAsserted(() -> assertEquals(
                 List.of(QUEUED_NOTICE, HeldModel.REPLY, HeldModel.REPLY), sentTexts()));
-        Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> !ConversationQueue.isBusy(conversationId));
+        AwaitFixture.awaitIdle(conversationId);
         return conversationId;
     }
 
