@@ -405,11 +405,12 @@ test("an image package says how the image came by it, and a Zulu one points at A
   ["https://www.azul.com/products/core/", "https://www.azul.com/downloads/", "https://launchpad.net/ubuntu/+source/glibc"]);
 });
 
-test("Playwright's ffmpeg is listed as copyleft-only and downloaded on first use", () => {
+test("Playwright's ffmpeg is listed as copyleft-only, downloaded on first use and read for both Macs, Windows and both Linux platforms", () => {
   const [ffmpeg, ...more] = inventory().components.filter((c) => c.kind === "first-use-download" && c.usedBy.includes("browser tool"));
   deepStrictEqual([more.length, ffmpeg.name, ffmpeg.license, ffmpeg.copyleftOnly, ffmpeg.install.startsWith("Downloaded on first use"), ffmpeg.licenseFrom],
     [0, "FFmpeg (Playwright build)", "LGPL-2.1-or-later", true, true,
-      "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip and ffmpeg-linux-arm64.zip for revision 1013"]);
+      "the build's own license text, read from ffmpeg-mac-arm64.zip, ffmpeg-mac.zip, ffmpeg-linux.zip, ffmpeg-linux-arm64.zip "
+        + "and ffmpeg-win64.zip for revision 1013"]);
 });
 
 test("the packages whose metadata declared no license on 2026-11-19 carry one now", () => {

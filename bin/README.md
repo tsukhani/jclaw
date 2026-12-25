@@ -710,13 +710,14 @@ the notices list it apart, in sections marked not in the release bundle (JF-519,
   FFmpeg's source builds take the license `libavutil` reports. Each package records how the image came by it
   (`installedAs`: the Ubuntu `base`, `named` by the image's build, or a `dependency` of the named ones in
   `dependencyOf`), from the image's history and apt's records.
-- `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for macOS arm64 and
-  for both Linux platforms the image runs on, and the builds in this machine's Playwright cache run with `-L`.
+- `playwright`: the ffmpeg revision the locked Playwright driver pins, read from Playwright's CDN for both macOS
+  platforms, Windows and both Linux platforms the image runs on, and the builds in this machine's Playwright cache run
+  with `-L`.
 - `sherpa`: the sherpa-onnx native library the JVM-native speech engine and the voice detector download on first use,
-  at the version `SherpaNative.VERSION` names, read from its GitHub release for the same three platforms; its JNI library
-  counts as carrying eSpeak NG when it holds eSpeak NG's internal functions and data-table names (JF-1097). The voices
-  `TtsJvmEngine` downloads carry eSpeak NG's data; they are too large to read through ranges, so the run checks only an
-  extracted copy this clone holds under `data/tts-models/sherpa/`.
+  at the version `SherpaNative.VERSION` names, read from its GitHub release for macOS arm64 and both Linux platforms;
+  its JNI library counts as carrying eSpeak NG when it holds eSpeak NG's internal functions and data-table names
+  (JF-1097). The voices `TtsJvmEngine` downloads carry eSpeak NG's data; they are too large to read through ranges, so
+  the run checks only an extracted copy this clone holds under `data/tts-models/sherpa/`.
 
 A component is `copyleftOnly` when every way to take its license includes a GPL, LGPL or AGPL license, any version,
 with or without an exception. The inventory records facts only: why JClaw puts a copyleft-only component in place is

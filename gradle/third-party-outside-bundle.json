@@ -188,8 +188,8 @@
       }
     },
     "playwright": {
-      "read": "2026-12-03",
-      "driver": "1.65.1",
+      "read": "2026-12-25",
+      "driver": "1.66.0",
       "revision": "1013",
       "cachedBuildsRead": [
         {
@@ -15732,7 +15732,7 @@
         "n7.0.1-playwright-build-1013"
       ],
       "license": "LGPL-2.1-or-later",
-      "licenseFrom": "the build's own license text, read from ffmpeg-mac-arm64.zip and ffmpeg-linux.zip and ffmpeg-linux-arm64.zip for revision 1013",
+      "licenseFrom": "the build's own license text, read from ffmpeg-mac-arm64.zip, ffmpeg-mac.zip, ffmpeg-linux.zip, ffmpeg-linux-arm64.zip and ffmpeg-win64.zip for revision 1013",
       "source": "https://github.com/microsoft/playwright/tree/main/browser_patches/ffmpeg",
       "usedBy": [
         "browser tool"

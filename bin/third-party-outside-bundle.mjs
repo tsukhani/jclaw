@@ -34,12 +34,14 @@ const WHOLE_READ_CAP = 200 * 1024 * 1024;
 const WHEEL_PLATFORMS = ["macos-arm64", "linux-x86_64"];
 const PYPI_SIMPLE = "https://pypi.org/simple";
 const PLAYWRIGHT_CDN = "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg";
-// linux-arm64 is the published image's second platform (IMAGE_PLATFORMS), which downloads its own build.
+// linux-arm64 is the published image's second platform (IMAGE_PLATFORMS), which downloads its own build; macos-x86_64
+// and windows-x86_64 are install.sh's Intel Mac and install.ps1's Windows, where Playwright gives ARM64 the win64 build.
 const PLAYWRIGHT_ZIPS = {
-  "macos-arm64": ["ffmpeg-mac-arm64.zip", "ffmpeg-mac"], "linux-x86_64": ["ffmpeg-linux.zip", "ffmpeg-linux"],
-  "linux-arm64": ["ffmpeg-linux-arm64.zip", "ffmpeg-linux"],
+  "macos-arm64": ["ffmpeg-mac-arm64.zip", "ffmpeg-mac"], "macos-x86_64": ["ffmpeg-mac.zip", "ffmpeg-mac"],
+  "linux-x86_64": ["ffmpeg-linux.zip", "ffmpeg-linux"], "linux-arm64": ["ffmpeg-linux-arm64.zip", "ffmpeg-linux"],
+  "windows-x86_64": ["ffmpeg-win64.zip", "ffmpeg-win64.exe"],
 };
-// The same three platforms, by sherpa-onnx's own names (services.voice.SherpaNative).
+// macos-arm64, linux-x86_64 and linux-arm64, by sherpa-onnx's own names (services.voice.SherpaNative).
 const SHERPA_PLATFORMS = ["osx-aarch64", "linux-x64", "linux-aarch64"];
 
 const USAGE = `Usage: node bin/third-party-outside-bundle.mjs [--only <sections>] [--image <ref>]
@@ -1299,6 +1301,7 @@ async function playwrightSection(log) {
   }
   const cache = browsersPath(process.env, process.platform, homedir());
   const local = [];
+  const thisMac = process.arch === "x64" ? "macos-x86_64" : "macos-arm64";
   if (cache && existsSync(cache)) {
     for (const dir of readdirSync(cache).filter((d) => /^ffmpeg-\d+$/.test(d)).sort()) {
       const bin = readdirSync(join(cache, dir)).find((f) => /^ffmpeg-(?:mac|linux)$/.test(f));
@@ -1306,8 +1309,8 @@ async function playwrightSection(log) {
       const r = run(join(cache, dir, bin), ["-hide_banner", "-L"], { encoding: "utf8", allowFailure: true });
       const license = ffmpegLicense(`${r.stdout}${r.stderr}`);
       local.push({ build: dir, license });
-      if (dir === `ffmpeg-${revision}` && license !== licenses["macos-arm64"] && process.platform === "darwin") {
-        problems.push(`the cached ${dir} reports ${license}, the CDN's build ${licenses["macos-arm64"]}`);
+      if (dir === `ffmpeg-${revision}` && license !== licenses[thisMac] && process.platform === "darwin") {
+        problems.push(`the cached ${dir} reports ${license}, the CDN's build ${licenses[thisMac]}`);
       }
     }
   }
@@ -1315,7 +1318,7 @@ async function playwrightSection(log) {
   if (!license) problems.push(`Playwright's ffmpeg ${revision}: no license read`);
   const component = {
     kind: "first-use-download", name: "FFmpeg (Playwright build)", versions: [...builds].sort(), license,
-    licenseFrom: `the build's own license text, read from ${Object.values(PLAYWRIGHT_ZIPS).map(([z]) => z).join(" and ")} for revision ${revision}`,
+    licenseFrom: `the build's own license text, read from ${listing(Object.values(PLAYWRIGHT_ZIPS).map(([z]) => z))} for revision ${revision}`,
     source: "https://github.com/microsoft/playwright/tree/main/browser_patches/ffmpeg", usedBy: ["browser tool"],
     install: "Downloaded on first use beside Chromium, when the browser tool first runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image",
   };
