@@ -1056,11 +1056,13 @@ took the string. What it cannot read exactly counts as a command line. That is a
 and `-i`, which macOS 27.2's env and uutils 0.10.0's apply in a different order; one env refuses, or the three read
 differently (a backslash ahead of a blank, a newline in a comment, a `-S` inside another); a `-S` that uutils' env leaves
 unsplit, running the next word, as in `-iS`, `-vvvS` and a shortened `--split`, or alone splits, as the value of another
-option or after a string that named the program; an option word after an assignment, which macOS 27.2's env ran as the
-program and uutils 0.10.0's read as `-S`; one after a lone `-`, which GNU's runs and macOS's reads, and a lone `-` after
-`--`, which macOS's runs and the others read as `-i`; an option no env here has; and uutils' `-f`, whose file may set
-`PATH`. Of 40,000 random lists of such words, each read exactly started the program, arguments, folder and variables
-read wherever GNU's or uutils' env started one, and macOS's too but for `--unset`, since it has no long options.
+option or after a string that named the program, the last not on a `#!` line that macOS's own `/usr/bin/env` or GNU's
+env, known by its file's name, starts on macOS, whose kernel parts the words that Linux's hands over as one; an option
+word after an assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read as `-S`; one after a lone
+`-`, which GNU's runs and macOS's reads, and a lone `-` after `--`, which macOS's runs and the others read as `-i`; an
+option no env here has; and uutils' `-f`, whose file may set `PATH`. Of 40,000 random lists of such words, each read
+exactly started the program, arguments, folder and variables read wherever GNU's or uutils' env started one, and macOS's
+too but for `--unset`, since it has no long options.
 What a script's `#!` line runs is judged as the same words are as the server's command (JF-859): a shell given a command
 line, as in `#!/usr/bin/env -S bash -c "…"` or `#!/bin/sh -c`, is refused at those saves, naming the script, and so is a
 uv run whose Python no absolute path names (below), as in `#!/usr/bin/env -S uv run --script`.

@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -170,6 +171,9 @@ public final class LoosenedServerPrograms {
      * {@code uenv} from Homebrew before 2026.
      */
     private static final Set<String> ENV_NAMES = Set.of("env", "genv", "gnuenv", "uu-env", "uenv");
+
+    private static final String MAC_ENV = "/usr/bin/env";
+    private static final Set<String> GNU_ENV_NAMES = Set.of("genv", "gnuenv");
 
     /**
      * env's one-letter options that take a value, the rest of their cluster or the next word, GNU's, uutils' and macOS's
@@ -706,7 +710,7 @@ public final class LoosenedServerPrograms {
     private static @Nullable Run unwrapped(Start start, Host host) {
         var run = command(start, host);
         while (!run.words().isEmpty() && nameOnAny(run, ENV_NAMES) != null) {
-            var env = new EnvReader(run.words(), run.env(), false).read();
+            var env = new EnvReader(run.words(), run.env(), true).read();
             if (!env.exact()) return null;
             var paths = Stream.concat(run.paths().stream(), env.paths().stream()).toList();
             run = new Run(env.words(), env.env(), paths, paths, env.folderFrom(run.folder()), true, null);
@@ -906,8 +910,18 @@ public final class LoosenedServerPrograms {
 
     /** The name of the file {@code run}'s program leads to on each of its PATHs, searched alone, as env may. */
     private static Stream<String> namesLedTo(Run run) {
+        return filesLedTo(run).map(Path::getFileName).filter(Objects::nonNull).map(Path::toString);
+    }
+
+    private static Stream<Path> filesLedTo(Run run) {
         return run.paths().stream().map(path -> found(run.program(), List.of(path), run.folder())).filter(Objects::nonNull)
-                .map(file -> SandboxHiddenRoots.canonical(file).getFileName()).filter(Objects::nonNull).map(Path::toString);
+                .map(SandboxHiddenRoots::canonical);
+    }
+
+    /** The file {@code run}'s program leads to where that is env, or its name where it is found nowhere; else null. */
+    private static @Nullable String envFile(Run run) {
+        if (nameOnAny(run, ENV_NAMES) == null) return null;
+        return filesLedTo(run).map(Path::toString).findFirst().orElse(run.program());
     }
 
     /** {@code name} as execvp finds it from {@code folder}: a path as given, or the first program on {@code paths}. */
@@ -984,8 +998,8 @@ public final class LoosenedServerPrograms {
     private static final class EnvReader {
         private final List<String> rest;
         private final Map<String, String> env;
-        /** Whether macOS's kernel parted these words, which uutils' env never sees so. */
-        private final boolean macLine;
+        /** Whether uutils' env may read these words, which alone splits a {@code -S} word past the program. */
+        private final boolean mayBeUutils;
         private final List<String> paths = new ArrayList<>();
         /** The last {@code PATH} set, or execvp's default where it was last cleared. */
         private @Nullable String inherited;
@@ -1000,10 +1014,10 @@ public final class LoosenedServerPrograms {
          * @param words env's own name, then the words it is given
          * @param env   the environment it is started with
          */
-        EnvReader(List<String> words, Map<String, String> env, boolean macLine) {
+        EnvReader(List<String> words, Map<String, String> env, boolean mayBeUutils) {
             rest = new ArrayList<>(words.subList(1, words.size()));
             this.env = new LinkedHashMap<>(env);
-            this.macLine = macLine;
+            this.mayBeUutils = mayBeUutils;
         }
 
         EnvRun read() {
@@ -1032,7 +1046,9 @@ public final class LoosenedServerPrograms {
                 }
             }
             if (optionsEnd < 0) optionsEnd = i;
-            if (optionsEnd < splitEnd && !macLine && rest.stream().skip(splitEnd).anyMatch(EnvReader::splits)) exact = false;
+            if (optionsEnd < splitEnd && mayBeUutils && rest.stream().skip(splitEnd).anyMatch(EnvReader::splits)) {
+                exact = false;
+            }
             return new EnvRun(rest.subList(i, rest.size()), env, paths, programFolders == null ? inherited : programFolders,
                     inherited, folder, exact);
         }
@@ -1947,7 +1963,7 @@ public final class LoosenedServerPrograms {
             } catch (IOException _) {
                 return null;
             }
-            return LoosenedServerPrograms.shebang(head, MAC, run.env(), name -> nameOnAny(run.running(name), ENV_NAMES) != null);
+            return LoosenedServerPrograms.shebang(head, MAC, run.env(), name -> envFile(run.running(name)));
         }
     }
 
@@ -1983,22 +1999,27 @@ public final class LoosenedServerPrograms {
      * Linux hands it the rest of the line as one argument, which {@code env} looks up whole unless it opens with an option,
      * and of a line lacking a newline in its 256 bytes keeps 255, starting it only where the interpreter's name ends inside
      * them (fs/binfmt_script.c; measured on Linux 7.0.14: env ran a program named by the cut argument, and one named
-     * {@code echo x} for {@code env echo x}). Where {@code isEnv} says the interpreter is env, {@link EnvReader} reads its
-     * words, {@code env} being the environment it is started with.
+     * {@code echo x} for {@code env echo x}). Where {@code envFile} gives the file the interpreter leads to, that is env,
+     * and {@link EnvReader} reads its words, {@code env} being the environment it is started with. Of the envs macOS
+     * starts, its own and GNU's hand the program a {@code -S} word that follows it, where uutils' splits that word too.
      */
-    public static @Nullable Shebang shebang(byte[] start, boolean mac, Map<String, String> env, Predicate<String> isEnv) {
+    public static @Nullable Shebang shebang(byte[] start, boolean mac, Map<String, String> env,
+            Function<String, @Nullable String> envFile) {
         var line = shebangLine(start, mac);
         if (line == null) return null;
         var words = Arrays.asList(SPACES_OR_TABS.split(line));
         var name = words.getFirst();
         if (!mac && words.size() > 1) words = List.of(name, trimSpacesAndTabs(line.substring(name.length())));
-        return new Shebang(name, words.subList(1, words.size()),
-                isEnv.test(name) ? new EnvReader(words, env, mac).read() : null);
+        var file = envFile.apply(name);
+        if (file == null) return new Shebang(name, words.subList(1, words.size()), null);
+        var mayBeUutils = !mac || !MAC_ENV.equals(file) && !GNU_ENV_NAMES.contains(baseName(file));
+        return new Shebang(name, words.subList(1, words.size()), new EnvReader(words, env, mayBeUutils).read());
     }
 
     /**
-     * The {@code #!} line {@code start} opens with, as {@link #shebang(byte[], boolean, Map, Predicate)} reads it: past the {@code #!},
-     * cut at a NUL and trimmed of spaces and tabs; null where the kernel starts no line, or the line names nothing.
+     * The {@code #!} line {@code start} opens with, as {@link #shebang(byte[], boolean, Map, Function)} reads it: past the
+     * {@code #!}, cut at a NUL and trimmed of spaces and tabs; null where the kernel starts no line, or the line names
+     * nothing.
      */
     private static @Nullable String shebangLine(byte[] start, boolean mac) {
         var limit = mac ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;

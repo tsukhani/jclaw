@@ -1015,7 +1015,8 @@ class LoosenedServerProgramsTest extends UnitTest {
      * escapes and a comment included, and one with a variable, an escape env refuses, an open quote or a second
      * {@code -S} is not; nor are an option none of them has, uutils' file of variables, an option after an assignment, a
      * line that names no program and one that names env again. macOS's kernel hands {@code -S} the next word alone, so a
-     * quote around a blank is left open there, and a variable past the program is that program's own word.
+     * quote around a blank is left open there, and a variable past the program is that program's own word. A later
+     * {@code -S} is too where macOS's own env or GNU's starts the line there, and is not read for any other.
      */
     @Test
     void anEnvLinesProgramIsToldOnlyWhereEveryEnvStartsTheSameOne() {
@@ -1051,6 +1052,22 @@ class LoosenedServerProgramsTest extends UnitTest {
                     .map(s -> s != null && s.exact() ? s.words().getFirst() : "?").toList());
         }
         assertEquals(cases, told);
+
+        var makes = new LinkedHashMap<String, Boolean>();
+        makes.put("/usr/bin/env", true);
+        makes.put("/opt/homebrew/bin/genv", true);
+        makes.put("/usr/bin/gnuenv", true);
+        makes.put("/opt/homebrew/bin/uu-env", false);
+        makes.put("/opt/homebrew/bin/uenv", false);
+        makes.put("/opt/tools/bin/env", false);
+        for (var later : List.of("-S", "-S/srv/y.js", "-S${X}", "-vS x", "--split-string=x")) {
+            var read = new LinkedHashMap<String, Boolean>();
+            for (var name : makes.keySet()) {
+                read.put(name, Objects.requireNonNull(shebang("#!" + name + " -S python3 " + later + "\n", true)).exact());
+            }
+            assertEquals(makes, read, later);
+        }
+        assertTrue(Objects.requireNonNull(shebang("#!/opt/homebrew/bin/uu-env -S python3 -u\n", true)).exact());
     }
 
     /**
@@ -1292,6 +1309,42 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
+     * JF-859: macOS's kernel parts a {@code #!} line's words, and uutils' env then splits a {@code -S} word after the
+     * string that named the program, where macOS's env and GNU's hand it to the program (measured with uutils 0.10.0 and
+     * GNU's 9.7 given the words so parted). So such a line is read exactly only for macOS's own env and for GNU's, by its
+     * file's name, and not for uutils' or an env of unknown make, as Homebrew's {@code uubin/env}, a link to its one
+     * program for all of uutils.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aSplitStringAfterTheProgramIsReadOnlyForAnEnvThatHandsItOn() throws IOException {
+        var other = root.resolve("other");
+        for (var name : List.of("genv", "gnuenv", "uu-env", "uenv", "uu-coreutils")) executable(other.resolve(name), ELF);
+        var gnubin = Files.createSymbolicLink(Files.createDirectories(root.resolve("gnubin")).resolve("env"),
+                other.resolve("genv"));
+        var uubin = Files.createSymbolicLink(Files.createDirectories(root.resolve("uubin")).resolve("env"),
+                other.resolve("uu-coreutils"));
+        var script = root.resolve("srv/server");
+        var start = new Start(script.toString(), List.of(), Map.of("PATH", root.toString()), false);
+        var expected = new LinkedHashMap<String, List<Path>>();
+        for (var env : List.of(Path.of("/usr/bin/env"), other.resolve("genv"), other.resolve("gnuenv"), gnubin)) {
+            expected.put(env + " -S python3 -S", List.of());
+        }
+        for (var env : List.of(other.resolve("uu-env"), other.resolve("uenv"), uubin)) {
+            expected.put(env + " -S python3 -S", List.of(script));
+            expected.put(env + " -S python3 -S${X}", List.of(script));
+            expected.put(env + " -S python3 -u", List.of());
+        }
+
+        var unread = new LinkedHashMap<String, List<Path>>();
+        for (var line : expected.keySet()) {
+            executable(script, "#!" + line + "\n");
+            unread.put(line, LoosenedServerPrograms.unreadScripts(start, host()));
+        }
+        assertEquals(expected, unread);
+    }
+
+    /**
      * JF-859: a script that names itself as its interpreter, and a {@code python3} on the server's {@code PATH} whose own
      * line has uv run it, lead back to themselves: each is followed only as deep as any interpreter is.
      */
@@ -1332,7 +1385,8 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     private static @Nullable Shebang shebang(String head, boolean mac) {
-        return LoosenedServerPrograms.shebang(head.getBytes(StandardCharsets.UTF_8), mac, Map.of(), "/usr/bin/env"::equals);
+        return LoosenedServerPrograms.shebang(head.getBytes(StandardCharsets.UTF_8), mac, Map.of(),
+                name -> name.endsWith("env") ? name : null);
     }
 
     /**
