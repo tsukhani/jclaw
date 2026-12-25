@@ -1422,6 +1422,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
     void onLinuxTheModelsShellOptionsRunNothingOutsideTheFence() throws IOException {
         assumeWorkingSandbox();
         assumeTrue(Files.isExecutable(Path.of("/bin/bash")), "no bash to read SHELLOPTS");
+        assumeFalse(new UnixSystem().getUid() == 0, "bash run as root takes no PS4 from its environment");
         ConfigService.set("shell.allowlist", "bash");
         var marker = hiddenMarker("ps4");
         var env = Map.of("SHELLOPTS", "xtrace", "PS4", "$(touch %s)".formatted(marker));
