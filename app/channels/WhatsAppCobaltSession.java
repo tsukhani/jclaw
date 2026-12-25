@@ -459,6 +459,12 @@ public final class WhatsAppCobaltSession {
                 .errorHandler(errorHandler(binding));
     }
 
+    /** Test-only: what {@link #connect} and {@link #resume} build a real connection from. Opens none, but making it
+     *  writes the session's first keys to {@link #sessionDir()}. */
+    public WebOptionsBuilder builderForTest(WhatsAppBinding binding) {
+        return builder(binding);
+    }
+
     private static void wireListeners(Long bindingId, Whatsapp wa) {
         if (!WIRED.add(wa)) return;
         wa.addLoggedInListener(w -> toCurrent(bindingId, s -> s.onLoggedIn(w)));

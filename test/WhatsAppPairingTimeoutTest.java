@@ -5,7 +5,9 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import it.auties.whatsapp.api.DisconnectReason;
 import it.auties.whatsapp.api.ErrorHandler;
+import it.auties.whatsapp.api.OptionsBuilder;
 import it.auties.whatsapp.api.QrHandler;
+import it.auties.whatsapp.api.WebOptionsBuilder;
 import it.auties.whatsapp.api.Whatsapp;
 import it.auties.whatsapp.controller.ControllerSerializer;
 import it.auties.whatsapp.model.jid.Jid;
@@ -37,7 +39,8 @@ import java.util.function.Consumer;
  * An unpaired WhatsApp-Web binding's pairing, with a stand-in for Cobalt's connection (JF-1265): the code the panel
  * gets, the empty folder every connection starts from, Cobalt's errors in the event log, the one reconnect when no code
  * comes within {@code %test.whatsapp.cobalt.pairingTimeoutMs} (300 ms), the panel's Pair again, and Cobalt's habit of
- * handing a later connection for the same session id the first one's instance, QR handler and listeners included.
+ * handing a later connection for the same session id the first one's instance, QR handler and listeners included. One
+ * test reads the builder a real connection starts from, for the error handler it gives Cobalt (JF-1279).
  *
  * <p>Every code is sent synchronously inside the stand-in's connect, before the session starts its wait, so no test
  * races the 300 ms timeout.
@@ -467,7 +470,37 @@ class WhatsAppPairingTimeoutTest extends FunctionalTest {
         assertEquals(List.of(cobaltsChoice), results);
     }
 
+    @Test
+    void theBuilderOfARealConnectionGivesCobaltTheHandlerThatLogsItsErrors() throws ReflectiveOperationException {
+        var cobaltsOwn = unconnectedCobalt();
+        var boom = new IllegalStateException("boom");
+        var results = new ArrayList<ErrorHandler.Result>();
+        var binding = seedWebBinding();
+        try {
+            var handler = handlerIn(new WhatsAppCobaltSession(binding.id).builderForTest(binding));
+            assertNotNull(handler, "the builder gave Cobalt no error handler");
+
+            var logged = EventLogger.captureForTest(
+                    () -> results.add(handler.handleError(cobaltsOwn, ErrorHandler.Location.LOGIN, boom)));
+
+            assertEquals(List.of(new EventLogger.Captured("WARN", "channel", binding.agent.name, "whatsapp",
+                    "WhatsApp-Web error for binding " + binding.id + " at LOGIN: boom", null)), logged);
+            assertEquals(List.of(ErrorHandler.toTerminal().handleError(cobaltsOwn, ErrorHandler.Location.LOGIN, boom)),
+                    results);
+        } finally {
+            // Waits for the keys Cobalt writes off this thread as the builder is made, then removes their folder.
+            WhatsAppCobaltRunner.deleted(binding.id);
+        }
+    }
+
     // --- helpers ---
+
+    /** Read from the builder's own field, as Cobalt 0.0.10 has no accessor for it. */
+    private static ErrorHandler handlerIn(WebOptionsBuilder builder) throws ReflectiveOperationException {
+        var field = OptionsBuilder.class.getDeclaredField("errorHandler");
+        field.setAccessible(true);
+        return (ErrorHandler) field.get(builder);
+    }
 
     /**
      * Stands in for Cobalt: records the session folder's files as each connection starts, runs the script with the

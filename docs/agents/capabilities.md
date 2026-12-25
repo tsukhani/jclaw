@@ -31,7 +31,9 @@ image write, or an agent delete's removal of its workspace, gives a write under 
 `WhatsAppCobaltSession.callWithConnectionForTest` (what
 a WhatsApp-Web binding's unpaired connections go to in place of Cobalt, which a session in test mode never reaches:
 the binding's first opened inside the call and its later ones on any thread, a request's or a retry's, until the call
-returns, as Cobalt's own instance outlives the session that built it, JF-1265), `JclawEditApprovals.callWithWaitForTest`
+returns, as Cobalt's own instance outlives the session that built it, JF-1265), `WhatsAppCobaltSession.builderForTest`
+(no binding: the builder a real connection starts from, which opens none, so a test reads the error handler it gives
+Cobalt, JF-1279), `JclawEditApprovals.callWithWaitForTest`
 (any positive wait before an unanswered request to edit JClaw's own files lapses, in place of
 `telegram.approval.timeout-seconds`, JF-339), `JclawEditApprovals.callWithPlayModeForTest` (the Play mode a
 request to edit JClaw's own files is judged in, in place of `Play.mode`, which the test runner starts in DEV, where
