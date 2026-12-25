@@ -38,11 +38,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -65,22 +67,11 @@ class ChannelReplyOrderTest extends UnitTest {
     /** Two paragraphs over Telegram's 4096-character cap, so the story goes out as two messages, (1/2) and (2/2). */
     private static final String STORY = "a".repeat(3000) + "\n\n" + "b".repeat(3000);
     private static final String BAD_REQUEST = "{\"error\":{\"message\":\"bad request\"}}";
-    private static final String MESSAGE_SENT =
-            "{\"ok\":true,\"result\":{\"message_id\":1,\"chat\":{\"id\":1,\"type\":\"private\"},\"date\":1,\"text\":\"mock\"}}";
     /**
-     * Telegram's round trip for each message sent. Against the local model stub, a next turn that started when the
-     * conversation was freed has its reply out well inside it.
+     * How long each of a slow channel's sends and uploads takes while the turn keeps its conversation. A turn that gives
+     * it up hands the waiting message on at once, and the send then stays open until the chat shows it: {@link #holdTheSend}.
      */
-    private static final long SEND_MS = 800;
-    /** Telegram's round trip for a file upload: a slow one, longer than a message send. */
-    private static final long UPLOAD_MS = 1_500;
-    /**
-     * Telegram's round trip for a picture's full-quality copy: long enough that, sent beside the closing line, it is
-     * still uploading when the next turn's reply would have gone out had the turn not waited for it.
-     */
-    private static final long COPY_UPLOAD_MS = 3_000;
-    /** How long a slow channel's ending send or file upload takes, in the sinks that stand in for one. */
-    private static final Duration SEND_WINDOW = Duration.ofSeconds(1);
+    private static final Duration SEND_WINDOW = Duration.ofMillis(250);
 
     private HttpServer llmServer;
     private String provider;
@@ -97,6 +88,10 @@ class ChannelReplyOrderTest extends UnitTest {
     private volatile boolean holdResumed;
     private final CountDownLatch resumedReached = new CountDownLatch(1);
     private final CountDownLatch resumedRelease = new CountDownLatch(1);
+    /** How many messages wait behind the turn whose reply is being sent, for as long as it keeps its conversation. */
+    private volatile int waiting = 1;
+    /** When set, a document is still uploading once this line's send is over, as a picture's full-quality copy can be. */
+    private volatile @Nullable String documentOutlasts;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -178,8 +173,7 @@ class ChannelReplyOrderTest extends UnitTest {
         firstReply = STORY + "\n\n[annealing.md](annealing.md)\n\nThat is the story.";
         AgentService.writeWorkspaceFile(agent().name, "annealing.md", "# Annealing");
         assertEquals(List.of("(1/2)", "(2/2)", "senddocument", "That is the story.", REPLY),
-                chatShownWithAMessageWaitingBehind(telegram ->
-                        telegram.respondWithDelay("sendDocument", 200, MESSAGE_SENT, UPLOAD_MS), 5));
+                chatShownWithAMessageWaitingBehind(5));
     }
 
     @Test
@@ -187,9 +181,9 @@ class ChannelReplyOrderTest extends UnitTest {
         // The picture goes out as a photo, and its full-quality copy as a document uploading beside the closing line.
         firstReply = STORY + "\n\n[chart.png](chart.png)\n\nThat is all.";
         AgentService.writeWorkspaceFile(agent().name, "chart.png", "png");
+        documentOutlasts = "That is all.";
         assertEquals(List.of("(1/2)", "(2/2)", "sendphoto", "That is all.", "senddocument", REPLY),
-                chatShownWithAMessageWaitingBehind(telegram ->
-                        telegram.respondWithDelay("sendDocument", 200, MESSAGE_SENT, COPY_UPLOAD_MS), 6));
+                chatShownWithAMessageWaitingBehind(6));
     }
 
     @Test
@@ -293,9 +287,10 @@ class ChannelReplyOrderTest extends UnitTest {
         holdResumed = true;
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
-            telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
+            waiting = 2;
             try {
                 var conversationId = conversation("telegram", PEER);
+                slowly(telegram, conversationId);
                 AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
                         id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null));
                 ConversationQueue.OperatorStop stop;
@@ -310,6 +305,7 @@ class ChannelReplyOrderTest extends UnitTest {
                     release.countDown();
                     assertTrue(resumedReached.await(30, TimeUnit.SECONDS),
                             "test precondition: the resumed turn reached the model");
+                    waiting = 1;
                     stop = ConversationQueue.stopOperatorTurn(conversationId, "telegram");
                 } finally {
                     release.countDown();
@@ -462,7 +458,7 @@ class ChannelReplyOrderTest extends UnitTest {
     }
 
     /**
-     * Runs {@code first} on a Telegram chat whose every send takes {@link #SEND_MS}, queues {@link #NEXT} once its model
+     * Runs {@code first} on a Telegram chat whose sends are {@link #slowly slow}, queues {@link #NEXT} once its model
      * call is under way, and returns the chat's messages in the order Telegram received them: a story part as its
      * marker, any other as its text.
      */
@@ -472,22 +468,21 @@ class ChannelReplyOrderTest extends UnitTest {
 
     /** {@link #chatWithAMessageWaitingBehind(FirstTurn)} that queues {@link #NEXT} with {@code enqueue}, when given. */
     private List<String> chatWithAMessageWaitingBehind(FirstTurn first, @Nullable Runnable enqueue) throws Exception {
-        return onTelegram(first, enqueue, _ -> { }, telegram -> {
+        return onTelegram(first, enqueue, telegram -> {
             awaitSent(telegram, 3);
             return sentTexts(telegram).stream().map(ChannelReplyOrderTest::label).toList();
         });
     }
 
     /**
-     * Runs a streamed Telegram turn on a chat set up by {@code setUp}, queues {@link #NEXT} behind it, and returns the
-     * first {@code count} messages in the order the chat shows them: the order Telegram answered their sends, a file
-     * as its upload method.
+     * Runs a streamed Telegram turn on a chat whose sends are {@link #slowly slow}, queues {@link #NEXT} behind it, and
+     * returns the first {@code count} messages in the order the chat shows them: the order Telegram answered their
+     * sends, a file as its upload method.
      */
-    private List<String> chatShownWithAMessageWaitingBehind(Consumer<MockTelegramServer> setUp, int count)
-            throws Exception {
+    private List<String> chatShownWithAMessageWaitingBehind(int count) throws Exception {
         return onTelegram((token, _) -> AgentRunner.processInboundForAgentStreaming(agent(), "telegram", PEER, ASK,
                         id -> new TelegramStreamingSink(token, PEER, agent(), id, "private", null, null)),
-                null, setUp, telegram -> {
+                null, telegram -> {
                     awaitShown(telegram, count);
                     return shown(telegram);
                 });
@@ -497,14 +492,12 @@ class ChannelReplyOrderTest extends UnitTest {
         List<String> read(MockTelegramServer telegram) throws Exception;
     }
 
-    private List<String> onTelegram(FirstTurn first, @Nullable Runnable enqueue, Consumer<MockTelegramServer> setUp,
-                                    ChatRead read) throws Exception {
+    private List<String> onTelegram(FirstTurn first, @Nullable Runnable enqueue, ChatRead read) throws Exception {
         try (var telegram = new MockTelegramServer()) {
             var token = bindTelegram(telegram);
-            telegram.respondWithDelay("sendMessage", 200, MESSAGE_SENT, SEND_MS);
-            setUp.accept(telegram);
             try {
                 var conversationId = conversation("telegram", PEER);
+                slowly(telegram, conversationId);
                 var failure = new AtomicReference<Throwable>();
                 var turn = Thread.ofVirtual().start(() -> {
                     try {
@@ -628,15 +621,14 @@ class ChannelReplyOrderTest extends UnitTest {
     }
 
     /**
-     * A channel's sink whose ending send takes as long as a slow channel's does: up to a second, or until a turn of the
-     * waiting message saves its request. It records the conversation's rows as it ends.
+     * A channel's sink whose ending send is a slow channel's: {@link #holdTheSend held open}, past the waiting message's
+     * request if a turn saves it early. It records the conversation's rows as it ends.
      */
-    private static final class SlowSink implements ChannelStreamingSink {
+    private final class SlowSink implements ChannelStreamingSink {
         private final Long conversationId;
         private final List<String> events = new ArrayList<>(); // guarded by this
         private final CountDownLatch ended = new CountDownLatch(1);
         private volatile List<String> rowsAtItsEnd = List.of();
-        private volatile @Nullable Throwable sendFailure;
         /** Run on the turn's thread as the sink starts to end, while the turn still owns its conversation. */
         volatile Runnable whileEnding = () -> { };
 
@@ -681,9 +673,12 @@ class ChannelReplyOrderTest extends UnitTest {
                 events.add(event);
             }
             whileEnding.run();
-            sendFailure = holdTheSend(conversationId);
-            rowsAtItsEnd = rows(conversationId);
-            ended.countDown();
+            try {
+                holdTheSend(conversationId, () -> rows(conversationId).contains("user " + NEXT));
+            } finally {
+                rowsAtItsEnd = rows(conversationId);
+                ended.countDown();
+            }
         }
 
         synchronized List<String> events() {
@@ -696,21 +691,18 @@ class ChannelReplyOrderTest extends UnitTest {
 
         void awaitEnd() throws InterruptedException {
             assertTrue(ended.await(30, TimeUnit.SECONDS), "the turn never ended its sink; heard " + events());
-            assertNull(sendFailure, "the sink's send");
         }
     }
 
     /**
-     * Slack, as {@link SlackStreamingSink} reaches it, whose file upload takes as long as a large one does: up to a
-     * second, or until a turn of the waiting message saves its request. It records the conversation's rows as the
-     * upload ends.
+     * Slack, as {@link SlackStreamingSink} reaches it, whose file upload is a large one's: {@link #holdTheSend held open},
+     * past the waiting message's request if a turn saves it early. It records the conversation's rows as the upload ends.
      */
-    private static final class SlowUploadSlacker implements SlackStreamingSink.Slacker {
+    private final class SlowUploadSlacker implements SlackStreamingSink.Slacker {
         private final Long conversationId;
         final List<String> uploaded = new CopyOnWriteArrayList<>();
         private final CountDownLatch uploadEnded = new CountDownLatch(1);
         volatile List<String> rowsAtUploadEnd = List.of();
-        private volatile @Nullable Throwable uploadFailure;
 
         SlowUploadSlacker(Long conversationId) {
             this.conversationId = conversationId;
@@ -752,15 +744,17 @@ class ChannelReplyOrderTest extends UnitTest {
         @Override public boolean uploadFile(String peerId, @Nullable String threadTs, File file, String displayName,
                                             @Nullable String caption) {
             uploaded.add(displayName);
-            uploadFailure = holdTheSend(conversationId);
-            rowsAtUploadEnd = rows(conversationId);
-            uploadEnded.countDown();
+            try {
+                holdTheSend(conversationId, () -> rows(conversationId).contains("user " + NEXT));
+            } finally {
+                rowsAtUploadEnd = rows(conversationId);
+                uploadEnded.countDown();
+            }
             return true;
         }
 
         void awaitUpload() throws InterruptedException {
             assertTrue(uploadEnded.await(30, TimeUnit.SECONDS), "the sink never uploaded the file");
-            assertNull(uploadFailure, "the sink's upload");
         }
     }
 
@@ -780,11 +774,19 @@ class ChannelReplyOrderTest extends UnitTest {
     /** The messages Telegram answered the sends of, in that order: a text as its {@link #label}, a file as its method. */
     private static List<String> shown(MockTelegramServer telegram) {
         return telegram.answered().stream()
-                .filter(r -> List.of("sendmessage", "sendphoto", "senddocument").contains(r.method().toLowerCase()))
-                .map(r -> r.method().equalsIgnoreCase("sendMessage")
-                        ? label(JsonParser.parseString(r.body()).getAsJsonObject().get("text").getAsString().strip())
-                        : r.method().toLowerCase())
+                .filter(ChannelReplyOrderTest::reachesTheChat)
+                .map(ChannelReplyOrderTest::shownAs)
                 .toList();
+    }
+
+    private static boolean reachesTheChat(MockTelegramServer.RecordedRequest request) {
+        return List.of("sendmessage", "sendphoto", "senddocument").contains(request.method().toLowerCase());
+    }
+
+    private static String shownAs(MockTelegramServer.RecordedRequest request) {
+        return request.method().equalsIgnoreCase("sendMessage")
+                ? label(JsonParser.parseString(request.body()).getAsJsonObject().get("text").getAsString().strip())
+                : request.method().toLowerCase();
     }
 
     private static void awaitShown(MockTelegramServer telegram, int count) {
@@ -801,21 +803,27 @@ class ChannelReplyOrderTest extends UnitTest {
         });
     }
 
+    /** Has {@code telegram} hold each message and file sent to the chat, but the waiting message's own reply. */
+    private void slowly(MockTelegramServer telegram, Long conversationId) {
+        telegram.beforeAnswering(request -> {
+            if (!reachesTheChat(request) || shownAs(request).equals(REPLY)) return;
+            var line = documentOutlasts;
+            if (line != null && request.method().equalsIgnoreCase("sendDocument")) {
+                AwaitFixture.await().until(() -> shown(telegram).contains(line));
+            }
+            holdTheSend(conversationId, () -> shown(telegram).contains(REPLY));
+        });
+    }
+
     /**
-     * Holds a send open for {@link #SEND_WINDOW}, as a slow channel's is, and returns what failed in that time:
-     * the waiting message's turn saving its request, which a turn still sending its reply must not let it do.
+     * Holds a send open for {@link #SEND_WINDOW}, as a slow channel does. If in that time a turn takes a message that
+     * should still be {@link #waiting}, the send stays open until {@code overtaken}, so what the test reads shows it.
      */
-    private static @Nullable Throwable holdTheSend(Long conversationId) {
-        try {
-            AwaitFixture.await().pollInterval(Duration.ofMillis(20))
-                    .during(SEND_WINDOW).atMost(SEND_WINDOW.plusSeconds(5))
-                    .failFast("the waiting message's turn saved its request while the reply was being sent",
-                            () -> rows(conversationId).contains("user " + NEXT))
-                    .until(() -> true);
-            return null;
-        } catch (Throwable t) {
-            return t;
-        }
+    private void holdTheSend(Long conversationId, Callable<Boolean> overtaken) {
+        long end = System.nanoTime() + SEND_WINDOW.toNanos();
+        BooleanSupplier taken = () -> ConversationQueue.getQueueSize(conversationId) < waiting;
+        AwaitFixture.await().until(() -> taken.getAsBoolean() || System.nanoTime() >= end);
+        if (taken.getAsBoolean()) AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(overtaken);
     }
 
     /** The conversation's rows in order, each as its role and content. */

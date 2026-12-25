@@ -13,6 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Embedded HTTP mock of the Telegram Bot API for integration tests (JCLAW-96).
@@ -57,6 +58,7 @@ public final class MockTelegramServer implements AutoCloseable {
     private final ConcurrentHashMap<String, java.util.Queue<CannedResponse>> sequences =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, java.util.Queue<CountDownLatch>> holds = new ConcurrentHashMap<>();
+    private volatile Consumer<RecordedRequest> beforeAnswer = _ -> { };
     private volatile long globalDelayMs = 0;
 
     public MockTelegramServer() throws IOException {
@@ -159,6 +161,11 @@ public final class MockTelegramServer implements AutoCloseable {
         holds.computeIfAbsent(methodName.toLowerCase(), _ -> new ConcurrentLinkedQueue<>()).add(release);
     }
 
+    /** Run {@code hold} on each recorded request before it is answered: the caller's send is in flight until it returns. */
+    public void beforeAnswering(Consumer<RecordedRequest> hold) {
+        beforeAnswer = hold;
+    }
+
     /** Global delay injected into every response. Use for the parallelism timing test. */
     public void delay(long delayMs) {
         this.globalDelayMs = delayMs;
@@ -227,7 +234,9 @@ public final class MockTelegramServer implements AutoCloseable {
             String body = new String(bodyBytes, StandardCharsets.UTF_8);
             String apiMethod = methodNameFromPath(path);
 
-            requests.add(new RecordedRequest(apiMethod, path, body));
+            var request = new RecordedRequest(apiMethod, path, body);
+            requests.add(request);
+            beforeAnswer.accept(request);
 
             var held = holds.get(apiMethod.toLowerCase());
             var release = held != null ? held.poll() : null;
@@ -259,7 +268,7 @@ public final class MockTelegramServer implements AutoCloseable {
             byte[] responseBytes = responseBody.getBytes(StandardCharsets.UTF_8);
 
             // Before the response goes out: once it has, the client may send its next request and have it answered.
-            answered.add(new RecordedRequest(apiMethod, path, body));
+            answered.add(request);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(status, responseBytes.length);
             try (var out = exchange.getResponseBody()) {

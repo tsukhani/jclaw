@@ -120,10 +120,11 @@ class ScrapeSidecarContractTest extends UnitTest {
         // permit, so one black-holed resolver would stall the render past the JVM's 120s
         // call timeout. Timing out must read as "not public", never as "allow".
         var out = probe("sidecar/stealth", """
-                import sys, json, time
+                import sys, json, os, time
                 sys.path.insert(0, sys.argv[1])
                 import serve
                 real = serve.is_public_host
+                # Far past the budget and then a yes, so a gate that waits the lookup out opens the route.
                 def never_answers(host):
                     time.sleep(30)
                     return True
@@ -136,7 +137,9 @@ class ScrapeSidecarContractTest extends UnitTest {
                 serve.is_public_host = real
                 print("PROBE:" + json.dumps({"allowed": allowed, "elapsed": elapsed,
                                   "budget": serve._RESOLVE_TIMEOUT_S,
-                                  "loopback": serve._host_allowed("127.0.0.1")}))
+                                  "loopback": serve._host_allowed("127.0.0.1")}), flush=True)
+                # A normal exit joins the resolver pool's threads, so it would wait out the abandoned lookup.
+                os._exit(0)
                 """);
         assertFalse(out.get("allowed").getAsBoolean(),
                 "a lookup that never answers must not open the page a route");

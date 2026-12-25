@@ -36,6 +36,9 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     private static final String AGENT = "bg-process-agent";
     private static final String CALLEE = "bg-process-callee";
 
+    /** Every command here ends in a background process that holds fd 3 until it is stopped, so any grace finds it. */
+    private static final Duration LEFT_RUNNING_GRACE = Duration.ofMillis(50);
+
     private ShellExecTool tool;
     private Agent agent;
 
@@ -374,7 +377,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     private String execIn(Agent owner, Long conversationId, String command) {
         var json = new com.google.gson.JsonObject();
         json.addProperty("command", command);
-        return ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), owner));
+        return ShellExecTool.callWithSentinelGraceForTest(LEFT_RUNNING_GRACE,
+                () -> ToolContext.withScope(conversationId, null, () -> tool.execute(json.toString(), owner)));
     }
 
     private BackgroundProcesses.Entry awaitListed(String command) {
