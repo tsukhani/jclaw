@@ -33,12 +33,14 @@ import utils.CircuitBreakers;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -692,6 +694,18 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         return state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING;
     }
 
+    /** Waits until {@code spawn} is parked on its child's future, and returns the state it is parked in. */
+    private static Thread.State stateOnceWaitingForItsChild(Thread spawn) {
+        var seen = new AtomicReference<Thread.State>();
+        AwaitFixture.await().alias("the spawn waits for its child").until(() -> {
+            seen.set(spawn.getState());
+            return (seen.get() == Thread.State.WAITING || seen.get() == Thread.State.TIMED_WAITING)
+                    && Arrays.stream(spawn.getStackTrace())
+                            .anyMatch(frame -> frame.getClassName().equals(CompletableFuture.class.getName()));
+        });
+        return seen.get();
+    }
+
     private String yieldInConversation(Long parentAgentId, Long conversationId, String argsJson) throws Exception {
         var resultRef = new AtomicReference<String>();
         var errorRef = new AtomicReference<Exception>();
@@ -1235,8 +1249,7 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
             var spawn = Thread.ofVirtual().start(() -> outcome.complete(agents.ToolContext.withScope(null, null, null,
                     turn, () -> SubagentSpawnTool.awaitFuture(future, 3600, 3600, run.id))));
             // The stop must reach the spawn while it waits on the child's future, not before the wait registers.
-            AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertEquals(
-                    Thread.State.TIMED_WAITING, spawn.getState(), "the spawn never waited on its child"));
+            stateOnceWaitingForItsChild(spawn);
             agents.TurnCancellation.cancel(turn);
 
             var result = outcome.get(10, java.util.concurrent.TimeUnit.SECONDS);
@@ -1598,6 +1611,102 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
                     "ceiling-timeout reason should mention the ceiling: " + outcome.terminalOutcome());
         } finally {
             stop.set(true);
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void aRunThatFellSilentIsCutAtItsCeilingWhenThatComesBeforeItsIdleBudgetEnds() {
+        Long runId = 90014L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        long silentFrom = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_800);
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                // Both budgets run on the wall clock, so no latch can stand in for the run's pace: its last activity
+                // comes before the first wait ends at 2 s, and moves the idle budget's end past the 3 s ceiling.
+                while (System.nanoTime() < silentFrom) {
+                    SubagentRegistry.touch(runId);
+                    SimulatedDelay.of(100);
+                }
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            var reason = "Subagent run exceeded the absolute 3-second ceiling";
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.TIMEOUT, reason, reason, false, false),
+                    SubagentSpawnTool.awaitFuture(future, 2, 3, runId));
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void aSpawnParksUntimedWhileItWaitsForItsChildAndWhileItGivesItTimeToStop() throws Exception {
+        SubagentSpawnTool.setStopGraceForTest(Duration.ofMinutes(1));
+        Long runId = 90015L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        var outcome = new CompletableFuture<SubagentSpawnTool.SyncRunOutcome>();
+        try {
+            var spawn = Thread.ofVirtual().start(
+                    () -> outcome.complete(SubagentSpawnTool.awaitFuture(future, 1, 1800, runId)));
+            assertEquals(Thread.State.WAITING, stateOnceWaitingForItsChild(spawn), "while the child works");
+            AwaitFixture.await().until(() -> SubagentRegistry.isCancelled(runId));
+            assertEquals(Thread.State.WAITING, stateOnceWaitingForItsChild(spawn), "while the child has time to stop");
+
+            future.completeExceptionally(new agents.RunCancelledException(runId));
+            var reason = "Subagent run exceeded its 1-second idle budget (no activity)";
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.TIMEOUT, reason, reason, false, false),
+                    outcome.get(30, TimeUnit.SECONDS));
+        } finally {
+            future.cancel(false);
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void aRunItsYieldWatchdogEndedReportsTheWatchdogsReasonNotASpentBudget() {
+        Long runId = 90017L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        try {
+            future.completeExceptionally(new TimeoutException("Yield timeout after 5s"));
+
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.TIMEOUT, "Yield timeout after 5s",
+                            "Yield timeout after 5s", false, false),
+                    SubagentSpawnTool.awaitFuture(future, 1, 1800, runId));
+            assertFalse(SubagentRegistry.isCancelled(runId), "a run that has ended is not asked to stop");
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    @Test
+    void anInterruptEndsTheWaitForAChildAsAFailureAndStaysSet() throws Exception {
+        Long runId = 90016L;
+        var future = new CompletableFuture<AgentRunner.RunResult>();
+        SubagentRegistry.register(runId, future);
+        var outcome = new CompletableFuture<SubagentSpawnTool.SyncRunOutcome>();
+        var stillInterrupted = new AtomicBoolean();
+        try {
+            // No row carries this run id, so the interrupted thread is at no database read.
+            var spawn = Thread.ofPlatform().daemon().start(() -> {
+                var result = SubagentSpawnTool.awaitFuture(future, 3600, 3600, runId);
+                stillInterrupted.set(Thread.currentThread().isInterrupted());
+                outcome.complete(result);
+            });
+            stateOnceWaitingForItsChild(spawn);
+            spawn.interrupt();
+
+            var reason = "Parent thread interrupted while awaiting subagent";
+            assertEquals(new SubagentSpawnTool.SyncRunOutcome("", SubagentRun.Status.FAILED, reason, reason, false, false),
+                    outcome.get(30, TimeUnit.SECONDS));
+            assertTrue(stillInterrupted.get(), "the caller still sees the interrupt");
+            assertFalse(future.isDone(), "the child's own future is left as it was");
+        } finally {
+            future.cancel(false);
             SubagentRegistry.unregister(runId);
         }
     }

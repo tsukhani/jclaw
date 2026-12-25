@@ -121,12 +121,10 @@ final class SubagentSyncRunner {
                 SubagentRegistry.kill(runId, SubagentSpawnTool.PARENT_STOPPED_REASON);
             });
              var _ = SubagentRegistry.waitingOn(List.of(runId))) {
-            // Activity only moves the idle budget's end later, so neither budget can run out before this wait does.
-            long untilABudgetEnds = Math.min(idleBudgetNanos, ceilingNanos);
-            while (true) {
-                try {
-                    return endedOutcome(future.get(untilABudgetEnds, TimeUnit.NANOSECONDS), runId);
-                } catch (TimeoutException _) {
+            try {
+                // Activity only moves the idle budget's end later, so neither budget can run out before this wait does.
+                long untilABudgetEnds = Math.min(idleBudgetNanos, ceilingNanos);
+                while (!endsWithin(future, untilABudgetEnds)) {
                     long elapsedNanos = System.nanoTime() - startNanos;
                     long idleNanos = SubagentRegistry.nanosSinceActivity(runId);
                     if (idleNanos < 0) idleNanos = elapsedNanos; // unregistered fallback
@@ -139,21 +137,32 @@ final class SubagentSyncRunner {
                                 "Subagent run exceeded the absolute %d-second ceiling".formatted(ceilingSeconds));
                     }
                     untilABudgetEnds = Math.min(idleBudgetNanos - idleNanos, ceilingNanos - elapsedNanos);
-                } catch (InterruptedException _) {
-                    Thread.currentThread().interrupt();
-                    var reason = "Parent thread interrupted while awaiting subagent";
-                    return new SyncRunOutcome("", SubagentRun.Status.FAILED, reason, reason, false, false);
-                } catch (CancellationException _) {
-                    // JCLAW-291: kill primitive canceled our Future. Registry already KILLED.
-                    return new SyncRunOutcome("", SubagentRun.Status.KILLED,
-                            parentStopped.get() ? SubagentSpawnTool.PARENT_STOPPED_REASON : killReason(runId), null,
-                            true, false);
-                } catch (ExecutionException ee) {
-                    return fromExecutionException(ee, runId);
                 }
+                return endedOutcome(future.get(), runId);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                var reason = "Parent thread interrupted while awaiting subagent";
+                return new SyncRunOutcome("", SubagentRun.Status.FAILED, reason, reason, false, false);
+            } catch (CancellationException _) {
+                // JCLAW-291: kill primitive canceled our Future. Registry already KILLED.
+                return new SyncRunOutcome("", SubagentRun.Status.KILLED,
+                        parentStopped.get() ? SubagentSpawnTool.PARENT_STOPPED_REASON : killReason(runId), null,
+                        true, false);
+            } catch (ExecutionException ee) {
+                return fromExecutionException(ee, runId);
             }
         } finally {
             relay.cancel(false);
+        }
+    }
+
+    /** Whether {@code future} ends within {@code nanos}, in whatever way; one still open is left open. */
+    private static boolean endsWithin(CompletableFuture<?> future, long nanos) throws InterruptedException {
+        try {
+            // completeOnTimeout runs on the JDK's delay scheduler, so a run's virtual thread parks untimed (JDK-8373224).
+            return future.handle((_, _) -> true).completeOnTimeout(false, nanos, TimeUnit.NANOSECONDS).get();
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -209,20 +218,12 @@ final class SubagentSyncRunner {
     private static SyncRunOutcome stopChildOnTimeout(
             CompletableFuture<AgentRunner.RunResult> future, Long runId, String reason) {
         SubagentRegistry.requestStop(runId);
-        long graceDeadline = System.nanoTime() + stopGrace.toNanos();
-        while (!future.isDone() && System.nanoTime() < graceDeadline) {
-            try {
-                future.get(200, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException _) {
-                // still unwinding — keep waiting within grace
-            } catch (InterruptedException _) {
-                // Restore the interrupt flag and stop waiting — don't swallow it
-                // (java:S2142); we then finalize the TIMEOUT outcome below.
-                Thread.currentThread().interrupt();
-                break;
-            } catch (Exception _) {
-                break; // child stopped (RunCancelled / cancellation / completion)
-            }
+        try {
+            endsWithin(future, stopGrace.toNanos());
+        } catch (InterruptedException _) {
+            // Restore the interrupt flag and stop waiting — don't swallow it
+            // (java:S2142); we then finalize the TIMEOUT outcome below.
+            Thread.currentThread().interrupt();
         }
         future.cancel(false);
         // JCLAW-424 (AC5): surface the child's partial output so the parent can
