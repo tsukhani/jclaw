@@ -20,6 +20,7 @@ import services.ConversationQueue;
 import services.ConversationService;
 import services.ConversationTopics;
 import services.ConversationTopics.Heading;
+import services.ConversationTopics.ReloadStep;
 import services.ConversationTopics.Unavailable;
 import services.EventLogger;
 import services.NotificationBus;
@@ -32,10 +33,13 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -476,6 +480,69 @@ class ConversationTopicsTest extends UnitTest {
         assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(6, 10)), stub.contents(stub.compaction, 1));
         assertEquals(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(5), "seeded"),
                 topic("A topic", seeded.lastIdOf(10), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    @Test
+    void aTurnsEndHeardInTheReloadButKeptOnlyOnceItIsDoneIsAnsweredByItsListener() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.END_HEARD)) {
+            awaitSummaryStartedBy(seeded.conversationId(), () -> {
+                restart(() -> held.endATurnUpTo(ReloadStep.END_HEARD, seeded));
+                assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the reload was told of no end");
+
+                held.letTheTurnGoOnFrom(ReloadStep.END_HEARD);
+                assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the listener answered it");
+            });
+        }
+        assertThePartWasSummarizedOnce(seeded);
+    }
+
+    @Test
+    void aTurnsEndTheReloadAnsweredIsNotAnsweredAgainByItsListener() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.END_KEPT)) {
+            awaitSummaryStartedBy(seeded.conversationId(),
+                    () -> restart(() -> held.endATurnUpTo(ReloadStep.END_KEPT, seeded)));
+            takeTheQuietCheckTheAnswerArmed(seeded);
+
+            held.letTheTurnGoOnFrom(ReloadStep.END_KEPT);
+
+            assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the listener answered it again");
+        }
+        assertThePartWasSummarizedOnce(seeded);
+    }
+
+    @Test
+    void aTurnsEndItsListenerAnsweredIsNotAnsweredAgainByTheReload() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.END_KEPT, ReloadStep.RELOAD_ENDED)) {
+            var reloaded = ConversationTopics.restartForTest(() -> held.endATurnUpTo(ReloadStep.END_KEPT, seeded));
+            held.awaitReached(ReloadStep.RELOAD_ENDED);
+            awaitSummaryStartedBy(seeded.conversationId(), () -> held.letTheTurnGoOnFrom(ReloadStep.END_KEPT));
+            takeTheQuietCheckTheAnswerArmed(seeded);
+
+            held.release(ReloadStep.RELOAD_ENDED);
+            reloaded.orTimeout(30, TimeUnit.SECONDS).join();
+
+            assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the reload answered it again");
+        }
+        assertThePartWasSummarizedOnce(seeded);
+    }
+
+    @Test
+    void aTurnThatEndsAsTheReloadIsDoneButHasAnsweredNoneIsAnswered() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.RELOAD_ENDED)) {
+            var reloaded = ConversationTopics.restartForTest(() -> {});
+            held.awaitReached(ReloadStep.RELOAD_ENDED);
+            awaitSummaryStartedBy(seeded.conversationId(), () -> {
+                endATurn(seeded);
+                held.release(ReloadStep.RELOAD_ENDED);
+                reloaded.orTimeout(30, TimeUnit.SECONDS).join();
+                assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the turn's end was answered");
+            });
+        }
+        assertThePartWasSummarizedOnce(seeded);
     }
 
     @Test
@@ -1327,6 +1394,85 @@ class ConversationTopicsTest extends UnitTest {
         assertTrue(ConversationQueue.tryAcquire(seeded.conversationId(),
                 new ConversationQueue.QueuedMessage("A turn", "web", "outline", agent)));
         ConversationQueue.releaseOwnership(seeded.conversationId());
+    }
+
+    /** Ten exchanges with a topic over the first five, so one part is due once a turn's end is answered. */
+    private Seeded seedAPartAfterATopic() {
+        var seeded = seed(withCompactionModel(), recent(), 10);
+        Tx.run(() -> storeTopic(seeded.conversationId(), "Webhook outage", seeded.lastIdOf(5)));
+        return seeded;
+    }
+
+    /** Runs the quiet check a turn's answered end armed, after which one is armed again only if the end is answered again. */
+    private static void takeTheQuietCheckTheAnswerArmed(Seeded seeded) {
+        awaitSummary(seeded.conversationId());
+        assertTrue(ConversationTopics.runQuietCheckForTest(seeded.conversationId()), "the turn's end was answered");
+        assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "nothing is left to wait for");
+    }
+
+    private void assertThePartWasSummarizedOnce(Seeded seeded) {
+        awaitSummary(seeded.conversationId());
+        assertEquals(List.of("The last topic's heading: Webhook outage" + exchanges(6, 10)), stub.contents(stub.compaction, 1));
+        assertEquals(List.of(new StoredTopic("Webhook outage", seeded.lastIdOf(5), "seeded"),
+                topic("A topic", seeded.lastIdOf(10), stub.compaction)), topics(seeded.conversationId()));
+    }
+
+    /** Holds the start's reload, or a turn's end it hears, at the steps given until the test lets each go on. */
+    private static final class HeldReload implements AutoCloseable {
+
+        private final Map<ReloadStep, CountDownLatch> reached = new EnumMap<>(ReloadStep.class);
+        private final Map<ReloadStep, CountDownLatch> released = new EnumMap<>(ReloadStep.class);
+        private CompletableFuture<Boolean> turn = CompletableFuture.completedFuture(true);
+
+        HeldReload(ReloadStep... steps) {
+            for (var step : steps) {
+                reached.put(step, new CountDownLatch(1));
+                released.put(step, new CountDownLatch(1));
+            }
+            ConversationTopics.hookReloadStepsForTest(step -> {
+                if (!reached.containsKey(step)) return;
+                reached.get(step).countDown();
+                goOnOnceReleased(step);
+            });
+        }
+
+        /** Never throws: a reload cut short here would never complete, and the next test's restart waits for it. */
+        private void goOnOnceReleased(ReloadStep step) {
+            try {
+                released.get(step).await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /** Ends a turn of the conversation on a thread of its own, and returns once it is held at {@code step}. */
+        void endATurnUpTo(ReloadStep step, Seeded seeded) {
+            turn = RaceFixture.fork(() -> {
+                endATurn(seeded);
+                return true;
+            });
+            awaitReached(step);
+        }
+
+        /** Releases the turn's thread held at {@code step}, and returns once its end is heard. */
+        void letTheTurnGoOnFrom(ReloadStep step) {
+            release(step);
+            turn.orTimeout(30, TimeUnit.SECONDS).join();
+        }
+
+        void awaitReached(ReloadStep step) {
+            RaceFixture.awaitLatch(reached.get(step));
+        }
+
+        void release(ReloadStep step) {
+            released.get(step).countDown();
+        }
+
+        @Override
+        public void close() {
+            released.values().forEach(CountDownLatch::countDown);
+            ConversationTopics.hookReloadStepsForTest(null);
+        }
     }
 
     private static Instant recent() {

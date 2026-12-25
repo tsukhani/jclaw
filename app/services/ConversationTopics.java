@@ -38,6 +38,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -255,7 +256,9 @@ public final class ConversationTopics {
             if (!(data.get("conversationId") instanceof Number id)) return;
             long conversationId = id.longValue();
             if (reloading) {
+                at(ReloadStep.END_HEARD);
                 ENDED_IN_RELOAD.add(conversationId);
+                at(ReloadStep.END_KEPT);
                 // Whichever takes it from the set answers it: the reload, or this listener once the reload has ended.
                 if (reloading || !ENDED_IN_RELOAD.remove(conversationId)) return;
             }
@@ -353,6 +356,7 @@ public final class ConversationTopics {
                                         .formatted(e.getMessage()));
                     } finally {
                         reloading = false;
+                        at(ReloadStep.RELOAD_ENDED);
                         List<Long> heard;
                         synchronized (ENDED_IN_RELOAD) {
                             heard = List.copyOf(ENDED_IN_RELOAD);
@@ -400,6 +404,31 @@ public final class ConversationTopics {
             RELOADED.set(started);
         }
         return started.copy();
+    }
+
+    /** Where a turn's end heard during the start's {@link #reload} and that reload's own end can pass each other. */
+    public enum ReloadStep {
+        /** On the publisher's thread: the end was heard as the reload ran, and is not kept for it yet. */
+        END_HEARD,
+        /** On the publisher's thread: the end is kept, and its listener has not yet looked whether the reload ended. */
+        END_KEPT,
+        /** On the reload's thread: it has ended, and has not yet taken the ends kept for it. */
+        RELOAD_ENDED
+    }
+
+    private static volatile @Nullable Consumer<ReloadStep> reloadStepHook;
+
+    /**
+     * Test seam: runs {@code hook} at each {@link ReloadStep}, on the thread that reached it, so a test can hold either
+     * side there; null runs nothing. A test puts null back.
+     */
+    public static void hookReloadStepsForTest(@Nullable Consumer<ReloadStep> hook) {
+        reloadStepHook = hook;
+    }
+
+    private static void at(ReloadStep step) {
+        var hook = reloadStepHook;
+        if (hook != null) hook.accept(step);
     }
 
     // The publisher's thread, or the timer's, must not wait on the database.
