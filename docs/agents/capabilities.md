@@ -165,6 +165,10 @@ hands each refusal to the suite's `SlackRefusalGuard`, which fails the test that
 `WorkspaceFiles.failPersonaWritesForTest` makes the next persona files a workspace write reaches fail with an I/O
 error, so a test sees a create whose own write fails after its folder exists (JF-1216; a process-global setter, listed
 since no hook in `app/` calls it).
+`TaskExecutor.callWithRunCheckHooksForTest` runs one hook in a task fire once its run is open, before a delete can find
+the fire, and one ahead of the fire's read of whether that run is still there, so a test deletes the task in between or
+fails the read. `TaskWriteService.failFireChecksForTest` fails in the database each read of which fires a delete left
+without a run (JF-945; a process-global setter, listed for the same reason).
 `SubagentSpawnTool.failChildSetupStepForTest` makes the next n children to reach the named setup
 step fail it in the database, `doomChildSetupForTest` dooms the next n children's setup transactions with a database
 error caught outside every step, and `failChildDiscardForTest` fails the next n deletes of what a spawn whose run row

@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-414: in-memory registry of in-flight {@link models.TaskRun}s and their
@@ -36,8 +37,12 @@ public final class TaskRunRegistry {
 
     private TaskRunRegistry() {}
 
-    /** A fire's cooperative-cancellation flag and when it last recorded activity (JCLAW-1567). */
-    private record Entry(AtomicBoolean cancel, AtomicLong lastActivityNanos) {}
+    /**
+     * A fire's cooperative-cancellation flag, when it last recorded activity (JCLAW-1567), and, once it has deleted its
+     * own task, that task's agent.
+     */
+    private record Entry(AtomicBoolean cancel, AtomicLong lastActivityNanos,
+                         AtomicReference<@Nullable Long> ownTaskDeleteAgent) {}
 
     /** taskRunId → its entry. Present iff the run is currently executing on this JVM. */
     private static final Map<Long, Entry> ACTIVE = new ConcurrentHashMap<>();
@@ -59,7 +64,8 @@ public final class TaskRunRegistry {
      *  entry is in the map. No-op on a null id. */
     public static void register(Long taskRunId) {
         if (taskRunId == null) return;
-        ACTIVE.put(taskRunId, new Entry(new AtomicBoolean(false), new AtomicLong(System.nanoTime())));
+        ACTIVE.put(taskRunId,
+                new Entry(new AtomicBoolean(false), new AtomicLong(System.nanoTime()), new AtomicReference<>()));
     }
 
     /** Remove the entry for {@code taskRunId}. Called from a {@code finally}
@@ -160,7 +166,22 @@ public final class TaskRunRegistry {
         return true;
     }
 
-    /** Snapshot of the currently-registered run ids. For tests + introspection. */
+    /**
+     * Record that the fire of {@code taskRunId} is deleting its own task, one of agent {@code agentId}'s, so its run is
+     * about to go and it goes on; null once that delete has rolled back. No-op when the run is not in flight here.
+     */
+    static void noteOwnTaskDelete(Long taskRunId, @Nullable Long agentId) {
+        var entry = ACTIVE.get(taskRunId);
+        if (entry != null) entry.ownTaskDeleteAgent().set(agentId);
+    }
+
+    /** The agent of the task the fire of {@code taskRunId} deleted, its own; null when it deleted none, or has ended. */
+    static @Nullable Long ownTaskDeleteAgent(Long taskRunId) {
+        var entry = ACTIVE.get(taskRunId);
+        return entry == null ? null : entry.ownTaskDeleteAgent().get();
+    }
+
+    /** Snapshot of the run ids in flight on this JVM. */
     public static Set<Long> activeRunIds() {
         return Set.copyOf(ACTIVE.keySet());
     }

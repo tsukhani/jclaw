@@ -16,6 +16,7 @@ import tools.MessageTool;
 import utils.AppClock;
 import utils.GsonHolder;
 
+import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -63,6 +64,14 @@ public final class TaskExecutor {
      */
     public static final int MAX_RUNS_PER_TASK = 10;
 
+    /** What the log says canceled a fire whose run is gone. */
+    private static final String TASK_DELETED = "canceled: its task was deleted";
+
+    /** What a test runs in a fire: before its run is registered, and ahead of the read that checks the run is there. */
+    private record RunCheckHooks(Runnable beforeRegister, Runnable beforeRead) {}
+
+    private static final ScopedValue<RunCheckHooks> RUN_CHECK_HOOKS_FOR_TEST = ScopedValue.newInstance();
+
     /**
      * Resolved-in-Tx capture of the task fields the agent loop needs.
      * Pulling them out in a short transaction guarantees the
@@ -74,6 +83,17 @@ public final class TaskExecutor {
      */
     private record PreparedFire(Agent agent, String userPrompt, @Nullable Set<String> allowedTools, String taskName,
                                 @Nullable String modelProvider, @Nullable String modelId) {}
+
+    /**
+     * Test seam: run {@code body} with {@code beforeRegister} run by each fire on this thread once its run is open and
+     * before a delete can find the fire, and {@code beforeRead} run ahead of the fire's read of whether its run is still
+     * there, in that read's transaction. A test deletes the task in between, or fails the read.
+     * {@code CapabilityRulesTest} fails the build if {@code app/} calls it.
+     */
+    public static <T extends @Nullable Object, X extends Throwable> T callWithRunCheckHooksForTest(
+            Runnable beforeRegister, Runnable beforeRead, CallableOp<T, X> body) throws X {
+        return ScopedValue.where(RUN_CHECK_HOOKS_FOR_TEST, new RunCheckHooks(beforeRegister, beforeRead)).call(body);
+    }
 
     /**
      * Run one fire of {@code task} and return the persisted TaskRun.
@@ -113,6 +133,7 @@ public final class TaskExecutor {
         // cancellation flag, which the tool loop polls at its checkpoints.
         // The finally below clears the slot on every terminal outcome —
         // normal completion, failure (rethrown), or cancel.
+        if (RUN_CHECK_HOOKS_FOR_TEST.isBound()) RUN_CHECK_HOOKS_FOR_TEST.get().beforeRegister().run();
         TaskRunRegistry.register(run.id);
         // JCLAW-803: bound this fire so a wedged agent loop can't run forever
         // (db-scheduler can't see a hung-but-heartbeating fire). On an idle limit
@@ -120,6 +141,11 @@ public final class TaskExecutor {
         // operator-cancel path uses; disarmed in the finally on any exit.
         final var deadline = TaskFireDeadline.arm(run.id);
         try (var _ = SubagentRegistry.stopWhenTaskRunCancelled(run.id)) {
+            var sink = new TaskRunSink(run);
+            // Once registered, not before: a delete that commits from here on finds this fire and cancels it, and one
+            // that committed earlier could not, so only a check made now misses neither (JF-945).
+            if (!runIsStillThere(task, sink)) return run;
+
             // JCLAW-21: lifecycle audit — TASK_STARTED bookmark. Operator
             // monitoring (JCLAW-22) reads these to render "running" pills
             // without depending on the heartbeat to catch up. Sibling
@@ -128,7 +154,6 @@ public final class TaskExecutor {
             TaskLifecycleEvents.recordStarted(task, run);
             BackgroundWork.announceTaskRun(run.id);
 
-            var sink = new TaskRunSink(run);
             sink.onStart();
 
             // Reminder short-circuit: payloadType="reminder" tasks are
@@ -154,6 +179,45 @@ public final class TaskExecutor {
             TaskFireDeadline.disarm(deadline, run.id);
             TaskRunRegistry.unregister(run.id);
         }
+    }
+
+    /**
+     * Whether the run {@code sink} writes to is still there, so the fire may go on. A fire that finds it gone lost it to
+     * a delete of its task or its agent and has nothing to undo: what it wrote went with the run. One that cannot read
+     * it cancels itself, since it could otherwise call the model for a deleted agent until its time limit; while JClaw
+     * stops, it is left for the next boot as any other fire is.
+     */
+    private static boolean runIsStillThere(Task task, TaskRunSink sink) {
+        var runId = sink.taskRunId();
+        try {
+            var there = Tx.run(() -> {
+                if (RUN_CHECK_HOOKS_FOR_TEST.isBound()) RUN_CHECK_HOOKS_FOR_TEST.get().beforeRead().run();
+                return TaskRun.count("id = ?1", runId) > 0;
+            });
+            if (!there) logCancel(runId, TASK_DELETED);
+            return there;
+        } catch (RuntimeException e) {
+            if (EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, e.toString());
+            EventLogger.warn("task", null, null,
+                    "TaskExecutor.runTask: task run %d canceled: could not check that its task still exists: %s"
+                            .formatted(runId, e.getMessage()));
+            closeCancelled(task, sink, "Canceled: could not check that its task still exists", true);
+            return false;
+        }
+    }
+
+    /**
+     * Close a canceled fire's run, still RUNNING, with {@code note}, and return its task from RUNNING to its alive state
+     * (ACTIVE for recurring, PENDING for one-shot) so it isn't stranded showing RUNNING. Only this fire was canceled:
+     * the recurring schedule and next-run time are untouched. {@code announce} as {@link TaskRunSink#onCancelled} has it.
+     */
+    private static void closeCancelled(Task task, TaskRunSink sink, String note, boolean announce) {
+        sink.onCancelled(note, announce);
+        leaveRunning(task.id, Task.initialStatusFor(task.type));
+    }
+
+    private static void logCancel(Long taskRunId, String cause) {
+        EventLogger.info("task", null, null, "TaskExecutor.runTask: task run %d %s".formatted(taskRunId, cause));
     }
 
     /**
@@ -393,14 +457,8 @@ public final class TaskExecutor {
             boolean timedOut = timeoutNote != null;
             if (!timedOut && EventLogger.isShuttingDown()) return leaveForNextBoot(task, sink, "a shutdown's cancel");
             // The operator's cancel endpoint announces its own cancel.
-            sink.onCancelled(timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
-            // The fire ended without completing; return the task from RUNNING to
-            // its alive state (ACTIVE for recurring, PENDING for one-shot) so it
-            // isn't stranded showing RUNNING. Only this fire was canceled — the
-            // recurring schedule / next-run time are untouched. Guarded.
-            leaveRunning(task.id, Task.initialStatusFor(task.type));
-            EventLogger.info("task", null, null, "TaskExecutor.runTask: task run %d %s"
-                    .formatted(sink.taskRunId(), cancelCause(timeoutNote, sink.taskRunId())));
+            closeCancelled(task, sink, timeoutNote != null ? timeoutNote : "Canceled by operator", timedOut);
+            logCancel(sink.taskRunId(), cancelCause(timeoutNote, sink.taskRunId()));
             return false;
         } catch (RuntimeException e) {
             // An interrupted model or tool call reads as transient, so rethrowing would retry the whole fire.
@@ -436,7 +494,7 @@ public final class TaskExecutor {
     private static String cancelCause(@Nullable String timeoutNote, Long taskRunId) {
         if (timeoutNote != null) return "canceled by its deadline: " + timeoutNote;
         // A task's delete cancels its fires once it commits, so a run gone by now went with its task.
-        if (Tx.run(() -> TaskRun.count("id = ?1", taskRunId)) == 0) return "canceled: its task was deleted";
+        if (Tx.run(() -> TaskRun.count("id = ?1", taskRunId)) == 0) return TASK_DELETED;
         return "canceled by operator";
     }
 

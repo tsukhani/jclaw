@@ -129,7 +129,7 @@ public final class AgentDeletionCascade {
         deleteAttachmentsAfterCommit(em, agent.parentAgent == null ? handOffIds : deletedConversationIds);
         // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
-        TaskWriteService.cancelFiresAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
+        TaskWriteService.cancelFiresAfterCommit();
         // Out-of-band cleanup, per subtree node — the cascade only governs rows
         // in FK-linked tables, never the filesystem, string-keyed config, or the
         // external Lucene index:

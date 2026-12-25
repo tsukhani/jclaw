@@ -12,12 +12,14 @@ import models.TaskRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.TaskExecutionHandler;
+import services.TaskExecutor;
 import services.Tx;
 import utils.CircuitBreakers;
 
@@ -119,6 +121,29 @@ class TaskFireShutdownTest extends FunctionalTest {
         assertEquals(List.of(), delivered(seeded));
     }
 
+    @Test
+    void aFireThatCannotReadWhetherItsRunIsThereWhileJClawStopsIsLeftRunningForTheNextStart() {
+        var seeded = seed();
+
+        var fired = fire(seeded, () -> {
+            EventLogger.markShuttingDown();
+            JPA.em().createNativeQuery("SELECT * FROM task_run_unreadable_in_test").getResultList();
+        });
+
+        assertNull(fired.thrown(), () -> "the failure handler, which would retry or fail it, must not run: "
+                + fired.thrown());
+        var runId = Tx.run(() -> ((TaskRun) TaskRun.find("task.id = ?1", seeded.taskId()).first()).id);
+        var logged = fired.events().stream().map(EventLogger.Captured::message).toList();
+        assertEquals(1, logged.size(), logged::toString);
+        assertTrue(logged.getFirst().startsWith("TaskExecutor.runTask: task run " + runId + " cut off by JClaw stopping ("),
+                logged::toString);
+        assertTrue(logged.getFirst().endsWith("); the next start closes it, not run again"), logged::toString);
+        assertEquals(List.of("RUNNING", "RUNNING"), Tx.run(() -> {
+            TaskRun run = TaskRun.findById(runId);
+            return List.of(run.status.name(), run.task.status.name());
+        }));
+    }
+
     private record Seeded(String agentName, long conversationId, long taskId) {}
 
     private record Fired(Throwable thrown, List<EventLogger.Captured> events) {}
@@ -150,6 +175,11 @@ class TaskFireShutdownTest extends FunctionalTest {
      * The shutdown latch is put back once it returns.
      */
     private static Fired fire(Seeded seeded) {
+        return fire(seeded, () -> {});
+    }
+
+    /** {@link #fire(Seeded)} with {@code beforeRead} run ahead of its read of whether its run is still there. */
+    private static Fired fire(Seeded seeded, Runnable beforeRead) {
         var instance = new TaskInstance<Void>(TaskExecutionHandler.TASK_NAME, Long.toString(seeded.taskId()));
         var ctx = new ExecutionContext(null, new Execution(Instant.now(), instance), null, null);
         var thrown = new AtomicReference<Throwable>();
@@ -157,7 +187,8 @@ class TaskFireShutdownTest extends FunctionalTest {
         var events = EventLogger.captureMatchingForTest(e -> seeded.agentName().equals(e.agentId()), _ -> {
             var thread = Thread.ofVirtual().start(() -> {
                 try {
-                    TaskExecutionHandler.buildTask().execute(instance, ctx);
+                    TaskExecutor.callWithRunCheckHooksForTest(() -> {}, beforeRead,
+                            () -> TaskExecutionHandler.buildTask().execute(instance, ctx));
                 } catch (Exception e) {
                     thrown.set(e);
                 }

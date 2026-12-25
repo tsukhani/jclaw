@@ -1,16 +1,15 @@
 package services;
 
 import com.google.gson.JsonObject;
-import jakarta.persistence.Query;
 import models.Agent;
 import models.Task;
+import models.TaskRun;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 import utils.AppClock;
 
 import java.util.List;
-import java.util.function.Consumer;
 
 /**
  * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for
@@ -24,6 +23,16 @@ import java.util.function.Consumer;
 public final class TaskWriteService {
 
     private TaskWriteService() {}
+
+    private static volatile boolean fireChecksFailForTest;
+
+    /**
+     * Test seam: whether each read of which fires lost their run fails inside the database, as when it cannot be read.
+     * Process-wide, so it reaches a read made on a thread of its own.
+     */
+    public static void failFireChecksForTest(boolean fail) {
+        fireChecksFailForTest = fail;
+    }
 
     // JSON body keys the write mapping reads. Guards in the controller keep
     // their own copies of the subset they validate.
@@ -243,15 +252,18 @@ public final class TaskWriteService {
     }
 
     /**
-     * {@link #deleteWithHistory(Task)}, sparing {@code callerRunId}, the run of a fire deleting its own task, as
-     * {@link #cancelFiresAfterCommit(String, Consumer, Long)} does.
+     * {@link #deleteWithHistory(Task)} called by the fire of run {@code callerRunId}, which is not canceled when it is
+     * its own task it deletes, so its later steps, such as telling someone it deleted the task, still run.
      */
     public static void deleteWithHistory(Task task, @Nullable Long callerRunId) {
         var taskId = task.id;
         final String taskIdParam = "taskId";
 
         var em = JPA.em();
-        cancelFiresAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId), callerRunId);
+        if (callerRunId != null && TaskRun.count("id = ?1 AND task.id = ?2", callerRunId, taskId) > 0) {
+            spareFireDeletingItsOwnTask(callerRunId, task.agent.id);
+        }
+        cancelFiresAfterCommit();
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
@@ -280,28 +292,54 @@ public final class TaskWriteService {
     }
 
     /**
-     * Cancels each fire in flight on this JVM of the task runs matching {@code taskRunWhere} once the caller's
-     * transaction commits, so it stops at its next check rather than running on, calling the model and saving images,
-     * for a run that is gone. Once it commits, not before: a delete that rolls back leaves its fires running, and a
-     * fire's cancellation finds its run gone and writes nothing, rather than racing the delete to write to its row.
-     * Call it before the runs go, with the predicate they are deleted by.
-     *
-     * @param taskRunWhere the JPQL predicate over {@code TaskRun r} the caller deletes by
-     * @param bind         binds that predicate's parameters
+     * Cancels each fire in flight on this JVM whose run is gone once the caller's transaction commits, so it stops at
+     * its next check rather than running on, calling the model and saving images, for a run that no longer exists.
+     * It looks once the delete has committed, not before: a fire can open its run while the delete is at work, and a
+     * delete that rolls back leaves its fires running. A fire that is not in flight yet by then finds its run gone
+     * itself, in {@link TaskExecutor#runTask}.
      */
-    public static void cancelFiresAfterCommit(String taskRunWhere, Consumer<Query> bind) {
-        cancelFiresAfterCommit(taskRunWhere, bind, null);
+    public static void cancelFiresAfterCommit() {
+        Tx.afterCommit(TaskWriteService::cancelFiresWhoseRunIsGone);
+    }
+
+    private static void cancelFiresWhoseRunIsGone() {
+        var active = TaskRunRegistry.activeRunIds();
+        if (active.isEmpty()) return;
+        List<Long> gone;
+        try {
+            gone = Tx.inOwnTransaction(() -> {
+                if (fireChecksFailForTest) {
+                    JPA.em().createNativeQuery("SELECT * FROM task_run_unreadable_in_test").getResultList();
+                }
+                var there = JPA.em().createQuery("SELECT r.id FROM TaskRun r WHERE r.id IN :ids", Long.class)
+                        .setParameter("ids", active).getResultList();
+                return active.stream().filter(id -> !there.contains(id) && !goesOnAfterItsOwnDelete(id)).toList();
+            });
+        } catch (RuntimeException e) {
+            // Thrown on, it would end the caller's later after-commit work, such as removing a deleted agent's workspace.
+            EventLogger.warn("task", null, null, ("Could not read which running task fires lost their run to a delete, "
+                    + "so none was canceled: %s").formatted(e.getMessage()));
+            return;
+        }
+        for (var runId : gone) TaskRunRegistry.requestCancel(runId);
     }
 
     /**
-     * {@link #cancelFiresAfterCommit(String, Consumer)}, sparing {@code callerRunId}, the run of a fire deleting its
-     * own task, so the fire's later steps, such as telling someone it deleted the task, still run.
+     * Whether the fire of {@code runId}, whose run is gone, deleted its own task and still has its agent. Read only once
+     * the run is found gone: the fire is noted before its delete commits, so no reader finds the one without the other.
      */
-    @SuppressWarnings("java:S2077") // taskRunWhere is a constant at every call site and its values arrive through bind
-    public static void cancelFiresAfterCommit(String taskRunWhere, Consumer<Query> bind, @Nullable Long callerRunId) {
-        var query = JPA.em().createQuery("SELECT r.id FROM TaskRun r WHERE " + taskRunWhere, Long.class);
-        bind.accept(query);
-        var runIds = query.getResultList().stream().filter(id -> !id.equals(callerRunId)).toList();
-        if (!runIds.isEmpty()) Tx.afterCommit(() -> runIds.forEach(TaskRunRegistry::requestCancel));
+    private static boolean goesOnAfterItsOwnDelete(Long runId) {
+        var agentId = TaskRunRegistry.ownTaskDeleteAgent(runId);
+        return agentId != null && Agent.count("id = ?1", agentId) > 0;
+    }
+
+    private static void spareFireDeletingItsOwnTask(Long runId, Long agentId) {
+        TaskRunRegistry.noteOwnTaskDelete(runId, agentId);
+        Tx.afterCompletion(committed -> {
+            if (committed) return;
+            TaskRunRegistry.noteOwnTaskDelete(runId, null);
+            // What fails this delete can be another of the same task, which passed this fire over when it committed.
+            cancelFiresWhoseRunIsGone();
+        });
     }
 }
