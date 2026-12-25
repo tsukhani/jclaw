@@ -837,6 +837,73 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of("high"), efforts());
     }
 
+    @Test
+    void aConversationSwitchedToTheRouterHasItsSideQuestionAskedAtTheChatClassEffort() {
+        routeChatTo(model.provider, HeldModel.THINKING_MODEL);
+        var convo = seed("web", "Plan the migration.", "Done.");
+        switchedTo(convo, ModelRouter.PROVIDER, ModelRouter.MODEL_ID);
+
+        btw(convo, ASK);
+
+        assertEquals(List.of(HeldModel.THINKING_MODEL), models(requests));
+        assertEquals(List.of("low"), efforts());
+    }
+
+    @Test
+    void aConversationSwitchedAwayFromTheRouterHasItsSideQuestionAskedAtTheAgentsThinkingMode() {
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+        agentThinksAt(convo, "high");
+        switchedTo(convo, model.provider, HeldModel.THINKING_MODEL);
+
+        btw(convo, ASK);
+
+        assertEquals(List.of(HeldModel.THINKING_MODEL), models(requests));
+        assertEquals(List.of("high"), efforts());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aSideQuestionFailedOverToAFallbackThatDoesNotThinkIsSentNoEffort(boolean routed) throws IOException {
+        var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
+        try (var fallback = recording(reachedTheFallback)) {
+            var convo = seedThinkingOnAModelThatRefuses(routed);
+            withFallback(convo, fallback.provider, HeldModel.OTHER_MODEL);
+
+            var result = btw(convo, ASK);
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + FALLBACK_ANSWER, result.responseText());
+            assertEquals(List.of(routed ? "low" : "high"), efforts(), "the model that refused");
+            assertEquals(List.of(HeldModel.OTHER_MODEL), models(reachedTheFallback));
+            assertFalse(reachedTheFallback.getFirst().has("reasoning_effort"));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "unset", value = {
+            "true, unset, medium, high, medium",
+            "true, high, low, high, high",
+            "true, high, low, medium, none",
+            "true, " + Conversation.THINKING_OFF + ", low, high, none",
+            "false, unset, medium, high, high",
+            "false, unset, low, medium, none"})
+    void aSideQuestionFailedOverToAThinkingFallbackIsAskedAtTheEffortThatModelOffers(boolean routed,
+            @Nullable String chosen, String lowest, String highest, String sent) throws IOException {
+        var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
+        try (var fallback = recording(reachedTheFallback)) {
+            fallback.thinkingAt(lowest, highest);
+            var convo = seedThinkingOnAModelThatRefuses(routed);
+            withFallback(convo, fallback.provider, HeldModel.THINKING_MODEL);
+            if (chosen != null) conversationThinksAt(convo, chosen);
+
+            var result = btw(convo, ASK);
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + FALLBACK_ANSWER, result.responseText());
+            assertEquals(1, requests.size(), "the agent's model was asked once");
+            assertEquals(List.of(HeldModel.THINKING_MODEL), models(reachedTheFallback));
+            assertEquals(List.of(sent), efforts(reachedTheFallback));
+        }
+    }
+
     // --- telling open pages, which re-read the thread and what the side answers cost ---
 
     @Test
@@ -1761,8 +1828,32 @@ class SideQuestionTest extends UnitTest {
         });
     }
 
+    /** The model {@code /model} chose in {@code convo}. */
+    private static void switchedTo(Conversation convo, String provider, String modelId) {
+        Tx.run(() -> {
+            Conversation row = Conversation.findById(convo.id);
+            row.modelProviderOverride = provider;
+            row.modelIdOverride = modelId;
+            row.save();
+        });
+    }
+
+    /** An agent at {@code high} on {@link HeldModel#THINKING_MODEL}, the router's pick when {@code routed}, which refuses. */
+    private Conversation seedThinkingOnAModelThatRefuses(boolean routed) {
+        if (routed) routeChatTo(model.provider, HeldModel.THINKING_MODEL);
+        var convo = seedAgentOn(routed ? ModelRouter.PROVIDER : model.provider,
+                routed ? ModelRouter.MODEL_ID : HeldModel.THINKING_MODEL, "web", "Plan the migration.", "Done.");
+        agentThinksAt(convo, "high");
+        answer = _ -> null;
+        return convo;
+    }
+
     /** The reasoning effort of each call {@link #model} received. */
     private List<String> efforts() {
+        return efforts(requests);
+    }
+
+    private static List<String> efforts(List<JsonObject> requests) {
         return requests.stream().map(r -> r.get("reasoning_effort").getAsString()).toList();
     }
 

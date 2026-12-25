@@ -86,7 +86,10 @@ public final class SideQuestion {
         }
     }
 
-    /** @param routedEffort the effort a router's pick reasons at; null when the model is no router's pick */
+    /**
+     * @param routedEffort the effort a router's pick, and a fallback that takes over from it, reasons at, fitted to the
+     *                     levels each offers; null when the model is no router's pick
+     */
     private record Target(LlmProvider provider, String modelId, @Nullable ReasoningEffort routedEffort,
                           LlmProvider.@Nullable Fallback fallback) {
 
@@ -188,14 +191,29 @@ public final class SideQuestion {
             // The refused call's failover sets it too, and says nothing of who answers this one.
             failedOver.set(false);
             try {
-                return LlmProvider.chatStreamedWithFailover(target.provider(), target.fallback(), target.modelId(),
-                        sent, null, maxTokens, thinking, channelType, () -> failedOver.set(true));
+                return LlmProvider.chatStreamedWithFailover(target.provider(),
+                        fallbackFor(agent, conversation, target, sent, maxTokens), target.modelId(), sent, null,
+                        maxTokens, thinking, channelType, () -> failedOver.set(true));
             } catch (LlmProvider.LlmException e) {
                 var downgraded = refusals.downgrade(agent, conversation, target.provider(), request, e);
                 if (downgraded == null) throw e;
                 request = downgraded;
             }
         }
+    }
+
+    /**
+     * The target's fallback for one call: sent {@code sent} with the media its model takes, at an effort that model
+     * offers, since a model that does not think can refuse one. The trim and {@code maxTokens} stay the target's (JF-948).
+     */
+    private static LlmProvider.@Nullable Fallback fallbackFor(Agent agent, Conversation conversation, Target target,
+                                                              List<ChatMessage> sent, @Nullable Integer maxTokens) {
+        var to = target.fallback();
+        if (to == null) return null;
+        var reshape = to.reshape();
+        return to.building(() -> FallbackTurn.callOn(conversation, to.provider(), to.modelId(),
+                () -> new LlmProvider.Fallback.Request(reshape == null ? sent : reshape.apply(sent), maxTokens,
+                        ModelResolver.resolveThinkingMode(agent, conversation, to.provider(), target.routedEffort()))));
     }
 
     /**
@@ -226,7 +244,7 @@ public final class SideQuestion {
 
     /**
      * The conversation's model as a turn resolves it, a router's pick for a router agent, else the agent's fallback;
-     * the fallback is a turn's, sent each request reshaped for its model.
+     * its own fallback is the agent's, which {@link #fallbackFor} makes each request for.
      */
     private static @Nullable Target target(Agent agent, Conversation conversation) {
         var configured = ModelOverrideResolver.configured(conversation, agent);
