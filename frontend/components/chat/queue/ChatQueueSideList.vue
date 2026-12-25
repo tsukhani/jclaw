@@ -14,6 +14,7 @@ import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
 import { firstWords, target, type MoveWhere } from '~/composables/useChatQueueActions'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
+import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime, isoWithOffset } from '~/utils/outline-time'
 import { itemRow, metaLine, metaTrigger, subBtn, subHead } from '~/utils/queue-classes'
@@ -70,19 +71,8 @@ const rows = computed(() => props.sides.map(side => ({
 })))
 
 // ── Moving (M1-25, M1-26) ──
-/** The control focus goes back to once a move re-renders the list: a moved node drops focus in Chromium. */
-let refocus: { id: number, el: HTMLElement | null } | null = null
-watch(() => props.sides, () => {
-  const want = refocus
-  if (!want) return
-  refocus = null
-  void nextTick(() => {
-    if (want.el?.isConnected && document.activeElement === want.el) return
-    const el = want.el?.isConnected
-      ? want.el
-      : list.value?.querySelector<HTMLElement>(`[data-side-id="${want.id}"] [data-testid="queue-item-handle"]`)
-    el?.focus()
-  })
+const { moving } = useFocusThroughMoves({
+  rows: () => props.sides, list: () => items.value, handleOf, dragging: () => drag.value?.active === true,
 })
 function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
   // Alt+arrows reach here without the handle's menu, which a reason already disables.
@@ -93,7 +83,7 @@ function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLE
   // A move that changes nothing is never sent, so its refocus would wait for the next unrelated read and take the focus
   // from wherever it is then: the composer, mid-sentence.
   if (from < 0 || to < 0 || to >= order.length || to === from) return
-  refocus = { id: side.id, el: keep }
+  moving(side.id, keep)
   emit('move', side, where)
 }
 function onItemKey(e: KeyboardEvent) {
@@ -144,18 +134,26 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
-  if (!d.active) d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
+  if (!d.active) {
+    // A finger's press moves no focus, so it can still be on a waiting or interrupted request's control: if that leaves
+    // mid-drag, the Queue section hands focus to a neighbor, and the rail scrolls to it under the finger.
+    if (document.activeElement?.closest('[data-item-id], [data-entry-id]')) handleOf(d.id)?.focus({ preventScroll: true })
+    d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
+  }
   d.active = true
   d.before = dropBefore(e.clientY, d.id)
 }
 function rowOf(id: number) {
   return items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"]`) ?? null
 }
+function handleOf(id: number) {
+  return rowOf(id)?.querySelector<HTMLElement>('[data-testid="queue-item-handle"]') ?? null
+}
 function handleBack(d: Drag) {
   if (!d.hadFocus) return
   void nextTick(() => {
     if (document.activeElement && document.activeElement !== document.body) return
-    rowOf(d.id)?.querySelector<HTMLElement>('[data-testid="queue-item-handle"]')?.focus()
+    handleOf(d.id)?.focus()
   })
 }
 function stopListening() {
@@ -218,6 +216,14 @@ function onFocusIn(e: FocusEvent) {
   const el = e.target as HTMLElement
   const row = el.closest<HTMLElement>('[data-side-id]')
   focusedIn = row ? { el, id: Number(row.dataset.sideId) } : null
+}
+function onFocusOut(e: FocusEvent) {
+  const el = e.target as HTMLElement
+  // Focus that left a control still on the page is the operator's to place, or a Queued drag's to give back. A window
+  // that loses focus fires this too, with the control still the active element: its focus is followed as before.
+  queueMicrotask(() => {
+    if (focusedIn?.el === el && el.isConnected && document.activeElement !== el) focusedIn = null
+  })
 }
 let shownIds = props.sides.map(s => s.id)
 watch([() => props.sides, () => props.notes], () => {
@@ -298,6 +304,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
           aria-label="Side conversations"
           class="px-2"
           @focusin="onFocusIn"
+          @focusout="onFocusOut"
         >
           <template
             v-for="({ side, subject, elapsed, at, full }, index) in rows"

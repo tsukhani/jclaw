@@ -10,6 +10,7 @@ import type { SideConversation } from '~/composables/useChatSides'
 import { useConfirm } from '~/composables/useConfirm'
 import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
 import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
+import { focusoutAsChromium } from './chromium-focusout'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
 import { until } from './until'
 
@@ -210,6 +211,7 @@ const moveMenuItems = () => document.querySelectorAll('[data-testid="queue-move-
 const focusedOn = (selector: string) => document.activeElement?.matches(selector) === true
 
 beforeEach(() => {
+  focusoutAsChromium()
   localStorage.clear()
   requests = []
   announced = []
@@ -1249,36 +1251,36 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
   })
 })
 
-describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)', () => {
-  const HANDLE = '[data-testid="queue-item-handle"]'
-  /** Requests 42, 43 and 44 laid out 70 px apart, their middles at 134, 204 and 274. */
-  async function mountRows() {
-    const w = await mountQueue({ attach: true })
-    w.findAll('[data-item-id]').forEach((row, i) => {
-      vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100 + i * 70, 280, 68))
-    })
-    return w
-  }
-  const pointer = (type: string, clientY = 0) => window.dispatchEvent(new PointerEvent(type, { clientY }))
-  /** Presses a request's handle, which focuses it as a browser's mousedown does, and drags it to `to`. */
-  async function drag(w: Wrapper, id: number, to: number) {
-    const handle = w.find(`[data-item-id="${id}"] ${HANDLE}`)
-    ;(handle.element as HTMLElement).focus()
-    await handle.trigger('pointerdown', { button: 0, clientY: 134 + (id - 42) * 70 })
-    pointer('pointermove', to)
-    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
-  }
-  async function reread() {
-    await rereadNow()
-    await settle()
-  }
-  /** The request whose control has focus and that control, or the element focus is on outside the line. */
-  const focusAt = () => {
-    const el = document.activeElement as HTMLElement
-    const row = el.closest<HTMLElement>('[data-item-id]')
-    return row ? `${row.dataset.itemId} ${el.dataset.action}` : el.dataset.testid ?? el.tagName
-  }
+const HANDLE = '[data-testid="queue-item-handle"]'
+/** Requests 42, 43 and 44 laid out 70 px apart, their middles at 134, 204 and 274. */
+async function mountRows(sides: SideConversation[] | null = null) {
+  const w = await mountQueue({ attach: true, sides })
+  w.findAll('[data-item-id]').forEach((row, i) => {
+    vi.spyOn(row.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100 + i * 70, 280, 68))
+  })
+  return w
+}
+const pointer = (type: string, clientY = 0) => window.dispatchEvent(new PointerEvent(type, { clientY }))
+/** Presses a request's handle and drags it to `to`. A mouse's press focuses the handle; a finger's moves no focus. */
+async function drag(w: Wrapper, id: number, to: number, by: 'mouse' | 'finger' = 'mouse') {
+  const handle = w.find(`[data-item-id="${id}"] ${HANDLE}`)
+  if (by === 'mouse') (handle.element as HTMLElement).focus()
+  await handle.trigger('pointerdown', { button: 0, clientY: 134 + (id - 42) * 70 })
+  pointer('pointermove', to)
+  await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+}
+async function reread() {
+  await rereadNow()
+  await settle()
+}
+/** The request or side whose control has focus and that control, or the element focus is on outside both lists. */
+const focusAt = () => {
+  const el = document.activeElement as HTMLElement
+  const row = el.closest<HTMLElement>('[data-item-id], [data-side-id]')
+  return row ? `${row.dataset.itemId ?? `side ${row.dataset.sideId}`} ${el.dataset.action}` : el.dataset.testid ?? el.tagName
+}
 
+describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)', () => {
   it('a reread mid-drag leaves focus off every other request, and Escape puts it back on the dragged one\'s handle', async () => {
     const w = await mountRows()
     await drag(w, 44, 200)
@@ -1409,6 +1411,208 @@ describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)',
     await reread()
 
     expect([focusAt(), ids(w)]).toEqual(['43 handle', ['42', '43']])
+  })
+})
+
+describe('ChatQueueSection: focus through a drag while the other list changes (JF-1293)', () => {
+  const answered: SideConversation = { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered',
+    at: '2026-12-05T07:34:12Z', reason: null }
+
+  it.each(['mouse', 'finger'] as const)('a side whose focused Include leaves mid-drag puts focus on no control until the %s drag ends, then on the dragged request\'s handle', async (by) => {
+    const w = await mountRows([answered])
+    ;(w.find('[data-side-id="9306"] [data-action="include"]').element as HTMLElement).focus()
+    await drag(w, 44, 290, by)
+
+    await w.setProps({ sides: [{ ...answered, state: 'included' }] })
+    await settle()
+    expect([focusAt(), w.find('[data-side-id="9306"] [data-action="include"]').exists()]).toEqual(['BODY', false])
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44'], []])
+  })
+
+  it('a request whose focused control leaves while a side is dragged with a finger puts focus on no control until the drag ends, then on the side\'s handle', async () => {
+    const w = await mountRows([answered])
+    ;(w.find('[data-item-id="42"] [data-action="pause"]').element as HTMLElement).focus()
+    await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('pointerdown', { button: 0, clientY: 400 })
+    pointer('pointermove', 420)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+
+    drainFirst()
+    await reread()
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['43', '44']])
+
+    pointer('pointerup', 420)
+    await settle()
+    expect(focusAt()).toBe('side 9306 handle')
+  })
+})
+
+describe('ChatQueueSection: focus after a move the server refuses (JF-1293)', () => {
+  const REFUSED = 'Couldn’t move it: JClaw couldn’t save it. Nothing changed.'
+  /** Lets the oldest held move go, refused. */
+  let refuseNext: () => void
+  beforeEach(() => {
+    const held: Array<() => void> = []
+    refuseNext = () => held.shift()!()
+    for (const id of [42, 43, 44]) {
+      override[`POST ${BASE}/${id}/move`] = async (event) => {
+        await new Promise<void>(resolve => held.push(resolve))
+        setResponseStatus(event, 500)
+        return { type: 'error', code: 'internal_error', message: 'boom' }
+      }
+    }
+  })
+  const shown = (w: Wrapper, order: string[]) => until(() => ids(w).join() === order.join())
+  const noteOf = (w: Wrapper, id: number) => textOf(w, `[data-item-id="${id}"] [data-testid="queue-item-note"] p`)
+  async function refuse(w: Wrapper, id: number) {
+    await until(() => requests.length > 0)
+    await settle()
+    refuseNext()
+    await until(() => noteOf(w, id) === REFUSED)
+    await settle()
+  }
+  const focusOn = (w: Wrapper, id: number, action: string) =>
+    (w.find(`[data-item-id="${id}"] [data-action="${action}"]`).element as HTMLElement).focus()
+  const alt = (key: 'ArrowUp' | 'ArrowDown') =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, altKey: true, bubbles: true, cancelable: true }))
+
+  it('a refused drop puts focus back on the request\'s handle in its old place, and so does a Retry refused again', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 120)
+    pointer('pointerup', 120)
+    await shown(w, ['44', '42', '43'])
+    await settle()
+    expect(focusAt()).toBe('44 handle')
+
+    await refuse(w, 44)
+    expect([focusAt(), ids(w), noteOf(w, 44)]).toEqual(['44 handle', ['42', '43', '44'], REFUSED])
+
+    focusOn(w, 44, 'retry')
+    ;(document.activeElement as HTMLElement).click()
+    await shown(w, ['44', '42', '43'])
+    await refuse(w, 44)
+    expect([focusAt(), ids(w), noteOf(w, 44)]).toEqual(['44 handle', ['42', '43', '44'], REFUSED])
+  })
+
+  it.each([
+    [44, 'ArrowUp', ['42', '44', '43']],
+    [43, 'ArrowDown', ['42', '44', '43']],
+  ] as const)('a refused Alt+arrow on %i\'s handle (%s) leaves focus there', async (id, key, order) => {
+    const w = await mountRows()
+    focusOn(w, id, 'handle')
+    alt(key)
+    await shown(w, [...order])
+
+    await refuse(w, id)
+
+    expect([focusAt(), ids(w)]).toEqual([`${id} handle`, ['42', '43', '44']])
+  })
+
+  it('a refused Alt+arrow pressed on another control of the request leaves focus on that control', async () => {
+    const w = await mountRows()
+    focusOn(w, 43, 'cancel')
+    alt('ArrowDown')
+    await shown(w, ['42', '44', '43'])
+
+    await refuse(w, 43)
+
+    expect([focusAt(), ids(w)]).toEqual(['43 cancel', ['42', '43', '44']])
+  })
+
+  it('a refused choice from the Move menu puts focus on the request\'s handle', async () => {
+    const w = await mountRows()
+    focusOn(w, 44, 'handle')
+    await w.find(`[data-item-id="44"] ${HANDLE}`).trigger('keydown', { key: 'Enter' })
+    await until(() => moveMenuItems() === 4)
+    document.querySelector<HTMLElement>('[data-testid="queue-move-menu"] [role="menuitem"]')!.click()
+    await shown(w, ['44', '42', '43'])
+
+    await refuse(w, 44)
+
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44'],
+      [{ method: 'POST', path: `${BASE}/44/move`, body: { to: 0, order: [42, 43, 44] } }]])
+  })
+
+  function elsewhere() {
+    const el = document.createElement('textarea')
+    el.dataset.testid = 'composer'
+    document.body.appendChild(el)
+    onTestFinished(() => el.remove())
+    return el
+  }
+
+  it('focus taken out of the section before the refusal stays where it was put', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 120)
+    pointer('pointerup', 120)
+    await shown(w, ['44', '42', '43'])
+    await settle()
+    elsewhere().focus()
+
+    await refuse(w, 44)
+
+    expect([focusAt(), ids(w)]).toEqual(['composer', ['42', '43', '44']])
+  })
+
+  it('focus taken to another request before the refusal stays on its control, though the refusal moves that row', async () => {
+    const w = await mountRows()
+    focusOn(w, 44, 'handle')
+    alt('ArrowUp')
+    await shown(w, ['42', '44', '43'])
+    await settle()
+    focusOn(w, 43, 'pause')
+
+    await refuse(w, 44)
+
+    expect([focusAt(), ids(w)]).toEqual(['43 pause', ['42', '43', '44']])
+  })
+
+  it('focus taken out of the section while a second move waits for the first stays there when both are refused', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 120)
+    pointer('pointerup', 120)
+    await shown(w, ['44', '42', '43'])
+    await settle()
+    focusOn(w, 43, 'handle')
+    alt('ArrowUp')
+    elsewhere().focus()
+
+    await refuse(w, 44)
+    expect(focusAt()).toBe('composer')
+    await until(() => requests.length === 2)
+    await refuse(w, 43)
+
+    expect([focusAt(), ids(w), requests.map(r => r.path)]).toEqual(['composer', ['42', '43', '44'],
+      [`${BASE}/44/move`, `${BASE}/43/move`]])
+  })
+
+  it('a read of the line that moves nothing leaves its focused control alone, so the rail stays where it was scrolled', async () => {
+    const w = await mountRows()
+    focusOn(w, 44, 'handle')
+    const focus = vi.spyOn(document.activeElement as HTMLElement, 'focus')
+
+    await reread()
+
+    expect([focusAt(), focus.mock.calls.length]).toEqual(['44 handle', 0])
+  })
+
+  it('a refusal that arrives during the next drag leaves focus on no control until that drag ends', async () => {
+    const w = await mountRows()
+    focusOn(w, 44, 'handle')
+    alt('ArrowUp')
+    await shown(w, ['42', '44', '43'])
+    focusOn(w, 43, 'handle')
+    alt('ArrowUp')
+    await drag(w, 42, 150)
+
+    await refuse(w, 44)
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointercancel')
+    await settle()
+    expect(focusAt()).toBe('42 handle')
   })
 })
 

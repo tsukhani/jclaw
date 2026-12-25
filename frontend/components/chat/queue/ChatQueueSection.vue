@@ -41,6 +41,7 @@ import {
   type QueueVerb,
   type UseChatQueueActions,
 } from '~/composables/useChatQueueActions'
+import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
@@ -195,27 +196,13 @@ const queuedOpen = ref(true)
 
 // ── Moving ──
 const listEl = ref<HTMLElement | null>(null)
-/** The control focus goes back to once a move re-renders the line: a moved node drops focus in Chromium. */
-let refocus: { id: number, el: HTMLElement | null } | null = null
-watch(items, () => {
-  const want = refocus
-  if (!want) return
-  refocus = null
-  void nextTick(() => {
-    if (want.el?.isConnected && document.activeElement === want.el) return
-    const el = want.el?.isConnected
-      ? want.el
-      : listEl.value?.querySelector<HTMLElement>(`[data-item-id="${want.id}"] [data-testid="queue-item-handle"]`)
-    el?.focus()
-  })
+const handleOf = (id: number) =>
+  listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`) ?? null
+const { moving } = useFocusThroughMoves({
+  rows: items, list: () => listEl.value, handleOf, dragging: () => drag.value?.active === true,
 })
 function moveItem(item: QueueLineItem, where: MoveWhere | number, keep: HTMLElement | null = null) {
-  const mine = { id: item.id, el: keep }
-  refocus = mine
-  void actions.move(item, where).finally(() => {
-    // A move that changed nothing re-rendered nothing; left set, this would pull focus back on the next read's render.
-    if (refocus === mine) refocus = null
-  })
+  void actions.move(item, where).finally(moving(item.id, keep))
 }
 function onItemKey(e: KeyboardEvent) {
   if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
@@ -382,6 +369,9 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
+  // A finger's press moves no focus, so it can still be on a side's control: if that leaves mid-drag, the Side list
+  // hands focus to the side's handle, and the rail scrolls to it under the finger.
+  if (!d.active && document.activeElement?.closest('[data-side-id]')) handleOf(d.id)?.focus({ preventScroll: true })
   d.active = true
   d.before = dropBefore(e.clientY, d.id)
 }

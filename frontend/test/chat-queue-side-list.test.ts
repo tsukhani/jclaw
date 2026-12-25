@@ -3,6 +3,7 @@ import { mountSuspended } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
+import { focusoutAsChromium } from './chromium-focusout'
 
 /**
  * M1-21..M1-23, M1-72: the Queue's Side subpanel (JF-233), as the mockup's `queue-all-paused` state draws every state
@@ -23,6 +24,7 @@ const INCLUDED: SideConversation = { id: 9302, title: 'List the cron jobs on thi
   state: 'included', at: '2026-12-05T07:29:05Z', reason: null }
 
 beforeEach(() => {
+  focusoutAsChromium()
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   vi.setSystemTime(new Date(NOW))
 })
@@ -47,6 +49,14 @@ async function mountList(props: ListProps) {
 
 const words = (w: VueWrapper | ReturnType<VueWrapper['find']>) => w.text().replace(/\s+/g, ' ').trim()
 const item = (w: VueWrapper, id: number) => w.find(`[data-testid="queue-side-${id}"]`)
+const focusOn = (w: VueWrapper, id: number, action: string) =>
+  (item(w, id).find(`[data-action="${action}"]`).element as HTMLElement).focus()
+/** The side whose control has focus and that control, or the element focus is on outside the list. */
+const focusAt = () => {
+  const el = document.activeElement as HTMLElement
+  const row = el.closest<HTMLElement>('[data-side-id]')
+  return row ? `${row.dataset.sideId} ${el.dataset.action}` : el.tagName
+}
 
 describe('ChatQueueSideList', () => {
   it('shows nothing while no side was started and no /side was refused', async () => {
@@ -413,5 +423,79 @@ describe('ChatQueueSideList', () => {
     await flushPromises()
 
     expect(document.activeElement).toBe(include(w, 9306).element)
+  })
+
+  it('hands focus from an Include that leaves with its side included to the side\'s handle', async () => {
+    const w = await mountList({ sides: [ANSWERED, FAILED] })
+    focusOn(w, 9306, 'include')
+
+    await w.setProps({ sides: [{ ...ANSWERED, state: 'included' }, FAILED] })
+    await flushPromises()
+
+    expect(focusAt()).toBe('9306 handle')
+  })
+
+  it('hands it on all the same when the window lost focus before the Include left', async () => {
+    const w = await mountList({ sides: [ANSWERED, FAILED] })
+    focusOn(w, 9306, 'include')
+    // A window that loses focus fires focusout on its focused control, which stays the page's active element.
+    document.activeElement!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    await flushPromises()
+
+    await w.setProps({ sides: [{ ...ANSWERED, state: 'included' }, FAILED] })
+    await flushPromises()
+
+    expect(focusAt()).toBe('9306 handle')
+  })
+
+  it('hands focus to a side still listed, at the read after the release, when the dragged one left the list meanwhile', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    focusOn(w, 9299, 'handle')
+    await item(w, 9299).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 250 }))
+    await flushPromises()
+    await w.setProps({ sides: [RUNNING, ANSWERED] })
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 250 }))
+    await flushPromises()
+    expect(focusAt()).toBe('BODY')
+
+    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }] })
+    await flushPromises()
+
+    expect(focusAt()).toBe('9311 handle')
+  })
+
+  it('takes no focus for an Include that leaves once focus has left the list for no control', async () => {
+    const w = await mountList({ sides: [ANSWERED, FAILED] })
+    focusOn(w, 9306, 'include')
+    ;(document.activeElement as HTMLElement).blur()
+    await flushPromises()
+
+    await w.setProps({ sides: [{ ...ANSWERED, state: 'included' }, FAILED] })
+    await flushPromises()
+
+    expect(focusAt()).toBe('BODY')
+  })
+
+  it('keeps focus on a moved side\'s handle when the move is refused and the list goes back', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    focusOn(w, 9299, 'handle')
+    await item(w, 9299).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: -10 }))
+    await flushPromises()
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: -10 }))
+    await flushPromises()
+    expect(w.emitted('move')).toEqual([[FAILED, 0]])
+
+    await w.setProps({ sides: [FAILED, RUNNING, ANSWERED] })
+    await flushPromises()
+    expect(focusAt()).toBe('9299 handle')
+    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }, { ...FAILED }],
+      notes: { 9299: { text: 'Couldn’t move it: JClaw couldn’t save it. Nothing changed.', retry: () => {} } } })
+    await flushPromises()
+
+    expect([focusAt(), w.findAll('[data-side-id]').map(row => row.attributes('data-side-id'))])
+      .toEqual(['9299 handle', ['9311', '9306', '9299']])
   })
 })
