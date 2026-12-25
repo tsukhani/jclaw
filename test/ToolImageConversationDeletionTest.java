@@ -307,6 +307,22 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
     }
 
     @Test
+    void aRefusedScreenshotKeepsTheEmptyWorkspaceItFoundOfALiveAgent() throws IOException {
+        var agent = agent();
+        var file = fileOfADeletedConversation(agent);
+        var workspace = folderNamed(agent.name);
+        deleteTree(workspace);
+        Files.createDirectory(workspace);
+
+        assertRefused(agent.name, file);
+
+        assertTrue(Files.isDirectory(workspace), "the write did not make this workspace");
+        try (var entries = Files.list(workspace)) {
+            assertEquals(List.of(), entries.toList(), "the refused write left the folder it made");
+        }
+    }
+
+    @Test
     void aRefusalWhoseFoldersCannotBeRemovedStillSaysWhyAndLogsOneWarning() throws IOException {
         var agent = agent();
         var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
