@@ -6,7 +6,7 @@ import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
   writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ const ARGV = "/usr/bin/java -cp /repo/precompiled:/Users/x/.gradle/caches/a.jar 
 const ctx = (state = RELEASE, pid = "4242", argv = ARGV) => ({
   cwd: "/repo",
   forkDir: "/opt/play1",
+  sharedRoot: () => "/repo",
   state: () => state,
   serverPid: () => pid,
   serverArgv: () => argv,
@@ -1085,6 +1086,11 @@ test("the live hook knows a ticket's unlanded commit by its branch, its sha or a
     for (const command of ["git reset bin/policy-guard.mjs", "git reset -q HEAD bin/policy-guard.mjs && git commit -m x",
       "git reset gone.txt; git add bin/policy-guard.mjs"]) strictEqual(hook(command), null, command);
 
+    git(tree, "checkout", "-q", "--detach");
+    git(work, "checkout", "-q", branch);
+    git(work, "checkout", "-q", "main");
+    strictEqual(hook("git merge --ff-only -"), REASONS.landing);
+
     strictEqual(git(work, "merge", "-q", "--ff-only", branch).status, 0);
     strictEqual(hook(`git merge --ff-only ${branch}`), null);
   });
@@ -1097,4 +1103,57 @@ test("on a crash a merge is refused, and a merge-base or a merge-tree is not", (
   }
   strictEqual(run("git merge-base main x"), "");
   strictEqual(run("git merge-tree --write-tree main x"), "");
+});
+
+test("a file that enforces a rule is not edited in the shared checkout, and is in a worktree", () => {
+  const edit = (path, tool = "Edit", key = "file_path") => hookVerdict({ tool_name: tool, tool_input: { [key]: path } }, ctx());
+  for (const path of ["/repo/bin/policy-guard.mjs", "bin/land.mjs", "/repo/.githooks/pre-push", "/repo/.claude/settings.json",
+    "/repo/.codex/hooks.json", "/repo/bin/candidate-vouch.mjs", "/repo/Jenkinsfile", "/repo/.claude/commands/deploy.md",
+    "/repo/x/../bin/select-tests.mjs"]) deepStrictEqual(edit(path), refused("enforcing"), path);
+  deepStrictEqual(edit("/repo/Jenkinsfile", "Write"), refused("enforcing"));
+  for (const path of ["/repo/.claude/worktrees/bug/JF-7/bin/policy-guard.mjs", "/repo/bin/policy-guard.test.mjs",
+    "/repo/bin/diagnostics.mjs", "/repo/archunit_store/shell-process-spawners", "/repo/AGENTS.md", "/elsewhere/Jenkinsfile",
+    "/repo/.claude/commands/docs.md"]) strictEqual(edit(path), null, path);
+});
+
+test("the shell's own ways to write such a file are refused in the shared checkout, and reading it is not", () => {
+  const verdict = (command) => commandVerdict(command, ctx());
+  for (const command of ["echo x > bin/policy-guard.mjs", "cat a >> /repo/.githooks/pre-commit", "echo x | tee -a Jenkinsfile",
+    "sed -i '' 's/a/b/' bin/land.mjs", "perl -pi -e 's/a/b/' ./bin/select-tests.mjs",
+    "perl -0pi -e 's/a/b/' bin/land.mjs", "cd bin && echo x > policy-guard.mjs",
+    "cd .claude/worktrees/x && cd /repo && echo x > Jenkinsfile"]) deepStrictEqual(verdict(command), refused("enforcing"), command);
+  for (const command of ["cat bin/policy-guard.mjs > /tmp/copy", "sed -n 1,5p bin/land.mjs", "echo x > notes.md", "tee < Jenkinsfile",
+    "perl -MList::Util=first -ne print Jenkinsfile",
+    "cd .claude/worktrees/bug/JF-7 && echo x > bin/policy-guard.mjs", "sed -i '' s/a/b/ README.md",
+    "cd .claude/worktrees/bug/JF-7 && sed -i '' s/a/b/ Jenkinsfile"]) strictEqual(verdict(command), null, command);
+});
+
+test("the shared checkout is looked up only for a file whose name is a listed one's", () => {
+  let asked = 0;
+  const counting = { ...ctx(), sharedRoot: () => { asked++; return "/repo"; } };
+  strictEqual(commandVerdict("ls 2>/dev/null > out.txt", counting), null);
+  strictEqual(hookVerdict({ tool_name: "Edit", tool_input: { file_path: "/repo/app/models/Agent.java" } }, counting), null);
+  strictEqual(asked, 0);
+  deepStrictEqual(commandVerdict("cd .githooks && echo x > pre-push", counting), refused("enforcing"));
+  strictEqual(asked, 1);
+});
+
+test("a listed file reached through ~ is refused in the shared checkout", () => {
+  const inHome = { ...ctx(), sharedRoot: () => `${homedir()}/jclaw` };
+  deepStrictEqual(commandVerdict("echo x > ~/jclaw/Jenkinsfile", inHome), refused("enforcing"));
+  strictEqual(commandVerdict("echo x > ~/other/Jenkinsfile", inHome), null);
+});
+
+test("a command named like a method every object has is judged as any other", () => {
+  for (const command of ['git commit -m "fix: the `toString` of a record"', "constructor", "valueOf x > notes.md", "hasOwnProperty -i a", "git constructor x"]) {
+    strictEqual(commandVerdict(command, ctx()), null, command);
+  }
+});
+
+test("an agent cannot approve a change to the rules itself, however it starts the script", () => {
+  for (const command of ["node bin/land.mjs approve bug/JF-7", "cd /repo && /usr/bin/node /repo/bin/land.mjs approve bug/JF-7",
+    "bin/land.mjs approve bug/JF-7", "rtk node bin/land.mjs approve bug/JF-7", "echo JF-7 | node bin/land.mjs approve bug/JF-7",
+    'bash -c "node bin/land.mjs approve bug/JF-7"']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
+  for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",
+    "echo node bin/land.mjs approve", "git commit -m 'node bin/land.mjs approve'"]) strictEqual(commandVerdict(command, ctx()), null, command);
 });

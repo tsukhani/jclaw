@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
+import { loosened } from "../bin/control-plane.mjs";
 
 // Not merged. A permanent refusal waits for a human; anything else is retried on the next poll.
 export class MergeRefused extends Error {
@@ -17,13 +18,18 @@ export type Report = {
   head?: string;
 };
 
-// The checks that need no git: the factory's own report, the files a human must read before they run on the Mac, and
-// the trust-boundary files a human must review whatever the label says.
-export const mergeVerdict = (report: Report | undefined, sensitive: string[], trust: string[]): string | undefined => {
+// A change that loosens a rule agents work under, as ../bin/control-plane.mjs finds it.
+export type Loosened = { path: string; why: string };
+
+// The checks that need no git: the factory's own report, what loosens a rule agents work under, which only the operator
+// approves (JF-1494), the files a human must read before they run on the Mac, and the trust-boundary files a human must
+// review whatever the label says.
+export const mergeVerdict = (report: Report | undefined, sensitive: string[], trust: string[], loosens: Loosened[]): string | undefined => {
   if (!report) return "this harness has no report for it, so another developer's factory built it";
   if (!report.brief) return "the agent's brief did not validate, so its acceptance criteria are unconfirmed";
   const unmet = report.brief.acceptanceCriteria.filter((c) => !c.met);
   if (unmet.length > 0) return `acceptance criteria not met: ${unmet.map((c) => c.criterion).join("; ")}`;
+  if (loosens.length > 0) return `it loosens the rules agents work under, which only the operator approves: ${loosens.map((l) => `${l.path} (${l.why})`).join(", ")}`;
   if (sensitive.length > 0) return `it changes files that run on your Mac once merged, which a human must read first: ${sensitive.join(", ")}`;
   if (trust.length > 0) return `it changes trust-boundary code, which a human must review first: ${trust.join(", ")}`;
   return undefined;
@@ -38,6 +44,8 @@ const gitOrUndefined = (repo: string, ...args: string[]) => {
     return undefined;
   }
 };
+export const loosenedOn = (clone: string, branch: string): Loosened[] =>
+  loosened((...args: string[]) => git(clone, ...args), git(clone, "merge-base", "main", branch), branch);
 const stderrOf = (error: unknown) => {
   const e = error as { stderr?: string; message?: string };
   return (e.stderr || e.message || String(error)).trim().split("\n").slice(0, 4).join(" ");

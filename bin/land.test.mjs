@@ -140,7 +140,9 @@ async function inRepo(body) {
     // node --test in a test's child would otherwise report to this process instead of running its file.
     delete env.NODE_TEST_CONTEXT;
     const limits = { pollMs: 5, waitMs: 60_000 };
-    const land = (...args) => run(args, { cwd: main, env, say: (line) => said.push(line), ...limits });
+    const options = () => ({ cwd: main, env, self: join(main, "bin", "land.mjs"), say: (line) => said.push(line), ...limits });
+    const land = (...args) => run(args, options());
+    land.with = (more, ...args) => run(args, { ...options(), ...more });
     const records = join(main, ".git", "landing");
     const evidence = (key, criteria = [{ criterion: "It works.", tests: [], unverified: "a test" }]) => {
       write(records, `evidence/${key}.json`, JSON.stringify({ key, criteria }));
@@ -366,7 +368,8 @@ test("a narrowed run in another checkout holds nothing up", () => inRepo(async (
 test("audit lists what landed past the script, unreviewed or unverified, and not what came before it or names no ticket",
   () => inRepo(async ({ main, tree, git, commit, land, evidence }) => {
     deepStrictEqual(await land("audit"), { code: 0,
-      lines: ["Every ticket's commit on main since v1.0.0 landed through bin/land.mjs, reviewed and verified."] });
+      lines: ["Every ticket's commit on main since v1.0.0 landed through bin/land.mjs, reviewed and verified, "
+        + "and no rule was loosened."] });
     commit(tree, "feat: x (JF-7)", { "test/ATest.java": "" });
     evidence("JF-7", [{ criterion: "It works.", tests: ["ATest"] }]);
     await land("reviewed", BRANCH, "--by", "a reviewer");
@@ -653,6 +656,94 @@ test("show prints the latest landing as a Jira comment", () => inBug(async ({ tr
     "h3. Failing run before the fix", "* {{ATest}} failed: t(): the bug", "",
     "h3. Run on the commit that landed", "* {{ATest}} (2 passed)", "* {{BTest}} (2 passed)",
     "* {noformat}./jclaw.sh check{noformat}", "* {noformat}./jclaw.sh check-arch{noformat}"] });
+}));
+
+const GUARD = { "bin/policy-guard.mjs": "looser\u001b[2K\u202e\tend" };
+const answering = (...answers) => {
+  const asked = [];
+  return { asked, ask: async (question) => { asked.push(question); return answers.shift(); } };
+};
+
+test("a branch that changes the rules agents work under lands only once the operator approves it, which its record keeps",
+  () => inRepo(async ({ main, tree, git, commit, land, calls, head, landed, records }) => {
+    commit(main, "chore: a store", { "archunit_store/spawners": "" });
+    git(tree, "rebase", "-q", "main");
+    const base = head();
+    const tip = commit(tree, "feat: x (JF-7)", { ...GUARD, "archunit_store/spawners": "One\nTwo\n" });
+    const go = () => land("land", BRANCH, "--unreviewed", "a test");
+    strictEqual(refusal(await go()), `${BRANCH} changes the rules agents work under, so it waits for the operator, who runs `
+      + `node bin/land.mjs approve ${BRANCH} in their own terminal:\narchunit_store/spawners: freezes another exception: One\n`
+      + "archunit_store/spawners: freezes another exception: Two\nbin/policy-guard.mjs: the policy guard");
+    deepStrictEqual(calls(), []);
+    match(refusal(await land("approve", BRANCH)), /^approve asks its question in a terminal/);
+
+    const { asked, ask } = answering("yes", "JF-7");
+    strictEqual(refusal(await land.with({ ask }, "approve", BRANCH)), "JF-7 is not approved.");
+    strictEqual(existsSync(join(records, "approvals")), false);
+    match(asked[0], /^\+looser\\u\{1b\}\[2K\\u\{202e\}\tend$/m);
+    match(asked[0], /bin\/policy-guard\.mjs: the policy guard\n\nType JF-7 to approve it: $/);
+    match(refusal(await go()), /waits for the operator/);
+    strictEqual((await land.with({ ask }, "approve", BRANCH)).code, 0);
+    strictEqual(head(), base);
+
+    strictEqual((await go()).code, 0);
+    strictEqual(head(), tip);
+    const [{ approval }] = landed();
+    strictEqual(Number.isNaN(Date.parse(approval.at)), false);
+    deepStrictEqual(approval.changes.at(-1), { path: "bin/policy-guard.mjs", why: "the policy guard" });
+    const day = approval.at.slice(0, 10);
+    strictEqual((await land("show", "JF-7")).lines.includes(`h3. Changes to the rules agents work under, approved by the operator on ${day}`), true);
+    deepStrictEqual((await land("audit")).lines.filter((l) => /rule/.test(l)), [
+      `JF-7 loosened a rule, approved by the operator on ${day}: archunit_store/spawners: freezes another exception: One`,
+      `JF-7 loosened a rule, approved by the operator on ${day}: archunit_store/spawners: freezes another exception: Two`,
+      `JF-7 loosened a rule, approved by the operator on ${day}: bin/policy-guard.mjs: the policy guard`]);
+    strictEqual(existsSync(join(records, "approvals", "JF-7.json")), false);
+  }));
+
+test("an approval survives a clean rebase and no later change to the branch", () => inRepo(async ({ main, tree, git, commit, land }) => {
+  const { ask } = answering("JF-7", "JF-7");
+  const go = () => land("land", BRANCH, "--unreviewed", "a test");
+  commit(tree, "feat: x (JF-7)", GUARD);
+  await land.with({ ask }, "approve", BRANCH);
+  commit(tree, "feat: y (JF-7)", { "app.txt": "another file\n" });
+  match(refusal(await go()), /^epic\/JF-1\/story\/JF-7 changed after the operator approved it, so it waits/);
+  await land.with({ ask }, "approve", BRANCH);
+  commit(main, "chore: elsewhere", { "z.md": "" });
+  git(tree, "rebase", "-q", "main");
+  strictEqual((await go()).code, 0);
+}));
+
+test("a branch that loosens nothing needs no approval, and removing an exception loosens nothing",
+  () => inRepo(async ({ main, tree, git, commit, land, landed }) => {
+    commit(main, "chore: a store", { "archunit_store/spawners": "One\nTwo\n" });
+    git(tree, "rebase", "-q", "main");
+    commit(tree, "feat: x (JF-7)", { "archunit_store/spawners": "One\n" });
+    deepStrictEqual(await land("approve", BRANCH), { code: 0, lines: ["JF-7 loosens no rule, so it needs no approval."] });
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+    strictEqual("approval" in landed()[0], false);
+  }));
+
+test("audit names a rule loosened past the script, by a ticket or not, and by a merge", () => inRepo(async ({ main, git, commit, land }) => {
+  const one = commit(main, "chore: no ticket", GUARD).slice(0, 9);
+  git(main, "checkout", "-q", "-b", "agent/JF-8");
+  commit(main, "feat: z (JF-8)", { Jenkinsfile: "x" });
+  git(main, "checkout", "-q", "main");
+  git(main, "merge", "-q", "--no-ff", "-m", "Merge branch 'agent/JF-8'", "agent/JF-8");
+  const two = git(main, "rev-parse", "HEAD").slice(0, 9);
+  deepStrictEqual(await land("audit"), { code: 1, lines: [
+    `${one} loosened a rule, without an approval: bin/policy-guard.mjs: the policy guard`,
+    `${two} loosened a rule, without an approval: Jenkinsfile: the release pipeline`] });
+}));
+
+test("a branch is judged by the main checkout's copy of the script, not by its own", () => inRepo(async ({ main, tree, commit, land, calls }) => {
+  commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+  const self = join(tree, "bin", "land.mjs");
+  for (const command of ["land", "approve"]) {
+    strictEqual(refusal(await land.with({ self }, command, BRANCH)), `${command} runs from the main checkout's copy, since a `
+      + `branch's own copy would judge the branch by the rules it changes:\nnode ${main}/bin/land.mjs ${command} ${BRANCH}`);
+  }
+  deepStrictEqual(calls(), []);
+  strictEqual((await land.with({ self }, "reviewed", BRANCH, "--by", "a reviewer")).code, 0);
 }));
 
 test("a branch that is no ticket's, has nothing to land or does not exist is refused", () => inRepo(async ({ land, git, main }) => {

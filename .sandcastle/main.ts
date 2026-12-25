@@ -10,7 +10,7 @@ import { CPUS, assertReady, ensureBmadSeed, ensureGradleSeed, ensureImage, facto
 import { githubTracker } from "./github.ts";
 import { fileFinding, filedFindings, jira } from "./jira.ts";
 import { overruled, promptContext, rejectionFeedback, type Snapshot, type Tracker } from "./tracker.ts";
-import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
+import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, loosenedOn, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths, type BuildMode, type RunningStory, type StoryPlan } from "./plan.ts";
 import { BOARD_FILE, CLONE, ENV_FILE, FACTORY_HOME, HERE, LOGS, REPO_ROOT, SETTINGS_FILE, STATE } from "./paths.ts";
 import { Board, autoMerges, blockedReason, waitingOn, type About } from "./board.ts";
@@ -533,7 +533,8 @@ const land = async (key: string): Promise<void> => {
     return console.log(`[${key} merge] already merged as ${earlier.slice(0, 8)}; marked`);
   }
   const changed = changedOn(key);
-  const verdict = mergeVerdict(report, sensitivePaths(changed), trustBoundaryPaths(changed));
+  const loosens = changed.length > 0 ? loosenedOn(REPO, `agent/${key}`) : [];
+  const verdict = mergeVerdict(report, sensitivePaths(changed), trustBoundaryPaths(changed), loosens);
   if (!report) return note(`merge ${key}`, `[${key} merge] skipped: ${verdict}`);
   // A story offered before the board existed is described once, from its ticket.
   if (!board.has(key)) board.set(key, { state: "review" }, about(await tracker.snapshotToState(key)));
@@ -770,10 +771,11 @@ for (const key of process.env.FACTORY_PLAN_ONLY ? [] : await fromAll("interrupte
   console.log(`[factory] ${key}: interrupted by the last stop, queued again`);
 }
 
-// The factory's own code, as main has it: an idle harness under launchd restarts to load a change.
+// The factory's own code, as main has it, with what its merge check loads from bin/: an idle harness under launchd
+// restarts to load a change.
 const factoryCode = () => {
   try {
-    return gitIn(CHECKOUT, "rev-parse", "main:.sandcastle");
+    return gitIn(CHECKOUT, "rev-parse", "main:.sandcastle", "main:bin/control-plane.mjs", "main:bin/policy-guard.mjs");
   } catch {
     return "";
   }

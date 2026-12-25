@@ -13,7 +13,7 @@ import { checkFirst, checkGate } from "./check-gate.ts";
 import { FRONTEND_INPUTS, STATIC_CHECKS, frontendGate, vitestFailures } from "./frontend-gate.ts";
 import { issueLanded, ownerApplied, vetIssue, type Issue } from "./github.ts";
 import { blockersOf, inReviewJql, intakeJql, mergeJql, notCandidate, openBlockersOf, ownsKey, unblocked } from "./jira-intake.ts";
-import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
+import { MergeRefused, followMain, landBranch, landedAs, landedOn, leftoverChanges, loosenedOn, mergeVerdict, restartEmptyBranch, type Report } from "./merge.ts";
 import { BACKOFF_MS, Overloads, afterFailure, overloadReason, resetsOverloads, transientApiFailure } from "./overload.ts";
 import { HERE, REPO_ROOT } from "./paths.ts";
 import { TRUST_BOUNDARY, bmadOutcome, buildHaltReason, buildMode, buildsTheDiff, heldFiles, parsePlan, pickNonOverlapping, sensitivePaths, trustBoundaryPaths } from "./plan.ts";
@@ -402,18 +402,21 @@ check("one closed without landing drops them and is not marked merged", settleLa
   { remove: ["afk-running", "afk-review"], add: [] });
 
 const brief = (met: boolean[]) => ({ brief: { acceptanceCriteria: met.map((m, i) => ({ criterion: `AC ${i + 1}`, met: m })) } });
-check("a clean report with ordinary files may merge", mergeVerdict(brief([true, true]), [], []), undefined);
-check("no report: another harness built it", mergeVerdict(undefined, [], []), "this harness has no report for it, so another developer's factory built it");
-check("an unvalidated brief is refused", mergeVerdict({}, [], []), "the agent's brief did not validate, so its acceptance criteria are unconfirmed");
-check("an unmet criterion is refused", mergeVerdict(brief([true, false]), [], []), "acceptance criteria not met: AC 2");
-check("files that run on the Mac need a human", mergeVerdict(brief([true]), [".githooks/pre-push"], []),
+check("a clean report with ordinary files may merge", mergeVerdict(brief([true, true]), [], [], []), undefined);
+check("no report: another harness built it", mergeVerdict(undefined, [], [], []), "this harness has no report for it, so another developer's factory built it");
+check("an unvalidated brief is refused", mergeVerdict({}, [], [], []), "the agent's brief did not validate, so its acceptance criteria are unconfirmed");
+check("an unmet criterion is refused", mergeVerdict(brief([true, false]), [], [], []), "acceptance criteria not met: AC 2");
+check("files that run on the Mac need a human", mergeVerdict(brief([true]), [".githooks/pre-push"], [], []),
   "it changes files that run on your Mac once merged, which a human must read first: .githooks/pre-push");
 check("trust-boundary code needs a human, whatever the label says",
-  mergeVerdict(brief([true]), [], ["app/agents/DangerousActionGate.java", "app/utils/SsrfGuard.java"]),
+  mergeVerdict(brief([true]), [], ["app/agents/DangerousActionGate.java", "app/utils/SsrfGuard.java"], []),
   "it changes trust-boundary code, which a human must review first: app/agents/DangerousActionGate.java, app/utils/SsrfGuard.java");
 check("a branch with both kinds is refused for the files that run on the Mac first",
-  mergeVerdict(brief([true]), ["jclaw.sh"], ["install.sh"]),
+  mergeVerdict(brief([true]), ["jclaw.sh"], ["install.sh"], []),
   "it changes files that run on your Mac once merged, which a human must read first: jclaw.sh");
+check("a change that loosens the rules agents work under waits for the operator, whatever the label says",
+  mergeVerdict(brief([true]), [], [], [{ path: "archunit_store/x", why: "freezes another exception: y" }]),
+  "it loosens the rules agents work under, which only the operator approves: archunit_store/x (freezes another exception: y)");
 
 // The brief's pre-existing defects: the schema accepts the older shape, each location is filed once, and the comment
 // section renders exactly.
@@ -473,7 +476,7 @@ const findA = { location: "app/A.java:1", defect: "a" }, findB = { location: "ap
     [[{ ...findA, error: "Jira GET /rest/api/2/search: 401" }], []]);
 }
 const withOld: Report = { brief: { ...briefJson, preExisting: oneOld } as Report["brief"] };
-check("pre-existing defects do not refuse auto-merge", mergeVerdict(withOld, [], []), undefined);
+check("pre-existing defects do not refuse auto-merge", mergeVerdict(withOld, [], [], []), undefined);
 
 // The board: one transition per state, what moves `since`, retention at its boundary, and the document's shape.
 const T0 = new Date("2026-10-01T10:00:00.000Z"), T1 = new Date("2026-10-01T11:00:00.000Z"), T2 = new Date("2026-10-01T12:00:00.000Z");
@@ -776,6 +779,12 @@ check("the checkout fast-forwarded its working tree", fs.readFileSync(path.join(
 check("a landed story is recognised by its merge commit; an unlanded one is not", [typeof a === "object" && landedAs(checkout, "T-1") === a.merge, landedAs(checkout, "T-9")], [true, undefined]);
 check("both copies of the branch and the landing refs are gone",
   [has(checkout, "refs/heads/agent/T-1"), has(clone, "refs/heads/agent/T-1"), has(clone, "refs/heads/factory"), has(clone, "refs/factory")], [false, false, false, false]);
+
+story("T-0", "Jenkinsfile", "pipeline {}\n");
+check("a branch's own changes to an enforcing file are found, in the clone, against the main it was cut from",
+  loosenedOn(clone, "agent/T-0"), [{ path: "Jenkinsfile", why: "the release pipeline" }]);
+g(clone, "branch", "--quiet", "-D", "agent/T-0");
+g(checkout, "branch", "--quiet", "-D", "agent/T-0");
 
 const head2 = story("T-2", "two.txt", "two\n");
 commit(checkout, "elsewhere.txt", "moved\n");

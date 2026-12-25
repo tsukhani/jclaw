@@ -9,6 +9,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `diagnostics.test.mjs` | Its parser tests: `node --test bin/diagnostics.test.mjs` |
 | `select-tests.mjs` | The backend test classes a change can reach, for the pre-push and factory gates — see below |
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
+| `control-plane.mjs` | Finds what in a change loosens the rules agents work under, for `land.mjs` and the factory — see `land.mjs` below |
+| `control-plane.test.mjs` | Its tests: `node --test bin/control-plane.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
 | `policy-guard.test.mjs` | Its tests: `node --test bin/policy-guard.test.mjs` |
 | `land.mjs` | Lands a ticket's branch on `main`, rerunning its tests on the commit that lands and refusing code changed since its review or a criterion without evidence — see below |
@@ -492,6 +494,7 @@ node bin/land.mjs evidence <branch> evidence.json       # records it for the lan
 node bin/land.mjs red <branch> [--tests <name>,...]     # a bug's tests over the code from before the fix
 node bin/land.mjs reviewed <branch> --by "<who>"        # after a passing review: ties it to the branch's content
 node bin/land.mjs delta <branch>                        # the diff of what changed since that review
+node bin/land.mjs approve <branch>                      # the operator, in their own terminal: a change to the rules
 node bin/land.mjs land <branch> [--tests <name>,...]    # checks and tests the branch, then fast-forwards main
 node bin/land.mjs land <branch> --unreviewed "<why>"    # the same, for a ticket no review covers
 node bin/land.mjs land <branch> --no-red "<why>"        # the same, for a bug no test can show
@@ -510,6 +513,8 @@ that lands, so "tested" is never the word of the agent that wrote the code. In t
 - refuses a ticket with no recorded evidence, or whose evidence leaves out a criterion the ticket lists in Jira, and a
   `bug` branch with no failing run or whose tests changed since it, compared as the review is. When Jira cannot be
   read, it goes on and the record says the criteria were not compared;
+- refuses a change to the rules agents work under that the operator has not approved, listing each file with the reason
+  it counts;
 - waits up to 30 minutes for a full suite or `/deploy`'s pre-push hook to end;
 - runs `./jclaw.sh check`, then every `test/*Test.java`, `frontend/test/` and `*.test.mjs` test file the branch
   changes and every one `--tests` or the evidence names (a Java class by its name), then `./jclaw.sh check-arch`. It
@@ -536,11 +541,32 @@ messages, and is refused when none failed. Read those messages: a test may fail 
 which says nothing about the bug. A test that did not compile shows only that it needs something the fix adds, so prefer
 one that runs and fails. The landing runs every test that failed there again, and each has to pass with the fix.
 
+**The operator's approval** (JF-1494) is for a change to the rules agents work under. `control-plane.mjs` finds one:
+
+- any change to a file that enforces a rule, which `ENFORCING` in `policy-guard.mjs` lists: the guard, the hooks and what
+  registers them, `land.mjs`, the factory's merge check, the `Jenkinsfile`, and the release path's scripts and commands;
+- in a rule kept as data, only what loosens it: an exception added to a list in `archunit_store/`, where neither a
+  listed method's new parameters or line number nor a list that arrives with a new rule's test counts; a rule dropped
+  from its `stored.rules`; an action added to `INTENTIONALLY_UNGATED` in `ArchitectureTest`; any setting in
+  `conf/archunit.properties` but a `freeze.` switch at false; an entry added or changed in
+  `gradle/third-party-licenses.json`; automerge turned on in `renovate.json5`; a rule removed from `ArchitectureTest`,
+  `CapabilityRulesTest` or a conformance test, or disabled by an annotation such as `@Disabled`; and any change to
+  AGENTS.md's Policy section.
+
+It does not find a rule weakened in its test's body, an exemption written in `CapabilityRulesTest`, or a check
+dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch: those are the reviewer's to notice.
+
+`approve` shows the diff of those files and records the approval once the operator types the ticket's key. It needs a
+terminal, and the guard refuses an agent's call of it. Like a review, an approval survives a clean rebase and no other
+change. `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by
+the rules it changes. `audit` lists every such change on `main`, landed by this script or not, with its approval or
+without one, and the factory refuses to merge one. Over the month to 2026-12-25, 35 of 518 tickets made such a change.
+
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
 record, and each ticket that landed unreviewed, with a criterion unverified or with no failing run. A landing uses up
-its review, evidence and failing run, so a ticket's next branch needs its own. `audit` leaves out the factory's merges,
-which `.sandcastle/merge.ts` checks itself, and what landed before this script did.
+its review, evidence, failing run and approval, so a ticket's next branch needs its own. `audit` wants no record of the
+factory's merges, which `.sandcastle/merge.ts` checks itself, nor of what landed before this script did.
 
 All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself, and
 who reviewed is only what `--by` says. Exit codes: 0 when done or nothing is listed, 1 when it refused or listed
@@ -626,6 +652,10 @@ The command layer refuses:
   variable names, a `merge` of a ticket's branch is refused. The factory's `agent/<KEY>` branches and the commands' own
   merges pass, and so does moving `main` by other means, such as `checkout -B` or `update-ref`: this stops a mistake,
   not a bypass;
+- **an edit of a file that enforces a rule, in the shared main checkout** (JF-1494): the edit tools, a redirect, `tee`,
+  `sed -i` and `perl -i` on a file `ENFORCING` lists. In a worktree it passes, since `land.mjs` asks for the operator's
+  approval there. Another way to write it, such as a script, is not caught;
+- **`land.mjs approve`**, which is the operator's to run in a terminal of their own (JF-1494);
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);

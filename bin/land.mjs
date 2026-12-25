@@ -8,6 +8,7 @@
 //   node bin/land.mjs red <branch> [--tests <name>,...]
 //   node bin/land.mjs reviewed <branch> --by "<who>"
 //   node bin/land.mjs delta <branch>
+//   node bin/land.mjs approve <branch>                  (the operator, in a terminal of their own)
 //   node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
 //   node bin/land.mjs show <KEY>
 //   node bin/land.mjs audit [<from>]
@@ -15,9 +16,11 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { loosened } from "./control-plane.mjs";
 import { client, jiraFrom, ticketKeys } from "./jira-release.mjs";
 import { TICKET_BRANCH } from "./policy-guard.mjs";
 import { classOfPath } from "./select-tests.mjs";
@@ -27,6 +30,7 @@ const USAGE = `usage: node bin/land.mjs criteria <KEY>
        node bin/land.mjs red <branch> [--tests <name>,...]
        node bin/land.mjs reviewed <branch> --by "<who>"
        node bin/land.mjs delta <branch>
+       node bin/land.mjs approve <branch>
        node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
        node bin/land.mjs show <KEY>
        node bin/land.mjs audit [<from>]`;
@@ -104,8 +108,8 @@ function replayed(repo, recorded, base) {
   return r.stdout.split("\n")[0];
 }
 
-function changedSinceReview(repo, review, ticket) {
-  const tree = replayed(repo, review, ticket.base);
+function changedSince(repo, recorded, ticket) {
+  const tree = replayed(repo, recorded, ticket.base);
   return tree === git(repo.main, "rev-parse", `${ticket.tip}^{tree}`) ? null : tree;
 }
 
@@ -121,7 +125,7 @@ function delta(repo, branch) {
   const ticket = ticketBranch(repo, branch);
   const review = readJson(recordFile(repo, "reviews", ticket.key));
   if (!review) refuse(`${ticket.key} has no recorded review.`);
-  const tree = changedSinceReview(repo, review, ticket);
+  const tree = changedSince(repo, review, ticket);
   return tree ? { code: 1, lines: [git(repo.main, "diff", tree, ticket.tip)] }
     : { code: 0, lines: [`${ticket.key}: nothing changed since the review by ${review.by}.`] };
 }
@@ -133,11 +137,44 @@ function reviewFor(repo, ticket, unreviewed) {
     refuse(`${ticket.key} has no recorded review. After a passing one run node bin/land.mjs reviewed ${ticket.branch} `
       + `--by "<who>"; if none covers it, land it with --unreviewed "<why>", which the record keeps.`);
   }
-  if (changedSinceReview(repo, review, ticket)) {
+  if (changedSince(repo, review, ticket)) {
     refuse(`${ticket.branch} changed after the review by ${review.by}: node bin/land.mjs delta ${ticket.branch} shows `
       + "how. Have that change reviewed, then record the review again.");
   }
   return { review: { by: review.by, tip: review.tip, at: review.at } };
+}
+
+// ─── The operator's approval ───
+
+const loosenedIn = (repo, from, to) => loosened((...args) => git(repo.main, ...args), from, to);
+const changeLine = ({ path, why }) => `${path}: ${why}`;
+// A control or bidirectional character in the diff could hide part of it from the person who approves it.
+const visible = (text) => text.replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+
+async function approve(ctx, repo, branch) {
+  const ticket = ticketBranch(repo, branch);
+  const changes = loosenedIn(repo, ticket.base, ticket.tip);
+  if (changes.length === 0) return { code: 0, lines: [`${ticket.key} loosens no rule, so it needs no approval.`] };
+  if (!ctx.ask) refuse("approve asks its question in a terminal: the operator runs it in one of their own.");
+  const diff = git(repo.main, "--literal-pathspecs", "diff", ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
+  const answer = await ctx.ask(visible(`${diff}\n\n${branch} changes the rules agents work under:\n${changes.map(changeLine).join("\n")}\n\n`
+    + `Type ${ticket.key} to approve it: `));
+  if (answer.trim() !== ticket.key) refuse(`${ticket.key} is not approved.`);
+  writeJson(recordFile(repo, "approvals", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
+    changes, at: new Date().toISOString() });
+  return { code: 0, lines: [`${ticket.key}: approved as of ${ticket.tip.slice(0, 9)}. Any later change to the branch needs it again.`] };
+}
+
+function approvalFor(repo, ticket) {
+  const changes = loosenedIn(repo, ticket.base, ticket.tip);
+  if (changes.length === 0) return {};
+  const approval = readJson(recordFile(repo, "approvals", ticket.key));
+  if (!approval || changedSince(repo, approval, ticket)) {
+    refuse(`${ticket.branch} ${approval ? "changed after the operator approved it" : "changes the rules agents work under"}, `
+      + `so it waits for the operator, who runs node bin/land.mjs approve ${ticket.branch} in their own terminal:\n`
+      + changes.map(changeLine).join("\n"));
+  }
+  return { approval: { at: approval.at, changes } };
 }
 
 // ─── The tests ───
@@ -556,6 +593,8 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const review = reviewFor(repo, ticket, unreviewed);
   const { criteria, ...comparison } = await evidenceFor(ctx, repo, ticket);
   const failingRun = redFor(repo, ticket, noRed);
+  // Last of the checks before the tests, so the operator is asked only once the rest is in order.
+  const approval = approvalFor(repo, ticket);
   // What failed before the fix has to pass with it, or its failure showed something else.
   const showedTheBug = (failingRun.red?.tests ?? []).filter((t) => SHOWS_THE_BUG.includes(t.how)).map((t) => t.name);
   const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
@@ -586,11 +625,11 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   if (git(repo.main, "rev-parse", MAIN) !== ticket.tip) fail(`main is not at ${ticket.tip} after the merge.`);
 
   const landing = { key: ticket.key, branch, base: main, tip: ticket.tip, commits, ...review, criteria: evidence,
-    ...comparison, ...failingRun, checks, at: new Date().toISOString(),
+    ...comparison, ...failingRun, ...approval, checks, at: new Date().toISOString(),
     tests: results.map((r) => ({ name: r.name, passed: count(r, "passed"), skipped: count(r, "skipped") })) };
   writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
-  // Used up: a later branch of the same ticket needs a review, evidence and a failing run of its own.
-  for (const kind of ["reviews", "evidence", "red"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
+  // Used up: a later branch of the same ticket needs a review, evidence, a failing run and an approval of its own.
+  for (const kind of ["reviews", "evidence", "red", "approvals"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
   const idle = landing.tests.filter((t) => t.passed === 0).map((t) => t.name);
   return { code: 0, lines: [
     `${ticket.key}: main is at ${ticket.tip}.`,
@@ -608,7 +647,7 @@ const testLine = ({ name, passed, skipped }) => `${name} (${passed} passed${skip
 function show(repo, key) {
   const landing = landings(repo).filter((l) => l.key === key).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   if (!landing) refuse(`${key} has no landing record.`);
-  const { criteria = [], review, unreviewed, red: run, noRed, notCompared, noneInJira, tests } = landing;
+  const { criteria = [], review, unreviewed, red: run, noRed, notCompared, noneInJira, approval, tests } = landing;
   const code = (text) => `{{${text}}}`;
   const proof = ({ tests: named, unverified }) => [...named.map((t) => `${code(t.reference)}, ${t.passed} passed`),
     ...(unverified ? [`*unverified*: ${unverified}`] : [])].join("; ");
@@ -620,12 +659,14 @@ function show(repo, key) {
     ...(run || noRed ? ["", "h3. Failing run before the fix"] : []),
     ...(run ? run.tests.map((t) => `* ${code(t.name)} ${redLine({ ...t, name: "" }).trim()}`) : []),
     ...(noRed ? [`None: ${noRed}`] : []),
+    ...(approval ? ["", `h3. Changes to the rules agents work under, approved by the operator on ${approval.at.slice(0, 10)}`,
+      ...approval.changes.map(({ path, why }) => `* ${code(path)}: ${why}`)] : []),
     "", "h3. Run on the commit that landed", ...tests.map((t) => `* ${testLine({ ...t, name: code(t.name) })}`),
     ...landing.checks.map((check) => `* {noformat}./jclaw.sh ${check}{noformat}`),
   ] };
 }
 
-// ─── What landed without a record ───
+// ─── What landed without a record, or loosened a rule ───
 
 function landings(repo) {
   const dir = join(repo.records, "landed");
@@ -639,12 +680,22 @@ function audit(repo, from) {
   if (!since) return { code: 0, lines: ["bin/land.mjs is not on main yet, so there is nothing to compare."] };
   const byCommit = new Map(landings(repo).flatMap((landing) => landing.commits.map((commit) => [commit, landing])));
   const lines = new Set();
+  const judged = new Set();
   for (const line of linesOf(git(repo.main, "log", "--reverse", "--first-parent", "--format=%H%x09%s",
     MAIN, `^${start}`, `^${since}`))) {
     const [commit, subject] = line.split("\t");
+    const landing = byCommit.get(commit);
+    // A landing is judged once, whole, as its approval was given.
+    if (!judged.has(landing)) {
+      const [from, to] = landing ? [landing.base, landing.tip] : [`${commit}^`, commit];
+      const approved = landing?.approval ? `approved by the operator on ${landing.approval.at.slice(0, 10)}` : "without an approval";
+      for (const change of loosenedIn(repo, from, to)) {
+        lines.add(`${landing?.key ?? commit.slice(0, 9)} loosened a rule, ${approved}: ${changeLine(change)}`);
+      }
+      if (landing) judged.add(landing);
+    }
     // The factory's own merge, which .sandcastle/merge.ts checks.
     if (/^Merge branch 'agent\//.test(subject)) continue;
-    const landing = byCommit.get(commit);
     if (!landing) {
       if (ticketKeys([subject]).length > 0) lines.add(`${commit.slice(0, 9)} landed without bin/land.mjs: ${subject}`);
     } else {
@@ -658,7 +709,7 @@ function audit(repo, from) {
     }
   }
   return lines.size > 0 ? { code: 1, lines: [...lines] }
-    : { code: 0, lines: [`Every ticket's commit on main since ${start} landed through bin/land.mjs, reviewed and verified.`] };
+    : { code: 0, lines: [`Every ticket's commit on main since ${start} landed through bin/land.mjs, reviewed and verified, and no rule was loosened.`] };
 }
 
 // ─── Command line ───
@@ -673,7 +724,7 @@ function parse(args) {
     else return null;
   }
   const [takes, fewest, most] = { criteria: [[], 1, 1], evidence: [[], 2, 2], red: [["--tests"], 1, 1],
-    reviewed: [["--by"], 1, 1], delta: [[], 1, 1], land: [["--tests", "--unreviewed", "--no-red"], 1, 1],
+    reviewed: [["--by"], 1, 1], delta: [[], 1, 1], approve: [[], 1, 1], land: [["--tests", "--unreviewed", "--no-red"], 1, 1],
     show: [[], 1, 1], audit: [[], 0, 1] }[command] ?? [];
   if (!takes || Object.keys(options).some((o) => !takes.includes(o))) return null;
   if (names.length < fewest || names.length > most || (command === "reviewed" && !options["--by"])) return null;
@@ -681,21 +732,31 @@ function parse(args) {
   return { command, names, options };
 }
 
-/** 0 when done or nothing to list, 1 when refused or something listed, 2 when misused or a tool could not run. */
-export async function run(args, { cwd, env = process.env, say = () => {}, pollMs = 10_000, waitMs = 30 * 60_000 }) {
+/**
+ * 0 when done or nothing to list, 1 when refused or something listed, 2 when misused or a tool could not run. `ask` puts
+ * a question to the person at the terminal; `self` is this script's own path.
+ */
+export async function run(args, { cwd, env = process.env, say = () => {}, ask, self = fileURLToPath(import.meta.url),
+  pollMs = 10_000, waitMs = 30 * 60_000 }) {
   const asked = parse(args);
   if (!asked) return { code: 2, lines: [USAGE] };
   const { command, names: [name, file], options } = asked;
-  const ctx = { env, say, pollMs, waitMs };
+  const ctx = { env, say, ask, pollMs, waitMs };
   const tests = (options["--tests"] ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   try {
     if (command === "criteria") return await printCriteria(ctx, name);
     const repo = repository(cwd);
+    const mains = join(repo.main, "bin", "land.mjs");
+    if (["land", "approve"].includes(command) && self !== mains) {
+      refuse(`${command} runs from the main checkout's copy, since a branch's own copy would judge the branch by the rules it changes:\n`
+        + `node ${mains} ${command} ${name}`);
+    }
     switch (command) {
       case "evidence": return recordEvidence(repo, name, file, cwd);
       case "red": return await red(ctx, repo, name, tests);
       case "reviewed": return recordReview(repo, name, options["--by"]);
       case "delta": return delta(repo, name);
+      case "approve": return await approve(ctx, repo, name);
       case "show": return show(repo, name);
       case "audit": return audit(repo, name);
       default: return await land(ctx, repo, name, { tests, unreviewed: options["--unreviewed"], noRed: options["--no-red"] });
@@ -707,7 +768,15 @@ export async function run(args, { cwd, env = process.env, say = () => {}, pollMs
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { code, lines } = await run(process.argv.slice(2), { cwd: process.cwd(),
+  const ask = async (question) => {
+    const terminal = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await terminal.question(question);
+    } finally {
+      terminal.close();
+    }
+  };
+  const { code, lines } = await run(process.argv.slice(2), { cwd: process.cwd(), ...(process.stdin.isTTY ? { ask } : {}),
     say: (line) => process.stderr.write(`[land] ${line}\n`) });
   (code === 2 ? process.stderr : process.stdout).write(`${lines.join("\n")}\n`);
   process.exitCode = code;

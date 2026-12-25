@@ -204,7 +204,9 @@ it. The label works before the story is built or after, and `no-afk-merge` exemp
   that changed since it was offered, a conflict with `main`, a red re-gate, any change to a file under
   "(!) Runs on your Mac once merged", which a human must read, and any change to a file under "(!) Trust boundary",
   which a human must review: the code that decides who may do what or guards secrets, the sandbox, outbound
-  destinations or release signing, and the allowlists that pin it (`TRUST_BOUNDARY` in `plan.ts`). The label says
+  destinations or release signing, and the allowlists that pin it (`TRUST_BOUNDARY` in `plan.ts`). It also refuses a
+  change that loosens a rule agents work under, found by `bin/control-plane.mjs` as a ticket's own landing finds it
+  (JF-1494), which only the operator approves. The label says
   the operator trusts the story; what the change touches decides whether it lands unread. A refusal comments on the ticket, leaves the story in
   Review, and takes `afk-merge` off the story (or adds `no-afk-merge` when the label came from the epic), so nothing
   retries until you put it back.
@@ -309,9 +311,10 @@ The factory takes its versions from main:
   - It installs the latest uv and Claude Code whenever one of those inputs changes.
   - If a build fails, stories wait until main is fixed (`~/.jclaw-factory/logs/image-build.log`).
 - **The gateway** is replaced when its image pin, code or allowlist changes on main. Renovate moves its image digest.
-- **The harness itself** exits, while idle, when `.sandcastle/` changes on main, and launchd starts it again on the new
-  code. Sandcastle bumps are reviewed rather than automerged: it ships breaking changes as patches before 1.0, and the
-  `.git` lockdown wraps its Docker provider.
+- **The harness itself** exits, while idle, when `.sandcastle/` or a script its merge check loads
+  (`bin/control-plane.mjs`, `bin/policy-guard.mjs`) changes on main, and launchd starts it again on the new code.
+  Sandcastle bumps are reviewed rather than automerged: it ships breaking changes as patches before 1.0, and the `.git`
+  lockdown wraps its Docker provider.
 
 BMAD is the exception: it follows your checkout, not main. The BMAD seed is replaced, while idle, when
 `./jclaw.sh setup` changes the install or `.sandcastle/bmad/bmad-build-auto.toml` changes.

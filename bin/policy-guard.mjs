@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: node bin/policy-guard.mjs hook        (a PreToolUse event on stdin; prints a deny decision or nothing)
@@ -60,9 +60,13 @@ export const REASONS = {
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
   landing: "A ticket's branch lands only through bin/land.mjs (AGENTS.md Policy), which reruns its tests on the commit that "
-    + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...]. For a ticket no recorded review covers, add "
+    + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...], run from the main checkout. For a ticket no recorded review covers, add "
     + "--unreviewed \"<why>\". Rebase, reset, cherry-pick and pull are no way around it. Given anything else here, each "
     + "names its commit itself, not through a shell variable or xargs; a path to reset goes after --.",
+  approve: "Only the operator approves a change to the rules agents work under (AGENTS.md Policy). Stop, show them what "
+    + "land.mjs listed, and ask them to run node bin/land.mjs approve <branch> in their own terminal.",
+  enforcing: "This file enforces the rules agents work under, and every session runs this checkout's copy at once "
+    + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. It lands with the operator's approval.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   stopMatch: "This pkill -f also reaches the live JClaw server through its command line, which lists every library it "
@@ -492,6 +496,42 @@ function setsHooksPath(rest) {
   return rest[k + 1] !== undefined && rest[k + 1] !== ".githooks";
 }
 
+
+// The files that enforce a rule agents work under, by what each is. A name that ends in / or - stands for every file
+// it begins. bin/control-plane.mjs reads the list from here and never the reverse: a confined coding run may write any
+// script in bin/ but this one (HarnessSandbox.READ_ONLY), so whatever this one imported would run outside its sandbox.
+export const ENFORCING = {
+  "the policy guard": ["bin/policy-guard.mjs"],
+  "the policy guard's registration": [".claude/settings.json", ".codex/"],
+  "a git hook": [".githooks/"],
+  "the landing check": ["bin/land.mjs", "bin/control-plane.mjs"],
+  "the factory's merge check": [".sandcastle/main.ts", ".sandcastle/merge.ts", ".sandcastle/plan.ts"],
+  "the release pipeline": ["Jenkinsfile"],
+  "a release check": ["bin/candidate-", "bin/jira-release.mjs", "bin/secret-scan-range.mjs", "bin/select-tests.mjs",
+    "bin/sign-release.sh", "bin/upgrade-rehearsal.sh", "bin/verify-debug-stripped.sh"],
+  "a release command": [".claude/commands/deploy.md", ".claude/commands/release-check.md", ".claude/commands/secret-scan.md"],
+};
+
+/** Which kind of rule-enforcing file a repository path is, or undefined. */
+export function enforces(path) {
+  if (path.endsWith(".test.mjs")) return undefined;
+  const names = (entry) => path === entry || (/[/-]$/.test(entry) && path.startsWith(entry));
+  return Object.keys(ENFORCING).find((kind) => ENFORCING[kind].some(names));
+}
+
+const inHome = (path) => path.replace(/^~(?=$|\/)/, homedir());
+
+function enforcesHere(path, dir, ctx) {
+  const target = landing(resolve(dir, inHome(path)));
+  // By name first: finding the shared checkout asks git, some 30 ms on every edit and redirect.
+  if (!target.split(sep).some((_, i, parts) => enforces(parts.slice(i).join("/")))) return false;
+  const root = ctx.sharedRoot();
+  return root !== "" && enforces(relative(landing(root), target)) !== undefined;
+}
+
+// How each program that edits a file in place is told to. perl's -M and -I take a module or a folder, not an i.
+const IN_PLACE = { tee: /^/, sed: /^-[a-zA-Z]*[iI]|^--in-place/, perl: /^-(?![MmI])[a-zA-Z0-9]*i/ };
+
 // A path with its symlinks resolved as far as it exists, so a link into the fork or a file not yet written there is
 // judged by where it lands.
 function landing(path) {
@@ -543,6 +583,8 @@ function landsTicket(sub, words, viaXargs, state) {
   const rest = paths < 0 ? words : words.slice(0, paths);
   const revs = [];
   for (let i = 0; i < rest.length; i++) {
+    // A bare dash is the branch checked out before this one.
+    if (rest[i] === "-") rest[i] = "@{-1}";
     if (rest[i] === "--onto") revs.push(rest[++i] ?? "");
     else if (VALUE_OPTS[sub].has(rest[i])) i++;
     else if (!rest[i].startsWith("-")) revs.push(rest[i]);
@@ -558,7 +600,7 @@ function gitRule(cmd, ctx, line) {
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
   if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1), line)) return deny("fork");
-  if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
+  if (Object.hasOwn(VALUE_OPTS, sub) && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
@@ -745,7 +787,7 @@ function forkProbe(ctx) {
     // A brace expands as a glob does: /opt/play{1,} names the fork.
     const glob = part.search(/[*?[{]/);
     const stem = glob < 0 ? part : part.slice(0, glob);
-    const abs = resolve(dir, stem.replace(/^~(?=$|\/)/, homedir()));
+    const abs = resolve(dir, inHome(stem));
     if (lands(abs)) return true;
     // rm -rf /opt, rm /opt/pla* and rm -rf /* reach the fork too. A bare / is left out, as a word in tr / _ and the
     // like.
@@ -800,6 +842,9 @@ function commandRule(cmd, ctx, line) {
   if ([...assigns.values()].some((v) => /core\.hookspath/i.test(v))) return deny("hooksPath");
   const name = basename(words[0] ?? "");
   if (name === "git") return gitRule(cmd, ctx, line);
+  const lander = words.findIndex((w) => basename(w) === "land.mjs");
+  if ((lander === 0 || (lander > 0 && /^node/.test(name))) && words[lander + 1] === "approve") return deny("approve");
+  if (Object.hasOwn(IN_PLACE, name) && words.some((w) => IN_PLACE[name].test(w)) && words.slice(1).some((w) => enforcesHere(w, ctx.dir, ctx))) return deny("enforcing");
   const approved = assigns.get(APPROVAL) === "1";
   // The `jclaw` shim, and jclaw.cmd on Windows, run an install's jclaw.sh with the same arguments.
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
@@ -815,8 +860,8 @@ function commandRule(cmd, ctx, line) {
 }
 
 /**
- * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, state(dir, rev), serverPid(),
- * serverArgv()}.
+ * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, sharedRoot(), state(dir, rev),
+ * serverPid(), serverArgv()}.
  */
 export function commandVerdict(line, ctx) {
   const sink = { writes: [] };
@@ -840,7 +885,7 @@ export function commandVerdict(line, ctx) {
         // A target that names no directory still moves the rules below to a path that holds no repository, so a push
         // after it fails closed; the fork's rule hears it is unknown.
         if (target === "-" || /^[+-]\d+$/.test(target) || EXPANSION.test(target) || searched) dirKnown = false;
-        dir = resolve(dir, target.replace(/^~(?=$|\/)/, homedir()));
+        dir = resolve(dir, inHome(target));
       }
       dirs.push(dir);
       continue;
@@ -856,6 +901,8 @@ export function commandVerdict(line, ctx) {
     if (v) return v;
     steps.push({ cmd, dir: cmdDir, dirKnown: cmdDirKnown });
   }
+  // A redirect's target carries no directory of its own: the last one is right for a line that changes it first, once.
+  if (sink.writes.some((path) => enforcesHere(path, dir, ctx))) return deny("enforcing");
   return forkVerdict(line, steps, sink.writes, dirs, ctx);
 }
 
@@ -988,6 +1035,7 @@ function liveContext(cwd) {
     cwd,
     forkDir: "/opt/play1",
     cdpath: process.env.CDPATH ?? "",
+    sharedRoot: () => guardCommon() && dirname(guardCommon()),
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
     serverArgv: () => {
@@ -1010,7 +1058,9 @@ export function hookVerdict(event, ctx = liveContext(event.cwd ?? process.cwd())
   if (event.tool_name === "Bash") return commandVerdict(input.command ?? "", ctx);
   if (EDIT_TOOLS.has(event.tool_name)) {
     const path = input.file_path ?? input.notebook_path;
-    return typeof path === "string" && inFork(path, ctx) ? deny("fork") : null;
+    if (typeof path !== "string") return null;
+    if (inFork(path, ctx)) return deny("fork");
+    return enforcesHere(path, ctx.cwd, ctx) ? deny("enforcing") : null;
   }
   return JIRA_TRANSITION.test(event.tool_name ?? "") ? transitionVerdict(input) : null;
 }
