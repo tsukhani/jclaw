@@ -622,7 +622,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
         // Inside the envelope, not replacing it — the model needs the output as well as the remedy.
         var failure = wasStopped ? ToolErrorTemplates.shellStopped(command)
-                : failureTemplate(command, exitCode, timedOut, timeoutSec);
+                : failureTemplate(command, exitCode, output, timedOut, timeoutSec);
         if (failure != null) result.add(FIELD_ERROR, ToolErrorTemplates.asJsonObject(failure));
         return result.toString();
     }
@@ -728,15 +728,18 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
     /**
      * A fenced or custom agent's run that cannot be confined is refused, told to retry where only a process the fence's
-     * scan waits on holds it up; one under {@code shell.sandbox} keeps its abort.
+     * scan waits on holds it up, and which folder to change where a loosened server's cannot be protected; one under
+     * {@code shell.sandbox} keeps its abort.
      */
     private static String sandboxRefusal(String command, Confinement confinement,
                                              HarnessSandbox.SandboxUnavailableException e) {
         if (confinement == Confinement.KEY) throw e;
         var reason = String.valueOf(e.getMessage());
-        return ToolErrorTemplates.render(e instanceof HarnessSandbox.FenceHeldUpException
-                ? ToolErrorTemplates.shellFenceHeldUp(command, reason)
-                : ToolErrorTemplates.shellSandboxUnavailable(command, reason));
+        return ToolErrorTemplates.render(switch (e) {
+            case HarnessSandbox.FenceHeldUpException _ -> ToolErrorTemplates.shellFenceHeldUp(command, reason);
+            case HarnessSandbox.ProgramLockException _ -> ToolErrorTemplates.shellServerFilesUnprotected(command, reason);
+            default -> ToolErrorTemplates.shellSandboxUnavailable(command, reason);
+        });
     }
 
     public enum Confinement {
@@ -798,9 +801,17 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * still-running marker unless the watchdog killed the process, so only a timeout or a
      * positive status is a failure — the same split {@link #postConditionFailure} makes.
      */
-    private static @Nullable ErrorTemplate failureTemplate(String command, int exitCode,
+    private static @Nullable ErrorTemplate failureTemplate(String command, int exitCode, String output,
                                                            boolean timedOut, int timeoutSec) {
         if (timedOut) return ToolErrorTemplates.shellTimedOut(command, timeoutSec);
+        // A command the check ahead of it did not start printed nothing of its own before the check's reason.
+        if (exitCode == LockedMountCheck.EXIT_STATUS) {
+            var reason = output.stripLeading();
+            if (reason.startsWith(LockedMountCheck.REFUSAL)) return ToolErrorTemplates.shellSandboxDisturbed(command);
+            if (reason.startsWith(LockedMountCheck.TOOLS_MISSING)) {
+                return ToolErrorTemplates.shellSandboxUnavailable(command, "it has no awk and stat in /usr/bin or /bin");
+            }
+        }
         return exitCode > 0 ? ToolErrorTemplates.shellExitNonZero(command, exitCode) : null;
     }
 

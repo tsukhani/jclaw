@@ -135,6 +135,29 @@ class ToolErrorTemplatesTest extends UnitTest {
         assertNotEquals(ToolErrorTemplates.shellSandboxUnavailable("ls", reason).code(), heldUp.code());
     }
 
+    /** JF-829: a folder of a loosened server's stops the command, so the operator is told to change it, not the sandbox. */
+    @Test
+    void aFolderTheSandboxCannotProtectIsNamedRatherThanTheSandboxCalledBroken() {
+        var reason = "the sandbox cannot protect what is in /srv/dark for an MCP server that runs with fewer limits: JClaw"
+                + " may not list that folder. Make it readable to JClaw's user (chmod u+r)";
+        assertEquals(new ErrorTemplate("shell_server_files_unprotected", "`ls` did not run: " + reason + ".",
+                "JClaw refuses the command rather than run it where it could change what that server starts.",
+                "Do not retry. Tell the operator what to change, as above: commands run again once it is done."),
+                ToolErrorTemplates.shellServerFilesUnprotected("ls", reason));
+    }
+
+    /** JF-829: a command its sandbox did not start is told to try again, not that its file is not executable. */
+    @Test
+    void aCommandWhoseSandboxWasDisturbedSaysToSendItAgain() {
+        assertEquals(new ErrorTemplate("shell_sandbox_disturbed",
+                "`ls` did not run: while its sandbox started, another program moved or replaced a file or folder the sandbox"
+                        + " protects for an MCP server that runs with fewer limits.",
+                "Nothing is wrong with the command. A command that is still running, such as one started in the background,"
+                        + " may be changing files there.",
+                "Send the same command again. If it keeps failing the same way, tell the operator."),
+                ToolErrorTemplates.shellSandboxDisturbed("ls"));
+    }
+
     // ── web (AC: unreachable vs timed out) ────────────────────────────────────
 
     @Test

@@ -888,8 +888,11 @@ bits protect nothing in it from the user who owns it (JF-829): on macOS 27.3 and
 uid 1000) a command behind the Main Agent's fence, one under `shell.sandbox` and a custom agent's each ran `chmod u+w` on
 an owned folder at mode 0555, then repointed a link in it, put a program ahead of a server's, made a missing settings
 folder and moved a script's folder. So every such question goes through `HarnessSandbox.couldWrite`, true for an owned
-folder at any mode unless its file system is mounted read-only, which `renamableFolders` asks for the cookies too; never
-ask `Files.isWritable` alone there. On macOS a locked path is
+folder at any mode, which `renamableFolders` asks for the cookies too; never ask `Files.isWritable` alone there, nor
+`FileStore.isReadOnly`: on Linux it answers for the outermost folder on the same device, and said read-only of a folder
+mounted writable inside a read-only one, as systemd's `ReadWritePaths` leaves it, where `chmod` worked (measured in the
+dev image). So an owned folder that truly is mounted read-only counts as writable, and a loosened server's start through
+a link in it is refused on Linux until its settings name the real path. On macOS a locked path is
 `(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
 `(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant (of a missing path too),
 renaming the folder, a hard link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were
@@ -912,8 +915,46 @@ holds yet, is sealed (`SealedFolder`, JF-829): bound onto itself read-only, wher
 folder in it bound back writable. The missing name, or its first missing folder where it is deeper, is then `ABSENT`,
 since bwrap, which makes a mount's destination with a capability of its own user namespace, left an empty entry even in
 a 0555 folder (measured in the dev image). It costs a command the files directly in a sealed folder, which it cannot
-write whatever their own mode; JF-829 took that cost, not the operator. Two other kinds get no mount on Linux: a link, which a mount never pins, such as the one
-`uv tool install` leaves in `~/.local/bin`; and a missing `package.json`, `node_modules`, `uv.toml`, `pyproject.toml`,
+write whatever their own mode; JF-829 took that cost, not the operator. bwrap reads its whole mount table again for each
+folder it binds, so 300 folders in sealed ones have a command start in 0.7 s and 1000 in 4.8 s (dev image): with more than
+300 in all (`MAX_FOLDERS_IN_SEALED`) each command is refused, naming the folder that holds the most. `ProgramLock` pins
+what it seals itself. bwrap also looks each path up by name after JClaw read what stands there, so a command started
+before the lock could swap a pinned folder, or one in a sealed folder, for a link into a folder the sandbox keeps
+read-only, and the next command got that folder writable; a locked path swapped for a link to a hidden folder showed what
+it holds (each run in the dev image). So while a lock has mounts, `LockedMountCheck` goes ahead of the command, inside the
+sandbox: it reads `/proc/self/mountinfo` and starts nothing, exiting 126, unless each of the lock's mounts stands at its
+path with the inode the lock saw, every mount that is to be read-only is, and every mount but a stand-in leads where the
+same path does on the host, by the device and the folder of it that JClaw's own table names. The last needs one line of the
+table, so no swap can fall inside it: with only the first two, a loop that swapped a third folder in too had 4 of 12,000
+starts read or write what the sandbox protects, through a mount left at that folder's name. On NFS the table names no
+folder, so there only the device is compared. An empty folder that hides one must be a tmpfs on a device the host has
+nowhere, since the host's own folder may be a tmpfs too. Only a `PATH` folder bound back below an emptied runtime
+folder may be a link that shows another folder. JClaw reads its table as bytes and hands it over as a few ASCII
+`printf` arguments (`tables`): one argument a mount, read as text, had one mount with a name in no UTF-8, or any
+non-ASCII one under a JClaw started with no locale, refuse every command, and 9,000 mounts pass the 9000 arguments bwrap
+takes (each run in the dev image). The inode is not asked of a locked file the
+fence then covers with `/dev/null`, a display's cookie that a server's `-auth` names: that refused every Main Agent
+command. JClaw reads the inodes through no link, opening each folder in turn from the first one its user could write, since
+a parent swapped for a link during that read had the check pass on the folder the link led to (forced in the dev image);
+so such a folder that JClaw may not list, one of the user's own without its read bit, refuses the command, naming it. The
+check finds a mount by the path it was asked for at, so `linuxArgv` empties the home folder at its real path: with
+`/home` a relative link, bwrap mounted it there and each confined command with a lock was refused. `exec` tells the check's
+refusals by their first words and answers `shell_sandbox_disturbed`, which says to send the command again, or
+`shell_sandbox_unavailable` on a host without `awk` and `stat` in `/usr/bin` or `/bin`, rather than what a shell means by
+126. The check has an environment of its own
+(`env -i`): a file of gawk's variables an earlier command had filled, named by the command's `GAWK_PERSIST_FILE`, had it
+pass a writable folder as read-only (gawk 5.2.1). Racing a loop that swaps the folder, a link and a third folder, half the
+starts fenced and half confined, 28 of 792 read a hidden file and 37 wrote a read-only one without it; with it none of
+24,000 did either, nor of 16,000 with the folder and the link alone, nor of 4,800 as root (dev image, bubblewrap 0.11.1),
+nor of 2,400 each on 0.9.0, 0.12.0 and Rocky Linux 8's 0.4.0, which all lost the race without it. A race has to count
+reads as well as writes, and to swap in a third folder: the first one here did neither and passed. It adds 3 to 5 ms to
+a start, only while a server is loosened. Whatever adds a mount after it is built may add only one the check does not
+need to know of: a writable one under a writable folder. A second bwrap inside the first would need no check, since the
+kernel keeps the first one's mounts read-only, but the AppArmor profile Ubuntu 26.04 installs for bwrap denies every
+capability to what bwrap starts (read from the profile), so there no command would start while a server is loosened. Two
+other kinds get no mount on Linux: a link,
+which a mount never pins, such as the one `uv tool install` leaves in `~/.local/bin`; and a missing `package.json`,
+`node_modules`, `uv.toml`, `pyproject.toml`,
 `uv.lock`, `.python-version` or `.venv`, or npm's global program for the package, whose empty stand-in would itself
 change what npm or uv does (an empty `package.json` is no JSON, and uv reads an empty `uv.toml` instead of the
 `pyproject.toml` beside it and looks no further up), so it is `ABSENT`: refused on macOS, made nowhere on Linux. For
@@ -1070,8 +1111,9 @@ then neither append to, replace, remove nor hard-link a loosened server's script
 script's folder, and it wrote a file beside it; a missing folder above a locked path there left it starting, and it
 could neither move that folder nor make it, which on Linux the wrap had made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
-`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, for a confined run
-before JF-791, or for an owned folder at mode 0555 before JF-829.
+`LockedMountCheckTest` what the check makes of a mount table, on any host; and `LoosenedServerProgramLockTest` probes real
+runs on the host, each of which failed before JF-731, for a confined run before JF-791, or for an owned folder at mode
+0555 or a folder swapped for a link before JF-829.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
 host with tmux, and the refusal naming a custom agent's process, which failed before JF-791.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.

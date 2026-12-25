@@ -1,3 +1,5 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import models.Agent;
 import models.AgentSkillAllowedTool;
 import org.awaitility.core.ConditionFactory;
@@ -11,6 +13,7 @@ import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
+import tools.LockedMountCheck;
 import tools.ShellExecTool;
 import tools.TerminalImageRenderer;
 import utils.ToolErrorTemplates;
@@ -307,6 +310,32 @@ class ShellExecToolTest extends TransactionalUnitTest {
                 {"command": "  "}
                 """, agent);
         assertTrue(result.contains("Error"));
+    }
+
+    /**
+     * JF-829: where the check ahead of a sandboxed command starts nothing, it says why on the shell's own output and
+     * exits 126. The error says the same, not a shell's fixed meaning of 126, which the command's own 126 keeps.
+     */
+    @Test
+    void aCommandItsSandboxDidNotStartIsNotToldItsFileIsNotExecutable() {
+        var disturbed = "echo '" + LockedMountCheck.REFUSAL + "' >&3; exit 126";
+        assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellSandboxDisturbed(disturbed)), errorOf(disturbed));
+
+        var without = "echo '" + LockedMountCheck.TOOLS_MISSING + "' >&3; exit 126";
+        assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellSandboxUnavailable(without,
+                "it has no awk and stat in /usr/bin or /bin")), errorOf(without));
+
+        for (var own : List.of("echo not executable; exit 126", "echo ran; echo '" + LockedMountCheck.REFUSAL + "'; exit 126",
+                "echo '" + LockedMountCheck.REFUSAL + "' >&3; exit 125")) {
+            assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellExitNonZero(own, own.endsWith("6") ? 126 : 125)),
+                    errorOf(own));
+        }
+    }
+
+    private JsonObject errorOf(String command) {
+        var args = new JsonObject();
+        args.addProperty("command", command);
+        return JsonParser.parseString(tool.execute(args.toString(), agent)).getAsJsonObject().getAsJsonObject("error");
     }
 
     /** JCLAW-1132 AC: a failed command names itself, its status, and what to check. */

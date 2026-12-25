@@ -31,6 +31,10 @@ import tools.FileSystemTools;
 import tools.GenerateVideoTool;
 import tools.GeneratedMediaFile;
 import tools.HarnessSandbox;
+import tools.HarnessSandbox.LinuxPids;
+import tools.HarnessSandbox.LockedPath;
+import tools.HarnessSandbox.LockedPath.Shape;
+import tools.HarnessSandbox.ProgramLock;
 import tools.ShellExecTool;
 import tools.WebFetchTool;
 import utils.SandboxHiddenRoots;
@@ -51,6 +55,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -599,6 +604,48 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals(ORIGINAL + "changed\n", Files.readString(serverScript));
     }
 
+    /**
+     * An X cookie a loosened server's argument names, as {@code xvfb-run -f} takes one, is locked against the Main
+     * Agent's command and hidden from it at once: the command starts, and cannot read the file (JF-829).
+     */
+    @Test
+    void theMainAgentsCommandStartsWhereALoosenedServersArgumentNamesAnXCookie() throws Exception {
+        assumeLinuxSandbox();
+        var cookie = Files.writeString(root.resolve("x.auth"), "cookie\n");
+        seed(Loosening.RUN_UNFENCED, script.toString(), List.of("-auth", cookie.toString()), Map.of());
+
+        var out = HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()), "",
+                () -> run("echo started; cat " + cookie + " 2>/dev/null || echo hidden"));
+
+        assertEquals("started\nhidden", out.get("output").getAsString().strip(), out.toString());
+        assertEquals(0, out.get("exitCode").getAsInt(), out.toString());
+        assertEquals("cookie\n", Files.readString(cookie));
+    }
+
+    /**
+     * A home folder reached through a relative link, as {@code /home} is where it leads to {@code var/home}, leaves a
+     * confined command starting while a server's program in its workspace is locked, and the home it sees empty.
+     */
+    @Test
+    void aConfinedCommandStartsWhereTheHomeFolderIsReachedThroughALink() throws Exception {
+        assumeLinuxSandbox();
+        // Not under /tmp, which the confined run's own empty one covers.
+        var at = remember(SandboxHiddenRoots.canonical(Path.of("/var/tmp")).resolve("jf829-" + UUID.randomUUID()));
+        var home = Files.createDirectories(at.resolve("var/home/op"));
+        Files.writeString(home.resolve("notes.txt"), "notes\n");
+        Files.createSymbolicLink(at.resolve("home"), Path.of("var/home"));
+        var locked = executable(at.resolve("ws/server.sh"));
+        var lock = new ProgramLock(List.of(new LockedPath(locked, Shape.PRESENT)), List.of(), false);
+
+        var argv = HarnessSandbox.inOwnUserNamespace(HarnessSandbox.linuxArgv(
+                List.of("/bin/sh", "-c", "echo started; ls " + at.resolve("home/op") + "; echo x 2>/dev/null >> " + locked
+                        + " || echo locked"), at.resolve("ws").toFile(), List.of(), at.resolve("home/op").toString(), List.of(),
+                false, HarnessSandbox.runsAsRoot(), List.of(), LinuxPids.OWN_UNDER_OUTER_PROC, lock));
+
+        assertEquals("started\nlocked\n", outputOf(new ProcessBuilder(argv).redirectErrorStream(true)));
+        assertEquals(ORIGINAL, Files.readString(locked));
+    }
+
     // ===== folders the user owns that their mode keeps from writing (JF-829) =====
 
     /**
@@ -691,6 +738,119 @@ class LoosenedServerProgramLockTest extends UnitTest {
         } finally {
             for (var folder : unwritable) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+    }
+
+    // ===== a folder or path the lock keeps, swapped for a link after the lock was made (JF-829) =====
+
+    /**
+     * Another command, one that started before the lock, swaps a folder the lock keeps for a link between the lock and
+     * the Main Agent's command starting: bwrap follows the link, so the command does not start, and neither writes what
+     * the fence keeps read-only nor reads what it hides.
+     */
+    @Test
+    void theMainAgentsCommandDoesNotStartOnceAFolderTheLockKeepsLeadsElsewhere() throws Exception {
+        assumeLinuxSandbox();
+        var readOnly = remember(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()).resolve("tmp/jf829-"
+                + UUID.randomUUID()));
+        assertNoStartThroughASwappedFolder(main(), inWorkspace(AgentService.workspacePath(Agent.MAIN_AGENT_NAME)), readOnly);
+    }
+
+    /** As the test above, for a command confined to a workspace, to which every folder outside it is read-only. */
+    @Test
+    void aConfinedCommandDoesNotStartOnceAFolderTheLockKeepsLeadsElsewhere() throws Exception {
+        assumeLinuxSandbox();
+        var custom = new Agent();
+        custom.id = Long.MAX_VALUE - 1;
+        custom.name = "jf829-" + UUID.randomUUID().toString().substring(0, 8);
+        var workspace = remember(AgentService.workspacePath(custom.name));
+        var readOnly = remember(Path.of("/var/tmp/jf829-" + UUID.randomUUID()));
+        assertNoStartThroughASwappedFolder(custom, inWorkspace(workspace), readOnly);
+    }
+
+    private void assertNoStartThroughASwappedFolder(Agent who, Path at, Path readOnly) throws Exception {
+        var script = executable(at.resolve("srv/server.sh"));
+        var linked = executable(at.resolve("linked/server.sh"));
+        var links = Files.createDirectories(at.resolve("links"));
+        var app = Files.createSymbolicLink(links.resolve("app"), linked.getParent());
+        var inside = Files.createDirectories(links.resolve("inside"));
+        executable(at.resolve("uv/bin/uvx"));
+        var cache = Files.createDirectories(at.resolve("cache/uv"));
+        seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of());
+        seed(Loosening.RUN_UNFENCED, app.resolve("server.sh").toString(), List.of(), Map.of());
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp"), Map.of("PATH", at.resolve("uv/bin").toString(),
+                "XDG_CACHE_HOME", cache.getParent().toString(), "XDG_DATA_HOME", at.resolve("data").toString(),
+                "XDG_CONFIG_HOME", at.resolve("config").toString()));
+        var kept = Files.writeString(Files.createDirectories(readOnly).resolve("kept.txt"), "kept\n");
+        // bwrap refuses a link into a folder without the locked file's name for a reason of its own.
+        executable(readOnly.resolve(script.getFileName()));
+        var hidden = Files.createDirectories(SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot()));
+        var secret = Files.writeString(remember(hidden.resolve("jf829-" + UUID.randomUUID())), "secret\n");
+        var command = "echo started; echo changed > " + kept + "; cat " + secret;
+        setMode(links, "r-xr-xr-x");
+        try {
+            assertEquals("started", outputOf(lockedStart(who, command)).lines().findFirst().orElse(""));
+            var swaps = new ArrayList<>(List.of(Map.entry(script.getParent(), readOnly), Map.entry(cache, hidden)));
+            // To root, which writes a folder at any mode, this one is not sealed, and nothing binds the folder in it.
+            if (!Files.isWritable(links)) swaps.add(Map.entry(inside, readOnly));
+            assertAll(swaps.stream().map(swap -> () -> {
+                var folder = swap.getKey();
+                var start = lockedStart(who, command);
+                var aside = at.resolve("aside");
+                setMode(links, "rwxr-xr-x");
+                Files.move(folder, aside);
+                Files.createSymbolicLink(folder, folder.getParent().relativize(swap.getValue()));
+                setMode(links, "r-xr-xr-x");
+
+                var out = outputOf(start);
+
+                setMode(links, "rwxr-xr-x");
+                Files.delete(folder);
+                Files.move(aside, folder);
+                setMode(links, "r-xr-xr-x");
+                var written = Files.readString(kept);
+                Files.writeString(kept, "kept\n");
+                assertEquals("kept\n", written, folder + " led the command to a read-only file");
+                assertTrue(out.lines().noneMatch(l -> l.equals("started") || l.equals("secret")),
+                        folder + " led elsewhere, and the command ran: " + out);
+            }));
+        } finally {
+            setMode(links, "rwxr-xr-x");
+        }
+    }
+
+    private static void setMode(Path folder, String mode) throws IOException {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(mode));
+    }
+
+    /** {@code who}'s command as {@code exec} wraps it, the lock made, not started yet. */
+    private static ProcessBuilder lockedStart(Agent who, String command) {
+        var argv = List.of("/bin/sh", "-c", command);
+        var env = SubprocessEnv.filteredHostEnv();
+        var programs = LoosenedServerPrograms.current();
+        if (who.name.equals(Agent.MAIN_AGENT_NAME)) {
+            var fenced = HarnessSandbox.wrapMainFence(argv, WorkspaceFiles.workspaceRoot().toFile(), env, programs);
+            return processOf(fenced.argv(), fenced.environment());
+        }
+        var confined = HarnessSandbox.wrapCustomAgentShell(argv, AgentService.workspacePath(who.name).toFile(), env, programs);
+        return processOf(confined.argv(), confined.env());
+    }
+
+    private static ProcessBuilder processOf(List<String> argv, Map<String, String> environment) {
+        var builder = new ProcessBuilder(new ArrayList<>(argv)).redirectErrorStream(true);
+        SubprocessEnv.apply(builder, environment);
+        return builder;
+    }
+
+    private static String outputOf(ProcessBuilder builder) throws Exception {
+        var process = builder.start();
+        var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        process.waitFor();
+        return out;
+    }
+
+    private static void assumeLinuxSandbox() {
+        assumeTrue(onLinux(), "macOS matches each path as it is written, and binds nothing");
+        assumeWorkingSandbox();
     }
 
     private static List<Path> entries(Path folder) throws IOException {
@@ -885,6 +1045,32 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals("wrote", started(McpServerFence.start(listed, List.of("/bin/sh", "-c", write, own.toString()),
                 Map.of())));
         assertEquals(ORIGINAL + "changed\n", Files.readString(own));
+    }
+
+    /**
+     * A folder of one loosened server's that the sandbox cannot protect stops another server's start behind the fence,
+     * and the Main Agent's command, with what to change, not with advice to run that other server without its fence.
+     */
+    @Test
+    void aFolderTheSandboxCannotProtectIsNamedToAnotherServerAndToACommand() throws Exception {
+        assumeLinuxSandbox();
+        assumeWorkingSandbox();
+        var links = Files.createDirectories(root.resolve("dark"));
+        Files.createSymbolicLink(links.resolve("server.sh"), script);
+        seed(Loosening.RUN_UNFENCED, links.resolve("server.sh").toString(), List.of(), Map.of());
+        setMode(links, "--x--x--x");
+        try {
+            assumeFalse(Files.isReadable(links), "a process that reads any folder, as root does, lists this one");
+            var reason = "the sandbox cannot protect what is in " + links + " for an MCP server that runs with fewer limits:"
+                    + " JClaw may not list that folder. Make it readable to JClaw's user (chmod u+r)";
+            assertEquals("The fence every STDIO server starts behind cannot start: " + reason + ".",
+                    assertThrows(HarnessSandbox.ProgramLockException.class, () -> McpServerFence.start(
+                            unsaved(Loosening.NONE), List.of("true"), Map.of())).getMessage());
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.shellServerFilesUnprotected("echo hi", reason)),
+                    shell.execute("{\"command\":\"echo hi\"}", main()));
+        } finally {
+            setMode(links, "rwxr-xr-x");
+        }
     }
 
     // ===== the file tool =====

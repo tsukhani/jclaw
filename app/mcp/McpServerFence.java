@@ -46,8 +46,9 @@ public final class McpServerFence {
      * filtered host environment the transport begins with ({@link SubprocessEnv#apply(ProcessBuilder, Map)}).
      *
      * @throws HarnessSandbox.SandboxUnavailableException when no sandbox can start here, or as
-     *         {@link HarnessSandbox.FenceHeldUpException} while a process does not answer the fence's scan; the server
-     *         is then not started
+     *         {@link HarnessSandbox.FenceHeldUpException} while a process does not answer the fence's scan, or as
+     *         {@link HarnessSandbox.ProgramLockException} while a loosened server's folder cannot be protected; the
+     *         server is then not started
      * @throws IllegalStateException on Linux, where {@link LoosenedServerPrograms#startRefusal} refuses a loosened
      *         server's start
      */
@@ -83,6 +84,10 @@ public final class McpServerFence {
             // Not the advice below: run without the fence, the server could read the cookie the scan has yet to name.
             throw new HarnessSandbox.FenceHeldUpException(("The fence every STDIO server starts behind is held up: %s."
                     + " The server can start once that process answers.").formatted(e.getMessage()));
+        } catch (HarnessSandbox.ProgramLockException e) {
+            // Nor here: the folder is another server's, and this one starts behind the fence once it is changed.
+            throw new HarnessSandbox.ProgramLockException(
+                    "The fence every STDIO server starts behind cannot start: %s.".formatted(e.getMessage()));
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             throw new HarnessSandbox.SandboxUnavailableException(("The fence every STDIO server starts behind cannot start"
                     + " here: %s. JClaw starts this server only behind it, unless the operator switches Run without the"

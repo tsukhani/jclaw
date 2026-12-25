@@ -36,6 +36,8 @@ public final class ToolErrorTemplates {
     public static final String SHELL_STOPPED = "shell_stopped";
     public static final String SHELL_SANDBOX_UNAVAILABLE = "shell_sandbox_unavailable";
     public static final String SHELL_FENCE_HELD_UP = "shell_fence_held_up";
+    public static final String SHELL_SANDBOX_DISTURBED = "shell_sandbox_disturbed";
+    public static final String SHELL_SERVER_FILES_UNPROTECTED = "shell_server_files_unprotected";
 
     public static final String FS_PATH_MISSING = "fs_path_missing";
     public static final String FS_PATH_REFUSED = "fs_path_refused";
@@ -157,6 +159,21 @@ public final class ToolErrorTemplates {
                         + " the Main Agent's fence starts no command that could read that program's display key.",
                 "Retry in a little while: commands run again once that process answers. If they keep failing the"
                         + " same way, tell the operator which process is stuck.");
+    }
+
+    public static ErrorTemplate shellServerFilesUnprotected(String command, String reason) {
+        return new ErrorTemplate(SHELL_SERVER_FILES_UNPROTECTED, "`%s` did not run: %s.".formatted(command, reason),
+                "JClaw refuses the command rather than run it where it could change what that server starts.",
+                "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
+    }
+
+    public static ErrorTemplate shellSandboxDisturbed(String command) {
+        return new ErrorTemplate(SHELL_SANDBOX_DISTURBED,
+                ("`%s` did not run: while its sandbox started, another program moved or replaced a file or folder the"
+                        + " sandbox protects for an MCP server that runs with fewer limits.").formatted(command),
+                "Nothing is wrong with the command. A command that is still running, such as one started in the"
+                        + " background, may be changing files there.",
+                "Send the same command again. If it keeps failing the same way, tell the operator.");
     }
 
     public static ErrorTemplate shellInterrupted(String command) {

@@ -1472,7 +1472,6 @@ public final class LoosenedServerPrograms {
             var sealed = kept.stream().filter(l -> l.shape() != Shape.PRESENT).map(l -> l.path().getParent())
                     .filter(Objects::nonNull).distinct().filter(this::heldByModeAlone)
                     .map(folder -> new SealedFolder(folder, subfolders(folder))).toList();
-            pinned.addAll(sealed.stream().map(SealedFolder::folder).toList());
             return new ProgramLock(List.copyOf(kept), List.copyOf(pinned), sealed, ownCaches);
         }
 

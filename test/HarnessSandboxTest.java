@@ -1651,10 +1651,10 @@ class HarnessSandboxTest extends UnitTest {
 
         assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid",
                 "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--proc", "/proc",
-                "--tmpfs", "/home/operator"), own.subList(0, 18));
+                "--tmpfs", real("/home/operator")), own.subList(0, 18));
         assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid",
                 "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
-                "--tmpfs", "/home/operator"), underOuterProc.subList(0, 16));
+                "--tmpfs", real("/home/operator")), underOuterProc.subList(0, 16));
         var ownWithoutTheFlags = new ArrayList<>(own);
         ownWithoutTheFlags.removeAll(List.of("--unshare-pid", "--new-session"));
         assertEquals(shared, ownWithoutTheFlags);
@@ -1731,7 +1731,7 @@ class HarnessSandboxTest extends UnitTest {
 
         assertEquals(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--proc", "/proc",
                 "--tmpfs", "/run", "--ro-bind-try", "/run/systemd/resolve/stub-resolv.conf",
-                "/run/systemd/resolve/stub-resolv.conf", "--tmpfs", "/home/operator"), custom.subList(0, 17));
+                "/run/systemd/resolve/stub-resolv.conf", "--tmpfs", real("/home/operator")), custom.subList(0, 17));
         var without = new ArrayList<>(custom);
         without.subList(10, 15).clear();
         assertEquals(plain, without);
@@ -1864,6 +1864,25 @@ class HarnessSandboxTest extends UnitTest {
         }
         assertTrue(argv.stream().noneMatch(a -> a.startsWith(link.toString())),
                 "nothing may be bound at the symlinked path, argv=" + argv);
+    }
+
+    /** {@code home} where the argv empties it: macOS has {@code /home} lead elsewhere. */
+    private static String real(String home) {
+        return SandboxHiddenRoots.canonical(home).toString();
+    }
+
+    /** The home folder is emptied at its real path too, where bwrap mounts what it is asked for through a relative link. */
+    @Test
+    void linuxEmptiesAHomeFolderReachedThroughASymlinkAtItsCanonicalPath() throws Exception {
+        var real = Files.createDirectories(SandboxHiddenRoots.canonical(session).resolve("var/home/operator"));
+        Files.createSymbolicLink(session.resolve("home"), Path.of("var/home"));
+        var home = session.resolve("home/operator").toString();
+
+        var argv = HarnessSandbox.linuxArgv(List.of("true"), session.toFile(), List.of(".claude"), home, List.of(), false);
+
+        assertTrue(indexOfPair(argv, "--tmpfs", real.toString()) >= 0, "argv=" + argv);
+        assertEquals(-1, indexOfPair(argv, "--tmpfs", home), "argv=" + argv);
+        assertTrue(indexOfPair(argv, "--ro-bind-try", real.resolve(".claude").toString()) >= 0, "argv=" + argv);
     }
 
     /** The production argv hides this install's own state directories at their canonical paths. */
@@ -2383,7 +2402,7 @@ class HarnessSandboxTest extends UnitTest {
         var node = List.of("/srv/jc/data/playwright-node/24.22.1-linux-x64/bin/node", "-");
         assertEquals(List.of("bwrap", "--unshare-user", "--unshare-net", "--unshare-pid", "--new-session",
                         "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--proc", "/proc", "--tmpfs", "/run",
-                        "--tmpfs", "/home/op", "--bind", "/srv/scripts/run-1", "/srv/scripts/run-1",
+                        "--tmpfs", real("/home/op"), "--bind", "/srv/scripts/run-1", "/srv/scripts/run-1",
                         "--tmpfs", "/srv/jc/data", "--tmpfs", "/srv/jc/certs",
                         "--ro-bind-try", "/srv/jc/data/playwright-node/24.22.1-linux-x64",
                         "/srv/jc/data/playwright-node/24.22.1-linux-x64",

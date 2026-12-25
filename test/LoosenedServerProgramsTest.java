@@ -32,7 +32,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -1116,6 +1118,22 @@ class LoosenedServerProgramsTest extends UnitTest {
         });
     }
 
+    /**
+     * A folder the user owns at mode 0555 that holds the server's program itself is not sealed: the program's own bind
+     * keeps it, and the other files beside it stay as they are.
+     */
+    @Test
+    void aFolderHoldingOnlyTheProgramIsNotSealed() throws Throwable {
+        var folder = Files.createDirectories(root.resolve("own"));
+        var program = executable(folder.resolve("server"), ELF);
+        whileUnwritable(List.of(folder), () -> {
+            var lock = lock(program.toString(), List.of(), Map.of());
+            assertEquals(List.of(present(program)), lock.locked());
+            assertEquals(List.of(root, folder), pinnedHere(lock));
+            assertEquals(List.of(), lock.sealed());
+        });
+    }
+
     private static List<LockedPath> lockedUnder(ProgramLock lock, Path folder) {
         return lock.locked().stream().filter(l -> l.path().startsWith(folder)).toList();
     }
@@ -1173,12 +1191,16 @@ class LoosenedServerProgramsTest extends UnitTest {
         });
     }
 
-    /** macOS mounts its system volume read-only, so not even root, which owns its folders, could write there. */
+    /**
+     * Nor does a file system reported read-only settle it: on Linux Java answers for the outermost folder on the same
+     * device, which is read-only where a service manager reopens only some folders of a read-only disk as writable. macOS's
+     * system volume stands in for one here.
+     */
     @Test
-    void noOwnerCouldWriteAFolderOnAReadOnlyFileSystem() throws IOException {
+    void aFolderCouldBeWrittenByItsOwnerWhateverItsFileSystemSays() throws IOException {
         var system = Path.of("/usr/bin");
         assumeTrue(Files.getFileStore(system).isReadOnly(), "this host mounts /usr/bin writable");
-        assertFalse(HarnessSandbox.couldWrite(system, ((Number) Files.getAttribute(system, "unix:uid")).longValue()));
+        assertTrue(HarnessSandbox.couldWrite(system, ((Number) Files.getAttribute(system, "unix:uid")).longValue()));
     }
 
     /**
@@ -1757,10 +1779,15 @@ class LoosenedServerProgramsTest extends UnitTest {
                         "--tmpfs", "/home/op/.npm", "--remount-ro", "/home/op/.npm",
                         "--ro-bind", "/srv/jclaw/workspace/main/server.js", "/srv/jclaw/workspace/main/server.js",
                         "--ro-bind", "/dev/null", "/home/op/.Xauthority",
-                        "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true"),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE),
+                        "--ro-bind", "/dev/null", "/tmp/.java_pid4242"),
+                mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE),
                         Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(Path.of("/home/op/.Xauthority")),
-                        List.of()));
+                        List.of())));
+    }
+
+    /** What {@code argv} asks bwrap for: what comes ahead of the check of its mounts, which the command follows. */
+    private static List<String> mounts(List<String> argv) {
+        return argv.subList(0, argv.indexOf("/bin/sh"));
     }
 
     /**
@@ -1834,23 +1861,102 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
                         "--ro-bind", "/home/op/links", "/home/op/links",
-                        "--bind-try", "/home/op/links/a", "/home/op/links/a",
-                        "--bind-try", "/home/op/links/b", "/home/op/links/b",
+                        "--bind", "/home/op/links/a", "/home/op/links/a",
+                        "--bind", "/home/op/links/b", "/home/op/links/b",
                         "--dev-bind-try", "/home/op/links/a/x", "/home/op/links/a/x",
                         "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
                         "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
                         "--ro-bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
-                        "--bind-try", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
+                        "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--ro-bind", "/srv/jclaw/workspace/main/ahead", "/srv/jclaw/workspace/main/ahead",
-                        "--tmpfs", "/srv/jclaw/data", "true"),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence.withPrograms(sealed), null, false, List.of(),
-                        List.of(), List.of(links.resolve("a/x"))));
+                        "--tmpfs", "/srv/jclaw/data"),
+                mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence.withPrograms(sealed), null, false,
+                        List.of(), List.of(), List.of(links.resolve("a/x")))));
 
         var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
         var workspacesPin = "(deny file-write-create file-write-unlink (literal \"/srv/jclaw/workspace\"))\n";
         assertEquals(HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(new ProgramLock(entries, pinned, false)), tmux),
                 HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(sealed), tmux).replace(workspacesPin, ""));
+    }
+
+    /** A lock pins what it seals itself, in the pins' order, on the fence and a confined run alike. */
+    @Test
+    void aSealedFolderIsBoundReadOnlyThoughNoPinNamesIt() {
+        var sealed = WORKSPACE.resolve("links");
+        var lock = new ProgramLock(List.of(new LockedPath(sealed.resolve("app"), Shape.LINK)),
+                List.of(WORKSPACE.resolve("links/a/b")), List.of(new SealedFolder(sealed, List.of(sealed.resolve("a")))), false);
+        var bound = List.of("--ro-bind", sealed.toString(), sealed.toString(), "--bind", sealed + "/a", sealed + "/a",
+                "--bind", sealed + "/a/b", sealed + "/a/b");
+
+        assertEquals(List.of(sealed, sealed.resolve("a/b")), lock.pinned());
+        var fenced = mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(lock), null, false,
+                List.of(), List.of(), List.of()));
+        var at = fenced.indexOf(sealed.toString()) - 1;
+        assertEquals(bound, fenced.subList(at, at + bound.size()));
+        var confined = mounts(HarnessSandbox.linuxArgv(List.of("true"), WORKSPACE.toFile(), List.of(), "/h/op", List.of(),
+                false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock));
+        assertEquals(bound, confined.subList(confined.size() - bound.size(), confined.size()));
+    }
+
+    /**
+     * Each folder in a sealed one makes every start slower, so a lock whose sealed folders hold too many is refused, on
+     * the fence and a confined run alike, naming the folder that holds the most and how to do without its seal; one at the
+     * limit is not.
+     */
+    @Test
+    void sealedFoldersHoldingTooManyFoldersAreRefusedByName() {
+        var limit = HarnessSandbox.MAX_FOLDERS_IN_SEALED;
+        var few = new SealedFolder(WORKSPACE.resolve("few"), foldersIn(WORKSPACE.resolve("few"), 2));
+        var many = WORKSPACE.resolve("many");
+        var atLimit = new ProgramLock(List.of(), List.of(),
+                List.of(few, new SealedFolder(many, foldersIn(many, limit - 2))), false);
+        var over = new ProgramLock(List.of(absent(many.resolve("npx"))), List.of(),
+                List.of(few, new SealedFolder(many, foldersIn(many, limit - 1))), false);
+
+        assertEquals(limit, fencedArgv(FENCE.withPrograms(atLimit)).stream()
+                .filter(a -> a.startsWith(many + "/") || a.startsWith(few.folder() + "/")).distinct().count());
+        var refusal = "the sandbox cannot protect " + many + ", a read-only folder a loosened MCP server starts through: it"
+                + " holds 299 folders, and the sandbox can keep 300 writable in all. Make it writable (chmod u+w), and JClaw"
+                + " protects the server without it";
+        assertBothRunsAreRefused(refusal, over, WORKSPACE);
+    }
+
+    /**
+     * What a sealed folder holds is bound back writable, so one JClaw may not list is refused by name: each folder in it
+     * would otherwise turn read-only with nothing said.
+     */
+    @Test
+    void aSealedFolderJClawMayNotListIsRefusedByName() throws IOException {
+        var dark = Files.createDirectories(root.resolve("dark"));
+        Files.createDirectories(dark.resolve("inside"));
+        Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("--x--x--x"));
+        try {
+            assumeFalse(Files.isReadable(dark), "a process that reads any folder, as root does, lists this one");
+            assertBothRunsAreRefused("the sandbox cannot protect what is in " + dark + " for an MCP server that runs with"
+                    + " fewer limits: JClaw may not list that folder. Make it readable to JClaw's user (chmod u+r)",
+                    new ProgramLock(List.of(absent(dark.resolve("npx"))), List.of(),
+                            List.of(new SealedFolder(dark, List.of())), false), root);
+        } finally {
+            Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** The Main Agent's fenced run and one confined to {@code writeRoot} are refused under {@code lock}, saying {@code refusal}. */
+    private static void assertBothRunsAreRefused(String refusal, ProgramLock lock, Path writeRoot) {
+        assertEquals(refusal, assertThrows(HarnessSandbox.ProgramLockException.class,
+                () -> fencedArgv(FENCE.withPrograms(lock))).getMessage());
+        assertEquals(refusal, assertThrows(HarnessSandbox.ProgramLockException.class,
+                () -> HarnessSandbox.linuxArgv(List.of("true"), writeRoot.toFile(), List.of(), "/h/op", List.of(), false,
+                        false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock)).getMessage());
+    }
+
+    private static List<String> fencedArgv(HarnessSandbox.MainFence fence) {
+        return HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence, null, false, List.of(), List.of(), List.of());
+    }
+
+    private static List<Path> foldersIn(Path folder, int count) {
+        return IntStream.range(0, count).mapToObj(i -> folder.resolve("d" + i)).toList();
     }
 
     // ===== the Main Agent's commands under shell.sandbox, and a custom agent's (JF-791) =====
@@ -1924,11 +2030,10 @@ class LoosenedServerProgramsTest extends UnitTest {
                         "--tmpfs", "/srv/jclaw/data",
                         "--ro-bind", main + "/srv/server.js", main + "/srv/server.js",
                         "--ro-bind", "/dev/null", main + "/.npmrc",
-                        "--tmpfs", main + "/.npm", "--remount-ro", main + "/.npm",
-                        "true"),
-                HarnessSandbox.linuxArgv(List.of("true"), WORKSPACE.toFile(), List.of(), "/h/op",
+                        "--tmpfs", main + "/.npm", "--remount-ro", main + "/.npm"),
+                mounts(HarnessSandbox.linuxArgv(List.of("true"), WORKSPACE.toFile(), List.of(), "/h/op",
                         List.of(Path.of("/srv/jclaw/data")), false, false, List.of(), HarnessSandbox.LinuxPids.SHARED,
-                        lock));
+                        lock)));
     }
 
     /**
@@ -1957,8 +2062,8 @@ class LoosenedServerProgramsTest extends UnitTest {
                 "--bind", skills, skills,
                 "--bind", skills + "/mine", skills + "/mine"));
         for (var folder : builtIn) expected.addAll(List.of("--ro-bind-try", folder, folder));
-        expected.addAll(List.of("--ro-bind", skills + "/mine/server.js", skills + "/mine/server.js", "true"));
-        assertEquals(expected, argv);
+        expected.addAll(List.of("--ro-bind", skills + "/mine/server.js", skills + "/mine/server.js"));
+        assertEquals(expected, mounts(argv));
     }
 
     /**
@@ -1981,18 +2086,17 @@ class LoosenedServerProgramsTest extends UnitTest {
         var expected = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
                 "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/workspace",
                 "--bind", a, a,
-                "--ro-bind", a, a, "--bind-try", a + "/.exec", a + "/.exec", "--bind-try", a + "/skills", a + "/skills",
-                "--ro-bind", a + "/skills", a + "/skills", "--bind-try", a + "/skills/mine", a + "/skills/mine"));
+                "--ro-bind", a, a, "--bind", a + "/.exec", a + "/.exec", "--bind", a + "/skills", a + "/skills",
+                "--ro-bind", a + "/skills", a + "/skills", "--bind", a + "/skills/mine", a + "/skills/mine"));
         for (var folder : builtIn) expected.addAll(List.of("--ro-bind-try", folder, folder));
-        expected.add("true");
-        assertEquals(expected, HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn, "/h/op", hidden, false,
-                false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock));
+        assertEquals(expected, mounts(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn, "/h/op", hidden,
+                false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock)));
 
         var onlySkills = new ProgramLock(lock.locked(), lock.pinned(), List.of(sealedSkills), true);
         var argv = HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn,
                 "/h/op", hidden, false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, onlySkills), agent.toFile());
         assertEquals(List.of("--bind", a, a, "--bind-try", a + "/skills", a + "/skills",
-                        "--ro-bind", a + "/skills", a + "/skills", "--bind-try", a + "/skills/mine", a + "/skills/mine"),
+                        "--ro-bind", a + "/skills", a + "/skills", "--bind", a + "/skills/mine", a + "/skills/mine"),
                 argv.subList(argv.indexOf(a) - 1, argv.indexOf("--ro-bind-try")));
     }
 
