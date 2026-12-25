@@ -430,6 +430,7 @@ public class ApiAgentsController extends Controller {
         }
         applyMediaSwitches(agent, body);
         agent.save();
+        ModelChoiceLog.changed(agent, Map.of());
         renderJSON(gson.toJson(AgentView.of(agent)));
     }
 
@@ -598,6 +599,7 @@ public class ApiAgentsController extends Controller {
         var compaction = compactionModelAfter(agent, body);
         var fallback = fallbackAfter(agent, body, modelProvider);
 
+        var choicesBefore = ModelChoiceLog.of(agent);
         applyCompressionSettings(agent, body);
 
         // JCLAW-500: per-agent acp-runtime grant. Absent/null key leaves it
@@ -618,6 +620,7 @@ public class ApiAgentsController extends Controller {
         // After the update, so a rename in the same request has already moved the workspace.
         var serviceAgent = JsonArgs.optBoolean(body, KEY_SERVICE_AGENT);
         if (serviceAgent != null) AgentService.setServiceAgent(agent, serviceAgent);
+        ModelChoiceLog.changed(agent, choicesBefore);
         renderJSON(gson.toJson(AgentView.of(agent)));
     }
 

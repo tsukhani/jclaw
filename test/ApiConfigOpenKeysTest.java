@@ -487,7 +487,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         });
 
         assertEquals(Arrays.asList(provider, "plain/m1:cloud", null, null), stored(FIND_PROVIDER, FIND_MODEL, stale, "alerts.delivery"));
-        assertEquals(List.of(logLine("main", FIND_MODEL + " set"), logLine("main", stale + " cleared")), logged);
+        assertEquals(List.of(logLine("main", stale + " cleared")), logged, "ModelChoiceLogTest covers the model's own line");
     }
 
     /** From the model's reply to the row: every step between them can lose a null. */
@@ -549,7 +549,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     // --- the record of a write ---
 
     @Test
-    void aSavedChangeLogsEachKeySetOrClearedHoweverManyAndNeverAValue() {
+    void aSavedChangeLogsEachMultiplierClearedHoweverManyAndNeverAValue() {
         var stale = IntStream.range(0, 13).mapToObj(i -> MULTIPLIER + provider + ".gone-" + i).toList();
         stale.forEach(key -> store(key, "1.62"));
         var body = new JsonObject();
@@ -560,8 +560,8 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
         var logged = configEvents(() -> assertIsOk(patch(body.toString())));
 
-        assertEquals(Stream.concat(Stream.of(FIND_PROVIDER + " set", FIND_MODEL + " set"), stale.stream().map(key -> key + " cleared"))
-                .map(what -> logLine(null, what)).toList(), logged);
+        assertEquals(stale.stream().map(key -> logLine(null, key + " cleared")).toList(), logged,
+                "ModelChoiceLogTest covers the model's own line");
     }
 
     @Test

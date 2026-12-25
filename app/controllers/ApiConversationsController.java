@@ -1492,7 +1492,9 @@ public class ApiConversationsController extends Controller {
             return;
         }
 
+        var choiceBefore = ModelChoiceLog.of(conversation);
         ConversationService.setModelOverride(conversation, newProvider, newModelId);
+        ModelChoiceLog.changed(conversation, choiceBefore);
         renderJSON(gson.toJson(new ModelOverrideResponse(newProvider, newModelId)));
     }
 
@@ -1510,7 +1512,9 @@ public class ApiConversationsController extends Controller {
     public static void clearModelOverride(Long id) {
         requireOperatorOrMainForModelChoice();
         Conversation conversation = requireConversation(id);
+        var choiceBefore = ModelChoiceLog.of(conversation);
         ConversationService.clearModelOverride(conversation);
+        ModelChoiceLog.changed(conversation, choiceBefore);
         renderJSON(gson.toJson(new StatusResponse("cleared")));
     }
 

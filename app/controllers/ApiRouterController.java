@@ -200,6 +200,7 @@ public class ApiRouterController extends Controller {
             throw ApiResponses.unreachable();
         }
         var key = RouterPolicy.modelsKey(target);
+        var choiceBefore = ModelChoiceLog.ofSettings(List.of(key));
         if (listed.isEmpty()) {
             ConfigService.deleteWithSideEffects(key);
         } else {
@@ -207,6 +208,7 @@ public class ApiRouterController extends Controller {
             // A 400, not POST /api/config's 403, so an agent tells a list to fix from a write it may not make.
             if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
         }
+        ModelChoiceLog.settingsChanged(List.of(key), choiceBefore);
         renderJSON(GSON.toJson(new RouterModelsResponse(target.id(), listed)));
     }
 }

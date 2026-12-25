@@ -158,11 +158,13 @@ public class ApiConfigController extends Controller {
                     .formatted(RESERVED_KEY_PREFIX));
         }
 
+        var choiceBefore = ModelChoiceLog.ofSettings(List.of(key));
         var rejection = ConfigService.setWithSideEffects(key, value);
         if (rejection != null) {
             ApiResponses.errorWithTemplate(403, ApiResponses.FORBIDDEN, rejection,
                     ApiErrorTemplates.configValueRejected());
         }
+        ModelChoiceLog.settingsChanged(List.of(key), choiceBefore);
 
         renderJSON(gson.toJson(new ConfigSaveResponse(
                 key, ConfigService.maskValue(key, value), "ok")));
@@ -186,8 +188,10 @@ public class ApiConfigController extends Controller {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, NOT_A_CHANGE);
             throw ApiResponses.unreachable();
         }
+        var choicesBefore = ModelChoiceLog.ofSettings(body.keySet());
         switch (MainConfigWrites.write(body)) {
             case MainConfigWrites.Written(var set, var cleared, var notSet) -> {
+                ModelChoiceLog.settingsChanged(body.keySet(), choicesBefore);
                 logChanged(set.keySet(), " set by PATCH /api/config");
                 logChanged(cleared, " cleared by PATCH /api/config");
                 renderJSON(gson.toJson(new ConfigUpdateResponse(set, cleared, notSet)));
@@ -200,10 +204,13 @@ public class ApiConfigController extends Controller {
     }
 
     // One line a key: jclaw_api's own line stops at 12 fields, and an event's message at EventLogger.MESSAGE_MAX_CHARS.
+    // A model setting has ModelChoiceLog's line instead.
     private static void logChanged(Collection<String> keys, String what) {
         var caller = RequestPrincipal.callingAgent();
         var agent = caller == null ? null : caller.name;
-        for (var key : keys) EventLogger.info("config", agent, null, key + what);
+        for (var key : keys) {
+            if (!ModelChoiceLog.isModelSetting(key)) EventLogger.info("config", agent, null, key + what);
+        }
     }
 
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigDeleteResponse.class)))
@@ -216,7 +223,9 @@ public class ApiConfigController extends Controller {
             ApiResponses.error(409, ApiResponses.RESERVED_KEY, "The config key prefix '%s' is reserved for internal use"
                     .formatted(RESERVED_KEY_PREFIX));
         }
+        var choiceBefore = ModelChoiceLog.ofSettings(List.of(key));
         ConfigService.deleteWithSideEffects(key);
+        ModelChoiceLog.settingsChanged(List.of(key), choiceBefore);
         renderJSON(gson.toJson(new ConfigDeleteResponse("ok", key)));
     }
 

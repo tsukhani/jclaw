@@ -72,6 +72,8 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "jobs/TokenizerCalibrationJob.java: get(configKey",
             "jobs/TokenizerCalibrationJob.java: set(configKey",
             "controllers/ApiProvidersController.java: setWithSideEffects(key",
+            "controllers/ModelChoiceLog.java: get(pair.getKey()",
+            "controllers/ModelChoiceLog.java: get(pair.getValue()",
             "llm/ProviderType.java: get(key(providerName)",
             "llm/ToolCapabilityMemo.java: get(key",
             "llm/ToolCapabilityMemo.java: set(key",

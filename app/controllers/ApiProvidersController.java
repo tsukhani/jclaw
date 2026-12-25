@@ -220,6 +220,8 @@ public class ApiProvidersController extends Controller {
         ProviderRegistry.refreshNow();
         var shown = new LinkedHashMap<String, @Nullable String>();
         rows.forEach((key, value) -> shown.put(key, ConfigService.maskValue(key, value)));
+        ModelChoiceLog.providerAdded(name, type, rows.getOrDefault(prefix + "baseUrl", ""), newProviderModels(body).asList()
+                .stream().map(model -> JsonArgs.optString(model.getAsJsonObject(), KEY_ID, "").trim()).toList());
         response.status = 201;
         renderJSON(gson.toJson(new CreateProviderResponse(name, type.value(), ProviderRegistry.get(name) != null, shown)));
     }
@@ -618,6 +620,7 @@ public class ApiProvidersController extends Controller {
         });
         requireStored(written);
 
+        ModelChoiceLog.modelAdded(name, id);
         renderJSON(gson.toJson(new AddModelResponse(name,
                 new ModelRef(id, entry.get(KEY_NAME).getAsString()), written.models().size())));
     }
