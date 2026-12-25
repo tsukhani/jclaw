@@ -52,7 +52,7 @@ Open by design: `Api.status` (liveness/probe, used by the Docker healthcheck), t
 
 | Method | Path | Action |
 |---|---|---|
-| GET · POST | `/api/config` | `ApiConfig.list` / `.save` |
+| GET · POST · PATCH | `/api/config` | `ApiConfig.list` / `.save` / `.update` |
 | GET · DELETE | `/api/config/{key}` | `ApiConfig.get` / `.delete` |
 
 The **config store is the live source for operator settings** — not `conf/application.conf`, which holds boot-time and framework configuration. Keys are validated server-side on write; e.g. memory embedding and rerank providers are rejected unless local, so the constraint holds even for a direct `POST /api/config`.

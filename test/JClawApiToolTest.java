@@ -801,6 +801,17 @@ class JClawApiToolTest extends TransactionalUnitTest {
     }
 
     @Test
+    void discoverNamesTheConfigKeysMainMayWrite() {
+        var writes = asOwner("{\"action\":\"discover\",\"filter\":\"/api/config\"}", null).lines()
+                .filter(l -> l.startsWith("- ") && !l.startsWith("- GET")).toList();
+
+        assertEquals(List.of("- PATCH /api/config - Change or clear config keys, all or none: the body is {\"<key>\": "
+                + "\"<value>\"}, null clears a key. Takes the provider and model keys of chromeBridge.find, subagent, "
+                + "subagent.acp, caption, skillsPromotion and transcription.diarization, a pair together and the model on its "
+                + "provider's list, and jtokkit.safetyMultiplier.*. The operator and the main agent only"), writes);
+    }
+
+    @Test
     void discoverOffersAnAgentTheTagAddAndRemoveAndNoWholeListReplace() {
         var lines = asOwner("{\"action\":\"discover\",\"filter\":\"/api/conversations/{id}/tags\"}", null)
                 .lines().filter(l -> l.startsWith("- ")).toList();
@@ -1021,6 +1032,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             GET /api/videogen/models
             GET /api/videogen/state
             GET /api/workspace/stats
+            PATCH /api/config
             PATCH /api/tasks/{id}
             POST /api/agents
             POST /api/conversations/{id}/tags

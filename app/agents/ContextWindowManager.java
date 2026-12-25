@@ -231,6 +231,19 @@ public final class ContextWindowManager {
         }
     }
 
+    /** Why {@code value} may not be stored as the multiplier {@code key}, or null: the reader would clamp or skip it. */
+    public static @Nullable String multiplierRejection(String key, @Nullable String value) {
+        if (value == null || value.isBlank()) return null;
+        try {
+            var multiplier = Double.parseDouble(value);
+            if (multiplier >= MIN_SAFETY_MULTIPLIER && multiplier <= MAX_SAFETY_MULTIPLIER) return null;
+        } catch (NumberFormatException _) {
+            // Refused below, as a number outside the range is.
+        }
+        return key + " must be a number from " + MIN_SAFETY_MULTIPLIER + " to " + MAX_SAFETY_MULTIPLIER
+                + ", or empty for the default.";
+    }
+
     private static void reportRejectedMultiplier(@Nullable String key, @Nullable String raw,
                                                  double inUse, @Nullable String inUseKey) {
         if (key == null || raw == null) return;

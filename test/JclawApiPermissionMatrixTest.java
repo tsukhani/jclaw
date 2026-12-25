@@ -87,7 +87,10 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
         pin("MCP servers: read, add, change, remove or test", "Yes", "Yes", "No", "GET", "/api/mcp-servers", null);
         pin("Read the configuration, providers and model router; create or rename a provider; add, change or remove a "
                 + "provider's model, set the router's lists, refresh prices", "Yes", "Yes", "No", "GET", "/api/config", null);
-        pin("Change a configuration key or a log level", "Yes", "No", "No",
+        pin("Set the model that captions images, labels speakers, finds page elements in Chrome, cleans a skill you "
+                + "promote, or runs subagents and coding agents, and the multipliers of JClaw's token estimates",
+                "Yes", "Yes", "No", "PATCH", "/api/config", "{}");
+        pin("Change any other configuration key, or a log level", "Yes", "No", "No",
                 "DELETE", "/api/config/jf315.no.such.key", null);
         pin("See which channel kinds are active", "Yes", "Yes", "Yes", "GET", "/api/channels/active", null);
         pin("Read the channel setup", "Yes", "Channel settings and WhatsApp links", "Its own WhatsApp links",
@@ -232,6 +235,7 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
         return switch (row.method()) {
             case "POST" -> POST(request, path, "application/json", row.body());
             case "PUT" -> PUT(request, path, "application/json", row.body());
+            case "PATCH" -> PatchFixture.patch(request, path, row.body());
             case "DELETE" -> DELETE(request, path);
             default -> GET(request, path);
         };

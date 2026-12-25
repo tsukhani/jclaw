@@ -1,4 +1,5 @@
 import agents.BackgroundCompletion;
+import agents.ContextWindowManager;
 import agents.SystemPromptAssembler;
 import agents.ToolResultPruner;
 import channels.TelegramSettings;
@@ -296,6 +297,18 @@ class ConfigServiceWriteRulesTest extends TransactionalUnitTest {
         }
         for (var value : List.of("0", "50", "100")) {
             assertAccepted(SessionCompactor.TRIGGER_PERCENT_KEY, value);
+        }
+    }
+
+    @Test
+    void aSafetyMultiplierMustBeANumberTheReaderNeitherSkipsNorClamps() {
+        for (var key : List.of(ContextWindowManager.SAFETY_MULTIPLIER_KEY, "jtokkit.safetyMultiplier.jf1002-p.m:1.5")) {
+            for (var value : List.of("0.99", "2.51", "1,5", "NaN", "Infinity", "high")) {
+                assertRefused(key + " must be a number from 1.0 to 2.5, or empty for the default.", key, value);
+            }
+            for (var value : List.of("1", "1.0", " 1.45 ", "2.5", "")) {
+                assertAccepted(key, value);
+            }
         }
     }
 

@@ -279,6 +279,7 @@ GET     /api/ocr/status                         ApiOcrController.status
 # Config API
 GET     /api/config                             ApiConfigController.list
 POST    /api/config                             ApiConfigController.save
+PATCH   /api/config                             ApiConfigController.update
 GET     /api/config/{key}                       ApiConfigController.get
 DELETE  /api/config/{key}                       ApiConfigController.delete
 

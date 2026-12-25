@@ -39,7 +39,8 @@ The table covers `jclaw_api` only. An agent also works through its other tools. 
 | Add a skill to **Global Skills** (from a catalog, a zip or an agent's workspace), rename or delete one, or install one on an agent | Yes | No | No |
 | MCP servers: read, add, change, remove or test | Yes | Yes | No |
 | Read the configuration, providers and model router; create or rename a provider; add, change or remove a provider's model, set the router's lists, refresh prices | Yes | Yes | No |
-| Change a configuration key or a log level | Yes | No | No |
+| Set the model that captions images, labels speakers, finds page elements in Chrome, cleans a skill you promote, or runs subagents and coding agents, and the multipliers of JClaw's token estimates | Yes | Yes | No |
+| Change any other configuration key, or a log level | Yes | No | No |
 | See which channel kinds are active | Yes | Yes | Yes |
 | Read the channel setup | Yes | Channel settings and WhatsApp links | Its own WhatsApp links |
 | Add, change or remove a Telegram, Slack or WhatsApp link | Yes | No | No |

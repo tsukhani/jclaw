@@ -94,6 +94,10 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "services/ProviderModelReferences.java: get(pair.getValue()",
             "services/DependencyHealth.java: get(pair.getKey()",
             "services/DependencyHealth.java: get(pair.getValue()",
+            // The keys main may write, isOpen's: MODEL_SETTINGS' twelve and the safety multipliers, each cataloged.
+            "services/MainConfigWrites.java: entry(key",
+            "services/MainConfigWrites.java: get(key",
+            "services/MainConfigWrites.java: setWithSideEffects(key",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(baseUrlKey",
             "services/openaicompat/OpenAiCompatibleClientBase.java: get(apiKeyKey",
             "services/tts/TtsReferenceVoice.java: get(configKey(engine)",

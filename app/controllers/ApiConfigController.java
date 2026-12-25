@@ -13,11 +13,13 @@ import services.ConfigService;
 import services.InternalApiTokenService;
 import services.LoadTestRunner;
 import services.LoggerLevelService;
+import services.MainConfigWrites;
 import services.PrivilegedConfig;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 
 import java.util.List;
+import java.util.Map;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -53,6 +55,12 @@ public class ApiConfigController extends Controller {
 
     private static final String READ_CONFIG = "read the configuration";
 
+    private static final String NOT_A_CHANGE = "The body must be a JSON object of the keys to change, each with its new "
+            + "value, or null to clear it.";
+
+    private static final String KEYS_NOT_OPEN = "PATCH /api/config cannot write %s, so nothing was saved. It writes only "
+            + "%s. Every other key is the operator's to change.";
+
     public record ConfigEntry(String key, @Nullable String value, String updatedAt) {}
 
     public record ConfigListResponse(List<ConfigEntry> entries) {}
@@ -62,6 +70,9 @@ public class ApiConfigController extends Controller {
     public record ConfigSaveResponse(String key, @Nullable String value, String status) {}
 
     public record ConfigDeleteResponse(String status, String key) {}
+
+    /** @param notSet the keys to clear that were not set, which is how a mistyped one shows */
+    public record ConfigUpdateResponse(Map<String, String> set, List<String> cleared, List<String> notSet) {}
 
     /** True for any key the user must not see or mutate through the
      *  Config API: the load-test reservation plus the
@@ -153,6 +164,33 @@ public class ApiConfigController extends Controller {
 
         renderJSON(gson.toJson(new ConfigSaveResponse(
                 key, ConfigService.maskValue(key, value), "ok")));
+    }
+
+    @SuppressWarnings("java:S2259")
+    @RequestBody(required = true, content = @Content(schema = @Schema(type = "object"),
+            additionalPropertiesSchema = @Schema(type = "string", nullable = true)))
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigUpdateResponse.class)))
+    @Operation(summary = "Change or clear config keys, all or none: the body is {\"<key>\": \"<value>\"}, null clears a "
+            + "key. Takes the provider and model keys of chromeBridge.find, subagent, subagent.acp, caption, "
+            + "skillsPromotion and transcription.diarization, a pair together and the model on its provider's list, and "
+            + "jtokkit.safetyMultiplier.*. The operator and the main agent only")
+    @AgentAccess(value = OPEN, reason = "writes only the keys services.MainConfigWrites lists, no credential, channel "
+            + "or security control among them, and refuses every agent but main (JF-1002)")
+    public static void update() {
+        RequestPrincipal.requireOperatorOrMain("change the configuration");
+        var body = JsonBodyReader.readJsonBody();
+        if (body == null || body.isEmpty()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, NOT_A_CHANGE);
+            throw ApiResponses.unreachable();
+        }
+        switch (MainConfigWrites.write(body)) {
+            case MainConfigWrites.Written(var set, var cleared, var notSet) ->
+                    renderJSON(gson.toJson(new ConfigUpdateResponse(set, cleared, notSet)));
+            case MainConfigWrites.NotOpen(var keys) -> ApiResponses.error(403, ApiResponses.OPERATOR_ONLY,
+                    KEYS_NOT_OPEN.formatted(String.join(", ", keys), String.join(", ", MainConfigWrites.openKeys())));
+            // 400, not save's 403: an agent must tell a value to correct from a write it may not make.
+            case MainConfigWrites.Refused(var reason) -> ApiResponses.error(400, ApiResponses.INVALID_REQUEST, reason);
+        }
     }
 
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigDeleteResponse.class)))
