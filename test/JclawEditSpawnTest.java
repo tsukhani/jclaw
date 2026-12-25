@@ -1031,7 +1031,10 @@ class JclawEditSpawnTest extends UnitTest {
         return bundle;
     }
 
-    /** {@code scope} with JClaw's folder taken to be {@code folder} where a request checks it is a git checkout. */
+    /**
+     * {@code scope} with JClaw's folder taken to be {@code folder} where a request and the recheck on its approval check
+     * it and work out the fence. An approved run would still start in this checkout, so no test lets one start in here.
+     */
     private static Scope inFolder(Path folder, Scope scope) {
         return body -> JclawEditApprovals.callWithApplicationFolderForTest(folder, () -> scope.around(body));
     }

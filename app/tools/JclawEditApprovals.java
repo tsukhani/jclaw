@@ -687,10 +687,12 @@ public final class JclawEditApprovals {
     }
 
     /**
-     * Test seam: JClaw's folder is taken to be {@code folder} where a request to edit JClaw's own files checks that it
-     * is a git checkout and builds the run's fence, while {@code body} runs on this thread, in place of
-     * {@code Play.applicationPath}, which is the test runner's checkout. What the fence hides stays where JClaw keeps
-     * it. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     * Test seam: JClaw's folder is taken to be {@code folder} where a request to edit JClaw's own files, and the recheck
+     * once it is approved, check that it is a git checkout and work out its fence, while {@code body} runs on this
+     * thread, in place of {@code Play.applicationPath}, which is the test runner's checkout. What the fence hides stays
+     * where JClaw keeps it. The launch is not covered: an approved run works in {@code Play.applicationPath}, so a test
+     * must not let one start inside {@code body}, where its harness could write to the test runner's checkout.
+     * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <T> T callWithApplicationFolderForTest(Path folder, Supplier<T> body) {
         return ScopedValue.where(FOLDER_OVERRIDE, folder).call(body::get);

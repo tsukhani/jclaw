@@ -1229,8 +1229,9 @@ public final class HarnessSandbox {
      *                  Linux, and on macOS, where Seatbelt cannot put another folder at a path, its Gradle's in its
      *                  temp folder ({@link #newJclawEditGradleHome}), while there {@code tmp/} and {@code .nuxt} stay
      *                  as they are, unwritable
-     * @param ignored   what git ignores in {@code checkout} that the run never changes, {@link #ownCopies} left out, each
-     *                  at its own path, a folder standing for all it holds: {@code readOnly} holds it or a folder around it
+     * @param ignored   what git ignores in {@code checkout} that the run only reads, so not the {@code hidden} folders,
+     *                  {@link #ownCopies} or its {@link #TEST_RESULTS}: each at its own path, a folder standing for all
+     *                  it holds, and {@code readOnly} holds it or a folder around it
      * @param developer whether the run starts behind {@link #wrapCodingRunFence} rather than {@link #wrapJclawEdit}, as
      *                  {@link #developersFenceApplies} decides: it works on JClaw as a developer's session does, with
      *                  only JClaw's secret folders hidden and nothing read-only in the checkout (the operator's rulings

@@ -359,8 +359,8 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     /**
-     * The fence keeps where a link leads as well, so what git ignores there folds into the link's target or is it: the
-     * prompt's count is still git's own, less the hidden folders, the run's scratch and its test results. A folder that
+     * The fence also closes the path a link leads to, which can be an ignored path itself or a folder holding one: each
+     * still counts, as git lists them, less the hidden folders, the run's scratch and its test results. A folder that
      * only its own {@code .gitignore} ignores, as a Ruff cache, git lists with each entry in it: it counts once.
      */
     @Test

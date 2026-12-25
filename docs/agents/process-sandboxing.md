@@ -779,8 +779,10 @@ approval rests on, the fence keeps only `READ_ONLY` (`JclawEditFence.around`), a
 `frontend/` source (`.distignore`), so the run could change only what runs: `sidecar/`, `jclaw.sh`, `framework/` or a
 program at the bundle root, which `jclaw.sh` puts first on `PATH`. A `.git` file, as in a worktree, counts, as
 `isSourceCheckout` takes it, and `Approval.recheck` checks again, so a `.git` gone while the request waits fails the
-run; a test stands in for the folder, the fence's as well, with `JclawEditApprovals.callWithApplicationFolderForTest`,
-as the test runner's checkout always has one. While JClaw runs in DEV mode (reason `dev_mode`), Play reloads changed `app/` classes,
+run; a test stands in for the folder with `JclawEditApprovals.callWithApplicationFolderForTest`, as the test runner's
+checkout always has one. That covers both checks and the fence each works out, not the launch, which works in
+`Play.applicationPath`, so a test must not let an approved run start under it (JF-877).
+While JClaw runs in DEV mode (reason `dev_mode`), Play reloads changed `app/` classes,
 `conf/routes` and templates at the next request, so an approved edit would run inside JClaw, with its secrets, before
 the operator read the diff. The check reads `Play.mode` when the request is made, not a setting: every reload Play
 makes is gated on DEV mode, and a precompiled start (`-Dprecompiled=true`, as `jclaw.sh start`, a bundle and the
