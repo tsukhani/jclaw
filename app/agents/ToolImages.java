@@ -428,8 +428,8 @@ public final class ToolImages {
 
     /**
      * Removes the folders a refused write made, each only while empty and through the folder above it. Once no agent
-     * has the workspace's name both go, whichever write made them: the agent's delete leaves them behind when this
-     * write's file lands in {@link #FOLDER} while the delete is removing it.
+     * has the workspace's name both go, whichever write made them: a removal that went ahead without the lock, its
+     * {@link #LOCK_WAIT} over, leaves them behind when this write's file lands in {@link #FOLDER} meanwhile.
      */
     private static void removeEmptyFolders(String agentName, Path workspace, boolean madeFolder, boolean madeWorkspace) {
         try (var above = openAbove(workspace)) {

@@ -359,7 +359,7 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         assertFalse(Files.exists(folderNamed(root.name)), "the deleted root's workspace was made again");
     }
 
-    /** What an image written while the agent's delete is removing its workspace keeps there. */
+    /** What stays when the delete, done waiting for this write, removes the workspace with the write's file in it. */
     @Test
     void aRefusedScreenshotOfADeletedAgentTakesTheEmptyFoldersItFound() throws IOException {
         var agent = agent();
@@ -486,7 +486,9 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
                 return null;
             }));
 
-            assertEquals(List.of("Agent deleted"), events.stream().map(EventLogger.Captured::message).toList());
+            // Of its own category alone: the JVM's first agent delete also logs that it starts the memory store.
+            assertEquals(List.of("INFO Agent deleted"), events.stream().filter(e -> "agent".equals(e.category()))
+                    .map(e -> e.level() + " " + e.message()).toList());
             assertFalse(Files.exists(workspace));
         });
     }

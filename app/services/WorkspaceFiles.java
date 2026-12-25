@@ -55,6 +55,7 @@ public final class WorkspaceFiles {
     private static final String LOG_CATEGORY = "agent";
 
     private static final AtomicInteger personaWritesToFailForTest = new AtomicInteger();
+    private static volatile boolean nameChecksFailForTest;
 
     /**
      * Workspace-file cache (JCLAW-202). Caffeine's atomic size-bound eviction closes the
@@ -447,9 +448,10 @@ public final class WorkspaceFiles {
     }
 
     /**
-     * {@code target} and everything under it in reverse order of path, which puts each folder after what it holds, no
-     * link followed. {@link Files#walk} would fail the whole listing over an entry deleted while it lists; this leaves
-     * that entry out.
+     * {@code target} and everything under it, each folder after what it holds, no link followed. {@link Files#walk}
+     * would fail the whole listing over an entry deleted while it lists; this leaves that entry out. The walk alone
+     * puts a folder last; the sort makes the first failure a removal reports the same whatever order a file system
+     * lists a folder in.
      *
      * @throws UncheckedIOException when a folder cannot be read, as {@link Files#walk} throws it
      */
@@ -1263,9 +1265,21 @@ public final class WorkspaceFiles {
         ToolImages.removeBetweenWrites(dir, () -> deleteUnlessTakenAgain(agentName, dir));
     }
 
+    /**
+     * Test seam: whether each look for an agent that has a deleted one's name again throws, as when the database cannot
+     * be read. Process-wide, so it reaches a delete made on a request's thread.
+     */
+    public static void failNameChecksForTest(boolean fail) {
+        nameChecksFailForTest = fail;
+    }
+
     private static void deleteUnlessTakenAgain(String agentName, Path dir) {
         try {
-            if (Tx.inOwnTransaction(() -> Agent.count("name = ?1", agentName)) > 0) {
+            var namesakes = Tx.inOwnTransaction(() -> {
+                if (nameChecksFailForTest) throw new IllegalStateException("the name was not looked up (test)");
+                return Agent.count("name = ?1", agentName);
+            });
+            if (namesakes > 0) {
                 EventLogger.info(LOG_CATEGORY, "Kept the workspace of deleted agent %s: a new agent has its name"
                         .formatted(agentName));
                 return;

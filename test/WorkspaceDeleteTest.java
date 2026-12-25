@@ -42,6 +42,7 @@ class WorkspaceDeleteTest extends UnitTest {
 
     @AfterEach
     void cleanUp() throws IOException {
+        WorkspaceFiles.failNameChecksForTest(false);
         if (root == null || !Files.exists(root)) return;
         try (Stream<Path> paths = Files.walk(root)) {
             paths.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -196,7 +197,7 @@ class WorkspaceDeleteTest extends UnitTest {
     void anAgentDeleteThatRollsBackKeepsTheWorkspaceAndLogsNoDelete() {
         var agent = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1"));
 
-        var events = EventLogger.captureForTest(() -> {
+        var logged = agentEvents(() -> {
             var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 throw new IllegalStateException("rolled back");
@@ -206,7 +207,7 @@ class WorkspaceDeleteTest extends UnitTest {
 
         assertEquals(agentName, Tx.run(() -> Agent.<Agent>findById(agent.id).name));
         assertTrue(Files.exists(root.resolve("AGENT.md")), "the agent is still there without its workspace");
-        assertEquals(List.of(), events.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(List.of(), logged);
     }
 
     /** A tool still at work for the agent deletes files of its own, some between the removal's listing and its delete. */
@@ -228,13 +229,13 @@ class WorkspaceDeleteTest extends UnitTest {
                 }
             });
 
-            var events = EventLogger.captureForTest(() -> Tx.run(() -> {
+            var logged = agentEvents(() -> Tx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
                 rowsDeleted.countDown();
             }));
             alsoDeleting.join();
 
-            assertEquals(List.of("Agent deleted"), events.stream().map(EventLogger.Captured::message).toList());
+            assertEquals(List.of("INFO Agent deleted"), logged);
             assertFalse(Files.exists(root), "the deleted agent's workspace stayed");
         }
     }
@@ -244,7 +245,7 @@ class WorkspaceDeleteTest extends UnitTest {
     void aNewAgentThatTookTheDeletedOnesNameBeforeTheRemovalKeepsItsWorkspace() {
         var agent = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1"));
 
-        var events = EventLogger.captureForTest(() -> Tx.run(() -> {
+        var logged = agentEvents(() -> Tx.run(() -> {
             // Registered first, so it runs between the delete's commit and the removal.
             Tx.afterCommit(() -> Tx.inOwnTransaction(() -> AgentService.create(agentName, "openrouter", "gpt-4.1")));
             AgentService.delete(Agent.findById(agent.id));
@@ -252,12 +253,32 @@ class WorkspaceDeleteTest extends UnitTest {
 
         assertNotEquals(agent.id, Tx.run(() -> Agent.findByName(agentName).id));
         assertTrue(Files.exists(root.resolve("AGENT.md")), "the new agent lost its workspace");
-        assertEquals(List.of("Kept the workspace of deleted agent " + agentName + ": a new agent has its name",
-                "Agent deleted"), events.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(List.of("INFO Kept the workspace of deleted agent " + agentName + ": a new agent has its name",
+                "INFO Agent deleted"), logged);
+    }
+
+    /** The folder could be a new agent's by then, so a removal that cannot tell leaves it. */
+    @Test
+    void anAgentDeleteThatCannotTellWhetherItsNameWasTakenAgainKeepsTheWorkspaceAndLogsOneWarning() {
+        var agent = Tx.run(() -> AgentService.create(agentName, "openrouter", "gpt-4.1"));
+        WorkspaceFiles.failNameChecksForTest(true);
+
+        var logged = agentEvents(() -> Tx.run(() -> AgentService.delete(Agent.findById(agent.id))));
+
+        assertNull(Tx.run(() -> Agent.findById(agent.id)));
+        assertTrue(Files.exists(root.resolve("AGENT.md")), "a workspace that could be a new agent's went");
+        assertEquals(List.of("WARN Failed to remove workspace for deleted agent " + agentName
+                + ": the name was not looked up (test)", "INFO Agent deleted"), logged);
     }
 
     @Test
     void reportsAMissingTargetRatherThanFailing() throws IOException {
         assertEquals(DeleteOutcome.MISSING, WorkspaceFiles.deleteWorkspaceEntry(agentName, "never-existed.txt"));
+    }
+
+    /** What {@code body} logs of agents, not all it logs: the JVM's first agent delete also starts the memory store. */
+    private static List<String> agentEvents(Runnable body) {
+        return EventLogger.captureForTest(body).stream().filter(event -> "agent".equals(event.category()))
+                .map(event -> event.level() + " " + event.message()).toList();
     }
 }
