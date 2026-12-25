@@ -97,12 +97,16 @@ class DatabaseServerLoopbackTest extends UnitTest {
         }
     }
 
-    /** Also pins jclaw.sh's {@code AWT_HEADLESS} flag on the dev start ({@code HeadlessJvmTest}, JF-1095). */
+    /**
+     * Also pins jclaw.sh's {@code AWT_HEADLESS} ({@code HeadlessJvmTest}, JF-1095) and {@code NETTY_NATIVE_DIR}
+     * ({@code NativeLibraryFolderTest}, JF-1474) flags on the dev start.
+     */
     @Test
-    void theDevStartGivesTheJvmTheLoopbackAndHeadlessFlagsWithHttpsAndWithout() throws Exception {
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG), devStart(false));
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, "-Dhttps.port=9443"),
-                devStart(true));
+    void theDevStartGivesTheJvmTheLoopbackHeadlessAndNativeFolderFlagsWithHttpsAndWithout() throws Exception {
+        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG),
+                devStart(false));
+        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
+                "-Dhttps.port=9443"), devStart(true));
     }
 
     @Test
@@ -232,7 +236,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=0\nBACKEND_PORT="
                 + BACKEND_PORT + "\nBACKEND_ONLY=true\nINVOKE=./jclaw.sh\n");
         // Not asserted: a script without one must fail on the JVM's arguments, which name what is missing.
-        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS")) {
+        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS", "NETTY_NATIVE_DIR")) {
             var flag = Pattern.compile("(?m)^" + setting + "=.*$").matcher(source);
             if (flag.find()) harness.append(flag.group()).append('\n');
         }

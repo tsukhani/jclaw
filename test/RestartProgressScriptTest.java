@@ -56,7 +56,7 @@ class RestartProgressScriptTest extends UnitTest {
             "sha256_file", "upgrade_current_version", "is_developer_clone", "is_container", "release_path_is_yours",
             "listed_sha", "retire_unlisted_release_files");
     private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES", "H2_BIND_LOOPBACK",
-            "AWT_HEADLESS");
+            "AWT_HEADLESS", "NETTY_NATIVE_DIR");
 
     /** What the stubs leave out of a real start; wait_for_backend_ready stays real where a test asks for it. */
     private static final String STUBBED = """
@@ -398,22 +398,26 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(List.of("npx nuxi generate"), calls().stream().filter(c -> c.startsWith("npx ")).toList());
     }
 
-    /** Also pins jclaw.sh's {@code AWT_HEADLESS} flag on the production start ({@code HeadlessJvmTest}, JF-1095). */
+    /**
+     * Also pins jclaw.sh's {@code AWT_HEADLESS} ({@code HeadlessJvmTest}, JF-1095) and {@code NETTY_NATIVE_DIR}
+     * ({@code NativeLibraryFolderTest}, JF-1474) flags on the production start.
+     */
     @Test
-    void theProductionStartGivesTheLoopbackAndHeadlessFlagsToTheCacheTrainingRunAndTheServer() throws Exception {
+    void theProductionStartGivesTheLoopbackHeadlessAndNativeFolderFlagsToTheCacheTrainingRunAndTheServer() throws Exception {
         distInstall();
         Files.delete(home.resolve("server.pid"));
         var run = harness(Map.of("STUB_FAKE_NARRATOR", "1"), false, "do_start_prod");
         assertEquals(0, run.exit(), run.out());
 
-        var flags = List.of("-Dh2.bindAddress=127.0.0.1", HeadlessJvmTest.FLAG);
+        var flags = List.of("-Dh2.bindAddress=127.0.0.1", HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG);
         var carried = new LinkedHashMap<String, List<String>>();
         for (var command : List.of("aot-gen", "start")) {
             var args = Files.readAllLines(tmp.resolve("calls.log." + command));
             carried.put(command, flags.stream().filter(args::contains).toList());
         }
         assertEquals(Map.of("aot-gen", flags, "start", flags), carried,
-                "each JVM's database server listens on loopback only, and the JVM runs headless");
+                "each JVM's database server listens on loopback only, the JVM runs headless, and Netty extracts its"
+                        + " libraries into data/native");
     }
 
     /** One start, with no calls left over from an earlier one. */
