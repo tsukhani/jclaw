@@ -15,7 +15,9 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.NotificationBus;
 import services.TaskExecutor;
+import services.TaskLifecycleEvents;
 import services.TaskWriteService;
 import services.Tx;
 import tools.TaskTool;
@@ -173,6 +175,38 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
 
         assertEquals("2 tasks named 'report' deleted.", result);
         assertEquals(List.of(otherImage), filesIn(agent));
+    }
+
+    @Test
+    void aReminderThatDeletesItselfOnceItFiredTakesTheImagesOfItsRunsAndKeepsAnotherTasks() throws IOException {
+        var agent = agent();
+        var reminder = task(agent, Task.Status.PENDING);
+        Tx.run(() -> {
+            Task row = Task.findById(reminder);
+            row.payloadType = "reminder";
+            row.autoDeleteOnComplete = true;
+            row.save();
+        });
+        savedImage(agent, run(reminder, TaskRun.Status.FAILED, 0));
+        var othersImage = savedImage(agent, run(task(agent, Task.Status.COMPLETED), TaskRun.Status.COMPLETED, 0));
+        var savedInTheFire = new ArrayList<String>();
+        // A reminder's fire calls no tool, so the image of its own run is saved from the event that announces the run,
+        // which its listeners hear on the fire's thread before the fire goes on.
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (TaskLifecycleEvents.BUS_STARTED.equals(type) && reminder.equals(data.get("taskId"))) {
+                savedInTheFire.add(savedImage(agent, (Long) data.get("runId")));
+            }
+        });
+
+        try {
+            TaskExecutor.runTask(Tx.run(() -> Task.<Task>findById(reminder)));
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(1, savedInTheFire.size(), savedInTheFire.toString());
+        assertEquals(0L, (long) Tx.run(() -> Task.count("id = ?1", reminder)));
+        assertEquals(List.of(othersImage), filesIn(agent));
     }
 
     @Test
@@ -346,8 +380,8 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
     }
 
     /** An MCP image saved in a turn of task run {@code taskRunId}, or of no task run; its path in the workspace. */
-    private static String savedImage(Agent agent, @Nullable Long taskRunId) throws IOException {
-        var png = ToolImagesTest.png(4, 3);
+    private static String savedImage(Agent agent, @Nullable Long taskRunId) {
+        var png = ToolImagesTest.pngUnchecked(4, 3);
         var received = ToolContext.withScope(null, taskRunId,
                 () -> ToolImages.save(agent, "shots-snap", png, "image/png"));
         assertEquals(1, received.images().size(), received.lines().toString());

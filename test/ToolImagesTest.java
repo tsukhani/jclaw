@@ -542,7 +542,7 @@ class ToolImagesTest extends UnitTest {
     }
 
     @Test
-    void aFifoAtTheFolderIsRefusedAtOnceByAWriteAndKept() throws Exception {
+    void aWriteMakingTheFolderRefusesAFifoAlreadyThereAtOnceAndKeepsIt() throws Exception {
         var agent = agent();
         var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
         var fifo = FifoFixture.make(workspace.resolve(ToolImages.FOLDER));
@@ -1348,7 +1348,7 @@ class ToolImagesTest extends UnitTest {
         return darkest;
     }
 
-    private static byte[] pngUnchecked(int width, int height) {
+    static byte[] pngUnchecked(int width, int height) {
         try {
             return png(width, height);
         } catch (IOException e) {

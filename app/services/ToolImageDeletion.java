@@ -18,9 +18,10 @@ import java.util.function.Consumer;
 import java.util.stream.Gatherers;
 
 /**
- * Deletes the images tools saved in the turns of conversations (JF-848) or task runs (JF-854) being deleted: the chat
- * draws each from its file, so it lives exactly as long as what took it. Every route that deletes either calls this
- * first, since a bulk or cascading delete runs no entity hook ({@code ToolImageDeletionConformanceTest}).
+ * Deletes the images tools saved in the turns of conversations (JF-848) or task runs (JF-854) being deleted. The chat
+ * draws a conversation's from its file, so it lives exactly as long as the conversation; no page draws a task run's,
+ * and the operator's rule is that it goes with its run all the same. Every route that deletes either calls this first,
+ * since a bulk or cascading delete runs no entity hook ({@code ToolImageDeletionConformanceTest}).
  */
 public final class ToolImageDeletion {
 

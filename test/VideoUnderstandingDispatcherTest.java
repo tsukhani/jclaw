@@ -590,7 +590,11 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     void aVideoAsFramesRejectsAnAttachmentThatIsNoVideo() {
         var agent = agent("vis");
         var att = imageAttachment(agent);
-        assertThrows(VideoAdapterException.class, () -> VideoUnderstandingDispatcher.dispatchAsFrames(att));
+
+        var refused = assertThrows(VideoAdapterException.class,
+                () -> VideoUnderstandingDispatcher.dispatchAsFrames(att));
+
+        assertEquals("not a video attachment", refused.getMessage());
     }
 
     @Test

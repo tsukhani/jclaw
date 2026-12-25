@@ -1061,11 +1061,10 @@ public final class VisionAudioAssembler {
     }
 
     /**
-     * Await each in-flight transcript future. Failures resolve with the
-     * empty-string sentinel via the dispatcher's catch-all, so
-     * {@code .get()} returns "" rather than throwing — the timeout
-     * branch is the only one the catch handles. Returns {@code false}
-     * when interrupted so the caller can bail out without rewriting.
+     * Await each in-flight transcript future; the dispatcher resolves a failed transcription with the empty-string
+     * sentinel, not an exception. A timeout, an {@link ExecutionException} caused by {@link TimeoutException}, is
+     * logged and leaves the entry in {@link PendingTranscripts}; any other exceptional completion consumes it. Returns
+     * {@code false} when interrupted, which leaves the entry too, so the caller can bail out without rewriting.
      */
     private static boolean awaitPendingTranscripts(List<AudioBearer> audioBearers) {
         for (var b : audioBearers) {
