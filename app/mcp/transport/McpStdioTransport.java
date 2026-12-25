@@ -122,8 +122,10 @@ public final class McpStdioTransport implements McpTransport {
         stdout = out;
         var reader = new MessageReader(out);
         var stderr = process.getErrorStream();
-        Thread.ofVirtual().name("mcp-stdio-" + name).start(() -> readLoop(reader));
-        Thread.ofVirtual().name("mcp-stderr-" + name).start(() -> drainStderr(stderr));
+        // Platform threads: a blocking pipe read cannot unmount a virtual thread, so each reader would pin a
+        // carrier and spend the scheduler's bounded compensation; 18 servers held 36 of 45 carriers (JF-1513).
+        Thread.ofPlatform().daemon(true).name("mcp-stdio-" + name).start(() -> readLoop(reader));
+        Thread.ofPlatform().daemon(true).name("mcp-stderr-" + name).start(() -> drainStderr(stderr));
     }
 
     @Override
