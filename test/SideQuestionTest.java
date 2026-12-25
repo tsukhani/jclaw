@@ -7,12 +7,15 @@ import agents.MediaAccess;
 import agents.SideQuestion;
 import agents.SystemPromptAssembler;
 import agents.ToolRegistry;
+import agents.ToolResultPruner;
 import channels.ChannelStreamingSink;
 import channels.SlackStreamingSink;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import llm.FallbackTurn;
 import llm.LlmTypes.ChatMessage;
+import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import llm.routing.ModelRouter;
 import llm.routing.RouterPolicy;
@@ -101,6 +104,8 @@ class SideQuestionTest extends UnitTest {
     /** A row a window of 30,000 tokens cannot take beside the rest of the request. */
     private static final String TOO_LONG_FOR_30K =
             "The backup copies every table to the archive before the move starts. ".repeat(3_000);
+    /** 40,000 characters: over the 32,000 an earlier message is sent whole at when the model's window is unknown. */
+    private static final String LONG_PASTE = "row1,".repeat(8_000);
 
     private final List<JsonObject> requests = new CopyOnWriteArrayList<>();
     private final List<Long> conversations = new ArrayList<>();
@@ -300,7 +305,7 @@ class SideQuestionTest extends UnitTest {
         routeChatTo(model.provider, HeldModel.MODEL);
         var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.",
                 "Step one backs up the database.");
-        var expected = new ArrayList<>(wire(nextTurnMessages(convo)));
+        var expected = new ArrayList<>(wire(nextTurnMessages(convo, HeldModel.MODEL)));
         expected.add("user " + SideQuestion.QUESTION_PREFIX + ASK);
 
         var result = btw(convo, ASK);
@@ -319,7 +324,7 @@ class SideQuestionTest extends UnitTest {
         routeChatTo(model.provider, HeldModel.MODEL);
         var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.",
                 TOO_LONG_FOR_30K, "And after the backup?", "The data moves.");
-        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+        var nextTurnPrompt = wire(nextTurnMessages(convo, HeldModel.MODEL)).getFirst();
 
         var result = btw(convo, ASK);
 
@@ -338,7 +343,7 @@ class SideQuestionTest extends UnitTest {
         var convo = seedAgentOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "gone-model",
                 "web", "Plan the migration.", TOO_LONG_FOR_30K, "And after the backup?", "The data moves.");
         withFallback(convo, model.provider, HeldModel.MODEL);
-        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+        var nextTurnPrompt = wire(nextTurnMessages(convo, HeldModel.MODEL)).getFirst();
 
         var result = btw(convo, ASK);
 
@@ -349,6 +354,65 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of(nextTurnPrompt + TWO_LEFT_OUT, "user And after the backup?", "assistant The data moves.",
                 "user " + SideQuestion.QUESTION_PREFIX + ASK), wire(request.getAsJsonArray("messages")));
         assertEquals(MODEL_MAX_TOKENS, request.get("max_tokens").getAsInt());
+    }
+
+    // JF-949: the configured pair names no window here, so a history built for it shortens what the next turn sends whole.
+
+    @Test
+    void aRouterAgentsSideQuestionReadsALongEarlierMessageWholeAsItsNextTurnDoes() throws Exception {
+        model.listing(200_000);
+        routeChatTo(model.provider, HeldModel.MODEL);
+        assertReadsALongEarlierMessageAsTheNextTurnDoes(seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID,
+                "telegram", LONG_PASTE, "Noted.", "And after the backup?", "The data moves."));
+    }
+
+    @Test
+    void anAgentWhoseProviderIsGoneHasItsSideQuestionReadALongEarlierMessageWholeAsItsNextTurnDoes() throws Exception {
+        model.listing(200_000);
+        var convo = seedAgentOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "gone-model",
+                "telegram", LONG_PASTE, "Noted.", "And after the backup?", "The data moves.");
+        withFallback(convo, model.provider, HeldModel.MODEL);
+        assertReadsALongEarlierMessageAsTheNextTurnDoes(convo);
+    }
+
+    /** {@code convo}, seeded with {@link #LONG_PASTE} first, sends it whole to a side question and to the turn after. */
+    private void assertReadsALongEarlierMessageAsTheNextTurnDoes(Conversation convo) throws InterruptedException {
+        var result = btw(convo, ASK);
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+        assertEquals(List.of(HeldModel.MODEL), models(requests));
+        var side = wire(requests.getFirst().getAsJsonArray("messages"));
+        assertEquals(List.of("user " + LONG_PASTE, "assistant Noted.", "user And after the backup?",
+                "assistant The data moves.", "user " + SideQuestion.QUESTION_PREFIX + ASK), side.subList(1, side.size()));
+
+        onTelegram(convo, "And after that?");
+
+        var turn = wire(requests.get(1).getAsJsonArray("messages"));
+        assertEquals("user And after that?", turn.get(side.size() - 1));
+        assertEquals(turn.subList(0, side.size() - 1), side.subList(0, side.size() - 1),
+                "the system prompt and the history, as the next turn sends them");
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionShortensAnEarlierMessageOnlyPastATenthOfTheWindowOfTheRoutersPick() {
+        model.listing(200_000);
+        routeChatTo(model.provider, HeldModel.MODEL);
+        // A tenth of the window is 20,000 tokens, counted at four characters each.
+        var atTheLimit = "row1,".repeat(16_000);
+        var pastIt = atTheLimit + ".";
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", atTheLimit, "Noted.", pastIt,
+                "Noted too.", "And after the backup?", "The data moves.");
+
+        btw(convo, ASK);
+
+        var preview = ToolResultPruner.previewEarlierUserMessages(List.of(ChatMessage.user(pastIt),
+                ChatMessage.assistant("Noted too."), ChatMessage.user("And after the backup?")), 80_000, null, null, true)
+                .getFirst().content();
+        assertNotEquals(pastIt, preview);
+        var sent = wire(requests.getFirst().getAsJsonArray("messages"));
+        assertEquals(List.of("user " + atTheLimit, "assistant Noted.", "user " + preview, "assistant Noted too.",
+                "user And after the backup?", "assistant The data moves.", "user " + SideQuestion.QUESTION_PREFIX + ASK),
+                sent.subList(1, sent.size()));
     }
 
     @Test
@@ -746,6 +810,16 @@ class SideQuestionTest extends UnitTest {
         assertEquals(List.of(), requests);
     }
 
+    @Test
+    void aSideQuestionOnADeletedConversationOfAnAgentWithNoProviderSaysTheConversationIsGone() {
+        var convo = seedOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "web",
+                "Plan the migration.", "Step one backs up the database.");
+        Tx.run(() -> ConversationService.deleteByIds(List.of(convo.id)));
+
+        assertEquals(SideQuestion.GONE, btw(convo, ASK).responseText());
+        assertEquals(List.of(), requests);
+    }
+
     // --- the thread's lifetime ---
 
     @Test
@@ -991,7 +1065,7 @@ class SideQuestionTest extends UnitTest {
             ConversationService.appendAssistantMessage(conversation, "The data moves.", null);
             return voice.id;
         });
-        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+        var nextTurnPrompt = wire(nextTurnMessages(convo, HeldModel.MODEL)).getFirst();
         // Ready at once, and dropped from the map by whoever waits for it.
         PendingTranscripts.register(note, CompletableFuture.completedFuture(NOTE_TRANSCRIPT));
 
@@ -1632,6 +1706,11 @@ class SideQuestionTest extends UnitTest {
 
     private static List<ChatMessage> nextTurnMessages(Conversation convo) {
         return CompactionGate.nextTurnRequest(convo.agent, convo.id).messages();
+    }
+
+    /** As a turn sends them on {@code modelId} of {@link #model}, a router's pick or the agent's fallback. */
+    private List<ChatMessage> nextTurnMessages(Conversation convo, String modelId) {
+        return FallbackTurn.callOn(convo, ProviderRegistry.get(model.provider), modelId, () -> nextTurnMessages(convo));
     }
 
     private static String completion(String content) {

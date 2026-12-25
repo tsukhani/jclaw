@@ -86,9 +86,9 @@ public final class SideQuestion {
 
     private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {
 
-        /** {@code measure} sized for this model, not the configured one, as a router agent or a gone provider needs. */
-        <R extends @Nullable Object> R sized(Conversation conversation, Supplier<R> measure) {
-            return FallbackTurn.callOn(conversation, provider, modelId, measure::get);
+        /** {@code body} sized for this model, not the configured one, as a router agent or a gone provider needs. */
+        <R extends @Nullable Object> R sized(Conversation conversation, Supplier<R> body) {
+            return FallbackTurn.callOn(conversation, provider, modelId, body::get);
         }
     }
 
@@ -107,10 +107,11 @@ public final class SideQuestion {
                                SideThreads.Asking asking) {
         var askedAt = AppClock.now();
         var conversation = Tx.run(() -> ConversationService.findById(conversationId));
-        var turn = conversation != null ? CompactionGate.nextTurn(agent, conversationId) : null;
-        if (conversation == null || turn == null) return new Unanswered(GONE);
+        if (conversation == null) return new Unanswered(GONE);
         var target = target(agent, conversation);
         if (target == null) return new Unanswered(NO_PROVIDER);
+        var turn = target.sized(conversation, () -> CompactionGate.nextTurn(agent, conversationId));
+        if (turn == null) return new Unanswered(GONE);
 
         var history = turn.hydration();
         var messages = new ArrayList<>(history.messages());

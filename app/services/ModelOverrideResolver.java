@@ -38,7 +38,7 @@ import org.jspecify.annotations.Nullable;
  * <p><b>Missing provider.</b> Inside a turn whose own provider is not configured, the pair is the
  * agent's fallback, bound by {@link FallbackTurn} for the same reason.
  *
- * <p><b>Side questions.</b> A side question is no routed turn, even on a router agent: it sizes its
+ * <p><b>Side questions.</b> A side question is no routed turn, even on a router agent: it builds and sizes its
  * request inside {@link FallbackTurn#callOn}, where the pair is the model it is sent to, such as the
  * router's pick.
  */

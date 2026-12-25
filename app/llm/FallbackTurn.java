@@ -12,7 +12,7 @@ import java.lang.ScopedValue.CallableOp;
  * A turn whose provider is not configured runs on the agent's own fallback, provider and model,
  * and never on whichever provider happens to be configured first: that one is a company the
  * operator never chose for this agent, and the prompt would reach it before its model id failed.
- * A side question sizes its request inside the same binding, for the model it is sent to, a
+ * A side question builds and sizes its request inside the same binding, for the model it is sent to, a
  * router's pick included ({@link #callOn}). {@code services.ModelOverrideResolver} consults the
  * binding, so a helper run inside it sizes, prompts and records for the model bound. The binding
  * has {@link llm.routing.RoutedTurn}'s boundary and matches the conversation the same way.
