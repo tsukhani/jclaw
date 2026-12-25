@@ -12,6 +12,7 @@ import jakarta.persistence.PostPersist;
 import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
 import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.OnDelete;
@@ -183,6 +184,16 @@ public class Message extends Model {
     @PrePersist
     void onCreate() {
         createdAt = AppClock.now();
+        requireUsageOnlyOnReply();
+    }
+
+    // Chat Cost reads usage only from assistant replies, through their role index (JF-1512): usage on any other row
+    // would drop out of its totals unseen.
+    @PreUpdate
+    void requireUsageOnlyOnReply() {
+        if (usageJson != null && !MessageRole.ASSISTANT.value.equals(role)) {
+            throw new IllegalStateException("Usage is recorded only on assistant replies, not on a " + role + " message");
+        }
     }
 
     /**

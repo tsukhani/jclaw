@@ -11,6 +11,7 @@ import jakarta.persistence.PostPersist;
 import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
 import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
@@ -109,6 +110,15 @@ public class TaskRunMessage extends Model {
     @PrePersist
     void onCreate() {
         if (createdAt == null) createdAt = AppClock.now();
+        requireUsageOnlyOnReply();
+    }
+
+    // As Message's: Chat Cost reads task usage only from assistant replies (JF-1512).
+    @PreUpdate
+    void requireUsageOnlyOnReply() {
+        if (usageJson != null && role != MessageRole.ASSISTANT) {
+            throw new IllegalStateException("Usage is recorded only on assistant replies, not on a " + role + " message");
+        }
     }
 
     /**

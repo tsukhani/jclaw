@@ -5,8 +5,11 @@ import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
@@ -34,11 +37,36 @@ public final class UsageTurns {
      */
     public record Row(Instant at, Long agentId, String channelType, String usageJson, String provider) {}
 
+    // Keyed by the usage tables' stamp too, so a reply recorded or deleted is read at once; a change those tables do
+    // not see, such as a conversation's provider override, shows within the TTL.
+    private record Key(Instant since, @Nullable Long agentId, @Nullable String channelType, List<@Nullable Object> stamp) {}
+
+    /**
+     * Chat Cost reads the same window from both of its panels on every page load, and each read decodes every assistant
+     * reply of it: 99-179 MB a read on a used install (JF-1512).
+     */
+    private static final SingleFlightCache<Key, List<Row>> READS = new SingleFlightCache<>(Duration.ofSeconds(60));
+
     /**
      * The records since {@code since}, oldest first, narrowed to an agent and a channel when given; channel {@code task}
-     * reads only the task replies.
+     * reads only the task replies. The list is shared with other callers of the same window: do not change it.
      */
     public static List<Row> since(Instant since, @Nullable Long agentId, @Nullable String channelType) {
+        // Read from the minute, so the panels' starts a few milliseconds apart share one read, then cut to the exact start.
+        var from = since.truncatedTo(ChronoUnit.MINUTES);
+        var rows = READS.get(new Key(from, agentId, channelType, stamp()), () -> List.copyOf(read(from, agentId, channelType)));
+        return from.equals(since) ? rows : rows.stream().filter(r -> !r.at().isBefore(since)).toList();
+    }
+
+    /** Each usage table's newest id and row count, which H2 answers by a direct lookup, reading no row. */
+    private static List<@Nullable Object> stamp() {
+        var stamp = (Object[]) JPA.em().createNativeQuery("SELECT (SELECT MAX(id) FROM message), (SELECT COUNT(*) FROM message), "
+                + "(SELECT MAX(id) FROM task_run_message), (SELECT COUNT(*) FROM task_run_message), "
+                + "(SELECT MAX(id) FROM side_answer_usage), (SELECT COUNT(*) FROM side_answer_usage)").getSingleResult();
+        return Arrays.asList(stamp);
+    }
+
+    private static List<Row> read(Instant since, @Nullable Long agentId, @Nullable String channelType) {
         var rows = new ArrayList<Row>();
         if (!TASK_CHANNEL.equals(channelType)) {
             rows.addAll(chat(since, agentId, channelType));
