@@ -204,8 +204,8 @@ const stop = (row: BackgroundRow) => props.work.stop(row, () => stopButton(row) 
 
 const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
 // Beside the Stop above (stopAbove) the tip stands a Stop's width off its toggle, and reka closes a tip under a pointer
-// crossing bare page to it, so while its tip is open the toggle reaches that far.
-const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 before:right-full before:w-10 data-[state=closed]:before:hidden'
+// crossing bare page to it, so while its tip is open the toggle reaches that far, and over its own top and corners.
+const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 before:right-0 before:w-16 data-[state=closed]:before:hidden'
 </script>
 
 <template>

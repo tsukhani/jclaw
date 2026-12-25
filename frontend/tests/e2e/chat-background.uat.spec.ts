@@ -523,9 +523,18 @@ test.describe('UAT-18 chat Background section', () => {
     await openTip(runs[4]!, 100)
     await stop(runs[3]!)
 
-    // Here the tip stands off its toggle, and the pointer crosses the gap from near the toggle's top.
+    // Here the tip stands off its toggle, and the pointer crosses the gap: from near the toggle's top, then on its way up
+    // past the toggle's top left corner.
+    const onTip = () => middle(page.locator('[data-side]', { has: tip }))
     await openTip(runs[9]!, 0)
-    await page.mouse.move(...await middle(page.locator('[data-side]', { has: tip })), { steps: 10 })
+    await page.mouse.move(...await onTip(), { steps: 10 })
+    await expect(tip).toHaveText('Show transcript')
+    await openTip(runs[9]!, -12)
+    const { x, y } = (await rowOf(page, runs[9]!).getByTestId('chat-background-expand').boundingBox())!
+    const there = await onTip()
+    await page.mouse.move(x + 8, y + 1)
+    await page.mouse.move(x + 3, y - 1)
+    await page.mouse.move(...there, { steps: 10 })
     await expect(tip).toHaveText('Show transcript')
     await openTip(runs[9]!, -12)
     await stop(runs[8]!)
