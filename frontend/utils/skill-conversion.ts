@@ -1,4 +1,4 @@
-import type { SkillConversion, SkillConversionCheck, SkillImportResult } from '~/types/api'
+import type { SkillConversion, SkillConversionCheck, SkillImportResult, SkillValueFile } from '~/types/api'
 
 /**
  * JF-410: what an import, upload or promotion changed, and the text every place that shows it reads. The
@@ -18,6 +18,21 @@ export interface ConversionResult {
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 export const nameList = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
 export const varList = (xs: string[]) => nameList(xs.map(x => `$${x}`))
+
+/** The names converting leaves out of SKILL.md's secrets section because it is full, which the converter's warning lists. */
+export const undeclaredNames = (c: SkillConversion) => c.checks.filter(k => k.kind === 'warning').flatMap(k => k.names)
+
+/** The names `files` hold: those converting adds to SKILL.md, those it has no room for, and those declared there before. */
+export function namesByFate(c: SkillConversion, files: SkillValueFile[]) {
+  const names = [...new Set(files.flatMap(f => f.names))]
+  const declared = new Set(c.declared.map(d => d.name))
+  const undeclared = new Set(undeclaredNames(c))
+  return {
+    added: names.filter(n => declared.has(n)),
+    noRoom: names.filter(n => undeclared.has(n)),
+    already: names.filter(n => !declared.has(n) && !undeclared.has(n)),
+  }
+}
 
 /** The headline of an upload's or a catalog import's result. */
 export function importHeadline(res: SkillImportResult, from: 'upload' | 'catalog'): string {

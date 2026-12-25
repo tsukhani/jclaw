@@ -4,7 +4,7 @@
 import { computed, useId } from 'vue'
 import { ArchiveBoxIcon } from '@heroicons/vue/24/outline'
 import type { SkillConversion, SkillValueFile } from '~/types/api'
-import { nameList, plural, type Segment } from '~/utils/skill-conversion'
+import { nameList, namesByFate, plural, undeclaredNames, type Segment } from '~/utils/skill-conversion'
 
 const props = defineProps<{
   conversion: SkillConversion
@@ -31,44 +31,53 @@ function monoList(xs: string[], prefix = ''): Segment[] {
 
 const credentialFiles = computed(() => props.conversion.valueFiles.filter(f => f.path.startsWith('credentials/')))
 const keyFiles = computed(() => props.conversion.valueFiles.filter(f => !f.path.startsWith('credentials/')))
-/** The names converting adds from `files`, in the order it declares them. */
-function declaredFrom(files: SkillValueFile[]): string[] {
-  return props.conversion.declared.filter(d => files.some(f => d.origin.startsWith(`${f.path} (`))).map(d => d.name)
-}
 const holdsValues = computed(() => props.conversion.valueFiles.length > 0)
 const removesFiles = computed(() => credentialFiles.value.length > 0
   || keyFiles.value.some(f => f.outcome.startsWith('removed')))
 
+/** "declares A and B in SKILL.md and ", or nothing when converting adds none of a file's names. */
+function declares(added: string[]): Segment[] {
+  return added.length ? [{ t: 'declares ' }, ...monoList(added), { t: ' in SKILL.md and ' }] : []
+}
+
+function removedUndeclared(f: SkillValueFile): Segment[] {
+  return [{ t: 'Converting removes ' }, { t: f.path, mono: true },
+    { t: ` with nothing declared: ${f.why ?? 'JClaw cannot read it'}.` }]
+}
+
 function credentialsParagraph(): Segment[] | null {
   const files = credentialFiles.value
   if (!files.length) return null
+  const named = files.filter(f => f.names.length > 0)
+  const unnamed = files.filter(f => !f.names.length).flatMap(f => [{ t: ' ' }, ...removedUndeclared(f)])
   const folder: Segment = { t: 'credentials/', mono: true }
-  const paths = monoList(files.map(f => f.path))
-  const names = declaredFrom(files)
-  if (names.length) {
-    // Until SKILL.md is read, only the text that is true either way: its values are not declared there.
-    const lead: Segment[] = props.skillMd === null || /^```secrets\b/m.test(props.skillMd)
-      ? [{ t: 'It keeps a ' }, folder, { t: ' folder of blank placeholders (' }, ...paths,
-          { t: ') whose values its SKILL.md does not declare. So an agent that adds it does not show Needs values for them: ' }]
-      : [{ t: 'Its SKILL.md has no secrets section, and it keeps a ' }, folder, { t: ' folder of blank placeholders (' },
-          ...paths, { t: '). So an agent that adds it never shows Needs values: ' }]
-    return [...lead, { t: 'its scripts read their keys from that folder in the agent\'s copy. Converting declares ' },
-      ...monoList(names), { t: ' in SKILL.md and removes the folder.' }]
+  if (!named.length) {
+    return [{ t: 'It keeps a ' }, folder, { t: ' folder that holds no value JClaw can declare.' }, ...unnamed]
   }
-  const already = files.flatMap(f => (f.outcome === 'removed-already-declared' ? f.names : []))
-  if (already.length) {
-    return [{ t: 'It keeps a ' }, folder, { t: ' folder of blank placeholders (' }, ...paths,
-      { t: ') beside the secrets section that already declares ' }, ...monoList(already),
-      { t: '. Converting removes the folder.' }]
+  const placeholders: Segment[] = [folder, { t: ' folder of blank placeholders (' }, ...monoList(named.map(f => f.path))]
+  const { added, noRoom, already } = namesByFate(props.conversion, named)
+  const missing = [...added, ...noRoom]
+  if (!missing.length) {
+    return [{ t: 'It keeps a ' }, ...placeholders, { t: ') beside the secrets section that already declares ' },
+      ...monoList(already), { t: '. Converting removes the folder.' }, ...unnamed]
   }
-  return [{ t: 'It keeps a ' }, folder, { t: ' folder (' }, ...paths,
-    { t: ') that holds no value JClaw can declare. Converting removes the folder with nothing declared.' }]
+  return [...missingLead(placeholders, missing, already),
+    { t: 'its scripts read their keys from that folder in the agent\'s copy. Converting ' }, ...declares(added),
+    { t: 'removes the folder.' }, ...unnamed]
 }
 
-/** "declares A and B in SKILL.md and ", or nothing: a file can hold only names SKILL.md already declares. */
-function declares(f: SkillValueFile): Segment[] {
-  const added = f.names.filter(name => props.conversion.declared.some(d => d.name === name))
-  return added.length ? [{ t: 'declares ' }, ...monoList(added), { t: ' in SKILL.md and ' }] : []
+/** What the folder holds that SKILL.md does not declare, and what an agent that adds the skill then does not show. */
+function missingLead(placeholders: Segment[], missing: string[], already: string[]): Segment[] {
+  if (already.length) {
+    return [{ t: 'It keeps a ' }, ...placeholders, { t: '). Its SKILL.md declares ' }, ...monoList(already), { t: ' but not ' },
+      ...monoList(missing), { t: '. So an agent that adds it does not show Needs values for ' }, ...monoList(missing), { t: ': ' }]
+  }
+  // Until SKILL.md is read, only the text that is true either way: its values are not declared there.
+  return props.skillMd === null || /^```secrets\b/m.test(props.skillMd)
+    ? [{ t: 'It keeps a ' }, ...placeholders,
+        { t: ') whose values its SKILL.md does not declare. So an agent that adds it does not show Needs values for them: ' }]
+    : [{ t: 'Its SKILL.md has no secrets section, and it keeps a ' }, ...placeholders,
+        { t: '). So an agent that adds it never shows Needs values: ' }]
 }
 
 /**
@@ -77,28 +86,47 @@ function declares(f: SkillValueFile): Segment[] {
  */
 function keyFileParagraph(f: SkillValueFile): Segment[] {
   const path: Segment = { t: f.path, mono: true }
+  const { added, already } = namesByFate(props.conversion, [f])
   switch (f.outcome) {
-    case 'values-removed':
-      return [{ t: 'SKILL.md\'s secrets section holds what looks like a key' },
-        ...(f.names.length ? [{ t: ' for ' }, ...monoList(f.names)] : []),
-        { t: `, where every agent reads it. Converting cuts ${f.names.length ? 'the key from the declaration' : 'the line it is on'}.` }]
+    case 'values-removed': {
+      const lead = 'SKILL.md\'s secrets section holds what '
+      if (!f.names.length) {
+        return [{ t: `${lead}looks like a key, where every agent reads it. Converting cuts the line it is on.` }]
+      }
+      return f.names.length === 1
+        ? [{ t: `${lead}looks like a key for ` }, ...monoList(f.names),
+            { t: ', where every agent reads it. Converting cuts the key from the declaration.' }]
+        : [{ t: `${lead}look like keys for ` }, ...monoList(f.names),
+            { t: ', where every agent reads them. Converting cuts the keys from their declarations.' }]
+    }
     case 'keys-replaced':
-      return [{ t: 'Converting ' }, ...declares(f), { t: 'writes ' }, ...monoList(f.names, '$'), { t: ' in ' }, path,
+      return [{ t: 'Converting ' }, ...declares(added), { t: 'writes ' }, ...monoList(f.names, '$'), { t: ' in ' }, path,
         { t: ` in place of ${f.names.length === 1 ? 'what looks like a key' : 'what look like keys'}.` }]
     case 'removed':
-      return [{ t: 'Converting ' }, ...declares(f), { t: 'removes ' }, path, { t: ', which holds nothing but values.' }]
     case 'removed-already-declared':
-      return [{ t: 'SKILL.md already declares ' }, ...monoList(f.names), { t: '. Converting removes ' }, path,
-        { t: ', which holds nothing but values.' }]
+      return [...(already.length ? [{ t: 'SKILL.md already declares ' }, ...monoList(already), { t: '. ' }] : []),
+        { t: 'Converting ' }, ...declares(added), { t: 'removes ' }, path, { t: '.' }]
     case 'removed-undeclared':
-      return [{ t: 'Converting removes ' }, path, { t: ` with nothing declared: ${f.why ?? 'JClaw cannot read it'}.` }]
+      return removedUndeclared(f)
   }
 }
 
-const valueParagraphs = computed(() => [
-  ...(credentialsParagraph() ? [{ key: 'credentials/', cause: 'credentials', segments: credentialsParagraph()! }] : []),
-  ...keyFiles.value.map(f => ({ key: f.path, cause: 'key-files', segments: keyFileParagraph(f) })),
-])
+function noRoomParagraph(): Segment[] | null {
+  const names = undeclaredNames(props.conversion)
+  if (!names.length) return null
+  return [{ t: 'Converting does not declare ' }, ...monoList(names),
+    { t: `: SKILL.md's secrets section has no room for ${names.length === 1 ? 'it' : 'them'}.` }]
+}
+
+const valueParagraphs = computed(() => {
+  const credentials = credentialsParagraph()
+  const noRoom = noRoomParagraph()
+  return [
+    ...(credentials ? [{ key: 'credentials/', cause: 'credentials', segments: credentials }] : []),
+    ...keyFiles.value.map(f => ({ key: f.path, cause: 'key-files', segments: keyFileParagraph(f) })),
+    ...(noRoom ? [{ key: 'no-room', cause: 'no-room', segments: noRoom }] : []),
+  ]
+})
 // The converter's clutter reasons all mean "not part of the skill"; a reason starting "a " says why a file's text could
 // not be kept: a document's, or one whose encoding JClaw cannot read.
 const isClutter = (why: string) => !why.startsWith('a ')

@@ -155,9 +155,10 @@ class SkillVaultConverterScaleTest extends UnitTest {
                 i -> new Declared(password(i), SECRET, "%s (line %d)".formatted(path, lineOf.applyAsInt(i)))).toList();
         assertEquals(declared, c.declared());
         assertEquals(List.of(new ValueFile(path, "keys-replaced", names, null)), c.valueFiles());
-        assertEquals(List.of(Check.warning(("SKILL.md's secrets section declares at most 32 values, so %d more were not"
-                + " declared: %s. Declare them in another skill the agent has.").formatted(VALUES - MAX_DECLARED,
-                String.join(", ", names.subList(MAX_DECLARED, VALUES))))), c.checks());
+        var left = names.subList(MAX_DECLARED, VALUES);
+        assertEquals(List.of(new Check("warning", null, null, left, null, null, null,
+                ("SKILL.md's secrets section declares at most 32 values, so %d more were not declared: %s. Declare them"
+                        + " in another skill the agent has.").formatted(left.size(), String.join(", ", left)))), c.checks());
         var section = declared.stream().map(d -> d.name() + "=   # From " + d.origin() + "\n")
                 .collect(Collectors.joining());
         assertEquals(Map.of("SKILL.md", HEAD + SECTION + section + "```\n", path, replaced), written(converted));

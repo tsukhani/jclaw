@@ -109,8 +109,9 @@ public final class SkillVaultConverter {
      * conversion removed ({@code reads}) and the {@code names} it should read instead; {@code moved}, one that still
      * names a path that moved to {@code movedTo}; {@code keys-replaced}, a script whose keys are now {@code $NAME}
      * text; {@code dropped}, a file removed with nothing declared ({@code reason}); {@code warning}, the converter's or
-     * an import's own warning ({@code text}). A conversion lists them in that order of kinds: what breaks a script
-     * first, then what was lost, then the rest.
+     * an import's own warning ({@code text}), with the {@code names} a full secrets section left undeclared when it is
+     * about them. A conversion lists them in that order of kinds: what breaks a script first, then what was lost, then
+     * the rest.
      */
     public record Check(String kind, @Nullable String script, @Nullable String reads, List<String> names,
                         @Nullable String movedTo, @Nullable String file, @Nullable String reason, @Nullable String text) {
@@ -132,7 +133,11 @@ public final class SkillVaultConverter {
         }
 
         public static Check warning(String text) {
-            return new Check("warning", null, null, List.of(), null, null, null, text);
+            return warning(text, List.of());
+        }
+
+        static Check warning(String text, List<String> undeclared) {
+            return new Check("warning", null, null, List.copyOf(undeclared), null, null, null, text);
         }
     }
 
@@ -1499,7 +1504,7 @@ public final class SkillVaultConverter {
                 book.keepFirst(room);
                 checks.add(Check.warning(("SKILL.md's secrets section declares at most %d values, so %d more were not"
                         + " declared: %s. Declare them in another skill the agent has.")
-                        .formatted(MAX_DECLARED, left.size(), String.join(", ", left))));
+                        .formatted(MAX_DECLARED, left.size(), String.join(", ", left)), left));
             }
             // Declaring can add lines above a key SKILL.md held: the first pass finds the line it lands on, and the
             // second writes the block with that line in the key's origin.

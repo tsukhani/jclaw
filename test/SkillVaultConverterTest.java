@@ -398,8 +398,9 @@ class SkillVaultConverterTest extends UnitTest {
 
         assertEquals(32, thirtyThree.declared().size());
         assertEquals("TOKEN_32", thirtyThree.declared().getLast().name());
-        assertEquals(List.of(Check.warning("SKILL.md's secrets section declares at most 32 values, so 1 more were not"
-                + " declared: TOKEN_33. Declare them in another skill the agent has.")), thirtyThree.checks());
+        assertEquals(List.of(new Check("warning", null, null, List.of("TOKEN_33"), null, null, null,
+                "SKILL.md's secrets section declares at most 32 values, so 1 more were not declared: TOKEN_33. Declare"
+                        + " them in another skill the agent has.")), thirtyThree.checks());
     }
 
     // ==================== values in tools/, credentials/ and structured files ====================

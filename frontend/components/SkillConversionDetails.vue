@@ -3,8 +3,8 @@
 // caller sets the text color. Each section is named by its visible heading: h2 under the page's h1 "Skills", h3 under
 // the details dialog's h2 title.
 import { useId } from 'vue'
-import type { SkillConversion } from '~/types/api'
-import { nameList, plural, varList } from '~/utils/skill-conversion'
+import type { SkillConversion, SkillValueFile } from '~/types/api'
+import { nameList, namesByFate, plural, varList, type Segment } from '~/utils/skill-conversion'
 
 const props = defineProps<{
   conversion: SkillConversion
@@ -14,6 +14,19 @@ const props = defineProps<{
 }>()
 const uid = useId()
 const heading = `h${props.level ?? 2}`
+
+/** What a removed file's names came to: a file can hold new names beside ones SKILL.md declared before. */
+function removedText(f: SkillValueFile): Segment[] {
+  const { added, noRoom, already } = namesByFate(props.conversion, [f])
+  const names = (xs: string[]): Segment => ({ t: nameList(xs), mono: true })
+  if (added.length === f.names.length) return [{ t: 'removed; its values are declared above' }]
+  return [
+    { t: 'removed' },
+    ...(added.length ? [{ t: '; ' }, names(added), { t: ` ${added.length === 1 ? 'is' : 'are'} declared above` }] : []),
+    ...(already.length ? [{ t: '; SKILL.md already declares ' }, names(already)] : []),
+    ...(noRoom.length ? [{ t: '; SKILL.md\'s secrets section has no room for ' }, names(noRoom)] : []),
+  ]
+}
 </script>
 
 <template>
@@ -69,13 +82,13 @@ const heading = `h${props.level ?? 2}`
             :class="nameClass"
           >{{ f.path }}</span>
           <span
-            v-if="f.outcome === 'removed'"
+            v-if="f.outcome === 'removed' || f.outcome === 'removed-already-declared'"
             class="min-w-0 break-words"
-          >removed; its values are declared above</span>
-          <span
-            v-else-if="f.outcome === 'removed-already-declared'"
-            class="min-w-0 break-words"
-          >removed; SKILL.md already declares <span class="font-mono">{{ nameList(f.names) }}</span></span>
+          ><span
+            v-for="(s, i) in removedText(f)"
+            :key="i"
+            :class="{ 'font-mono': s.mono }"
+          >{{ s.t }}</span></span>
           <span
             v-else-if="f.outcome === 'removed-undeclared'"
             class="min-w-0 break-words"
@@ -87,7 +100,7 @@ const heading = `h${props.level ?? 2}`
           <span
             v-else
             class="min-w-0 break-words"
-          >{{ f.names.length === 1 ? 'a value' : 'values' }} cut<template v-if="f.names.length"> from <span class="font-mono">{{ nameList(f.names) }}</span></template>: {{ f.why }}</span>
+          >{{ f.names.length > 1 ? 'values' : 'a value' }} cut<template v-if="f.names.length"> from <span class="font-mono">{{ nameList(f.names) }}</span></template>: {{ f.why }}</span>
         </li>
       </ul>
     </section>
