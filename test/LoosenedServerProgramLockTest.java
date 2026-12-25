@@ -468,6 +468,27 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals("mine\n", Files.readString(ahead.resolve("other")));
     }
 
+    /**
+     * JF-859: the server is a script whose {@code #!} line gives env its interpreter in {@code -S}'s own word, which this
+     * host's kernel and env start from the second {@code PATH} folder: the Main Agent's command cannot leave an
+     * interpreter of that name in the first, and the server starts the operator's.
+     */
+    @Test
+    void theMainAgentsCommandCannotLeaveAnInterpreterAheadOfTheOneAnEnvSplitStringNames() throws Exception {
+        assumeWorkingSandbox();
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var runner = executable(root.resolve("tools/jf859run"));
+        Files.writeString(runner, "#!/bin/sh\necho serving with $1\n");
+        Files.writeString(script, "#!/usr/bin/env -Sjf859run\\_-u\n");
+        var row = seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of("PATH",
+                ahead + ":" + runner.getParent()));
+
+        var planted = run("echo planted > " + ahead.resolve("jf859run"));
+
+        assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
+        assertEquals("serving with -u", started(startOf(row)));
+    }
+
     /** npm's runner is loosened, so its cache is locked, and the Main Agent's commands get a cache of their own. */
     @Test
     void whileARunnersCacheIsLockedTheMainAgentsCommandsUseCachesOfTheirOwn() throws IOException {

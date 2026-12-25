@@ -2180,6 +2180,58 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         }), "a refused save changes nothing");
     }
 
+    private static final String ENV_LINE_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence, read"
+            + " files in JClaw's own folders or open apps while JClaw cannot tell which program the #! line of %s has env"
+            + " start: JClaw keeps what such a server starts from changing. Make the server's command that program, with"
+            + " the script as its first argument, or write the words after env's -S plainly, with no ${NAME}.";
+
+    /**
+     * JF-859: a server that starts through a script whose env {@code -S} string JClaw cannot split exactly is not
+     * loosened, as one whose own env command line is not: a save that would loosen it, or point a loosened server at
+     * such a script, is refused naming the script, and changes nothing. The script may be the interpreter another names.
+     * Not loosened, such a server saves, and so does a loosened one whose string is plain.
+     */
+    @Test
+    void aSaveThatWouldLoosenAServerWhoseScriptsEnvLineCannotBeReadIsRefused() throws Exception {
+        login();
+        var tree = utils.SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
+        try {
+            var plain = script(tree.resolve("plain"), "#!/usr/bin/env -S sh -u");
+            var variable = script(tree.resolve("variable"), "#!/usr/bin/env -S PATH=/opt/jf859:${PATH} sh");
+            var through = script(tree.resolve("through"), "#!" + variable);
+
+            for (var server : List.of(variable, through)) {
+                assertRefused(ENV_LINE_REFUSAL.formatted("env-line", variable), POST("/api/mcp-servers", "application/json",
+                        "{\"name\":\"env-line\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"" + server
+                                + "\",\"mayOpenApps\":true}"));
+            }
+            assertNull(Tx.run(() -> McpServer.findByName("env-line")), "a refused save adds nothing");
+
+            var fenced = created("{\"name\":\"env-fenced\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\""
+                    + variable + "\"}").get("id").getAsLong();
+            assertRefused(ENV_LINE_REFUSAL.formatted("env-fenced", variable), PUT("/api/mcp-servers/" + fenced,
+                    "application/json", "{\"runUnfenced\":true}"));
+            assertFalse(Tx.run(() -> McpServer.<McpServer>findById(fenced).runUnfenced), "a refused save changes nothing");
+
+            var loose = created("{\"name\":\"env-plain\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\""
+                    + plain + "\",\"mayOpenApps\":true}").get("id").getAsLong();
+            assertRefused(ENV_LINE_REFUSAL.formatted("env-plain", variable), PUT("/api/mcp-servers/" + loose,
+                    "application/json", "{\"command\":\"" + variable + "\"}"));
+            assertEquals(plain.toString(), Tx.run(() -> {
+                McpServer row = McpServer.findById(loose);
+                return McpServerService.explodeConfigJson(row.transport, row.configJson).command();
+            }), "a refused save changes nothing");
+        } finally {
+            services.SkillPromotionService.deleteRecursive(tree);
+        }
+    }
+
+    private static Path script(Path file, String shebang) throws java.io.IOException {
+        Files.writeString(file, shebang + "\n");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+        return file;
+    }
+
     /**
      * JF-799: the operator ruled that a save loosening a server is refused while a process the Main Agent's commands
      * left running is there, naming each, since it started behind a fence that did not lock what the save does: turning

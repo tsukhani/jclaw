@@ -38,6 +38,7 @@ import java.util.TreeSet;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -63,7 +64,9 @@ import java.util.stream.Stream;
  * from being made, so there the server's own start is refused instead ({@link #startRefusal}, JF-797). Not loosened at
  * all (JF-799): a server whose command is a shell given a command line ({@link #commandLineRefusal}), since the lock
  * would read the shell and not what the line runs, and a uv run whose Python no absolute path names
- * ({@link #uvPythonRefusal}). Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from
+ * ({@link #uvPythonRefusal}); nor one that starts through a script whose {@code #!} line does not say for certain which
+ * program env runs ({@link #shebangRefusal}, JF-859).
+ * Not locked, as the operator accepted (JF-731, JF-799): code such a program loads from
  * elsewhere, such as a module beside a script, a {@code .pth} file in the user's site-packages or a module
  * {@code python -m} names; a program a runner other than npm's and uv's starts; and a file an argument names that is not
  * there yet, since no rule tells which free-form arguments name files. Accepted under the operator's rule of gating only
@@ -72,8 +75,8 @@ import java.util.stream.Stream;
  * {@code uv run sh -c}; a foreground command and a server the operator has not loosened, which
  * {@link McpServerFence#runningProcessesRefusal} does not count, and a process started between that count and the save;
  * a process the count misses, since it finds each by the output file it holds on descriptor 4; and a server loosened
- * with a shell command line, or a uv run that leaves its Python to uv, before JF-799, until a save loosens it again or
- * changes how it starts.
+ * with a shell command line, or a uv run that leaves its Python to uv, before JF-799, or through such a script before
+ * JF-859 or changed to one since, until a save loosens it again or changes how it starts.
  */
 public final class LoosenedServerPrograms {
 
@@ -161,23 +164,35 @@ public final class LoosenedServerPrograms {
      */
     private static final String CONDA_META = "conda-meta";
 
-    /** env's options that take the next word as their value, which is then no program name. */
-    private static final Set<String> ENV_OPTIONS_WITH_VALUE = Set.of("-u", "--unset", "-C", "--chdir", "-P");
+    /**
+     * env's one-letter options that take a value, the rest of their cluster or the next word, GNU's, uutils' and macOS's
+     * alike: {@code -a} names the program's argv[0], {@code -C} a folder, {@code -f} a file of variables, {@code -P} the
+     * folders to look the program up in, {@code -S} a string to split, {@code -u} a variable to unset, {@code -L} and
+     * {@code -U} a user.
+     */
+    private static final String ENV_VALUE_LETTERS = "aCfPSuLU";
 
-    /** env's options that start its program with no environment, so no {@code PATH}. */
-    private static final Set<String> ENV_CLEARS_ENVIRONMENT = Set.of("-i", "-", "--ignore-environment");
+    /** env's one-letter options that take none: {@code -i} clears the environment, {@code -0} and {@code -v} only print. */
+    private static final String ENV_SWITCH_LETTERS = "0iv";
 
     /**
-     * env's one-letter options that take a value, the rest of their cluster or the next word, GNU's and macOS's alike:
-     * {@code -a} names the program's argv[0], {@code -C} a folder, {@code -P} the folders to look the program up in,
-     * {@code -S} a string to split, {@code -u} a variable to unset, {@code -L} and {@code -U} a user.
+     * The long options of GNU's and uutils' env by the letter each stands for, {@code v} for one that changes neither the
+     * program nor where it is looked up; getopt also takes a name shortened while unique.
      */
-    private static final String ENV_VALUE_LETTERS = "aCPSuLU";
-
-    /** GNU env's long options by the letter each stands for, which getopt also takes shortened while unique. */
     private static final List<Map.Entry<String, Character>> ENV_LONG_OPTIONS = List.of(Map.entry("split-string", 'S'),
-            Map.entry("chdir", 'C'), Map.entry("unset", 'u'), Map.entry("argv0", 'a'),
-            Map.entry("ignore-environment", 'i'));
+            Map.entry("chdir", 'C'), Map.entry("unset", 'u'), Map.entry("argv0", 'a'), Map.entry("file", 'f'),
+            Map.entry("ignore-environment", 'i'), Map.entry("null", '0'), Map.entry("debug", 'v'),
+            Map.entry("block-signal", 'v'), Map.entry("default-signal", 'v'), Map.entry("ignore-signal", 'v'),
+            Map.entry("list-signal-handling", 'v'));
+
+    private static final String ENV_SPLIT_STRING = "--split-string";
+
+    /** What parts the words of env's {@code -S} string. */
+    private static final String SPLIT_BLANKS = " \t\n\u000b\f\r";
+
+    /** The characters env's {@code -S} string takes after a backslash, and at the same place what each stands for. */
+    private static final String SPLIT_ESCAPES = "\"'\\$#_fnrtv";
+    private static final String SPLIT_ESCAPED = "\"'\\$# \f\n\r\t\u000b";
 
     /**
      * How a shell's own arguments give it a command line in place of a script: a letter of {@code commandLetters} in an
@@ -597,10 +612,35 @@ public final class LoosenedServerPrograms {
         return syntax == null ? pwshGivenACommandLine(args) : givenACommandLine(syntax, args);
     }
 
+    /**
+     * Why {@code row}'s fence may not be loosened as it would start, or null where it may: the lock would hold the program
+     * a script's {@code #!} line has env start, and that line does not say for certain which it is, so the server is not
+     * loosened, as one whose own env command line cannot be read is not ({@link #commandLineRefusal}, JF-859).
+     */
+    public static @Nullable String shebangRefusal(McpServer row) {
+        var server = configured(row);
+        var unread = server == null ? List.<Path>of() : unreadScripts(server.start(), Host.current());
+        if (unread.isEmpty()) return null;
+        return ("MCP server '%s' cannot run without the fence, read files in JClaw's own folders or open apps while"
+                + " JClaw cannot tell which program the #! line of %s has env start: JClaw keeps what such a server starts"
+                + " from changing. Make the server's command that program, with the script as its first argument, or write"
+                + " the words after env's -S plainly, with no ${NAME}.").formatted(row.name, listed(unread));
+    }
+
+    /**
+     * The scripts {@code start} runs, itself or as the interpreter another names, whose {@code #!} line is not read
+     * exactly ({@link Shebang#exact}), each by its canonical path. Public so a test can pin it on any host.
+     */
+    public static List<Path> unreadScripts(Start start, Host host) {
+        var collector = new Collector(host);
+        collector.add(start);
+        return List.copyOf(collector.unreadScripts);
+    }
+
     /** What a start runs past each env in front of it, the PATHs that find it, and whether an env stood there. */
     private record Unwrapped(List<String> words, List<String> paths, boolean throughEnv) {}
 
-    /** {@code start}'s words past each env in front of them, as {@link #envRuns} reads env; null where it cannot. */
+    /** {@code start}'s words past each env in front of them; null where {@link EnvReader} cannot read env exactly. */
     private static @Nullable Unwrapped unwrapped(Start start, Host host, Collector collector) {
         var words = new ArrayList<String>();
         words.add(start.command());
@@ -609,8 +649,8 @@ public final class LoosenedServerPrograms {
         var paths = new ArrayList<>(searchPaths(start, host));
         var throughEnv = false;
         while (!run.isEmpty() && nameOnAny(collector, run.getFirst(), Set.of("env"), paths) != null) {
-            var envRun = envRuns(run);
-            if (envRun == null) return null;
+            var envRun = new EnvReader(run).read();
+            if (!envRun.exact()) return null;
             run = envRun.words();
             paths.addAll(envRun.paths());
             throughEnv = true;
@@ -785,130 +825,224 @@ public final class LoosenedServerPrograms {
         return List.copyOf(paths);
     }
 
-    /** What env runs, its program and that program's arguments, and the PATHs besides the server's it may search. */
-    private record EnvRun(List<String> words, List<String> paths) {}
+    /**
+     * What env runs, as {@link EnvReader} read it: its program and that program's arguments, none if it runs none; every
+     * PATH besides the server's it may search for it; the one it does search, and the folder it runs the program in, each
+     * null where its words give none; and whether they were read exactly.
+     */
+    private record EnvRun(List<String> words, List<String> paths, @Nullable String path, @Nullable String folder,
+            boolean exact) {}
 
     /**
-     * What env runs past its own options and assignments, none if it runs none; and where else it may look for the
-     * program, as {@link #shebang} reads env: a {@code PATH=} it sets, {@code -P}'s folders, and execvp's default once
-     * {@code -i} or {@code -u PATH} leaves none. Options are read as getopt reads them, a value letter taking the rest
-     * of its cluster or the next word, and a long option shortened while unique.
-     * <p>
-     * Null where what env runs cannot be read: a {@code -S} string naming a variable, whose value comes from JClaw's own
-     * environment beneath the server's and from env's assignments, {@code -u} and {@code -i}, which macOS 27.2's env
-     * and uutils 0.10.0's apply in a different order; and an option word after an assignment, which macOS 27.2's env
-     * ran as the program and uutils 0.10.0's read as {@code -S}.
+     * One of env's options: the letter it stands for, 0 where it changes nothing read here, and the value its own word
+     * holds.
      */
-    private static @Nullable EnvRun envRuns(List<String> words) {
-        var rest = new ArrayList<>(words.subList(1, words.size()));
-        var paths = new ArrayList<String>();
-        var options = true;
-        var assigned = false;
-        var i = 0;
-        while (i < rest.size()) {
-            var word = rest.get(i);
-            if (assigned && word.startsWith("-")) return null;
-            if (options && "--".equals(word)) {
-                options = false;
-                i++;
-            } else if (options && word.startsWith("-")) {
-                var taken = envOption(rest, i, paths);
-                if (taken < 0) return null;
-                i += taken;
-            } else if (word.contains("=")) {
-                if (word.startsWith("PATH=")) paths.add(word.substring("PATH=".length()));
-                assigned = true;
-                i++;
+    private record EnvOption(char letter, @Nullable String attached) {
+        static final EnvOption NONE = new EnvOption((char) 0, null);
+    }
+
+    /**
+     * Reads env's words, a command line's and a {@code #!} line's alike, past its own options and assignments to what it
+     * runs. Options are read as getopt reads them, a value letter taking the rest of its cluster or the next word, and a
+     * long option shortened while unique. env looks its program up on {@code -P}'s folders, else on a {@code PATH=} it
+     * sets, else with execvp's default once {@code -i} or {@code -u PATH} leaves none (measured with macOS 27.3's env,
+     * GNU's 9.7 and uutils 0.10.0's).
+     *
+     * <p>Not read exactly: a {@code -S} string {@link SplitString} cannot split; one inside another, which uutils 0.10.0's
+     * env leaves unsplit; an option word after an assignment, which every env ran as the program, but for uutils
+     * 0.10.0's, which split a {@code -S} there; an option none of them has; and {@code -f}, whose file may set
+     * {@code PATH}. The words are then read on as they stand: a command line read so is refused, and a script's
+     * interpreter read so is still locked, for a server that starts from it already.
+     */
+    private static final class EnvReader {
+        private final List<String> rest;
+        private final List<String> paths = new ArrayList<>();
+        private @Nullable String programFolders;
+        private @Nullable String folder;
+        private boolean split;
+        private boolean exact = true;
+
+        /** @param words env's own name, then the words it is given */
+        EnvReader(List<String> words) {
+            rest = new ArrayList<>(words.subList(1, words.size()));
+        }
+
+        EnvRun read() {
+            var options = true;
+            var assigned = false;
+            var i = 0;
+            while (i < rest.size()) {
+                var word = rest.get(i);
+                if (assigned && word.startsWith("-")) exact = false;
+                if (options && "--".equals(word)) {
+                    options = false;
+                    i++;
+                } else if (options && word.startsWith("-")) {
+                    i += option(i);
+                } else if (word.contains("=")) {
+                    if (word.startsWith("PATH=")) paths.add(word.substring("PATH=".length()));
+                    assigned = true;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            var path = programFolders;
+            if (path == null && !paths.isEmpty()) path = paths.getLast();
+            return new EnvRun(rest.subList(i, rest.size()), paths, path, folder, exact);
+        }
+
+        /**
+         * Reads the option word at {@code i} and the value it takes: returns how many words it took, none where a
+         * {@code -S} string's words took their place in {@link #rest}, to be read next.
+         */
+        private int option(int i) {
+            var option = optionIn(rest.get(i));
+            var letter = option.letter();
+            if (letter == 'i') paths.add(EXECVP_DEFAULT_PATH);
+            if (ENV_VALUE_LETTERS.indexOf(letter) < 0) return 1;
+            var value = option.attached();
+            var taken = value == null && i + 1 < rest.size() ? 2 : 1;
+            if (value == null) value = taken == 2 ? rest.get(i + 1) : "";
+            switch (letter) {
+                case 'S' -> {
+                    split(i, i + taken, value);
+                    return 0;
+                }
+                case 'P' -> {
+                    paths.add(value);
+                    programFolders = value;
+                }
+                case 'C' -> folder = value;
+                case 'f' -> exact = false;
+                case 'u' -> {
+                    if ("PATH".equals(value)) paths.add(EXECVP_DEFAULT_PATH);
+                }
+                default -> { }
+            }
+            return taken;
+        }
+
+        private void split(int from, int to, String value) {
+            var string = new SplitString(value);
+            exact &= string.exact && !split;
+            split = true;
+            rest.subList(from, to).clear();
+            rest.addAll(from, string.words);
+        }
+
+        private EnvOption optionIn(String word) {
+            if ("-".equals(word)) return new EnvOption('i', null);
+            return word.startsWith("--") ? longOption(word) : cluster(word);
+        }
+
+        private EnvOption longOption(String word) {
+            if (word.length() > ENV_SPLIT_STRING.length() && word.startsWith(ENV_SPLIT_STRING)) {
+                // uutils 0.10.0 splits whatever follows the name, which Linux hands env with the name in one word.
+                var string = word.substring(ENV_SPLIT_STRING.length());
+                return new EnvOption('S', string.startsWith("=") ? string.substring(1) : string);
+            }
+            var equals = word.indexOf('=');
+            var name = word.substring(2, equals < 0 ? word.length() : equals);
+            var letter = ENV_LONG_OPTIONS.stream().filter(o -> !name.isEmpty() && o.getKey().startsWith(name))
+                    .map(Map.Entry::getValue).findFirst();
+            if (letter.isEmpty()) {
+                exact = false;
+                return EnvOption.NONE;
+            }
+            return new EnvOption(letter.get(), equals < 0 ? null : word.substring(equals + 1));
+        }
+
+        /**
+         * The option cluster {@code word}, read to its first value letter, which takes the rest of the cluster; each
+         * {@code -i} ahead of that adds execvp's default to {@link #paths}.
+         */
+        private EnvOption cluster(String word) {
+            for (int k = 1; k < word.length(); k++) {
+                var c = word.charAt(k);
+                if (ENV_VALUE_LETTERS.indexOf(c) >= 0) {
+                    return new EnvOption(c, k + 1 < word.length() ? word.substring(k + 1) : null);
+                }
+                if (c == 'i') paths.add(EXECVP_DEFAULT_PATH);
+                if (ENV_SWITCH_LETTERS.indexOf(c) < 0) exact = false;
+            }
+            return EnvOption.NONE;
+        }
+    }
+
+    /**
+     * env's {@code -S} string as words. macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's split 12,000 random strings of
+     * quotes, escapes, comments and blanks alike wherever each took one, but for a backslash ahead of a blank and for a
+     * comment, which uutils' ends at a newline and the others at the string's end. Not {@link #exact} where the string
+     * holds either, an escape or a {@code $} env refuses, a quote left open, or a variable, whose value comes from JClaw's
+     * own environment beneath the server's and from env's assignments, {@code -u} and {@code -i}, which macOS 27.2's env
+     * and uutils 0.10.0's apply in a different order; {@link #words} then holds each as it is written.
+     */
+    private static final class SplitString {
+        private final String value;
+        private final List<String> words = new ArrayList<>();
+        private @Nullable StringBuilder word;
+        /** The quote being read, or 0 outside one. */
+        private char quote;
+        private boolean exact = true;
+
+        SplitString(String value) {
+            this.value = value;
+            var i = 0;
+            while (i < value.length()) i = value.charAt(i) == '\\' ? escape(i + 1) : plain(i);
+            if (quote != 0) exact = false;
+            endWord();
+        }
+
+        /** Reads the character at {@code i}, no backslash: returns where to read on. */
+        private int plain(int i) {
+            var c = value.charAt(i);
+            if (quote == 0 && SPLIT_BLANKS.indexOf(c) >= 0) {
+                endWord();
+            } else if (quote == 0 && word == null && c == '#') {
+                if (value.indexOf('\n', i) >= 0) exact = false;
+                return value.length();
+            } else if (c == quote) {
+                quote = 0;
+            } else if (quote == 0 && (c == '"' || c == '\'')) {
+                quote = c;
+                append("");
             } else {
-                return new EnvRun(rest.subList(i, rest.size()), paths);
+                if (c == '$' && quote != '\'') exact = false;
+                append(String.valueOf(c));
             }
+            return i + 1;
         }
-        return new EnvRun(List.of(), paths);
-    }
 
-    /**
-     * One of env's options: the letter it stands for, 0 where it takes no value and is no {@code -i}, and the value its
-     * own word holds.
-     */
-    private record EnvOption(char letter, @Nullable String attached) {}
-
-    /**
-     * Reads env's option word at {@code i} in {@code rest} and the value it takes, as {@link #envRuns} reads them,
-     * adding to {@code paths} each folder list it has env search: returns how many words it took, none where a
-     * {@code -S} string took their place in {@code rest} to be read next, or -1 where what env runs cannot be read.
-     */
-    private static int envOption(List<String> rest, int i, List<String> paths) {
-        var word = rest.get(i);
-        EnvOption option;
-        if ("-".equals(word)) {
-            option = new EnvOption('i', null);
-        } else if (word.startsWith("--")) {
-            option = envLongOption(word);
-        } else {
-            option = envCluster(word, paths);
-        }
-        var letter = option.letter();
-        if (letter == 0) return 1;
-        if (letter == 'i') {
-            paths.add(EXECVP_DEFAULT_PATH);
-            return 1;
-        }
-        var attached = option.attached();
-        var separate = attached == null;
-        var value = attached;
-        if (value == null) value = i + 1 < rest.size() ? rest.get(i + 1) : "";
-        if (letter == 'S') {
-            if (value.contains("${")) return -1;
-            rest.subList(i, Math.min(i + (separate ? 2 : 1), rest.size())).clear();
-            rest.addAll(i, splitString(value));
-            return 0;
-        }
-        if (letter == 'P') paths.add(value);
-        if (letter == 'u' && "PATH".equals(value)) paths.add(EXECVP_DEFAULT_PATH);
-        return separate ? 2 : 1;
-    }
-
-    /** env's long option {@code word}, its name shortened while unique, as getopt takes it. */
-    private static EnvOption envLongOption(String word) {
-        var equals = word.indexOf('=');
-        var name = word.substring(2, equals < 0 ? word.length() : equals);
-        char letter = 0;
-        for (var option : ENV_LONG_OPTIONS) {
-            if (!name.isEmpty() && option.getKey().startsWith(name)) {
-                letter = option.getValue();
-                break;
+        /** Reads what stands at {@code i}, after a backslash: returns where to read on. */
+        private int escape(int i) {
+            var c = i < value.length() ? value.charAt(i) : 0;
+            if (quote == '\'' && c != '\'' && c != '\\') {
+                append("\\");
+                return i;
             }
-        }
-        return new EnvOption(letter, equals >= 0 ? word.substring(equals + 1) : null);
-    }
-
-    /**
-     * env's option cluster {@code word}, read to its first value letter, which takes the rest of the cluster; each
-     * {@code -i} ahead of that adds execvp's default to {@code paths}.
-     */
-    private static EnvOption envCluster(String word, List<String> paths) {
-        char letter = 0;
-        String attached = null;
-        for (int k = 1; k < word.length() && letter == 0; k++) {
-            var c = word.charAt(k);
-            if (c == 'i') paths.add(EXECVP_DEFAULT_PATH);
-            if (ENV_VALUE_LETTERS.indexOf(c) >= 0) {
-                letter = c;
-                if (k + 1 < word.length()) attached = word.substring(k + 1);
+            if (quote == 0 && c == 'c') return value.length();
+            var known = SPLIT_ESCAPES.indexOf(c);
+            if (quote == 0 && c == '_') {
+                endWord();
+            } else if (known >= 0) {
+                append(SPLIT_ESCAPED.substring(known, known + 1));
+            } else {
+                exact = false;
+                return i;
             }
+            return i + 1;
         }
-        return new EnvOption(letter, attached);
-    }
 
-    /**
-     * env's {@code -S} string, one naming no variable, as words, read so as never to miss a shell it runs: every
-     * {@code \_} a space, quotes and backslashes dropped, then split at spaces and tabs. macOS 27.2's env split at an
-     * unquoted {@code \_} alone, kept a quoted word whole and ended the string at a {@code #} word or a {@code \c}, so
-     * this reads more words than it may run, which at worst refuses a server whose line does not start.
-     */
-    private static List<String> splitString(String value) {
-        var plain = value.replace("\\_", " ").replaceAll("['\"\\\\]", "");
-        return Arrays.stream(SPACES_OR_TABS.split(plain)).filter(w -> !w.isEmpty()).toList();
+        private void append(String text) {
+            if (word == null) word = new StringBuilder();
+            word.append(text);
+        }
+
+        private void endWord() {
+            if (word != null) words.add(word.toString());
+            word = null;
+        }
     }
 
     private static Map<String, ShellSyntax> shells() {
@@ -1069,6 +1203,8 @@ public final class LoosenedServerPrograms {
          * place, but it moves with that folder, so the folders above it a process could rename are pinned (JF-797).
          */
         private final Set<Path> heldLinks = new LinkedHashSet<>();
+        /** Each script run whose {@code #!} line is not read exactly ({@link Shebang#exact}). */
+        private final Set<Path> unreadScripts = new LinkedHashSet<>();
         private boolean ownCaches;
 
         Collector(Host host) {
@@ -1166,6 +1302,7 @@ public final class LoosenedServerPrograms {
             if (shebang != null) {
                 program(shebang.interpreter(), paths, depth + 1);
                 if (shebang.program() != null) envProgram(shebang, shebang.program(), paths, depth + 1);
+                if (!shebang.exact()) unreadScripts.add(real);
             }
             return real;
         }
@@ -1659,37 +1796,34 @@ public final class LoosenedServerPrograms {
     /**
      * What a {@code #!} line starts: its {@code interpreter}, and where that is {@code env}, the {@code program} env runs,
      * looked up on {@code path} where the line sets the {@code PATH} env searches, and from {@code folder} where it names
-     * the folder env runs it in; each null where the line gives none.
+     * the folder env runs it in; each null where the line gives none. {@code exact} is false where the line does not say
+     * for certain which program env starts: {@link EnvReader} could not read its words exactly, they name no program, so
+     * env takes one from the words the script is started with, or they name another env, which reads the rest itself.
      */
-    public record Shebang(String interpreter, @Nullable String program, @Nullable String path, @Nullable String folder) {}
+    public record Shebang(String interpreter, @Nullable String program, @Nullable String path, @Nullable String folder,
+            boolean exact) {}
 
     /**
      * {@link Collector#shebang(Path)} for a file starting with {@code start}, as macOS's kernel reads it, or Linux's where not
-     * {@code mac}; public so a test can pin both on any host. Both end the line at a newline and part words at spaces
-     * and tabs alone, keeping a carriage return. macOS hands the interpreter each word after its name, and starts no line
-     * lacking a newline in its 512 bytes (measured on macOS 27.2.1). Linux hands it the rest of the line as one argument,
-     * which {@code env} looks up whole unless it opens with an option, and of a line lacking a newline in its 256 bytes
-     * keeps 255, starting it only where the interpreter's name ends inside them (fs/binfmt_script.c; measured on Linux
-     * 7.0.14: env ran a program named by the cut argument, and one named {@code echo x} for {@code env echo x}). env
-     * looks its program up on a {@code PATH=} the line assigns, on {@code -P}'s folders, with execvp's default once
-     * {@code -i} or {@code -u PATH} leaves none, and from the folder {@code -C} names (measured with macOS 27.2.1's env
-     * and uutils 0.10.0's on Linux).
+     * {@code mac}; public so a test can pin both on any host. Both end the line at a newline, macOS's at a {@code #} too,
+     * and part words at spaces and tabs alone, keeping a carriage return. macOS hands the interpreter each word after its
+     * name, and starts no line that does not end in its 512 bytes (measured on macOS 27.2.1 and 27.3). Linux hands it the
+     * rest of the line as one argument, which {@code env} looks up whole unless it opens with an option, and of a line
+     * lacking a newline in its 256 bytes keeps 255, starting it only where the interpreter's name ends inside them
+     * (fs/binfmt_script.c; measured on Linux 7.0.14: env ran a program named by the cut argument, and one named
+     * {@code echo x} for {@code env echo x}). {@link EnvReader} reads env's own words.
      */
     public static @Nullable Shebang shebang(byte[] start, boolean mac) {
         var line = shebangLine(start, mac);
         if (line == null) return null;
-        var words = SPACES_OR_TABS.split(line);
-        var name = words[0];
-        if (!"env".equals(baseName(name))) return new Shebang(name, null, null, null);
-        var envArgs = Arrays.asList(words).subList(1, words.length);
-        if (!mac && words.length > 1) {
-            var argument = trimSpacesAndTabs(line.substring(name.length()));
-            if (!argument.startsWith("-")) {
-                return new Shebang(name, argument.contains("=") ? null : argument, null, null);
-            }
-            envArgs = Arrays.asList(SPACES_OR_TABS.split(argument));
-        }
-        return envShebang(name, envArgs);
+        var words = Arrays.asList(SPACES_OR_TABS.split(line));
+        var name = words.getFirst();
+        if (!"env".equals(baseName(name))) return new Shebang(name, null, null, null, true);
+        if (!mac && words.size() > 1) words = List.of(name, trimSpacesAndTabs(line.substring(name.length())));
+        var run = new EnvReader(words).read();
+        if (run.words().isEmpty()) return new Shebang(name, null, null, null, false);
+        var program = run.words().getFirst();
+        return new Shebang(name, program, run.path(), run.folder(), run.exact() && !"env".equals(baseName(program)));
     }
 
     /**
@@ -1700,7 +1834,7 @@ public final class LoosenedServerPrograms {
         var limit = mac ? MAC_SHEBANG_BYTES : LINUX_SHEBANG_BYTES;
         var length = Math.min(start.length, limit);
         if (length < 2 || start[0] != '#' || start[1] != '!') return null;
-        var end = indexOf(start, (byte) '\n', length);
+        var end = indexOf(start, mac ? "\n#" : "\n", length);
         if (end < 0 && length == limit) {
             if (mac) return null;
             end = limit - 1;
@@ -1708,39 +1842,9 @@ public final class LoosenedServerPrograms {
         } else if (end < 0) {
             end = length;
         }
-        var nul = indexOf(start, (byte) 0, end);
+        var nul = indexOf(start, "\0", end);
         var line = trimSpacesAndTabs(new String(start, 2, (nul < 0 ? end : nul) - 2, StandardCharsets.UTF_8));
         return line.isEmpty() ? null : line;
-    }
-
-    /** What a {@code #!} line whose interpreter {@code name} is env starts, env's own words being {@code envArgs}. */
-    private static Shebang envShebang(String name, List<String> envArgs) {
-        String path = null;
-        String folder = null;
-        var i = 0;
-        while (i < envArgs.size()) {
-            var word = envArgs.get(i);
-            if (ENV_OPTIONS_WITH_VALUE.contains(word)) {
-                var value = i + 1 < envArgs.size() ? envArgs.get(i + 1) : "";
-                switch (word) {
-                    case "-P" -> path = value;
-                    case "-C", "--chdir" -> folder = value;
-                    case "-u", "--unset" -> path = "PATH".equals(value) ? EXECVP_DEFAULT_PATH : path;
-                    default -> { }
-                }
-                i++;
-            } else if (ENV_CLEARS_ENVIRONMENT.contains(word) || "--unset=PATH".equals(word)) {
-                path = EXECVP_DEFAULT_PATH;
-            } else if (word.startsWith("--chdir=")) {
-                folder = word.substring("--chdir=".length());
-            } else if (word.startsWith("PATH=")) {
-                path = word.substring("PATH=".length());
-            } else if (!word.startsWith("-") && !word.contains("=")) {
-                return new Shebang(name, word, path, folder);
-            }
-            i++;
-        }
-        return new Shebang(name, null, null, null);
     }
 
     /** Whether the interpreter's name, after any spaces and tabs past the {@code #!}, ends before {@code end}. */
@@ -1754,11 +1858,9 @@ public final class LoosenedServerPrograms {
         return false;
     }
 
-    private static int indexOf(byte[] bytes, byte wanted, int end) {
-        for (int i = 2; i < end; i++) {
-            if (bytes[i] == wanted) return i;
-        }
-        return -1;
+    /** Where the first of {@code wanted} stands past the {@code #!} and ahead of {@code end}, or -1. */
+    private static int indexOf(byte[] bytes, String wanted, int end) {
+        return IntStream.range(2, end).filter(i -> wanted.indexOf(bytes[i]) >= 0).findFirst().orElse(-1);
     }
 
     private static String trimSpacesAndTabs(String text) {

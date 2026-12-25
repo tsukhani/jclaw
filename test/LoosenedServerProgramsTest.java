@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -372,10 +373,11 @@ class LoosenedServerProgramsTest extends UnitTest {
      * nu's --commands, under env and through a link of another name, from a shell running a script, whose own arguments
      * may say -c, and from a program that is no shell. An option's value given in its own word or in the rest of its
      * cluster is read both ways. env's options are read as getopt reads them, clusters and shortened long options too,
-     * and its -S string as macOS 27.2's env split it, quotes and an unquoted \_ included. A -S string naming a variable
-     * counts as a command line whatever env's assignments, -u and -i do, since the platforms' envs apply those in a
-     * different order and the server also takes variables from JClaw's own environment; as does an option word after an
-     * assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's env read as an option. The fish rows are
+     * and its -S string as macOS 27.3's env split it, quotes, escapes and a comment included. A -S string naming a
+     * variable counts as a command line whatever env's assignments, -u and -i do, since the platforms' envs apply those
+     * in a different order and the server also takes variables from JClaw's own environment; as does an option word after
+     * an assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's env read as an option, and, since
+     * JF-859, whatever else of env's words is not read exactly. The fish rows are
      * as fish 4.2.1 ran them, the bash, zsh and dash ones as macOS 27.2's shells did.
      */
     @Test
@@ -426,6 +428,15 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("env", "-S", "${JF799_SHELL} -c x"), true);
         cases.put(List.of("env", "-S", "bash\\_-c\\_x"), true);
         cases.put(List.of("env", "-S", "'node' -c x.js"), false);
+        cases.put(List.of("env", "--split-string bash -c x"), true);
+        cases.put(List.of("env", "-S", "node \"a \\\"b\" 'c\\d' \\#e #${JF799_SHELL}"), false);
+        cases.put(List.of("env", "-S", "# a comment\nbash -c x"), true);
+        cases.put(List.of("env", "-S", "node '${JF799_SHELL}'"), false);
+        cases.put(List.of("env", "-S", "node \\d"), true);
+        cases.put(List.of("env", "-S", "node 'open"), true);
+        cases.put(List.of("env", "-S", "-S node"), true);
+        cases.put(List.of("env", "-f", "/srv/.env", "node"), true);
+        cases.put(List.of("env", "--default-signal=PIPE", "-v", "node", "-c", "x.js"), false);
         cases.put(List.of("env", "JF799_TOOL=" + bash, "env", "-S", "${JF799_TOOL} -c x"), true);
         cases.put(List.of("env", "-u", "JF799_PREFIX", "-S", "${JF799_PREFIX}sh -c x"), true);
         cases.put(List.of("env", "-i", "-S", "${JF799_PREFIX}sh -c x"), true);
@@ -843,7 +854,8 @@ class LoosenedServerProgramsTest extends UnitTest {
      * Linux hands the interpreter what follows its name as one argument, so {@code env} looks that up whole; a line with
      * no newline in its 256 bytes keeps 255 and starts where the interpreter's name ends inside them, with that argument
      * cut short (measured on Linux 7.0.14: env ran a program named by the cut argument). macOS splits the rest at spaces
-     * and tabs, and starts no cut line. Neither strips a carriage return.
+     * and tabs, ends the line at a {@code #} (measured on macOS 27.3), and starts no cut line. Neither strips a carriage
+     * return.
      */
     @Test
     void aShebangLineNamesWhatEachKernelStarts() {
@@ -867,6 +879,10 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of("/usr/bin/env", "node\r"), interpreter(env + "node\r\n", false));
         assertEquals(List.of("/usr/bin/env", "node\r"), interpreter(env + "node\r\n", true));
 
+        assertEquals(List.of("/usr/bin/env", "python3#x"), interpreter(env + "python3#x\n", false));
+        assertEquals(List.of("/usr/bin/env", "python3"), interpreter(env + "python3#x\n", true));
+        assertEquals(List.of("/bin/echo"), interpreter("#!/bin/echo#" + "x".repeat(600), true));
+
         var newlineAtTheLimit = env + "q".repeat(255 - env.length()) + "\n";
         assertEquals(List.of("/usr/bin/env", "q".repeat(255 - env.length())), interpreter(newlineAtTheLimit, false));
         assertEquals(List.of(), interpreter("echo no shebang\n", false));
@@ -875,30 +891,34 @@ class LoosenedServerProgramsTest extends UnitTest {
     /**
      * env runs its program from the {@code PATH} the line sets, from {@code -P}'s on macOS, from execvp's default once the
      * line clears or unsets {@code PATH}, and from the folder {@code -C} names, as the kernel splits the line (measured
-     * on macOS 27.2.1 and Linux 7.0.14). On Linux an assignment alone is one argument, which names no program.
+     * on macOS 27.2.1 and Linux 7.0.14). {@code -P}'s folders stand over a {@code PATH=} and {@code -i} (measured on macOS
+     * 27.3). A {@code PATH} built from a variable is not read exactly (JF-859). On Linux an assignment alone is one
+     * argument, which names no program.
      */
     @Test
     void anEnvLineNamesWhereEnvLooksForItsProgram() {
         var env = "#!/usr/bin/env ";
         for (var mac : List.of(true, false)) {
             var on = "mac=" + mac;
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-S PATH=/t node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t:${PATH}", null),
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "-S PATH=/t node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t:${PATH}", null, false),
                     shebang(env + "-S PATH=/t:${PATH} node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null), shebang(env + "-S -i node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-S -i PATH=/t node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null),
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true), shebang(env + "-S -i node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "-S -i PATH=/t node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
                     shebang(env + "-S -u PATH node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null),
+            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
                     shebang(env + "-S --unset=PATH node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", null, null), shebang(env + "-S -u HOME node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c"), shebang(env + "-S -C /c sub/tool\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c"),
+            assertEquals(new Shebang("/usr/bin/env", "node", null, null, true), shebang(env + "-S -u HOME node\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c", true), shebang(env + "-S -C /c sub/tool\n", mac), on);
+            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c", true),
                     shebang(env + "-S --chdir=/c sub/tool\n", mac), on);
         }
-        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "PATH=/t node\n", true));
-        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null), shebang(env + "-P /t node\n", true));
-        assertEquals(new Shebang("/usr/bin/env", null, null, null), shebang(env + "PATH=/t node\n", false));
+        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "PATH=/t node\n", true));
+        for (var words : List.of("-P /t node", "-P /t PATH=/u node", "-P /t -i node", "-i -P /t node")) {
+            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + words + "\n", true), words);
+        }
+        assertEquals(new Shebang("/usr/bin/env", null, null, null, false), shebang(env + "PATH=/t node\n", false));
     }
 
     /**
@@ -918,6 +938,100 @@ class LoosenedServerProgramsTest extends UnitTest {
                 lockedHere(lock(onItsPath.toString(), List.of(), serverPath)));
         assertEquals(List.of(present(inItsFolder), present(root.resolve("sys")), present(tool)),
                 lockedHere(lock(inItsFolder.toString(), List.of(), serverPath)));
+    }
+
+    /**
+     * JF-859: the program an env line names is told only where every env that starts the line starts that one, and is
+     * else {@code ?}: a {@code -S} string is split as macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's split it, quotes,
+     * escapes and a comment included, and one with a variable, an escape env refuses, an open quote or a second
+     * {@code -S} is not; nor are an option none of them has, uutils' file of variables, an option after an assignment, a
+     * line that names no program and one that names env again. macOS's kernel hands {@code -S} the next word alone, so a
+     * quote around a blank is left open there, and a variable past the program is that program's own word.
+     */
+    @Test
+    void anEnvLinesProgramIsToldOnlyWhereEveryEnvStartsTheSameOne() {
+        var cases = new LinkedHashMap<String, List<String>>();
+        for (var line : List.of("-S python3 -u", "-Spython3 -u", "-S'python3' -u", "-S \"py\"thon3", "-S python3\\_-u",
+                "-S python3\\c -u", "-S \\_python3", "-vS python3", "--split-string=python3 -u", "-S -- python3 -u",
+                "-S A=1 python3", "-S A='$x' python3", "-S -v --debug --default-signal=PIPE --ch /c python3",
+                "-S python3\r")) {
+            cases.put(line, List.of("python3", "python3"));
+        }
+        for (var line : List.of("-S ${T} serve", "-S \"${T}\" serve", "-S $T", "-S \\python3", "-S \"python3", "-S 'python3",
+                "-S python3\\", "-S python3\\ -u", "-S -S python3", "-S A=1 -u B python3", "-S -Z python3",
+                "-S --jf859 python3", "-S -f /srv/env python3", "-S --file=/srv/env python3", "-S env python3",
+                "-S /bin/env python3", "-S A=1", "-S", "-u", "", "-S \"\\c\" python3")) {
+            cases.put(line, List.of("?", "?"));
+        }
+        // Linux's kernel hands env the rest of the line as one word, macOS's each word of it.
+        cases.put("-S python3 ${X}", List.of("python3", "?"));
+        cases.put("-S \"my tool\" x", List.of("?", "my tool"));
+        cases.put("-S my\\_tool x", List.of("my", "my"));
+        cases.put("-S 'my\\_tool' x", List.of("my\\_tool", "my\\_tool"));
+        cases.put("-S \"my\\_tool\" x", List.of("my tool", "my tool"));
+        cases.put("-S \\$T\\'\\\" x", List.of("$T'\"", "$T'\""));
+        cases.put("-S python3\\#x", List.of("?", "python3#x"));
+        cases.put("--split-string python3 -u", List.of("python3", "python3"));
+        cases.put("-i python3", List.of("python3", "?"));
+        cases.put("env python3", List.of("?", "env python3"));
+
+        var told = new LinkedHashMap<String, List<String>>();
+        for (var line : cases.keySet()) {
+            told.put(line, Stream.of(true, false).map(mac -> shebang("#!/usr/bin/env " + line + "\n", mac))
+                    .map(s -> s != null && s.exact() ? String.valueOf(s.program()) : "?").toList());
+        }
+        assertEquals(cases, told);
+    }
+
+    /**
+     * JF-859: the interpreter an env {@code -S} string names is locked as a plain {@code env python3} line's is, and its
+     * name in each {@code PATH} folder ahead, however the line gives the string: in {@code -S}'s own word, after another
+     * letter or a long option, quoted, or parted at {@code \_}. Each form started python3 in the dev image (uutils
+     * 0.10.0), and each but the long option's on macOS 27.3, whose env has none.
+     */
+    @Test
+    void anEnvSplitStringsInterpreterIsLockedAsAPlainEnvLinesIs() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var python = executable(root.resolve("py/python3"), ELF);
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var script = root.resolve("srv/server");
+        var path = Map.of("PATH", ahead + ":" + python.getParent());
+        var locked = new LinkedHashMap<String, List<LockedPath>>();
+        for (var words : List.of("python3", "-S python3 -u", "-Spython3 -u", "-vSpython3 -u", "--split-string=python3 -u",
+                "-S 'python3' -u", "-S \"python3\" -u", "-S py'th'on3 -u", "-S python3\\_-u", "-S -- python3 -u",
+                "-S LANG=C python3 -u")) {
+            executable(script, "#!" + env + " " + words + "\n");
+            locked.put(words, lockedHere(lock(script.toString(), List.of(), path)));
+        }
+
+        var plain = List.of(present(script), present(root.resolve("sys")), missingFile(ahead.resolve("python3")),
+                present(python));
+        var expected = new LinkedHashMap<String, List<LockedPath>>();
+        locked.keySet().forEach(words -> expected.put(words, plain));
+        assertEquals(expected, locked);
+    }
+
+    /**
+     * JF-859: a script whose env line is not read exactly is named, as the server's command or as the interpreter another
+     * names, and what the line's words name stays locked, for a server that starts from it already: here a node on the
+     * folder it puts ahead of the server's {@code PATH}. A script whose line is read exactly is not named.
+     */
+    @Test
+    void aScriptWhoseEnvLineCannotBeReadIsNamedAndKeepsTheLockOnWhatItsWordsName() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var node = executable(root.resolve("tools/node"), ELF);
+        var plain = executable(root.resolve("srv/plain"), "#!" + env + " -S node --stdio\n");
+        var variable = executable(root.resolve("srv/variable"), "#!" + env + " -S PATH=" + root.resolve("own")
+                + ":${PATH} node\n");
+        var through = executable(root.resolve("srv/through"), "#!" + variable + "\n");
+        Files.createDirectories(root.resolve("own"));
+        var path = Map.of("PATH", node.getParent().toString());
+
+        assertEquals(List.of(List.of(), List.of(variable), List.of(variable)), Stream.of(plain, variable, through)
+                .map(s -> LoosenedServerPrograms.unreadScripts(new Start(s.toString(), List.of(), path, false), host()))
+                .toList());
+        assertEquals(List.of(present(variable), present(root.resolve("sys")), missingFile(root.resolve("own/node")),
+                present(node)), lockedHere(lock(variable.toString(), List.of(), path)));
     }
 
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */

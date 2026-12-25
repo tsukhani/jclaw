@@ -845,13 +845,16 @@ from it, and `startFor` removes a link at either name before making it; two loos
 servers sharing one uv project cannot move it, so a fenced one cannot sync the other's `.venv`. Locked, as the
 server's `PATH` finds them (for one run unfenced, JClaw's own `PATH` too, which the JDK searches for the command): the
 command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`shebang(byte[], boolean)`,
-measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs and starts no script whose first 512
-bytes hold no newline; Linux passes the rest of the line to the interpreter as one argument, so `env` runs a program
+measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs, ends it at a `#` as at a newline
+(measured on 27.3) and starts no script whose first 512 bytes hold neither; Linux passes the rest of the line to the
+interpreter as one argument, so `env` runs a program
 only when that argument is one word (`env python3 -u` names `python3 -u`, which env then looks up whole), and a line
 with no newline in its first 256 bytes keeps 255 of them and starts only if the interpreter's name ends inside them.
-env looks its program up on a `PATH=` the line assigns (its `$PATH` standing for the server's), on `-P`'s folders on
-macOS, on execvp's default once `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS
-27.2.1's env and uutils 0.10.0's), so the program is locked there, not on the server's `PATH`.
+env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line assigns, else on execvp's default once
+`-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS 27.3's env and uutils 0.10.0's), so
+the program is locked there, not on the server's `PATH`. One reader, `EnvReader`, reads env's words on a `#!` line and
+in a server's own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string
+all name `python3` (JF-859).
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each
@@ -1036,12 +1039,20 @@ pwsh's from its documentation, mksh's and yash's from their manuals, and for nu,
 which were not run, any of their command options anywhere among the arguments. bash and dash give each value letter
 in a cluster the next word, where zsh, ksh and fish give the first the rest of the cluster: both readings are tried, so
 at worst a script is taken for a value and its server refused. env is read as getopt reads it, clusters such as `-iS`,
-shortened long options and `env` under `env` included, and its `-S` string with quotes and backslashes dropped and
-every `\_` a space, which reads more words than macOS 27.2's env ran, never fewer. A `-S` string naming a variable
-(`${NAME}`) counts as a command line, since its value comes from JClaw's own environment beneath the server's and from
-env's assignments, `-u` and `-i`, which macOS 27.2's env and uutils 0.10.0's (the dev image's) apply in a different
-order; so does an option word after an assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read
-as `-S`. The operator accepted as
+shortened long options and `env` under `env` included, and its `-S` string split as env splits it
+(`LoosenedServerPrograms.SplitString`): of 12,000 random strings of quotes, escapes, comments and blanks, each it reads
+exactly it split into the words macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's (the dev image's) gave, wherever each
+took the string. What it cannot read exactly counts as a command line. That is a `-S` string naming a variable
+(`${NAME}`), since its value comes from JClaw's own environment beneath the server's and from env's assignments, `-u`
+and `-i`, which macOS 27.2's env and uutils 0.10.0's apply in a different order; one env refuses, or the three read
+differently (a backslash ahead of a blank, a newline in a comment, a `-S` inside another); an option word after an
+assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read as `-S`; an option no env here has; and
+uutils' `-f`, whose file may set `PATH`.
+A script's `#!` line read no better, or one that names no program or names `env` again, is refused at the same saves,
+naming the script, whether it is the server's command or an interpreter on the way
+(`LoosenedServerPrograms.shebangRefusal`, JF-859): the operator makes the program the server's command or writes the
+line without the variable. For a server that starts from such a line already, what its words name as they stand stays
+locked. The operator accepted as
 open (2026-12-08), under their rule of gating only what is cheap to reach and escalates, the cases that each need their
 own server settings or a narrow moment: a shell given a command line, or uv started, by a program other than `env`,
 such as `npx -c`, `npm exec --call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox
@@ -1061,8 +1072,9 @@ holders come from lsof, and where lsof does not start or outlasts its 10 s the s
 listing may have missed one (`BackgroundProcesses.listWhole`); Linux reads `/proc`, which always answers. Not counted, and
 accepted as open: a stdio server the operator has not loosened, started behind the fence before the save, and a
 foreground command still running, each of which holds the lock it started with, and a process started between the
-count and the save. A server loosened with a shell command line, or as a uv run that leaves its Python to uv, before
-these refusals keeps starting until a save loosens it or changes how it starts, also accepted. A folder uv's `--directory` or
+count and the save. A server loosened with a shell command line, through a script whose env line cannot be read, or as
+a uv run that leaves its Python to uv, before these refusals keeps starting until a save loosens it or changes how it
+starts, also accepted. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
 measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
 `-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`
@@ -1114,8 +1126,9 @@ could neither move that folder nor make it, which on Linux the wrap had made.
 `LockedMountCheckTest` what the check makes of a mount table, on any host; and `LoosenedServerProgramLockTest` probes real
 runs on the host, each of which failed before JF-731, for a confined run before JF-791, or for an owned folder at mode
 0555 or a folder swapped for a link before JF-829.
-`ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
-host with tmux, and the refusal naming a custom agent's process, which failed before JF-791.
+`ApiMcpServersControllerTest` pins JF-799's three refusals of a save and JF-859's of a script's env line, each of which
+failed before it, a tmux server's on a host with tmux, and the refusal naming a custom agent's process, which failed
+before JF-791.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
 `McpServerFenceTest` pins the profile and the argv with a listed file and with `mayOpenApps`, and probes a real run
 on the host; `SandboxLocalServiceTest.onMacOnlyAStdioServerTheOperatorLetsOpenAppsHasLaunchServicesStartAnApp` has a real server
