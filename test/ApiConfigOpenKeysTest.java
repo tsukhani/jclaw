@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.AgentService;
 import services.ConfigService;
 import services.EventLogger;
 import services.MainConfigWrites;
@@ -18,6 +19,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
@@ -28,10 +30,8 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
- * {@code PATCH /api/config}: the one config write open to an agent, and to no agent but {@code main} (JF-1002).
- *
- * <p>{@code main} itself is not driven over HTTP, since it cannot be seeded per test: {@code RequestPrincipalPolicyTest}
- * pins the {@code isOperatorOrMain} matrix this route asks. Here the operator is allowed and a custom agent refused.
+ * {@code PATCH /api/config}: the one config write open to an agent, and to no agent but {@code main} (JF-1002). What it
+ * takes and refuses is the same for both callers it allows, so most tests here send it as the operator.
  */
 class ApiConfigOpenKeysTest extends FunctionalTest {
 
@@ -219,18 +219,33 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
             store(CODING_PROVIDER, provider);
             store(CODING_MODEL, "old-model");
 
-            assertRefused(400, "invalid_request", noProvider, patch(change(CODING_MODEL, "new-model")));
+            assertRefused(400, "invalid_request", noProvider, patch(change(CODING_MODEL, "z-ai/glm-5.3-flash")));
             assertRefused(400, "invalid_request", noProvider, patch(change(CODING_PROVIDER, provider, CODING_MODEL, "plain/m1:cloud")));
             assertEquals(List.of(provider, "old-model"), stored(CODING_PROVIDER, CODING_MODEL));
 
-            assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, "new-model")));
-            assertEquals(Arrays.asList(null, "new-model"), stored(CODING_PROVIDER, CODING_MODEL));
+            assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, "z-ai/glm-5.3-flash")));
+            assertEquals(Arrays.asList(null, "z-ai/glm-5.3-flash"), stored(CODING_PROVIDER, CODING_MODEL));
 
-            assertIsOk(patch(change(CODING_MODEL, "newer-model")));
-            assertEquals(Arrays.asList(null, "newer-model"), stored(CODING_PROVIDER, CODING_MODEL));
+            assertIsOk(patch(change(CODING_MODEL, "deepseek-v4.1-flash:1214")));
+            assertEquals(Arrays.asList(null, "deepseek-v4.1-flash:1214"), stored(CODING_PROVIDER, CODING_MODEL));
 
             assertIsOk(patch(change(CODING_MODEL, null)));
             assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL));
+        }
+    }
+
+    @Test
+    void aCodingModelTheHarnessCouldReadAsAnOptionIsRefusedWithAProviderOrWithout() {
+        store("provider." + provider + ".models", "[{\"id\":\"--version\",\"name\":\"V\",\"contextWindow\":1000}]");
+        for (var harness : List.of("pi", "gemini", "claude", "codex")) {
+            store(HARNESS, harness);
+            var endpoint = List.of("claude", "codex").contains(harness) ? provider : null;
+            for (var id : List.of("--version", "a b", "a\nb")) {
+                assertRefused(400, "invalid_request", "'" + id + "' cannot be a model id: a coding harness could read one that starts "
+                        + "with '-' as an option, and none holds a space or a control character.",
+                        patch(change(CODING_PROVIDER, endpoint, CODING_MODEL, id)));
+            }
+            assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL), harness);
         }
     }
 
@@ -405,6 +420,30 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     }
 
     @Test
+    void aWriteTheDatabaseRefusesPartWaySavesNoneOfTheKeysBeforeIt() {
+        store(MULTIPLIER + "unmatched", "1.2");
+        store(FIND_PROVIDER, "jf1002-old");
+        store(FIND_MODEL, "never-listed");
+
+        ConfigService.failWritesForTest(FIND_MODEL);
+        try {
+            assertEquals(List.of(), configEvents(() -> {
+                var failure = assertThrows(RuntimeException.class, () -> patch("{\"%s\":null,\"%s\":\"%s\",\"%s\":\"plain/m1:cloud\"}"
+                        .formatted(MULTIPLIER + "unmatched", FIND_PROVIDER, provider, FIND_MODEL)));
+                assertTrue(Stream.iterate((Throwable) failure, Objects::nonNull, Throwable::getCause)
+                        .anyMatch(cause -> String.valueOf(cause.getMessage()).contains("CONFIG_UNWRITABLE_IN_TEST")), failure::toString);
+            }));
+        } finally {
+            ConfigService.failWritesForTest(null);
+        }
+
+        var unchanged = List.of("1.2", "jf1002-old", "never-listed");
+        assertEquals(unchanged, stored(MULTIPLIER + "unmatched", FIND_PROVIDER, FIND_MODEL));
+        assertEquals(unchanged, Stream.of(MULTIPLIER + "unmatched", FIND_PROVIDER, FIND_MODEL).map(ConfigService::get).toList(),
+                "what a reader gets, through the cache");
+    }
+
+    @Test
     void aBodyThatIsNoObjectOfValuesIsRefused() {
         for (var bad : List.of("{}", "[]", "nonsense", "\"" + FIND_MODEL + "\"")) {
             assertRefused(400, "invalid_request", "The body must be a JSON object of the keys to change, each with its new value, or null to "
@@ -418,6 +457,26 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     }
 
     // --- who may write ---
+
+    @Test
+    void mainCorrectsAStaleModelAndClearsAMultiplierInItsOwnNameAndIsRefusedAKeyOffTheList() {
+        var stale = MULTIPLIER + provider + ".deleted-1.5:cloud";
+        store(FIND_PROVIDER, provider);
+        store(FIND_MODEL, "never-listed");
+        store(stale, "1.62");
+        var main = mainAgentId();
+
+        var logged = configEvents(() -> {
+            assertReply("{\"set\":{\"%s\":\"plain/m1:cloud\"},\"cleared\":[\"%s\"],\"notSet\":[]}".formatted(FIND_MODEL, stale),
+                    asAgent(() -> PatchFixture.patch(agentRequest(main), "/api/config", change(FIND_MODEL, "plain/m1:cloud", stale, null))));
+            assertRefused(403, "operator_only", "PATCH /api/config cannot write alerts.delivery, so nothing was saved. It writes only "
+                    + OPEN_KEYS + ". Every other key is the operator's to change.",
+                    asAgent(() -> PatchFixture.patch(agentRequest(main), "/api/config", change("alerts.delivery", "x"))));
+        });
+
+        assertEquals(Arrays.asList(provider, "plain/m1:cloud", null, null), stored(FIND_PROVIDER, FIND_MODEL, stale, "alerts.delivery"));
+        assertEquals(List.of(logLine("main", FIND_MODEL + " set"), logLine("main", stale + " cleared")), logged);
+    }
 
     @Test
     void aCustomAgentAndAnUnnamedOneAreRefusedAndNothingChanges() {
@@ -455,8 +514,8 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
         var logged = configEvents(() -> assertIsOk(patch(body.toString())));
 
-        assertEquals(Stream.concat(Stream.of(FIND_PROVIDER + " set by PATCH /api/config", FIND_MODEL + " set by PATCH /api/config"),
-                stale.stream().map(key -> key + " cleared by PATCH /api/config")).toList(), logged);
+        assertEquals(Stream.concat(Stream.of(FIND_PROVIDER + " set", FIND_MODEL + " set"), stale.stream().map(key -> key + " cleared"))
+                .map(what -> logLine(null, what)).toList(), logged);
     }
 
     @Test
@@ -520,9 +579,14 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     }
 
     /** What a write to the route logged about config keys, in order. */
-    private static List<String> configEvents(Runnable requests) {
+    private static List<EventLogger.Captured> configEvents(Runnable requests) {
         return EventLogger.captureMatchingForTest(e -> e.category().equals("config") && e.message().endsWith("PATCH /api/config"),
-                _ -> requests.run()).stream().map(EventLogger.Captured::message).toList();
+                _ -> requests.run());
+    }
+
+    /** The line a write logs for one key, {@code agent} being null for the operator's. */
+    private static EventLogger.Captured logLine(String agent, String what) {
+        return new EventLogger.Captured("INFO", "config", agent, null, what + " by PATCH /api/config", null);
     }
 
     /** Runs {@code body} with the rows of the two providers captions run on as {@code setUp} leaves them. */
@@ -602,6 +666,14 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         agent.enabled = true;
         agent.save();
         return agent;
+    }
+
+    /** An earlier class's {@code Fixtures.deleteDatabase} takes the provisioned main with it, so it may be made here. */
+    private static long mainAgentId() {
+        return Tx.run(() -> {
+            var found = Agent.findByName(Agent.MAIN_AGENT_NAME);
+            return found != null ? found.id : AgentService.create(Agent.MAIN_AGENT_NAME, "openrouter", "gpt-4.1").id;
+        });
     }
 
     private static Http.Response patch(String json) {

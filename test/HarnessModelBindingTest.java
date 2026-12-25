@@ -86,6 +86,26 @@ class HarnessModelBindingTest extends UnitTest {
         }
     }
 
+    /** Gemini CLI 0.35.0 read {@code -m --version} as its own option: it printed its version and did no work. */
+    @Test
+    void aModelIdAHarnessCouldReadAsAnOptionOrThatHoldsASpaceIsRefused() {
+        for (var harness : List.of("claude", "codex", "pi", "gemini")) {
+            for (var id : List.of("--version", "-m", "-", "a b", "a\tb", "a\nb", "a\u00a0b", "a\u0000b", "a\u007fb")) {
+                assertEquals("'" + id + "' cannot be a model id: a coding harness could read one that starts with '-' as an option, "
+                                + "and none holds a space or a control character.",
+                        HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, id)));
+            }
+            for (var id : List.of("z-ai/glm-5.3-flash", "deepseek-v4.1-flash:1214", "@cf/qwen/qwen3.5-32b", "m-", "模型")) {
+                assertNull(HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, id)), harness + " " + id);
+            }
+        }
+        for (var harness : List.of("claude", "codex")) {
+            assertEquals("'--version' cannot be a model id: a coding harness could read one that starts with '-' as an option, "
+                            + "and none holds a space or a control character.",
+                    HarnessModelBinding.rejection(harness, new HarnessModel("ollama", "http://localhost:11434/v1", "", "--version")));
+        }
+    }
+
     @Test
     void onlyClaudeAndCodexCanBePointedAtAProvider() {
         assertEquals(List.of("claude", "codex"), Stream.of("claude", "codex", "pi", "gemini", "opencode", "antigravity", "generic")

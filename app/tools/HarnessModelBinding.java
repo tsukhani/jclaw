@@ -59,15 +59,23 @@ public final class HarnessModelBinding {
     /** Why {@code harnessId} cannot take {@code model}, or {@code null} when it can. */
     public static @Nullable String rejection(String harnessId, HarnessModel model) {
         return switch (harnessId) {
-            case HARNESS_CLAUDE, HARNESS_CODEX -> null;
+            case HARNESS_CLAUDE, HARNESS_CODEX -> modelIdRejection(model.modelId());
             case HARNESS_PI, HARNESS_GEMINI -> model.hasEndpoint()
                     ? "harness '" + harnessId + "' resolves providers from its own registry, so JClaw "
                             + "cannot point it at provider '" + model.providerName() + "'. Override the "
                             + "model only, or use the claude or codex harness."
-                    : null;
+                    : modelIdRejection(model.modelId());
             default -> "harness '" + harnessId + "' takes no model override from JClaw; set its model "
                     + "in the harness's own configuration.";
         };
+    }
+
+    // The id follows --model or -m on the command line: Gemini CLI 0.35.0 took "-m --version" as its own option.
+    private static @Nullable String modelIdRejection(String modelId) {
+        var isModelId = !modelId.startsWith("-") && modelId.codePoints().noneMatch(
+                c -> Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c));
+        return isModelId ? null : "'" + modelId + "' cannot be a model id: a coding harness could read one that starts "
+                + "with '-' as an option, and none holds a space or a control character.";
     }
 
     /** Flags appended to the stdin/stdout wrapper argv (batch, json and rpc modes). */

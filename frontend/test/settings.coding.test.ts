@@ -5,7 +5,7 @@ import { defineComponent, h } from 'vue'
 import { clearNuxtData } from '#app'
 import SettingsCodingPanel from '~/components/settings/SettingsCodingPanel.vue'
 import { useProvideSettingsConfig } from '~/composables/useSettingsConfig'
-import { openPicker, pickerOptionValues, pickValue } from './searchable-select-driver'
+import { openPicker, picker, pickerOptions, pickerOptionValues, pickValue } from './searchable-select-driver'
 
 /**
  * The Coding settings panel: ACP harness auto-detection, custom-harness
@@ -232,6 +232,40 @@ describe('SettingsCodingPanel — acp harness model override', () => {
     await vi.waitFor(() => expect(configPosts).toHaveLength(2))
     expect(configPosts).toContainEqual({ key: 'subagent.acp.modelProvider', value: 'ollama' })
     expect(configPosts).toContainEqual({ key: 'subagent.acp.modelId', value: 'qwen3.5:9b' })
+  })
+
+  it('shows a model saved with no provider, and picking it again writes nothing', async () => {
+    extraEntries = [{ key: 'subagent.acp.modelId', value: 'gemini-3-flash' }]
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+
+    expect(picker(c, 'ACP harness model').text()).toBe('gemini-3-flash (no provider)')
+    expect(pickerOptions(await openPicker(c, 'ACP harness model'))).toEqual([
+      'Harness default (the CLI\'s own model and login)',
+      'gemini-3-flash (no provider)',
+      'ollama / Qwen 3.5 9B · qwen3.5:9b',
+    ])
+
+    await pickValue(c, 'ACP harness model', '::gemini-3-flash')
+    await flushPromises()
+    expect(configPosts).toEqual([])
+    expect(configDeletes).toEqual([])
+  })
+
+  it('a model saved with no provider gives way to the harness default or a provider\'s model', async () => {
+    extraEntries = [{ key: 'subagent.acp.modelProvider', value: '' }, { key: 'subagent.acp.modelId', value: 'gemini-3-flash' }]
+    const c = await mountSuspended(Harness)
+    await flushPromises()
+
+    await pickValue(c, 'ACP harness model', '')
+    await vi.waitFor(() => expect(configDeletes).toEqual(['subagent.acp.modelProvider', 'subagent.acp.modelId']))
+    expect(configPosts).toEqual([])
+
+    await pickValue(c, 'ACP harness model', 'ollama::qwen3.5:9b')
+    await vi.waitFor(() => expect(configPosts).toEqual([
+      { key: 'subagent.acp.modelProvider', value: 'ollama' },
+      { key: 'subagent.acp.modelId', value: 'qwen3.5:9b' },
+    ]))
   })
 
   it('picking the harness default DELETEs both acp model keys', async () => {

@@ -59,6 +59,9 @@ public final class MainConfigWrites {
     /** The one caption provider with a model of its own for a blank {@code caption.model}. */
     private static final String CAPTION_PROVIDER_WITH_DEFAULT = "openrouter";
 
+    /** Stands for the model where only the harness or the provider is in question. */
+    private static final String ANY_MODEL = "any";
+
     // Held until the write commits, so two at once cannot leave one's provider beside the other's model.
     private static final ReentrantLock WRITING = new ReentrantLock();
 
@@ -203,16 +206,17 @@ public final class MainConfigWrites {
     private static @Nullable String harnessRejection(String provider, String model) {
         var harness = HarnessModelBinding.configuredHarness();
         var both = CODING.providerKey() + " and " + CODING.modelKey();
-        var noModel = HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, model));
+        var noModel = HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, ANY_MODEL));
         if (noModel != null) return noModel + " Here, only null for both " + both + " is accepted, which clears the setting.";
         if (provider.isEmpty()) {
             // A spawn takes the model alone here too, but then no provider's list could show a mistyped one.
             return HarnessModelBinding.takesProvider(harness) ? "With the " + harness + " harness, send " + both
                     + " together, since a model is checked against its provider's list, or null for both to clear the setting."
-                    : null;
+                    : HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, model));
         }
-        var noProvider = HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, model));
-        return noProvider == null ? null : noProvider + " Here, send " + CODING.providerKey() + " as null with the model.";
+        var noProvider = HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, ANY_MODEL));
+        if (noProvider != null) return noProvider + " Here, send " + CODING.providerKey() + " as null with the model.";
+        return HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, model));
     }
 
     // A multiplier for a model its provider does not list applies to nothing, which is how the stale ones came about.

@@ -179,6 +179,27 @@ class AcpHarnessConfigValidationTest extends TransactionalUnitTest {
     }
 
     @Test
+    void refusesAModelIdTheHarnessCouldReadAsAnOptionFromTheSpawnOrTheSettingsDefault() throws Exception {
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "pi");
+        var parent = grantedAgent("p-acp-model-option");
+        ConversationService.create(parent, "web", "u-acp-model-option");
+        commitAndReopen();
+        var refusal = "Error: '--version' cannot be a model id: a coding harness could read one that starts with '-' as an option, "
+                + "and none holds a space or a control character.";
+        try {
+            assertEquals(refusal, invokeOnVirtualThread(parent.id,
+                    "{\"task\":\"x\",\"runtime\":\"acp\",\"modelId\":\"--version\"}"));
+
+            ConfigService.set(SubagentSpawnTool.ACP_MODEL_ID_KEY, "--version");
+            commitAndReopen();
+            assertEquals(refusal, invokeOnVirtualThread(parent.id, "{\"task\":\"x\",\"runtime\":\"acp\"}"));
+        } finally {
+            ConfigService.set(SubagentSpawnTool.ACP_MODEL_ID_KEY, "");
+        }
+    }
+
+    @Test
     void refusesAProviderJclawHasNoEndpointFor() throws Exception {
         ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, harness.toString());
         ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");

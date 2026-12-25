@@ -30,6 +30,9 @@ const availableProviderNames = computed(() => {
 
 const acpModelOptions = computed(() => [
   { value: '', label: 'Harness default (the CLI\'s own model and login)' },
+  ...(acpModelValue.value.startsWith('::')
+    ? [{ value: acpModelValue.value, label: `${acpModelValue.value.slice(2)} (no provider)` }]
+    : []),
   ...providerModelOptions(availableProviderNames.value, getProviderModels, providerLabelOf),
 ])
 
@@ -198,15 +201,18 @@ async function removeCustomHarness(command: string) {
 // Model the acp coding harness runs with instead of its own default. Unset (the
 // default) leaves the harness on its own model and login; a specific value is
 // bound per harness on the backend (claude/codex: endpoint + model; pi/gemini:
-// model only). A per-spawn modelProvider/modelId still overrides it.
+// model only). A per-spawn modelProvider/modelId still overrides it. A model with no
+// provider, as main saves one for pi or gemini, reads `::<model>`, and runs use it.
 const acpModelValue = computed(() => {
   const entries = configData.value?.entries ?? []
-  const p = entries.find(e => e.key === 'subagent.acp.modelProvider')?.value
-  const m = entries.find(e => e.key === 'subagent.acp.modelId')?.value
-  return p && m ? `${p}::${m}` : ''
+  const p = entries.find(e => e.key === 'subagent.acp.modelProvider')?.value?.trim() ?? ''
+  const m = entries.find(e => e.key === 'subagent.acp.modelId')?.value?.trim()
+  return m ? `${p}::${m}` : ''
 })
 
 async function saveAcpModel(value: string) {
+  // The one option with no provider is the model already stored.
+  if (value.startsWith('::')) return
   saving.value = true
   const saved = await attempt(async () => {
     if (value) {
