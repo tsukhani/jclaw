@@ -315,7 +315,7 @@ public final class AttachmentService {
         att.deleted = true;
         att.save();
         deleteFilesAfterCommit(List.of(att));
-        ToolImageDeletion.deleteCopyForModelAfterCommit(att);
+        ToolImageDeletion.deleteCopiesForModelAfterCommit(List.of(att));
         NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_ATTACHMENT_DELETED,
                 Map.of("conversationId", att.message.conversation.id, "uuid", att.uuid));
         return true;

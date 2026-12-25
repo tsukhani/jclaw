@@ -19,6 +19,7 @@ import services.InterruptedRequests;
 import services.NotificationBus;
 import services.SessionCompactor;
 import services.SideThreads;
+import services.ToolImageDeletion;
 import services.Tx;
 import services.search.LuceneIndexer;
 import utils.AppClock;
@@ -495,9 +496,9 @@ public final class SideConversations {
     /**
      * Deletes {@code messageId} and every row after it in {@code parentId}, their attachments' rows with them, and
      * takes them off the parent's count; what it deleted, none when it is gone. In the caller's transaction, under the
-     * parent's line lock, so it runs six statements however many rows follow; a bulk delete leaves the search index,
-     * and the sides whose answers it took out, to the caller once it commits, and the attachments' files to that
-     * commit.
+     * parent's line lock, so it runs six statements however many rows follow, beside those that find the attachments'
+     * files; a bulk delete leaves the search index, and the sides whose answers it took out, to the caller once it
+     * commits, and those files, with a generated image's copy for the model, to that commit.
      */
     private static Rewound rewindTo(long parentId, long messageId) {
         var em = JPA.em();
@@ -511,9 +512,11 @@ public final class SideConversations {
                 .setParameter("kinds", answerKinds()).getResultList()) {
             answers.add(new Message.Kind((String) row[0], (String) row[1]));
         }
-        AttachmentService.deleteFilesAfterCommit(em.createQuery("SELECT a FROM MessageAttachment a JOIN FETCH a.message m"
+        var attachments = em.createQuery("SELECT a FROM MessageAttachment a JOIN FETCH a.message m"
                         + " JOIN FETCH m.conversation c JOIN FETCH c.agent WHERE c.id = :parent AND m.id >= :from",
-                MessageAttachment.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList());
+                MessageAttachment.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList();
+        AttachmentService.deleteFilesAfterCommit(attachments);
+        ToolImageDeletion.deleteCopiesForModelAfterCommit(attachments);
         // Its own statement, not the database's cascade: a JPQL delete evicts the cached attachments too.
         em.createQuery("DELETE FROM MessageAttachment a WHERE a.message.id IN (SELECT m.id FROM Message m"
                         + " WHERE m.conversation.id = :parent AND m.id >= :from)")

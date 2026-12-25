@@ -467,8 +467,11 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
 
     // ===== A generated image's copy for the model goes with it (JF-1001) =====
 
-    /** An image {@code generate_image} drew: its attachment, and the copy its tool result names for the model. */
-    private record Generated(String uuid, Path copy) {}
+    /**
+     * An image {@code generate_image} drew: its attachment, the ids of its call's row and of the tool's row after it,
+     * and the copy that result names for the model.
+     */
+    record Generated(String uuid, long call, long result, Path copy) {}
 
     @Test
     void deletingAGeneratedImageDeletesItsOwnCopyForTheModelAndNoOther() throws Exception {
@@ -510,6 +513,90 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         assertIsOk(DELETE("/api/attachments/" + image.uuid()));
 
         assertFalse(Files.exists(image.copy()));
+    }
+
+    @Test
+    void deletingAnImageASubagentGeneratedDeletesItsCopyFromItsRootAgentsWorkspace() throws Exception {
+        login();
+        var root = seedConversation("att-agent-del-root");
+        var conversation = Tx.run(() -> {
+            var child = new Agent();
+            child.name = "att-agent-del-child";
+            child.modelProvider = "openrouter";
+            child.modelId = "gpt-4.1";
+            child.parentAgent = Conversation.<Conversation>findById(root).agent;
+            child.save();
+            return ConversationService.create(child, "subagent", null).id;
+        });
+        var image = generatedImage(conversation, conversation);
+        assertEquals(AgentService.workspacePath("att-agent-del-root").resolve(ToolImages.FOLDER),
+                image.copy().getParent());
+        assertTrue(Files.exists(image.copy()));
+
+        assertIsOk(DELETE("/api/attachments/" + image.uuid()));
+
+        assertFalse(Files.exists(image.copy()));
+    }
+
+    @Test
+    void anImageOfAnAgentWhoseNameLeavesTheWorkspaceRootIsStillDeletedAndItsCopyIsLogged() {
+        var agentName = "../att-agent-del-outside";
+        var uuid = Tx.run(() -> {
+            var agent = new Agent();
+            agent.name = agentName;
+            agent.modelProvider = "openrouter";
+            agent.modelId = "gpt-4.1";
+            agent.save();
+            var conversation = ConversationService.create(agent, "web", "local");
+            var call = ConversationService.appendAssistantMessage(conversation, null, GENERATE_IMAGE_CALL);
+            ConversationService.appendToolResult(conversation, "call_0", ToolImages.fileLine(
+                    "tool-images/generate_image-1700000000000-1-c" + conversation.id + ".png"));
+            var att = new MessageAttachment();
+            att.message = call;
+            att.uuid = java.util.UUID.randomUUID().toString();
+            att.originalFilename = "image.png";
+            att.storagePath = agentName + "/attachments/" + conversation.id + "/" + att.uuid + ".png";
+            att.mimeType = "image/png";
+            att.sizeBytes = 4;
+            att.kind = MessageAttachment.KIND_IMAGE;
+            att.save();
+            return att.uuid;
+        });
+
+        var logged = EventLogger.captureForTest(() -> assertTrue(Tx.run(
+                () -> AttachmentService.markDeleted(MessageAttachment.findByUuid(uuid)))));
+
+        assertTrue(Tx.run(() -> MessageAttachment.findByUuid(uuid).deleted));
+        assertEquals(List.of("A deleted image's copy for the model was not deleted from " + agentName
+                + "/tool-images: Agent name '" + agentName + "' resolves outside the workspace root"),
+                logged.stream().filter(e -> "WARN".equals(e.level())).map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void deletingTheCallRowOfAGeneratedImageDeletesItsOwnCopyForTheModelAndNoOther() throws Exception {
+        login();
+        var conversation = seedConversation("att-agent-del-call");
+        var before = generatedImage(conversation, conversation);
+        var deleted = generatedImage(conversation, conversation);
+        var after = generatedImage(conversation, conversation);
+
+        assertIsOk(DELETE("/api/conversations/" + conversation + "/messages/" + deleted.call()));
+
+        assertEquals(List.of(true, false, true),
+                List.of(Files.exists(before.copy()), Files.exists(deleted.copy()), Files.exists(after.copy())));
+    }
+
+    @Test
+    void deletingAGeneratedImageWhoseResultRowWentFirstLeavesTheNextImagesCopy() throws Exception {
+        login();
+        var conversation = seedConversation("att-agent-del-no-result");
+        var image = generatedImage(conversation, conversation);
+        var next = generatedImage(conversation, conversation);
+        assertIsOk(DELETE("/api/conversations/" + conversation + "/messages/" + image.result()));
+
+        assertIsOk(DELETE("/api/attachments/" + image.uuid()));
+
+        assertTrue(Files.exists(next.copy()), "the next image's copy went with this one's");
     }
 
     @Test
@@ -563,11 +650,14 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
                 "local").id);
     }
 
+    private static final String GENERATE_IMAGE_CALL = """
+            {"id":"call_0","type":"function","function":{"name":"generate_image","arguments":"{}"}}""";
+
     /**
      * A {@code generate_image} call in {@code conversationId} as a turn stores one, its row carrying the image and the
      * tool's row naming the copy, itself named for conversation {@code takenIn}.
      */
-    private static Generated generatedImage(Long conversationId, Long takenIn) throws IOException {
+    static Generated generatedImage(Long conversationId, Long takenIn) throws IOException {
         return generatedImage(conversationId, takenIn, ToolImagesTest.png(4, 3));
     }
 
@@ -575,16 +665,17 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
         var agent = Tx.run(() -> Conversation.<Conversation>findById(conversationId).agent);
         var received = ToolContext.withConversation(takenIn,
                 () -> ToolImages.save(agent, "generate_image", png, "image/png"));
-        var uuid = Tx.run(() -> {
-            Conversation conversation = Conversation.findById(conversationId);
-            var call = ConversationService.appendAssistantMessage(conversation, null, """
-                    {"id":"call_0","type":"function","function":{"name":"generate_image","arguments":"{}"}}""");
-            ConversationService.appendToolResult(conversation, "call_0", received.appendTo("Image generated."));
-            return AttachmentService.persistGeneratedImage(conversation.agent, call, png, "image/png", "{}").uuid;
-        });
         var file = Pattern.compile(ToolImages.FOLDER + "/[\\w.-]+").matcher(received.lines().getFirst());
         assertTrue(file.find(), received.lines().toString());
-        return new Generated(uuid, AgentService.workspacePath(agent.name).resolve(file.group()));
+        var copy = AgentService.workspacePath(agent.name).resolve(file.group());
+        return Tx.run(() -> {
+            Conversation conversation = Conversation.findById(conversationId);
+            var call = ConversationService.appendAssistantMessage(conversation, null, GENERATE_IMAGE_CALL);
+            var result = ConversationService.appendToolResult(conversation, "call_0",
+                    received.appendTo("Image generated."));
+            var image = AttachmentService.persistGeneratedImage(conversation.agent, call, png, "image/png", "{}");
+            return new Generated(image.uuid, call.id, result.id, copy);
+        });
     }
 
     // ===== Every view open on the conversation hears of a delete (JF-934) =====

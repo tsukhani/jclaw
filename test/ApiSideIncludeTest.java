@@ -682,6 +682,24 @@ class ApiSideIncludeTest extends FunctionalTest {
         }
     }
 
+    @Test
+    void anIncludedAnswerSentAgainDeletesTheModelsCopiesOfTheImagesGeneratedAfterItAndNoOther() throws Exception {
+        try (var model = HeldModel.answering()) {
+            var parent = seedParent(model.provider);
+            var side = seedSide(parent, TITLE, "user Which hook reloads nginx?", "assistant " + ANSWER);
+            var above = ApiAttachmentsControllerTest.generatedImage(parent.id, parent.id);
+            var included = seedIncluded(parent, side);
+            var first = ApiAttachmentsControllerTest.generatedImage(parent.id, parent.id);
+            var second = ApiAttachmentsControllerTest.generatedImage(parent.id, parent.id);
+
+            assertBody("{\"result\":\"started\"}", requeue(parent, included));
+            AwaitFixture.awaitIdle(parent.id);
+
+            assertEquals(List.of(true, false, false),
+                    List.of(Files.exists(above.copy()), Files.exists(first.copy()), Files.exists(second.copy())));
+        }
+    }
+
     /** An upload of {@code filename}, with a file of its own, on the parent's first row holding {@code content}. */
     private static Path upload(Conversation parent, String content, String filename) throws IOException {
         long row = Tx.run(() -> {

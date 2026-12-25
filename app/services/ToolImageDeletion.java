@@ -3,7 +3,6 @@ package services;
 import agents.ToolImages;
 import agents.ToolImages.TakenIn;
 import jakarta.persistence.Query;
-import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
 import play.db.jpa.JPA;
@@ -24,7 +23,9 @@ import java.util.stream.Gatherers;
  * Deletes the images tools saved in the turns of conversations (JF-848) or task runs (JF-854) being deleted. The chat
  * draws a conversation's from its file, so it lives exactly as long as the conversation. The Tasks page draws no task
  * run's, and by the operator's rule it goes with its run all the same, even one a delivered reply embeds in a chat.
- * Every route that deletes either calls this first, since a bulk or cascading delete runs no entity hook
+ * A generated image is the exception (JF-1001): the chat draws it from its attachment, and its file here goes with that
+ * attachment or with the conversation or task run, whichever is deleted first. Every route that deletes a conversation
+ * or a task run calls this first, since a bulk or cascading delete runs no entity hook
  * ({@code ToolImageDeletionConformanceTest}).
  */
 public final class ToolImageDeletion {
@@ -66,30 +67,44 @@ public final class ToolImageDeletion {
     }
 
     /**
-     * Deletes the copy of {@code attachment}, an image a tool drew, that its call saved for the model, once the caller's
-     * transaction commits: the chat offers to delete the image from the workspace, and freeing only the attachment's
-     * file would leave the picture there. The call's result names the copy, and is the first tool row after the call's
-     * own, as {@code ParallelToolExecutor} stores the two together. One on any other row, as an upload is, has none.
+     * Deletes the copies saved for the model of the images among {@code attachments} that a tool drew, once the
+     * caller's transaction commits: the chat offers to delete an image from the workspace, and freeing only the
+     * attachment's file would leave the picture there. Call it before the rows go, with rows of one conversation. A
+     * call's result names its copy, and is the first tool row after the call's own, as {@code ParallelToolExecutor}
+     * stores the two together; when another call's row comes first, the result is gone and the copy stays. An
+     * attachment on any other row, as an upload is, has none.
      */
-    public static void deleteCopyForModelAfterCommit(MessageAttachment attachment) {
-        var call = attachment.message;
-        if (call.toolCalls == null) return;
-        var conversation = call.conversation;
-        Message result = Message.find("conversation = ?1 AND role = ?2 AND id > ?3 ORDER BY id", conversation,
-                MessageRole.TOOL.value, call.id).first();
-        if (result == null || result.content == null) return;
-        var agentName = conversation.agent.name;
+    public static void deleteCopiesForModelAfterCommit(Collection<MessageAttachment> attachments) {
+        var calls = attachments.stream().map(a -> a.message).filter(m -> m.toolCalls != null).distinct().toList();
+        if (calls.isEmpty()) return;
+        var results = JPA.em().createQuery("SELECT r.content FROM Message c, Message r WHERE c IN :calls"
+                        + " AND r.role = :tool AND r.content IS NOT NULL AND r.id = (SELECT MIN(n.id) FROM Message n"
+                        + " WHERE n.conversation = c.conversation AND n.id > c.id"
+                        + " AND (n.role = :tool OR n.toolCalls IS NOT NULL))", String.class)
+                .setParameter("calls", calls).setParameter("tool", MessageRole.TOOL.value).getResultList();
+        if (results.isEmpty()) return;
+        var conversation = calls.getFirst().conversation;
         var conversationId = conversation.id;
-        var text = result.content;
+        var agentName = conversation.agent.name;
+        Path workspace;
+        try {
+            workspace = AgentService.workspacePath(agentName);
+        } catch (SecurityException e) {
+            warnCopyKept(agentName, e);
+            return;
+        }
         Tx.afterCommit(() -> {
             try {
-                ToolImages.deleteNamed(AgentService.workspacePath(agentName), conversationId, text);
-            } catch (IOException | SecurityException e) {
-                EventLogger.warn("tool", agentName, null,
-                        "A deleted image's copy for the model was not deleted from %s/%s: %s".formatted(agentName,
-                                ToolImages.FOLDER, e.getMessage()));
+                ToolImages.deleteNamed(workspace, conversationId, String.join("\n", results));
+            } catch (IOException e) {
+                warnCopyKept(agentName, e);
             }
         });
+    }
+
+    private static void warnCopyKept(String agentName, Exception e) {
+        EventLogger.warn("tool", agentName, null, "A deleted image's copy for the model was not deleted from %s/%s: %s"
+                .formatted(agentName, ToolImages.FOLDER, e.getMessage()));
     }
 
     /** {@code rows}, each an id and the name of the agent whose turn it was, deleted from their workspaces. */

@@ -98,7 +98,8 @@ public final class ToolImages {
      * {@code chrome_control} screenshots, and {@code generate_image}'s. One saved in a conversation's or a task run's
      * turn is named for it, and deleted with it ({@code services.ToolImageDeletion}): the chat draws a conversation's
      * from this file, and by the operator's rule (JF-854) a task run's goes with its run, even one a delivered reply
-     * embeds in a chat. One saved in a turn with neither, as an eval capture's, is kept.
+     * embeds in a chat. A generated one, which the chat draws from its attachment, goes with that attachment too,
+     * whichever is deleted first. One saved in a turn with neither, as an eval capture's, is kept.
      */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
