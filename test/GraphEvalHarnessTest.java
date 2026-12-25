@@ -63,6 +63,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -1128,6 +1130,31 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
         assertEquals(noneOf100, worst.gates().get("uses").writing(), "a relation gate is read at its corrected tail");
         assertEquals(oneOf150, worst.written(), "G_written at 0.05");
         assertEquals(worst, V2Scoring.worst(List.of(b, a), MemoryBounds.INSTANCE));
+    }
+
+    @Test
+    void aGatesRecallIsReadFromTheRunWhoseRecallBoundIsLowest() {
+        var nineOf10 = recalled(10, 9);
+        var most = recalled(100, 85);
+        double tail = Certifier.CONFIDENCE_TAIL;
+        assertTrue(MemoryBounds.INSTANCE.recallLower(nineOf10, tail) < MemoryBounds.INSTANCE.recallLower(most, tail),
+                "0.90 of ten memories bounds lower than 0.85 of a hundred");
+        var few = recallOnly(nineOf10);
+        var many = recallOnly(most);
+        assertEquals(few, V2Scoring.worst(List.of(few, many), MemoryBounds.INSTANCE));
+        assertEquals(few, V2Scoring.worst(List.of(many, few), MemoryBounds.INSTANCE));
+        assertEquals(many, V2Scoring.worst(List.of(many, many), MemoryBounds.INSTANCE), "two runs that agree");
+    }
+
+    private static Sequencer.Evaluation recallOnly(List<GateBounds.MemoryCounts> labeled) {
+        var none = List.<GateBounds.MemoryCounts>of();
+        var classes = Sequencer.V2_CLASSES.stream().collect(Collectors.toMap(Function.identity(), _ -> none));
+        return new Sequencer.Evaluation(Map.of("uses", new Sequencer.GateCounts(none, labeled)), classes, none, none);
+    }
+
+    private static List<GateBounds.MemoryCounts> recalled(int n, int right) {
+        return IntStream.range(0, n)
+                .mapToObj(i -> new GateBounds.MemoryCounts("m" + i, 0, 0, 0, 1, i < right ? 1 : 0)).toList();
     }
 
     private static List<GateBounds.MemoryCounts> spread(int n, int wrong) {

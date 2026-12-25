@@ -208,7 +208,8 @@ public final class V2Scoring {
         var gates = new HashMap<String, Sequencer.GateCounts>();
         for (var g : names) {
             var counts = runs.stream().map(e -> e.gates().getOrDefault(g, Sequencer.GateCounts.EMPTY)).toList();
-            var labeled = counts.stream().map(Sequencer.GateCounts::labeled)
+            // Runs that agree share a bound, and a recall bound is a 10,000-resample bootstrap.
+            var labeled = counts.stream().map(Sequencer.GateCounts::labeled).distinct()
                     .min((a, b) -> Double.compare(bounds.recallLower(a, tail), bounds.recallLower(b, tail)))
                     .orElse(List.of());
             gates.put(g, new Sequencer.GateCounts(highest(counts.stream().map(Sequencer.GateCounts::writing).toList(),
