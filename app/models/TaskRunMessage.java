@@ -47,7 +47,9 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "task_run_message", indexes = {
-        @Index(name = "idx_task_run_message_run_turn", columnList = "task_run_id,turn_index")
+        @Index(name = "idx_task_run_message_run_turn", columnList = "task_run_id,turn_index"),
+        // Chat Cost's task rows (UsageTurns.tasks): without it each read scans and decodes the whole table.
+        @Index(name = "idx_task_run_message_role_created", columnList = "role,created_at")
 })
 public class TaskRunMessage extends Model {
 

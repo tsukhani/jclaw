@@ -1,6 +1,7 @@
 package services;
 
 import com.google.gson.JsonParser;
+import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 
@@ -13,6 +14,10 @@ import java.util.List;
  * Every usage record Chat Cost counts: chat replies, {@code /btw} answers (JF-213) and scheduled task replies (JF-150),
  * each under the provider it counts for. Chat Cost's rows and the subscriptions' value both read them here, so the turn
  * sources and their provider attribution have one implementation.
+ *
+ * <p>Usage is recorded only on assistant replies, so the chat and task reads ask for that role: H2 then reads the window
+ * through a {@code (role, created_at)} index and decodes only replies. Without it, it decoded every message in the
+ * window, tool results and all, to test {@code usage_json}: 98-236 MB a request on a used install (JF-1512).
  */
 public final class UsageTurns {
 
@@ -61,9 +66,11 @@ public final class UsageTurns {
     private static List<Row> chat(Instant since, @Nullable Long agentId, @Nullable String channelType) {
         var query = JPA.em().createQuery("SELECT m.createdAt, c.agent.id, c.channelType, m.usageJson, "
                         + "COALESCE(c.modelProviderOverride, c.agent.modelProvider) "
-                        + "FROM Message m JOIN m.conversation c WHERE m.createdAt >= :since AND m.usageJson IS NOT NULL"
+                        + "FROM Message m JOIN m.conversation c WHERE m.role = :assistant AND m.createdAt >= :since"
+                        + " AND m.usageJson IS NOT NULL"
                         + (agentId != null ? " AND c.agent.id = :agentId" : "")
                         + (channelType != null ? " AND c.channelType = :channelType" : ""), Object[].class)
+                .setParameter("assistant", MessageRole.ASSISTANT.value)
                 .setParameter("since", since);
         if (agentId != null) query.setParameter("agentId", agentId);
         if (channelType != null) query.setParameter("channelType", channelType);
@@ -91,8 +98,9 @@ public final class UsageTurns {
     private static List<Row> tasks(Instant since, @Nullable Long agentId) {
         var query = JPA.em().createQuery("SELECT m.createdAt, t.agent.id, m.usageJson, t.agent.modelProvider "
                         + "FROM TaskRunMessage m JOIN m.taskRun r JOIN r.task t "
-                        + "WHERE m.createdAt >= :since AND m.usageJson IS NOT NULL"
+                        + "WHERE m.role = :assistant AND m.createdAt >= :since AND m.usageJson IS NOT NULL"
                         + (agentId != null ? " AND t.agent.id = :agentId" : ""), Object[].class)
+                .setParameter("assistant", MessageRole.ASSISTANT)
                 .setParameter("since", since);
         if (agentId != null) query.setParameter("agentId", agentId);
         var rows = new ArrayList<Row>();
