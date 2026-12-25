@@ -96,9 +96,9 @@ public final class ToolImages {
     /**
      * Where a tool saves an image, in the agent's workspace: an MCP tool's, and the {@code browser} and
      * {@code chrome_control} screenshots. One saved in a conversation's or a task run's turn is named for it, and
-     * deleted with it ({@code services.ToolImageDeletion}): the chat draws a conversation's from this file, and the
-     * operator's rule is the same for a task run's, which no page draws (JF-854). One saved in a turn with neither, as
-     * an eval capture's, is kept.
+     * deleted with it ({@code services.ToolImageDeletion}): the chat draws a conversation's from this file, and by the
+     * operator's rule (JF-854) a task run's goes with its run, even one a delivered reply embeds in a chat. One saved
+     * in a turn with neither, as an eval capture's, is kept.
      */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
