@@ -71,7 +71,8 @@ class ChannelReplyOrderTest extends UnitTest {
      * How long each of a slow channel's sends and uploads takes while the turn keeps its conversation. A turn that gives
      * it up hands the waiting message on at once, and the send then stays open until the chat shows it: {@link #holdTheSend}.
      * A turn that gave it up on a timer would pass unless its sends outlast the timer: over a second in all in the file
-     * and picture tests, whose turns stream, and in the reaction test, whose turn does not.
+     * and picture tests, whose turns stream, and in the reaction test, whose turn does not. A streamed turn's error ends
+     * it on a path of its own, so the error test holds that one send for a second.
      */
     private volatile Duration sendWindow = Duration.ofMillis(250);
 
@@ -387,6 +388,7 @@ class ChannelReplyOrderTest extends UnitTest {
     @Test
     void aStreamedChannelTurnsWaitingMessageStartsOnlyOnceItsSinkHasSentTheError() throws Exception {
         firstStatus = 400;
+        sendWindow = Duration.ofSeconds(1);
         var peer = "slack-peer-" + UUID.randomUUID();
         var conversationId = conversation("slack", peer);
         var sink = new SlowSink(conversationId);
