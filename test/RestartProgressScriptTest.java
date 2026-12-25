@@ -454,6 +454,27 @@ class RestartProgressScriptTest extends UnitTest {
         return seen;
     }
 
+    /**
+     * Every JVM start rotates the GC log it writes, so a training run writing the server's would spend one of its
+     * five files on a run that lasts seconds (JF-1511).
+     */
+    @Test
+    void theCacheTrainingRunWritesItsGcLogApartFromTheServers() throws Exception {
+        distInstall();
+        Files.delete(home.resolve("server.pid"));
+        var run = harness(Map.of("STUB_FAKE_NARRATOR", "1"), false, "do_start_prod");
+        assertEquals(0, run.exit(), run.out());
+
+        var gcLogs = new LinkedHashMap<String, List<String>>();
+        for (var command : List.of("aot-gen", "start")) {
+            gcLogs.put(command, Files.readAllLines(tmp.resolve("calls.log." + command)).stream()
+                    .filter(a -> a.startsWith("-Xlog:")).toList());
+        }
+        assertEquals(Map.of(
+                "aot-gen", List.of("-Xlog:gc*:file=logs/aot-gen-gc.log:time,uptime,level,tags:filecount=5,filesize=10M"),
+                "start", List.of("-Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M")), gcLogs);
+    }
+
     /** One start, with no calls left over from an earlier one. */
     private Run start() throws Exception {
         Files.deleteIfExists(tmp.resolve("calls.log"));

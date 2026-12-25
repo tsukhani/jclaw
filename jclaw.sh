@@ -3318,6 +3318,8 @@ aot_prepare() {
     # the Restart page's reconnect poll, Funnel traffic, a health check) talks to a JVM about to stop.
     local http_spare https_spare arg named_http=false
     local train_args=()
+    # Through variables: bash 3.2 keeps the backslash of an escaped / in a replacement.
+    local server_gc_log="file=logs/gc.log" training_gc_log="file=logs/aot-gen-gc.log"
     http_spare=$(aot_spare_port $((BACKEND_PORT + 1000)))
     https_spare=$(aot_spare_port $((http_spare + 1)))
     for arg in "$@"; do
@@ -3326,6 +3328,9 @@ aot_prepare() {
             --https.port=-1|-Dhttps.port=-1) train_args+=("$arg") ;;
             --https.port=*) train_args+=("--https.port=$https_spare") ;;
             -Dhttps.port=*) train_args+=("-Dhttps.port=$https_spare") ;;
+            # Each JVM start rotates the GC log it writes, so a training run writing the server's
+            # would spend one of its five files on a run of seconds (JF-1511).
+            -Xlog:*file=logs/gc.log*) train_args+=("${arg/$server_gc_log/$training_gc_log}") ;;
             *) train_args+=("$arg") ;;
         esac
     done
