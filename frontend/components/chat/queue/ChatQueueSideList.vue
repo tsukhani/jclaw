@@ -15,6 +15,7 @@ import type { SideConversation, SideNote } from '~/composables/useChatSides'
 import { firstWords, target, type MoveWhere } from '~/composables/useChatQueueActions'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
+import { useQueueMenuFocus } from '~/composables/useQueueMenuFocus'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime, isoWithOffset } from '~/utils/outline-time'
 import { itemRow, metaLine, metaTrigger, subBtn, subHead } from '~/utils/queue-classes'
@@ -71,7 +72,7 @@ const rows = computed(() => props.sides.map(side => ({
 })))
 
 // ── Moving (M1-25, M1-26) ──
-const { moving } = useFocusThroughMoves({
+const { moving, takeAlong } = useFocusThroughMoves({
   rows: () => props.sides, list: () => items.value, handleOf, dragging: () => drag.value?.active === true,
 })
 function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
@@ -135,10 +136,7 @@ function onDragMove(e: PointerEvent) {
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
   if (!d.active) {
-    // A finger's press moves no focus, so it can still be on a control elsewhere in the Queue section, such as Remove
-    // answered: if that leaves mid-drag, the section hands focus on, and the rail scrolls to it under the finger.
-    const el = document.activeElement
-    if (!items.value?.contains(el) && items.value?.closest('section')?.contains(el)) handleOf(d.id)?.focus({ preventScroll: true })
+    takeAlong(d.id)
     d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
   }
   d.active = true
@@ -226,6 +224,10 @@ function onFocusOut(e: FocusEvent) {
     if (focusedIn?.el === el && el.isConnected && document.activeElement !== el) focusedIn = null
   })
 }
+useQueueMenuFocus(() => items.value, (el, trigger) => {
+  const row = trigger.closest<HTMLElement>('[data-side-id]')
+  focusedIn = row ? { el, id: Number(row.dataset.sideId) } : null
+}, onFocusOut)
 let shownIds = props.sides.map(s => s.id)
 watch([() => props.sides, () => props.notes], () => {
   const was = focusedIn

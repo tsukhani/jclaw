@@ -4,6 +4,7 @@ import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
 import { focusoutAsChromium } from './chromium-focusout'
+import { until } from './until'
 
 /**
  * M1-21..M1-23, M1-72: the Queue's Side subpanel (JF-233), as the mockup's `queue-all-paused` state draws every state
@@ -41,8 +42,8 @@ interface ListProps {
   readOnlyReason?: string | null
 }
 
-async function mountList(props: ListProps) {
-  const wrapper = await mountSuspended(ChatQueueSideList, { props: { timezone: ZONE, ...props }, attachTo: document.body })
+async function mountList(props: ListProps, attachTo: HTMLElement = document.body) {
+  const wrapper = await mountSuspended(ChatQueueSideList, { props: { timezone: ZONE, ...props }, attachTo })
   await flushPromises()
   return wrapper
 }
@@ -497,5 +498,76 @@ describe('ChatQueueSideList', () => {
 
     expect([focusAt(), w.findAll('[data-side-id]').map(row => row.attributes('data-side-id'))])
       .toEqual(['9299 handle', ['9311', '9306', '9299']])
+  })
+
+  it.each(['mouse', 'finger'] as const)('a refusal that arrives while the next side is dragged with a %s leaves focus on no control until that drag ends', async (by) => {
+    // The Queue section the list is drawn in: a finger's drag takes focus along from the controls inside it.
+    const section = document.body.appendChild(document.createElement('section'))
+    onTestFinished(() => section.remove())
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] }, section)
+    const alt = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+    focusOn(w, 9306, 'handle')
+    alt()
+    await w.setProps({ sides: [ANSWERED, RUNNING, FAILED] })
+    await flushPromises()
+    // Waits for the first move's answer, so the list does not show it yet.
+    focusOn(w, 9299, 'handle')
+    alt()
+    if (by === 'mouse') focusOn(w, 9311, 'handle')
+    await item(w, 9311).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 110 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 130 }))
+    await flushPromises()
+
+    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }, { ...FAILED }] })
+    await flushPromises()
+    expect(focusAt()).toBe('BODY')
+
+    window.dispatchEvent(new PointerEvent('pointercancel'))
+    await flushPromises()
+    expect([focusAt(), w.emitted('move')]).toEqual(['9311 handle', [[ANSWERED, 'up'], [FAILED, 'up']]])
+  })
+
+  describe('while focus is in a side\'s Move menu', () => {
+    const inMenu = () => document.activeElement?.getAttribute('role') === 'menuitem'
+    async function openMenu(w: VueWrapper, id: number, press: 'click' | 'Enter') {
+      focusOn(w, id, 'handle')
+      const handle = item(w, id).find('[data-action="handle"]')
+      await (press === 'click' ? handle.trigger('click') : handle.trigger('keydown', { key: 'Enter' }))
+      await until(inMenu)
+    }
+
+    it.each(['Enter', 'click'] as const)('a side that leaves the list with its menu opened by %s hands focus to its neighbor\'s handle', async (press) => {
+      const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+      await openMenu(w, 9311, press)
+
+      await w.setProps({ sides: [ANSWERED, FAILED] })
+      await until(() => !inMenu())
+      await flushPromises()
+
+      expect([focusAt(), document.querySelector('[data-testid="queue-move-menu"]')]).toEqual(['9306 handle', null])
+    })
+
+    it('another side that leaves the list leaves the menu open and focus in it', async () => {
+      const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+      await openMenu(w, 9311, 'Enter')
+      const at = document.activeElement
+
+      await w.setProps({ sides: [RUNNING, FAILED] })
+      await flushPromises()
+
+      expect([document.activeElement, inMenu()]).toEqual([at, true])
+    })
+
+    it('a side that leaves once focus has left its menu for no control takes no focus', async () => {
+      const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+      await openMenu(w, 9311, 'Enter')
+      ;(document.activeElement as HTMLElement).blur()
+      await flushPromises()
+
+      await w.setProps({ sides: [ANSWERED, FAILED] })
+      await flushPromises()
+
+      expect([focusAt(), document.querySelector('[data-testid="queue-move-menu"]')]).toEqual(['BODY', null])
+    })
   })
 })

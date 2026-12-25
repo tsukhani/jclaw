@@ -42,6 +42,7 @@ import {
   type UseChatQueueActions,
 } from '~/composables/useChatQueueActions'
 import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
+import { useQueueMenuFocus } from '~/composables/useQueueMenuFocus'
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
@@ -198,7 +199,7 @@ const queuedOpen = ref(true)
 const listEl = ref<HTMLElement | null>(null)
 const handleOf = (id: number) =>
   listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`) ?? null
-const { moving } = useFocusThroughMoves({
+const { moving, takeAlong } = useFocusThroughMoves({
   rows: items, list: () => listEl.value, handleOf, dragging: () => drag.value?.active === true,
 })
 function moveItem(item: QueueLineItem, where: MoveWhere | number, keep: HTMLElement | null = null) {
@@ -258,35 +259,11 @@ function onFocusOut(e: FocusEvent) {
     if (focused?.el === el && el.isConnected) focused = null
   })
 }
-// An item's Move and Steer menus are portalled out of the section, so focus in one is focus on the control that opened
-// it: a reread that takes the control away takes the menu with it, and focus would fall to the page.
-function menuTrigger(e: FocusEvent) {
-  const menu = (e.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-menu-for]')
-  return menu ? listEl.value?.querySelector<HTMLElement>(`[data-anchor="${menu.dataset.menuFor}"]`) ?? null : null
-}
-function onMenuFocusIn(e: FocusEvent) {
-  const trigger = menuTrigger(e)
-  if (!trigger) return
+useQueueMenuFocus(() => listEl.value, (el, trigger) => {
   const row = trigger.closest<HTMLElement>('[data-item-id]')
   sectionEl ??= (section.value?.$el as HTMLElement | undefined) ?? null
-  focused = {
-    el: e.target as HTMLElement,
-    id: row ? Number(row.dataset.itemId) : null,
-    entry: null,
-    action: trigger.dataset.action ?? null,
-  }
-}
-function onMenuFocusOut(e: FocusEvent) {
-  if (menuTrigger(e)) onFocusOut(e)
-}
-onMounted(() => {
-  document.addEventListener('focusin', onMenuFocusIn)
-  document.addEventListener('focusout', onMenuFocusOut)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('focusin', onMenuFocusIn)
-  document.removeEventListener('focusout', onMenuFocusOut)
-})
+  focused = { el, id: row ? Number(row.dataset.itemId) : null, entry: null, action: trigger.dataset.action ?? null }
+}, onFocusOut)
 function control(scope: ParentNode | null | undefined, action: string) {
   return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
 }
@@ -341,10 +318,18 @@ watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, in
 
 // ── Dragging (M1-26) ──
 /**
- * `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. `atEnd`: the pointer put the
- * drop line at the line's end, though `before` names a request that joined there since.
+ * `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. `atEnd`: the requests in the
+ * line when the pointer put the drop line at its end, where it stays though `before` names one that joined there since.
  */
-interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean, atEnd?: boolean }
+interface Drag {
+  id: number
+  startY: number
+  active: boolean
+  before: number | null
+  height: number
+  escaped?: boolean
+  atEnd?: ReadonlySet<number>
+}
 const drag = ref<Drag | null>(null)
 const DRAG_START_PX = 4
 
@@ -372,20 +357,21 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
-  // A finger's press moves no focus, so it can still be on a side's control: if that leaves mid-drag, the Side list
-  // hands focus to the side's handle, and the rail scrolls to it under the finger.
-  if (!d.active && document.activeElement?.closest('[data-side-id]')) handleOf(d.id)?.focus({ preventScroll: true })
+  if (!d.active) takeAlong(d.id)
   d.active = true
-  d.before = dropBefore(e.clientY, d.id)
-  d.atEnd = d.before == null
+  const before = dropBefore(e.clientY, d.id)
+  if (before == null) d.atEnd = new Set(items.value.map(i => i.id))
+  // Kept while the pointer stays over the gap ahead of one that joined: the copy would jump from above the drop line to
+  // below it, past the rail's end.
+  else if (before !== d.before) d.atEnd = undefined
+  d.before = before
 }
 // A drop line at the line's end stays where it shows when a request joins there. Carried behind the new one, it would
 // leave the pointer held still, and the last request released in place would move behind that one.
-watch(items, (now, was) => {
+watch(items, (now) => {
   const d = drag.value
-  if (!d?.active || !d.atEnd || now.some(i => i.id === d.before)) return
-  const known = new Set(was.map(i => i.id))
-  d.before = now[now.findLastIndex(i => known.has(i.id)) + 1]?.id ?? null
+  const known = d?.active ? d.atEnd : undefined
+  if (d && known) d.before = now[now.findLastIndex(i => known.has(i.id)) + 1]?.id ?? null
 })
 function stopListening() {
   window.removeEventListener('pointermove', onDragMove, true)
@@ -653,7 +639,7 @@ const draggedRank = computed(() => {
               v-if="dragging && dragging.before === item.id"
               :item="draggedItem"
               :rank="draggedRank"
-              :at-end="dragging.atEnd"
+              :at-end="dragging.atEnd != null"
             />
 
             <!-- M1-14 waiting / M1-15 paused; while dragged, the gap it left. -->

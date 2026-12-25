@@ -1290,6 +1290,19 @@ async function drag(w: Wrapper, id: number, to: number, by: 'mouse' | 'finger' =
   pointer('pointermove', to)
   await until(() => w.find('[data-testid="queue-drop-line"]').exists())
 }
+const SIDES: SideConversation[] = [
+  { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+  { id: 9302, title: 'List the cron jobs on this host', state: 'included', at: '2026-12-05T07:29:05Z', reason: null },
+  { id: 9299, title: 'Price the Agoda rooms for 12–14 Dec', state: 'failed', at: '2026-12-05T07:26:40Z', reason: 'It stopped.' },
+]
+/** As `drag`, for a side: jsdom lays none out, so the drop line shows at the list's end. */
+async function dragSide(w: Wrapper, id: number, by: 'mouse' | 'finger') {
+  const handle = w.find(`[data-side-id="${id}"] ${HANDLE}`)
+  if (by === 'mouse') (handle.element as HTMLElement).focus()
+  await handle.trigger('pointerdown', { button: 0, clientY: 400 })
+  pointer('pointermove', 420)
+  await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+}
 async function reread() {
   await rereadNow()
   await settle()
@@ -1436,8 +1449,7 @@ describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)',
 })
 
 describe('ChatQueueSection: focus through a drag while the other list changes (JF-1293)', () => {
-  const side: SideConversation = { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered',
-    at: '2026-12-05T07:34:12Z', reason: null }
+  const side = SIDES[0]!
 
   it.each(['mouse', 'finger'] as const)('a side whose focused Include leaves mid-drag puts focus on no control until the %s drag ends, then on the dragged request\'s handle', async (by) => {
     const w = await mountRows([side])
@@ -1470,9 +1482,7 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
       interruptedAt: '2026-12-05T07:38:48Z', markerMessageId: null }]
     const w = await mountRows([side])
     ;(w.find(control).element as HTMLElement).focus()
-    await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('pointerdown', { button: 0, clientY: 400 })
-    pointer('pointermove', 420)
-    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+    await dragSide(w, 9306, 'finger')
 
     leave()
     await reread()
@@ -1483,29 +1493,72 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
     expect(focusAt()).toBe('side 9306 handle')
   })
 
-  it('focus outside the section stays there through a side\'s drag with a finger', async () => {
-    const w = await mountRows([side])
+  it.each(['mouse', 'finger'] as const)('a side\'s move shown while a request is dragged with a %s takes no focus until that drag ends', async (by) => {
+    const w = await mountRows(SIDES)
+    ;(w.find('[data-side-id="9302"] [data-action="handle"]').element as HTMLElement).focus()
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+    await drag(w, 44, 290, by)
+
+    await w.setProps({ sides: [SIDES[1]!, SIDES[0]!, SIDES[2]!] })
+    await settle()
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it('a side that leaves with focus in its Move menu while a request is dragged with a finger puts focus on no control until the drag ends, then on the request\'s handle', async () => {
+    const w = await mountRows(SIDES)
+    await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('click')
+    await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
+    await drag(w, 44, 290, 'finger')
+
+    await w.setProps({ sides: SIDES.slice(1) })
+    await settle()
+    expect([focusAt(), moveMenuItems()]).toEqual(['BODY', 0])
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it.each([
+    ['a side\'s', (w: Wrapper) => dragSide(w, 9306, 'finger'), 420],
+    ['a request\'s', (w: Wrapper) => drag(w, 44, 290, 'finger'), 290],
+  ] as const)('focus outside the section stays there through %s drag with a finger', async (_, start, at) => {
+    const w = await mountRows(SIDES)
     const outside = document.createElement('textarea')
     outside.dataset.testid = 'composer'
     document.body.appendChild(outside)
     onTestFinished(() => outside.remove())
     outside.focus()
 
-    await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('pointerdown', { button: 0, clientY: 400 })
-    pointer('pointermove', 420)
-    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+    await start(w)
     expect(focusAt()).toBe('composer')
-    pointer('pointerup', 420)
+    pointer('pointerup', at)
     await settle()
 
-    expect(focusAt()).toBe('composer')
+    expect([focusAt(), requests]).toEqual(['composer', []])
+  })
+
+  it('a finger\'s drag begun with focus on another control of the same request puts focus back on that control', async () => {
+    const w = await mountRows()
+    ;(w.find('[data-item-id="44"] [data-action="cancel"]').element as HTMLElement).focus()
+    await drag(w, 44, 290, 'finger')
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointerup', 290)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['44 cancel', []])
   })
 })
 
 describe('ChatQueueSection: a request that joins the line during a drag held at its end (JF-1293)', () => {
   /** An included side answer joins behind every waiting request. */
-  async function join() {
-    line.push(item(45, 'From side conversation “Find which certbot hook reloads nginx on this host”:\n\nThe deploy hook.'))
+  async function join(id = 45) {
+    line.push(item(id, 'From side conversation “Find which certbot hook reloads nginx on this host”:\n\nThe deploy hook.'))
     renumber()
     await reread()
   }
@@ -1552,6 +1605,41 @@ describe('ChatQueueSection: a request that joins the line during a drag held at 
     await until(() => live() === 'Moved to position 3 of 3.')
 
     expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 2, order: [42, 43, 44] } }])
+  })
+
+  it('leaves the drop line where it was when two join and the first of them leaves again', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    await join()
+    await join(46)
+    expect(dropLine(w)).toEqual(['42', '43', '44', 'line 2', '45', '46'])
+
+    line = line.filter(q => q.id !== 45)
+    await reread()
+    expect(dropLine(w)).toEqual(['42', '43', '44', 'line 2', '46'])
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([ids(w), requests]).toEqual([['42', '43', '44', '46'], []])
+  })
+
+  it('keeps the lifted copy above the drop line while the pointer stays over the gap, and puts it below once the line moves up', async () => {
+    const w = await mountRows()
+    const copyAbove = () => w.find('[data-testid="queue-drop-line"] > div').classes('bottom-1.5')
+    await drag(w, 44, 290)
+    await join()
+    vi.spyOn(w.find('[data-item-id="45"]').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 310, 280, 68))
+
+    pointer('pointermove', 291)
+    await settle()
+    expect([dropLine(w), copyAbove()]).toEqual([['42', '43', '44', 'line 2', '45'], true])
+
+    pointer('pointermove', 200)
+    await settle()
+    expect([dropLine(w), copyAbove()]).toEqual([['42', 'line 2', '43', '44', '45'], false])
+
+    await join(46)
+    expect(dropLine(w)).toEqual(['42', 'line 2', '43', '44', '45', '46'])
   })
 
   it('drops it behind the one that joined once the pointer moves past that one', async () => {
@@ -1640,15 +1728,21 @@ describe('ChatQueueSection: focus after a move the server refuses (JF-1293)', ()
     expect([focusAt(), ids(w)]).toEqual([`${id} handle`, ['42', '43', '44']])
   })
 
-  it('a refused Alt+arrow pressed on another control of the request leaves focus on that control', async () => {
+  // Alt+Up moves the request's own row and its refusal the other's; Alt+Down the other way about.
+  it.each([
+    [44, 'ArrowUp'],
+    [43, 'ArrowDown'],
+  ] as const)('a refused Alt+arrow pressed on %i\'s Cancel (%s) leaves focus on that control, before the refusal and after it', async (id, key) => {
     const w = await mountRows()
-    focusOn(w, 43, 'cancel')
-    alt('ArrowDown')
+    focusOn(w, id, 'cancel')
+    alt(key)
     await shown(w, ['42', '44', '43'])
+    await settle()
+    expect(focusAt()).toBe(`${id} cancel`)
 
-    await refuse(w, 43)
+    await refuse(w, id)
 
-    expect([focusAt(), ids(w)]).toEqual(['43 cancel', ['42', '43', '44']])
+    expect([focusAt(), ids(w)]).toEqual([`${id} cancel`, ['42', '43', '44']])
   })
 
   it('a refused choice from the Move menu puts focus on the request\'s handle', async () => {
@@ -1728,14 +1822,14 @@ describe('ChatQueueSection: focus after a move the server refuses (JF-1293)', ()
     expect([focusAt(), focus.mock.calls.length]).toEqual(['44 handle', 0])
   })
 
-  it('a refusal that arrives during the next drag leaves focus on no control until that drag ends', async () => {
+  it.each(['mouse', 'finger'] as const)('a refusal that arrives during the next drag, made with a %s, leaves focus on no control until that drag ends', async (by) => {
     const w = await mountRows()
     focusOn(w, 44, 'handle')
     alt('ArrowUp')
     await shown(w, ['42', '44', '43'])
     focusOn(w, 43, 'handle')
     alt('ArrowUp')
-    await drag(w, 42, 150)
+    await drag(w, 42, 150, by)
 
     await refuse(w, 44)
     expect(focusAt()).toBe('BODY')
@@ -1743,6 +1837,56 @@ describe('ChatQueueSection: focus after a move the server refuses (JF-1293)', ()
     pointer('pointercancel')
     await settle()
     expect(focusAt()).toBe('42 handle')
+  })
+
+  it('a drop refused during a next drag with a finger that is then let go in place ends with focus on the dragged request\'s handle', async () => {
+    const w = await mountRows()
+    await drag(w, 43, 300, 'finger')
+    pointer('pointerup', 300)
+    await shown(w, ['42', '44', '43'])
+    await settle()
+    expect(focusAt()).toBe('43 handle')
+    await drag(w, 42, 150, 'finger')
+
+    await refuse(w, 43)
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['42', '43', '44']])
+
+    pointer('pointermove', 151)
+    pointer('pointerup', 151)
+    await settle()
+    expect([focusAt(), requests.map(r => r.path)]).toEqual(['42 handle', [`${BASE}/43/move`]])
+  })
+
+  it('a drop made with a finger puts focus on the request\'s handle though the press left it in the composer', async () => {
+    const w = await mountRows()
+    elsewhere().focus()
+    await drag(w, 44, 120, 'finger')
+    expect(focusAt()).toBe('composer')
+
+    pointer('pointerup', 120)
+    await shown(w, ['44', '42', '43'])
+    await settle()
+    expect(focusAt()).toBe('44 handle')
+    await refuse(w, 44)
+
+    expect([focusAt(), ids(w)]).toEqual(['44 handle', ['42', '43', '44']])
+  })
+
+  it.each(['mouse', 'finger'] as const)('a request\'s move shown while a side is dragged with a %s takes no focus until that drag ends', async (by) => {
+    const w = await mountRows(SIDES)
+    focusOn(w, 44, 'handle')
+    alt('ArrowUp')
+    await shown(w, ['42', '44', '43'])
+    focusOn(w, 43, 'handle')
+    alt('ArrowUp')
+    await dragSide(w, 9306, by)
+
+    await refuse(w, 44)
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointercancel')
+    await settle()
+    expect(focusAt()).toBe('side 9306 handle')
   })
 })
 
