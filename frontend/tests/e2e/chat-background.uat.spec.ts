@@ -541,6 +541,19 @@ test.describe('UAT-18 chat Background section', () => {
     expectNoLeaks(server, [6, 3, 8].map(i => `POST /api/subagent-runs/${runs[i]!.id}/kill`))
   })
 
+  test('a click on the end of a run\'s name, beside its toggle, does not expand the row while the toggle\'s tip is closed (JF-1296)', async ({ page, request }) => {
+    const server = await serve(page, request, { work: [RESEARCH] })
+    await openParent(page, server, { width: 1024, height: 768 })
+    const toggle = rowOf(page, RESEARCH).getByTestId('chat-background-expand')
+    await expect(page.getByRole('tooltip')).toHaveCount(0)
+    // 20 px left of the toggle, inside the 40 px it reaches there while its tip is open. The mouse itself, since a
+    // locator's click waits for whatever covers its target to go.
+    const { x, y, height } = (await toggle.boundingBox())!
+    await page.mouse.click(x - 20, y + height / 2)
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expectNoLeaks(server)
+  })
+
   test('at 700 the rail stays closed, and its toggle carries the running count and names it', async ({ page, request }) => {
     const server = await serve(page, request, { work: ALL_KINDS })
     await openParent(page, server, { width: 700, height: 800 })
