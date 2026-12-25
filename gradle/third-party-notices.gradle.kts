@@ -96,6 +96,8 @@ fun spdx(name: String?, url: String?): String? {
     val gnu = Regex("gnu\\.org/(?:licenses/(?:old-licenses/)?|copyleft/)(agpl|lgpl|lesser|gpl)").find(u)?.groupValues?.get(1)
     return when {
         n.isEmpty() && u.isEmpty() -> null
+        // "Apache 2.0 with Commons Clause" and the Functional Source License's own title both name an open license too.
+        isRestrictive(n) -> name?.trim()
         (has("apache") && n.contains("2")) || u.contains("apache.org/licenses/license-2.0") -> "Apache-2.0"
         n == "mit" || has("mit license") || u.contains("opensource.org/licenses/mit") -> "MIT"
         has("bouncy castle") -> "MIT"
@@ -123,7 +125,7 @@ fun spdx(name: String?, url: String?): String? {
         n == "cc0" || has("cc0") -> "CC0-1.0"
         // A name kept as declared would drop its GNU URL, which the copyleft rule needs; a versionless one serves 3.0.
         gnu != null -> (if (gnu == "lesser") "LGPL" else gnu.uppercase()) + "-" + (Regex("\\d\\.\\d").find(u.substringAfter("gnu.org/"))?.value ?: "3.0")
-        else -> name?.trim()?.takeIf { it.isNotEmpty() } ?: url
+        else -> name?.trim()?.takeIf { it.isNotEmpty() }?.let { if (isRestrictive(u)) "$it ($url)" else it } ?: url
     }
 }
 
@@ -138,21 +140,43 @@ val exceptionRx = Regex("[\\s-]with[\\s-].*?(?=\\s+(?:and|or)\\s|[()]|$)")
 /** Whether one license, an SPDX id or a name as declared, is GPL-family: GPL, LGPL or AGPL, any version, with or without an exception (JF-519). */
 fun isGplFamily(license: String) = gplFamilyRx.containsMatchIn(license.lowercase().replace(exceptionRx, ""))
 
-// npm's UNLICENSED grants no use at all, and noncommercial and source-available licenses restrict how JClaw may use
-// or ship what they cover, whatever it pays. A name spdx() keeps as declared counts as open unless it says otherwise.
+// A license that limits who may use what it covers, for what or where, restricts JClaw whatever it pays (operator,
+// 2026-12-15, JF-673); CC-ND limits changes, not use, and stays open. A license no pattern names counts as open, so one
+// found later joins a line here and a case in licenseRuleFailures(). The patterns read plainName()'s text, and a lookbehind
+// or lookahead keeps out an open license whose name holds the same words.
 val restrictiveRx = Regex(
-    "\\bunlicensed\\b|non-?commercial|\\bcc-by-nc\\b|\\bbusl\\b|business source|polyform|" +
-        "\\bsspl\\b|server side public|\\belastic(-\\d| license)|source[- ]available|oracle technology network",
+    listOf(
+        // No use at all (npm's UNLICENSED), or only study, trial, private or other noncommercial use.
+        "\\bunlicensed\\b|\\bnon ?commercial|\\b(by|cc|sa|license) nc\\b|\\bncgl\\b|\\bnon ?production\\b",
+        "\\b(academic|educational|evaluation|internal|limited|personal|private|research) (use|only)\\b|(?<!zveno )\\b(academic( public)?|evaluation|research|trial) license\\b",
+        "\\baladdin\\b(?! md5)|\\bafpl\\b|prosperity public|peer production|\\bppl\\b|sustainable use|\\bsul \\d|big time public|coqui public model|\\bcpml\\b|\\bs lab license",
+        // Source-available: no competing product or hosted service, or an open license only after some years.
+        "source available|source first license|\\bbusl|business source|\\bbsl ?v?1\\.?1\\b|\\bsspl|server side public|\\belastic (v?\\d|license)|\\belv\\d",
+        "commons ?clause|polyform|functional source|(?<!\\b[cd] )\\bfsl\\b|fair (core|source|use) license|\\bfcl \\d|\\brsal|(camunda|timescale) license|\\bo'?saasy\\b",
+        "(?<!educational |openorb |shared source |talis )community (edition )?license|(?<!oracle )community source license|\\bscsl\\b|unsplash license",
+        // Some purposes or users barred: harm, war, nuclear plants, an acceptable-use policy, a number of users.
+        "(?<![.\\w])json(\\.org)? license|^(licenseref )?json$|\\bjson\\.org/license|hippocratic|\\banti ?996\\b|\\b996\\.?icu\\b|anti ?capitalist",
+        "civilian open source|\\bno ?harm\\b|\\bnon ?violent|\\bnon? military\\b|\\bno nuclear license|nuclear restrictions|\\bcpol\\b|code project open|\\bmvt (license|\\d)",
+        "\\b(open)?rail\\b|responsible ai|\\bllama ?(\\d|license)|\\bgemma\\b|\\b(deepseek|qwen|sam) license|tongyi qianwen|\\bfalcon (llm|\\d)|open weights license",
+        // Tied to one vendor's product or platform, to one purpose, or to use and redistribution without a fee.
+        "amazon software license|android (sdk|software development kit) license|unity companion|livekit model license|microsoft (limited|reference)|\\bms (lpl|lrl|rsl)\\b",
+        "aswf digital assets|\\bc uda\\b|computational use of data|\\biso permission\\b|\\bmmpl\\b|minecraft mod public|unicode (tou|terms of use)|\\bun ?rar\\b",
+        "oracle technology network|\\botn\\b|(java|oracle|sun) (bcl|binary code license)|\\b(free use|no fee|graalvm free) terms\\b|\\b(futc|gftc|nftc)\\b",
+    ).joinToString("|"),
 )
 
-val commercialRx = Regex("\\b(commercial|proprietary)\\b")
+/** A license name, id or URL as [restrictiveRx] reads it: lowercase, "licence" spelled "license", and each run of spaces, hyphens and underscores one space. */
+fun plainName(license: String) = license.lowercase().replace("licence", "license").replace(Regex("[\\s_-]+"), " ").trim()
+
+// An end-user license agreement is a vendor's own terms, as a proprietary license is.
+val commercialRx = Regex("\\b(commercial|proprietary|eula|end[- ]user( software)? licen[cs]e)\\b")
 
 // SPDX gives a LicenseRef- id to any license it does not list, and a commercial or proprietary license may or may not
 // be permissive, so none of these names says what the license allows.
 val closedRx = Regex("licenseref-|${commercialRx.pattern}")
 
-/** Whether one license restricts use, as a noncommercial or source-available one does, whatever is recorded for it. */
-fun isRestrictive(license: String) = restrictiveRx.containsMatchIn(license.lowercase())
+/** Whether one license limits who may use what it covers, for what or where, as a noncommercial or source-available one does, whatever is recorded for it. */
+fun isRestrictive(license: String) = restrictiveRx.containsMatchIn(plainName(license))
 
 /** Whether one license is a LicenseRef- id or a commercial or proprietary one whose name names no restriction: only `permissiveLicenses` can tell it permissive. */
 fun isClosed(license: String) = closedRx.containsMatchIn(license.lowercase()) && !isRestrictive(license)
@@ -1085,6 +1109,7 @@ fun licenseRuleFailures(): List<String> {
             listOfNotNull(spdx("GNU General Public License v3", null), spdx("Commercial License", null)), true, true),
         Alternative("GPL, or MIT only beside a commercial license", listOf("GPL-3.0-only OR (MIT AND LicenseRef-Commercial)"), true, true),
         Alternative("GPL or a source-available LicenseRef id", listOf("GPL-3.0-only OR LicenseRef-Source-Available"), true, true),
+        Alternative("GPL or a vendor's end-user license agreement", listOf("GPL-3.0-only", "Example SDK End User License Agreement"), true, true),
         Alternative("GPL only", listOf("GPL-3.0-only"), true, true),
         Alternative("MIT or a LicenseRef id, the restrictive-only rule's", listOf("MIT OR LicenseRef-Vendor-Redistributable"), false, false),
     ).forEach { a ->
@@ -1110,6 +1135,11 @@ fun licenseRuleFailures(): List<String> {
         Restriction("SSPL or the Elastic License", listOf("SSPL-1.0 OR Elastic-2.0"), true, true),
         Restriction("a commercial license whose name says it is source-available", listOf("Commercial source-available license"), true, true),
         Restriction("MIT together with a noncommercial license", listOf("MIT AND CC-BY-NC-4.0"), true, true),
+        Restriction("MIT together with the JSON License", listOf("(MIT AND JSON)"), true, true),
+        Restriction("MIT or the JSON License", listOf("(MIT OR JSON)"), false, false),
+        Restriction("a name whose noncommercial license only its URL tells", listOfNotNull(spdx("Creative Commons", "https://creativecommons.org/licenses/by-nc/4.0/")), true, true),
+        Restriction("a vendor's end-user license agreement", listOf("Example SDK End User License Agreement"), true, false),
+        Restriction("a vendor's end-user license agreement, abbreviated", listOf("Example SDK EULA"), true, false),
         Restriction("MIT or a commercial license", listOf("MIT OR LicenseRef-Commercial"), false, false),
         Restriction("a commercial license or Apache, as alternatives", listOf("LicenseRef-Commercial", "Apache-2.0"), false, false),
         Restriction("MIT together with Apache or a commercial license", listOf("MIT AND (Apache-2.0 OR LicenseRef-Commercial)"), false, false),
@@ -1123,6 +1153,57 @@ fun licenseRuleFailures(): List<String> {
     }
     expect("copyleft-only: GPL or a proprietary license", copyleftOnly(listOf("GPL-3.0-only OR LicenseRef-NVIDIA-Proprietary")), true)
 
+    // Each limits who may use what it covers, for what or where (JF-673). The SPDX ids are those of its list, neither
+    // OSI-approved nor FSF-free, whose texts do; the rest are names a POM, a package or a model gives.
+    val limitingUse = listOf(
+        "Aladdin", "ASWF-Digital-Assets-1.0", "ASWF-Digital-Assets-1.1", "BSD-3-Clause-No-Military-License", "BSD-3-Clause-No-Nuclear-License",
+        "BSD-3-Clause-No-Nuclear-License-2014", "BUSL-1.1", "C-UDA-1.0", "CC-BY-NC-4.0", "CC-BY-NC-ND-3.0-IGO", "CC-BY-NC-SA-2.0-UK", "CPOL-1.02",
+        "Elastic-2.0", "FSL-1.1-ALv2", "FSL-1.1-MIT", "Hippocratic-2.1", "Hippocratic-3.0-core", "ISO-permission", "JSON", "MMPL-1.0.1", "MS-LPL",
+        "MVT-1.1", "NCGL-UK-2.0", "PolyForm-Noncommercial-1.0.0", "PolyForm-Small-Business-1.0.0", "PPL", "SSPL-1.0", "SUL-1.0", "Unicode-TOU",
+        "UnRAR", "CC BY-NC-SA 4.0", "CC-NC-1.0", "Creative Commons Attribution Non Commercial 4.0 International",
+        "https://creativecommons.org/licenses/by-nc/4.0/", "NVIDIA Source Code License-NC", "Aladdin Free Public License", "AFPL",
+        "The Prosperity Public License 3.0.0", "Peer Production License", "Academic Public License", "Java Research License",
+        "Mistral AI Research License", "JSR-000331 Evaluation License", "Free for personal use", "Research Use Only",
+        "Mistral AI Non-Production License", "Coqui Public Model License 1.0.0", "S-Lab License 1.0", "Snowplow Limited Use License Agreement 1.0",
+        "Sustainable Use License v1.0", "Big Time Public License 2.0.0", "BSL 1.1", "BSL-1.1", "MariaDB BSL v1.1", "Business Source Licence 1.1",
+        "SSPLv1", "ELv2", "Elastic License v2", "https://www.elastic.co/licensing/elastic-license", "PolyForm Shield License 1.0.0", "Commons-Clause",
+        "Apache-2.0 WITH Commons-Clause", "MIT License with Commons Clause", "Commons Clause License Condition v1.0", "RSALv2",
+        "Functional Source License, Version 1.1, Apache 2.0 Future License", "FSL-1.0-Apache-2.0",
+        "Fair Core License, Version 1.0, MIT Future License", "FCL-1.0-ALv2", "Fair Source License v0.9", "Broadleaf Fair Use License Agreement v1.0",
+        "Camunda License 1.0", "FUTO Source First License 1.1", "Confluent Community License", "CockroachDB Community License",
+        "GridGain Community Edition License", "Timescale License Agreement", "Sun Community Source License 3.0", "SCSL", "Unsplash License",
+        "O'Saasy License", "The JSON License", "json.org License", "http://www.json.org/license.html", "Hippocratic License HL3-CORE",
+        "Anti-996 License 1.0", "Anti 996 License Version 1.0 (Draft)", "Anti-Capitalist Software License (v 1.4)", "Civilian Open Source License",
+        "Do No Harm License", "Cooperative Non-Violent Public License v7", "BSD-3-Clause-No-Military", "Sun BSD-Style with Nuclear Restrictions",
+        "Code Project Open License (CPOL) 1.02", "MVT License 1.1", "BigScience RAIL License v1.0", "bigscience-bloom-rail-1.0",
+        "CreativeML Open RAIL-M", "bigcode-openrail-m", "openrail++", "Llama 3.1 Community License Agreement", "llama3.3", "LLaMA License Agreement",
+        "Gemma Terms of Use", "DeepSeek License Agreement v1.0", "TII Falcon LLM License", "Qwen LICENSE AGREEMENT",
+        "Tongyi Qianwen License Agreement", "SAM License", "Responsible AI Source Code License v1.1", "LTXV Open Weights License",
+        "Amazon Software License", "Android Software Development Kit License", "Unity Companion License", "LiveKit Model License Agreement",
+        "Microsoft Limited Public License", "Microsoft Limited Reciprocal License (Ms-LRL)", "Microsoft Reference Source License (Ms-RSL)",
+        "UnRar License", "Computational Use of Data Agreement v1.0", "Oracle Binary Code License Agreement for Java SE", "Sun BCL SDK 6.0",
+        "OTN Early Adopter Development License", "Oracle Free Use Terms and Conditions (FUTC)", "GraalVM Free Terms and Conditions (GFTC)",
+        "Oracle No-Fee Terms and Conditions",
+    )
+    // Each is open, though its name or id holds words or letters a restriction's does. CC-ND limits changes, not use.
+    val open = listOf(
+        "BSL-1.0", "BSL", "Boost Software License 1.0", "SEE LICENSE IN LICENSE.json", "license.json", "See the package.json license field",
+        "Fastjson License", "The JSON-java Public Domain notice",
+        "D-FSL-1.0", "C-FSL-1.1", "Aladdin MD5 License", "CC-BY-ND-4.0", "CC-BY-SA-4.0",
+        "Creative Commons Attribution No Derivatives 4.0 International", "MS-PL", "MS-RL", "Microsoft Public License (Ms-PL)", "ECL-2.0",
+        "Educational Community License v2.0", "The Talis Community License", "Microsoft Shared Source Community License",
+        "OpenORB Community License 1.0", "Zveno Research License", "Oracle Community Source License v1.0", "CDLA-Permissive-2.0",
+        "Community Data License Agreement Permissive 2.0", "AFL-3.0", "Academic Free License v3.0", "NPOSL-3.0",
+        "Non-Profit Open Software License 3.0", "OCLC Research Public License 2.0", "BSD-3-Clause-No-Nuclear-Warranty",
+        "BSD 3-clause License w/nuclear disclaimer", "Unicode-DFS-2016", "SQLite Blessing",
+    )
+    for ((names, limits) in listOf(limitingUse to true, open to false)) {
+        for (name in names) {
+            expect("restrictive-only: $name, whatever is recorded for it", restrictiveOnly(listOf(name), permissive = limits), limits)
+            expect("restrictive-only: $name, as a POM's license name", restrictiveOnly(listOfNotNull(spdx(name, null)), permissive = limits), limits)
+        }
+    }
+
     listOf(
         Triple("GNU Public License", "https://www.gnu.org/licenses/gpl-3.0.html", "GPL-3.0"),
         Triple(null, "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html", "LGPL-2.1"),
@@ -1131,6 +1212,12 @@ fun licenseRuleFailures(): List<String> {
         Triple("EPL 2.0 OR GPL 2.0 with Classpath Exception", null, "EPL-2.0 OR GPL-2.0-with-classpath-exception"),
         Triple("GNU General Public License, version 2 with the GNU Classpath Exception", null, "GPL-2.0-with-classpath-exception"),
         Triple("Apache License, Version 2.0", "https://www.gnu.org/licenses/gpl-3.0.html", "Apache-2.0"),
+        Triple("Apache License 2.0 with Commons Clause", null, "Apache License 2.0 with Commons Clause"),
+        Triple("BSD 3-Clause No Military License", null, "BSD 3-Clause No Military License"),
+        Triple("BSD 3-clause License w/nuclear disclaimer", null, "BSD-3-Clause"),
+        Triple("Creative Commons", "https://creativecommons.org/licenses/by-nc/4.0/", "Creative Commons (https://creativecommons.org/licenses/by-nc/4.0/)"),
+        Triple("Creative Commons", "https://creativecommons.org/licenses/by-nd/4.0/", "Creative Commons"),
+        Triple("Public Domain", "https://github.com/stleary/JSON-java/blob/master/LICENSE", "Public Domain"),
     ).forEach { (name, url, expected) -> expect("spdx($name, $url)", spdx(name, url), expected) }
 
     val shipped = listOf(
