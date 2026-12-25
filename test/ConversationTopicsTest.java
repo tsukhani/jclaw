@@ -546,6 +546,44 @@ class ConversationTopicsTest extends UnitTest {
     }
 
     @Test
+    void aTurnsEndTheReloadHasCopiedIsLeftToItByItsListener() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.END_KEPT, ReloadStep.ENDS_COPIED)) {
+            var reloaded = ConversationTopics.restartForTest(() -> held.endATurnUpTo(ReloadStep.END_KEPT, seeded));
+            held.awaitReached(ReloadStep.ENDS_COPIED);
+            held.letTheTurnMeetTheReloadFrom(ReloadStep.END_KEPT);
+            assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the listener answered it too");
+
+            awaitSummaryStartedBy(seeded.conversationId(), () -> {
+                held.release(ReloadStep.ENDS_COPIED);
+                reloaded.orTimeout(30, TimeUnit.SECONDS).join();
+                held.awaitTheTurn();
+                assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the reload answered it");
+            });
+        }
+        assertThePartWasSummarizedOnce(seeded);
+    }
+
+    @Test
+    void aTurnsEndHeardAsTheReloadTakesTheOthersIsAnsweredByItsListener() {
+        var seeded = seedAPartAfterATopic();
+        try (var held = new HeldReload(ReloadStep.END_HEARD, ReloadStep.END_KEPT, ReloadStep.ENDS_COPIED)) {
+            var reloaded = ConversationTopics.restartForTest(() -> held.endATurnUpTo(ReloadStep.END_HEARD, seeded));
+            held.awaitReached(ReloadStep.ENDS_COPIED);
+            held.letTheTurnMeetTheReloadFrom(ReloadStep.END_HEARD);
+            held.release(ReloadStep.ENDS_COPIED);
+            reloaded.orTimeout(30, TimeUnit.SECONDS).join();
+            assertNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the reload had not copied it");
+
+            awaitSummaryStartedBy(seeded.conversationId(), () -> {
+                held.letTheTurnGoOnFrom(ReloadStep.END_KEPT);
+                assertNotNull(ConversationTopics.quietCheckDueInForTest(seeded.conversationId()), "the turn's end was lost");
+            });
+        }
+        assertThePartWasSummarizedOnce(seeded);
+    }
+
+    @Test
     void aConversationWithNoTopicsIsNotWorkedOnAtItsTurnsEndsAfterARestart() {
         var seeded = seed(withCompactionModel(), longAgo(), 6);
 
@@ -1423,6 +1461,7 @@ class ConversationTopicsTest extends UnitTest {
         private final Map<ReloadStep, CountDownLatch> reached = new EnumMap<>(ReloadStep.class);
         private final Map<ReloadStep, CountDownLatch> released = new EnumMap<>(ReloadStep.class);
         private CompletableFuture<Boolean> turn = CompletableFuture.completedFuture(true);
+        private volatile Thread turnsThread;
 
         HeldReload(ReloadStep... steps) {
             for (var step : steps) {
@@ -1448,6 +1487,7 @@ class ConversationTopicsTest extends UnitTest {
         /** Ends a turn of the conversation on a thread of its own, and returns once it is held at {@code step}. */
         void endATurnUpTo(ReloadStep step, Seeded seeded) {
             turn = RaceFixture.fork(() -> {
+                turnsThread = Thread.currentThread();
                 endATurn(seeded);
                 return true;
             });
@@ -1457,6 +1497,20 @@ class ConversationTopicsTest extends UnitTest {
         /** Releases the turn's thread held at {@code step}, and returns once its end is heard. */
         void letTheTurnGoOnFrom(ReloadStep step) {
             release(step);
+            awaitTheTurn();
+        }
+
+        /**
+         * Releases the turn's thread held at {@code step} while the reload is held at {@link ReloadStep#ENDS_COPIED},
+         * and returns once it waits for the reload, or got past it: is held at a later step, or is done.
+         */
+        void letTheTurnMeetTheReloadFrom(ReloadStep step) {
+            release(step);
+            AwaitFixture.await().until(() -> turnsThread.getState() == Thread.State.BLOCKED || turn.isDone()
+                    || step == ReloadStep.END_HEARD && reached.get(ReloadStep.END_KEPT).getCount() == 0);
+        }
+
+        void awaitTheTurn() {
             turn.orTimeout(30, TimeUnit.SECONDS).join();
         }
 

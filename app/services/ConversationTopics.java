@@ -360,6 +360,7 @@ public final class ConversationTopics {
                         List<Long> heard;
                         synchronized (ENDED_IN_RELOAD) {
                             heard = List.copyOf(ENDED_IN_RELOAD);
+                            at(ReloadStep.ENDS_COPIED);
                             ENDED_IN_RELOAD.clear();
                         }
                         heard.forEach(ConversationTopics::turnEnded);
@@ -413,7 +414,9 @@ public final class ConversationTopics {
         /** On the publisher's thread: the end is kept, and its listener has not yet looked whether the reload ended. */
         END_KEPT,
         /** On the reload's thread: it has ended, and has not yet taken the ends kept for it. */
-        RELOAD_ENDED
+        RELOAD_ENDED,
+        /** On the reload's thread, holding the lock on the ends kept: it has copied them, and not cleared them yet. */
+        ENDS_COPIED
     }
 
     private static volatile @Nullable Consumer<ReloadStep> reloadStepHook;
