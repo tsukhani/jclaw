@@ -729,7 +729,7 @@ Changes apply to the next document read; no restart needed.
 
 ## Image Captioning
 
-The vision analogue of Transcription: non-vision chat models get a short **text description** of an uploaded image before it reaches the LLM, and of a picture a tool returns, such as a screenshot. Vision-capable models still receive the image natively. JClaw transcodes an uploaded image in WebP or another format to PNG first so every backend can read it.
+The vision analogue of Transcription: non-vision chat models get a short **text description** of an uploaded image before it reaches the LLM, and of a picture a tool returns, such as a screenshot or an image `generate_image` drew. Vision-capable models still receive the image natively. JClaw transcodes an uploaded image in WebP or another format to PNG first so every backend can read it.
 
 JClaw offers a master toggle, then a backend radio group:
 

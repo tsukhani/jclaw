@@ -138,7 +138,8 @@ public class ToolRegistry {
         public boolean dispatched() { return outcome == Outcome.DISPATCHED; }
         /** JCLAW-228: a tool ({@code generate_image}) that produced an image to inline on the
          *  assistant turn. The commit path ({@link ParallelToolExecutor}) attaches it to
-         *  the assistant message via {@link AgentExecutionSink}; the model still sees {@code text}. */
+         *  the assistant message via {@link AgentExecutionSink}; the model gets {@code text}, and the image too once
+         *  {@link #withModelImages} adds it. */
         public static ToolResult withImage(String text, @Nullable String structuredJson,
                                            @Nullable GeneratedAttachment image) {
             return new ToolResult(text, structuredJson, image == null ? List.of() : List.of(image), null);

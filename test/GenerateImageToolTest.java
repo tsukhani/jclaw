@@ -56,11 +56,18 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         AtomicDirSwap.deleteRecursive(AgentService.workspacePath(AGENT));
     }
 
+    /** An agent with a workspace, where a generated image's copy for the model goes. */
+    private static Agent agent() {
+        var agent = new Agent();
+        agent.name = AGENT;
+        return agent;
+    }
+
     @Test
     void toolGeneratesImageAndCarriesItOnTheResult() {
         replicateBackend(true);
 
-        var result = new GenerateImageTool().executeRich("{\"prompt\":\"a red bicycle\"}", new Agent());
+        var result = new GenerateImageTool().executeRich("{\"prompt\":\"a red bicycle\"}", agent());
 
         assertEquals(1, result.attachments().size(),
                 "a successful generation must carry the image on the result");
@@ -77,7 +84,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         replicateBackend(true);
 
         var result = new GenerateImageTool().executeRich(
-                "{\"prompt\":\"a kite\",\"aspect_ratio\":\"16:9\"}", new Agent());
+                "{\"prompt\":\"a kite\",\"aspect_ratio\":\"16:9\"}", agent());
 
         var meta = result.attachments().get(0).metadata();
         assertTrue(meta.contains("\"width\":1536"), meta);
@@ -199,7 +206,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
         replicateBackend(true);
 
         var result = new GenerateImageTool().executeRich(
-                "{\"prompt\":\"a lighthouse\",\"model\":\"" + CATALOGED + "\"}", new Agent());
+                "{\"prompt\":\"a lighthouse\",\"model\":\"" + CATALOGED + "\"}", agent());
 
         assertEquals(1, result.attachments().size(), result.text());
         assertEquals(List.of("/models/" + CATALOGED + "/predictions"), predictionPaths());
@@ -213,7 +220,7 @@ class GenerateImageToolTest extends TransactionalUnitTest {
     void omittingModelUsesTheConfiguredOne() {
         replicateBackend(true);
 
-        var result = new GenerateImageTool().executeRich("{\"prompt\":\"a lighthouse\"}", new Agent());
+        var result = new GenerateImageTool().executeRich("{\"prompt\":\"a lighthouse\"}", agent());
 
         assertEquals(1, result.attachments().size(), result.text());
         assertEquals(List.of("/models/" + CONFIGURED + "/predictions"), predictionPaths());

@@ -3,6 +3,9 @@ package services;
 import agents.ToolImages;
 import agents.ToolImages.TakenIn;
 import jakarta.persistence.Query;
+import models.Message;
+import models.MessageAttachment;
+import models.MessageRole;
 import play.db.jpa.JPA;
 
 import java.io.IOException;
@@ -60,6 +63,33 @@ public final class ToolImageDeletion {
                 Object[].class);
         bind.accept(query);
         deleteTakenAfterCommit(TakenIn.TASK_RUN, query.getResultList());
+    }
+
+    /**
+     * Deletes the copy of {@code attachment}, an image a tool drew, that its call saved for the model, once the caller's
+     * transaction commits: the chat offers to delete the image from the workspace, and freeing only the attachment's
+     * file would leave the picture there. The call's result names the copy, and is the first tool row after the call's
+     * own, as {@code ParallelToolExecutor} stores the two together. One on any other row, as an upload is, has none.
+     */
+    public static void deleteCopyForModelAfterCommit(MessageAttachment attachment) {
+        var call = attachment.message;
+        if (call.toolCalls == null) return;
+        var conversation = call.conversation;
+        Message result = Message.find("conversation = ?1 AND role = ?2 AND id > ?3 ORDER BY id", conversation,
+                MessageRole.TOOL.value, call.id).first();
+        if (result == null || result.content == null) return;
+        var agentName = conversation.agent.name;
+        var conversationId = conversation.id;
+        var text = result.content;
+        Tx.afterCommit(() -> {
+            try {
+                ToolImages.deleteNamed(AgentService.workspacePath(agentName), conversationId, text);
+            } catch (IOException | SecurityException e) {
+                EventLogger.warn("tool", agentName, null,
+                        "A deleted image's copy for the model was not deleted from %s/%s: %s".formatted(agentName,
+                                ToolImages.FOLDER, e.getMessage()));
+            }
+        });
     }
 
     /** {@code rows}, each an id and the name of the agent whose turn it was, deleted from their workspaces. */

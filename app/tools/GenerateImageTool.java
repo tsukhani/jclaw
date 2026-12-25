@@ -3,6 +3,7 @@ package tools;
 import agents.GeneratedAttachment;
 import agents.ToolAction;
 import agents.ToolContext;
+import agents.ToolImages;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -28,7 +29,7 @@ import java.util.Objects;
  * ride back on the {@link ToolRegistry.ToolResult}; the tool-call commit path
  * ({@code agents.ParallelToolExecutor}) inlines them on the assistant turn that called the tool as a
  * {@code generated=true} {@code MessageAttachment} (JCLAW-227), so the user sees the image in chat the
- * same way an uploaded one renders.
+ * same way an uploaded one renders. The model gets it as it gets any tool's image, through {@link ToolImages}.
  *
  * <p>Default-OFF per agent ({@code ToolRegistry.computeDisabledTools}) — image generation can cost
  * money / hit rate limits, so an operator opts each agent in via the agent editor.
@@ -97,8 +98,8 @@ public class GenerateImageTool implements ToolRegistry.Tool {
                                 SchemaKeys.DESCRIPTION, "Optional filename, relative to your workspace, to also write "
                                         + "the image to (e.g. \"tea.png\"). Use this whenever you need the file "
                                         + "afterwards — to attach it, send it, or pass it to a command. Without it "
-                                        + "the image is only shown inline and NO file exists on disk; do not go "
-                                        + "looking for one."),
+                                        + "the only file is the copy in tool-images/ that the result names, which is "
+                                        + "deleted with this conversation or task run; do not go looking for another."),
                         ARG_MODEL, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                                 SchemaKeys.DESCRIPTION, "Optional model for this image only, as a Replicate owner/name "
                                         + "slug (e.g. \"black-forest-labs/flux-kontext-pro\"). Works only when the image "
@@ -184,18 +185,20 @@ public class GenerateImageTool implements ToolRegistry.Tool {
             // the chat UI); the model never receives its URL. Say so explicitly: a model that
             // "helpfully" re-embeds the image with markdown/HTML has to invent a URL, which resolves to
             // nothing and renders as a broken-image link in the reply. Telling it the image is already
-            // shown removes the incentive to embed.
+            // shown removes the incentive to embed. Whether the model can see it is not said here: the
+            // turn may yet send this text to a fallback without vision, so each request says that itself.
             var text = "Image generated and displayed to the user inline. It is already shown — do not "
                     + "re-embed or link it in your reply (no markdown image syntax, no HTML <img> tag); "
-                    + "just acknowledge or describe it in words.";
+                    + "refer to it in words.";
             if (savedPath != null) {
                 // State the path explicitly: this is the only thing that stops a caller
                 // that needs a file from guessing at one.
-                text += " Also saved to " + savedPath + " — use exactly that path; no other "
-                        + "copy of this image exists on disk.";
+                text += " Also saved to " + savedPath + " — use exactly that path when you need the file.";
             }
-            return ToolRegistry.ToolResult.withImage(text, null,
-                    new GeneratedAttachment(image.bytes(), image.mimeType(), metadata));
+            var received = ToolImages.save(agent, name(), image.bytes(), image.mimeType());
+            return ToolRegistry.ToolResult.withImage(received.appendTo(text), null,
+                            new GeneratedAttachment(image.bytes(), image.mimeType(), metadata))
+                    .withModelImages(received.images());
         } catch (ImageGenerationException e) {
             return ToolRegistry.ToolResult.text("Image generation failed: " + e.getMessage());
         }

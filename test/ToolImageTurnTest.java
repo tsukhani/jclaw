@@ -32,6 +32,7 @@ import mcp.McpToolAdapter;
 import mcp.McpToolDef;
 import models.Agent;
 import models.AgentSkillAllowedTool;
+import models.AgentToolConfig;
 import models.Conversation;
 import models.McpServer;
 import models.Message;
@@ -60,6 +61,7 @@ import services.transcription.FfmpegProcess;
 import services.transcription.PendingTranscripts;
 import services.video.FrameSampler;
 import services.video.MultiImageVideoAdapter;
+import tools.GenerateImageTool;
 import utils.AppClock;
 import utils.CircuitBreakers;
 
@@ -108,7 +110,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * JF-838, JF-852: a fallback gets the turn's images, audio and whole clips only as its model takes them. JF-866: a
  * conversation picked to another model gets its clips as that model takes them, not as the agent's own model would.
  * JF-1041: the next turn gets a clip as the turn before did, without asking the dedicated video model or running ffprobe
- * or ffmpeg again.
+ * or ffmpeg again. JF-1001: a picture {@code generate_image} drew reaches the model as an MCP tool's does.
  */
 class ToolImageTurnTest extends UnitTest {
 
@@ -2247,6 +2249,181 @@ class ToolImageTurnTest extends UnitTest {
         return message;
     }
 
+    // --- a generated image (JF-1001) ---
+
+    @Test
+    void aStreamedTurnSendsAModelWithVisionTheImageItGenerated() throws IOException {
+        script.addAll(List.of(json(drawCall()), json(reply("A red bicycle."))));
+        var convo = seedDrawingConversation(provider);
+
+        var events = new ArrayList<EventLogger.Captured>();
+        var outcome = captured(events, () -> withImageBackend(png, () -> streamed(convo)));
+
+        assertEquals(replied(convo, "A red bicycle."), outcome);
+        assertEquals(2, bodies.size());
+        var file = generatedFile(convo);
+        assertEquals(pictureCarrier("Image from generate_image, saved as \"%s\" (40x30 pixels). ".formatted(file)
+                + WARNING), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(List.of("user: " + ASK, "assistant: ", "tool: " + DRAWN + "\n" + fileLine(file),
+                "assistant: A red bicycle."), rows(convo.id));
+        assertAttachedOnce(convo, png);
+        assertNoImageBytesIn(events, convo.id);
+    }
+
+    @Test
+    void aSyncTurnSendsAModelWithVisionTheImageItGenerated() {
+        script.addAll(List.of(json(drawCall()), json(reply("A red bicycle."))));
+        var convo = seedDrawingConversation(provider);
+
+        var result = new AtomicReference<AgentRunner.RunResult>();
+        var events = EventLogger.captureForTest(() -> result.set(
+                withImageBackend(png, () -> AgentRunner.run(convo.agent, convo, ASK))));
+
+        assertEquals("A red bicycle.", result.get().response());
+        assertEquals(2, bodies.size());
+        var file = generatedFile(convo);
+        assertEquals(pictureCarrier("Image from generate_image, saved as \"%s\" (40x30 pixels). ".formatted(file)
+                + WARNING), messageAfterTheToolResult(bodies.get(1)));
+        assertAttachedOnce(convo, png);
+        assertNoImageBytesIn(events, convo.id);
+    }
+
+    @Test
+    void aGeneratedImageOverTheEdgeIsSentScaledWithTheFactorBackToTheOriginal() throws IOException {
+        png = png(2 * ToolImages.MAX_EDGE, ToolImages.MAX_EDGE);
+        script.addAll(List.of(json(drawCall()), json(reply("A red bicycle."))));
+        var convo = seedDrawingConversation(provider);
+
+        withImageBackend(png, () -> streamed(convo));
+
+        var file = generatedFile(convo);
+        assertEquals(pictureCarrier(("Image from generate_image, saved as \"%s\": shown at 1568x784 of its 3136x1568 "
+                + "pixels, so multiply a position in it by 2.000 for the same point in the original. ").formatted(file)
+                + WARNING), messageAfterTheToolResult(bodies.get(1), 1568, 784));
+        assertAttachedOnce(convo, png);
+        assertArrayEquals(png, Files.readAllBytes(AgentService.workspacePath(convo.agent.name).resolve(file)));
+    }
+
+    @Test
+    void aModelWithoutVisionGetsACaptionOfTheImageItGenerated() {
+        var captionRequests = captionServer();
+        script.addAll(List.of(json(drawCall()), json(reply("A red bicycle."))));
+        var convo = seedDrawingConversation(blindProvider);
+
+        var outcome = withCaptionProvider(() -> withImageBackend(png, () -> streamed(convo)));
+
+        assertEquals(replied(convo, "A red bicycle."), outcome);
+        assertEquals(userMessage(("Caption of the image from generate_image, saved as \"%s\" (written by a captioning "
+                + "model, as the image itself is not sent here). %s The caption: %s").formatted(generatedFile(convo),
+                WARNING, CAPTION)), messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(0, imageParts(bodies.get(1)));
+        assertEquals(1, captionRequests.size(), "captioned once");
+        assertAttachedOnce(convo, png);
+    }
+
+    @Test
+    void aModelWithoutVisionOrCaptionsIsToldItCannotViewTheImageItGeneratedAndWhereItsFileIs() {
+        script.addAll(List.of(json(drawCall()), json(reply("Here it is."))));
+        var convo = seedDrawingConversation(blindProvider);
+
+        var outcome = withImageBackend(png, () -> streamed(convo));
+
+        assertEquals(replied(convo, "Here it is."), outcome);
+        assertEquals(userMessage("The image from generate_image, saved as \"%s\", is not shown: you cannot view pictures, "
+                .formatted(generatedFile(convo)) + "so you cannot know what it shows."),
+                messageAfterTheToolResult(bodies.get(1)));
+        assertEquals(0, imageParts(bodies.get(1)));
+        assertAttachedOnce(convo, png);
+    }
+
+    @Test
+    void aGeneratedImageWhoseCaptionFailsIsSaidNotToBeShownAndItsFileNamed() {
+        llmServer.createContext("/caption/chat/completions", exchange -> {
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+        });
+        script.addAll(List.of(json(drawCall()), json(reply("Here it is."))));
+        var convo = seedDrawingConversation(blindProvider);
+
+        var outcome = withCaptionProvider(() -> withImageBackend(png, () -> streamed(convo)));
+
+        assertEquals(replied(convo, "Here it is."), outcome);
+        assertEquals(userMessage("The image from generate_image, saved as \"%s\", could not be shown: it is not sent as an "
+                .formatted(generatedFile(convo)) + "image here, and no caption of it could be made."),
+                messageAfterTheToolResult(bodies.get(1)));
+        assertAttachedOnce(convo, png);
+    }
+
+    /** What {@code generate_image} says of an image it drew, ahead of the line naming its file. */
+    private static final String DRAWN = "Image generated and displayed to the user inline. It is already shown — do not "
+            + "re-embed or link it in your reply (no markdown image syntax, no HTML <img> tag); refer to it in words.";
+
+    private static String drawCall() {
+        return toolCall("generate_image", "{\\\"prompt\\\":\\\"a red bicycle\\\"}");
+    }
+
+    /** A conversation of an agent granted {@code generate_image}, the one tool there is. */
+    private Conversation seedDrawingConversation(String agentProvider) {
+        ToolRegistryFixture.publishForTest(List.of(new GenerateImageTool()));
+        var convo = seedConversation(agentProvider);
+        Tx.run(() -> {
+            var grant = new AgentToolConfig();
+            grant.agent = Agent.findById(convo.agent.id);
+            grant.toolName = "generate_image";
+            grant.enabled = true;
+            grant.save();
+        });
+        ToolRegistry.invalidateDisabledToolsCache(convo.agent);
+        return convo;
+    }
+
+    /** {@code body} with Replicate, answered by {@link #llmServer}, as the image backend, drawing {@code image}. */
+    private <T> T withImageBackend(byte[] image, Supplier<T> body) {
+        var base = "http://127.0.0.1:" + llmServer.getAddress().getPort() + "/images";
+        llmServer.createContext("/images/", exchange -> {
+            var drawn = exchange.getRequestURI().getPath().endsWith("/drawn.png");
+            var reply = drawn ? image : ("{\"status\":\"succeeded\",\"output\":[\"" + base + "/drawn.png\"]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", drawn ? "image/png" : "application/json");
+            exchange.sendResponseHeaders(200, reply.length);
+            exchange.getResponseBody().write(reply);
+            exchange.close();
+        });
+        return withConfig("imagegen.provider", "replicate", () -> withConfig("provider.replicate.baseUrl", base,
+                () -> withConfig("provider.replicate.apiKey", "test-key", body)));
+    }
+
+    /** The one image {@code generate_image} saved for the model, named for the turn's conversation. */
+    private static String generatedFile(Conversation convo) {
+        return savedFile(convo, "generate_image");
+    }
+
+    private static JsonObject userMessage(String content) {
+        var message = new JsonObject();
+        message.addProperty("role", "user");
+        message.addProperty("content", content);
+        return message;
+    }
+
+    /** A user message of {@code label}, then an image, as {@link #messageAfterTheToolResult} gives one. */
+    private static JsonObject pictureCarrier(String label) {
+        var image = JsonParser.parseString("{\"type\":\"image_url\",\"image_url\":{\"url\":\"IMAGE\"}}").getAsJsonObject();
+        return userParts(label, image);
+    }
+
+    /** The chat draws one picture for the conversation, the call's own attachment, whose bytes are {@code image}. */
+    private static void assertAttachedOnce(Conversation convo, byte[] image) {
+        Tx.run(() -> {
+            List<MessageAttachment> attachments =
+                    MessageAttachment.find("message.conversation.id = ?1", convo.id).fetch();
+            assertEquals(1, attachments.size());
+            var attachment = attachments.getFirst();
+            assertEquals(List.of(true, MessageAttachment.KIND_IMAGE, "image/png"),
+                    List.of(attachment.generated, attachment.kind, attachment.mimeType));
+            assertArrayEquals(image, AttachmentService.readBytes(attachment));
+        });
+    }
+
     // --- the next turn's route ---
 
     @Test
@@ -2653,12 +2830,16 @@ class ToolImageTurnTest extends UnitTest {
 
     /** The one image the MCP tool saved, named for the turn's conversation, as its path in the workspace. */
     private static String savedFile(Conversation convo) {
+        return savedFile(convo, "jf828[0-9a-f]{8}-snap");
+    }
+
+    private static String savedFile(Conversation convo, String stem) {
         var folder = AgentService.workspacePath(convo.agent.name).resolve("tool-images");
         try (var files = Files.list(folder)) {
             var all = files.toList();
             assertEquals(1, all.size(), "files in " + folder + ": " + all);
             var name = all.getFirst().getFileName().toString();
-            assertTrue(name.matches("jf828[0-9a-f]{8}-snap-\\d+-\\d+-c" + convo.id + "\\.png"), name);
+            assertTrue(name.matches(stem + "-\\d+-\\d+-c" + convo.id + "\\.png"), name);
             return "tool-images/" + name;
         } catch (IOException e) {
             throw new AssertionError(e);
@@ -2689,6 +2870,11 @@ class ToolImageTurnTest extends UnitTest {
      * and then replaced by {@code IMAGE}, so the rest compares whole.
      */
     private static JsonObject messageAfterTheToolResult(String body) {
+        return messageAfterTheToolResult(body, 40, 30);
+    }
+
+    /** {@link #messageAfterTheToolResult(String)} for an image sent at this size. */
+    private static JsonObject messageAfterTheToolResult(String body, int width, int height) {
         var messages = messages(body);
         for (var i = messages.size() - 2; i >= 0; i--) {
             var message = messages.get(i).getAsJsonObject();
@@ -2698,7 +2884,7 @@ class ToolImageTurnTest extends UnitTest {
                 for (var part : next.getAsJsonArray("content")) {
                     var image = part.getAsJsonObject().getAsJsonObject("image_url");
                     if (image == null) continue;
-                    assertJpegOfSize(image.get("url").getAsString(), 40, 30);
+                    assertJpegOfSize(image.get("url").getAsString(), width, height);
                     image.addProperty("url", "IMAGE");
                 }
             }

@@ -42,6 +42,12 @@ describe('mcpImageFiles (JF-840)', () => {
     expect(mcpImageFiles(calls)).toEqual(['tool-images/shots-snap-1700000000000-1-c42.png'])
   })
 
+  it('leaves out an image `generate_image` drew, which the chat shows from the call\'s own attachment (JF-1001)', () => {
+    const drawn = { ...call('c1', `Image generated.\n${line('tool-images/generate_image-1700000000000-1-c42.png')}`), name: 'generate_image' }
+    expect(mcpImageFiles([drawn, call('c2', line('tool-images/shots-snap-1700000000000-2-c42.png'))]))
+      .toEqual(['tool-images/shots-snap-1700000000000-2-c42.png'])
+  })
+
   it('reads a call again when its result text changes', () => {
     const tc = call('c1', 'Working')
     expect(mcpImageFiles([tc])).toEqual([])

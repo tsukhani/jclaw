@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.Map;
 
 /**
  * The workspace-save path added to {@code generate_image} / {@code generate_audio}
@@ -55,16 +56,23 @@ class GeneratedMediaFileTest extends UnitTest {
      * that the option exists and that nothing is written without it.
      */
     @Test
-    void bothToolsAdvertiseTheSaveOption() {
-        for (var params : new Object[]{new GenerateImageTool().parameters(),
-                new GenerateAudioTool().parameters()}) {
-            var json = params.toString();
-            assertTrue(json.contains("save_to"),
-                    "the save option must be in the schema or the model cannot use it: " + json);
-            assertTrue(json.contains("NO file exists on disk"),
-                    "the schema must say a file is NOT written by default — the agent that "
-                            + "assumed otherwise went hunting the filesystem: " + json);
-        }
+    void theAudioSchemaSaysNoFileIsWrittenWithoutTheSaveOption() {
+        var json = new GenerateAudioTool().parameters().toString();
+        assertTrue(json.contains("save_to"),
+                "the save option must be in the schema or the model cannot use it: " + json);
+        assertTrue(json.contains("NO file exists on disk"),
+                "the schema must say a file is NOT written by default — the agent that "
+                        + "assumed otherwise went hunting the filesystem: " + json);
+    }
+
+    @Test
+    void theImageSchemaSaysWhereTheOnlyCopyIsWithoutTheSaveOption() {
+        var properties = (Map<?, ?>) new GenerateImageTool().parameters().get("properties");
+        assertEquals("Optional filename, relative to your workspace, to also write the image to (e.g. \"tea.png\"). Use "
+                + "this whenever you need the file afterwards — to attach it, send it, or pass it to a command. Without "
+                + "it the only file is the copy in tool-images/ that the result names, which is deleted with this "
+                + "conversation or task run; do not go looking for another.",
+                ((Map<?, ?>) properties.get("save_to")).get("description"));
     }
 
     /**

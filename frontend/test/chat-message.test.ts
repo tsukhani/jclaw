@@ -1202,6 +1202,16 @@ describe('ChatMessage tool images (JF-840)', () => {
     }
   })
 
+  it('shows an image `generate_image` drew once, as the call\'s own attachment (JF-1001)', async () => {
+    const reply = msg({ id: 12, role: 'assistant', content: 'A red bicycle.',
+      attachments: [{ uuid: 'u-bicycle', originalFilename: 'image.png', mimeType: 'image/png', sizeBytes: 2048, kind: 'IMAGE', generated: true }],
+      toolCalls: [{ id: 'c3', name: 'generate_image', icon: 'image', arguments: '{}',
+        resultText: 'Image generated.\n[Tool image saved in your workspace: tool-images/generate_image-1765190400000-1-c42.png]' }] })
+    const c = await mountSuspended(ChatMessage, { props: props(reply, { agentId: 7 }) })
+    expect(c.findAll('img').map(i => i.attributes('src'))).toEqual(['/api/attachments/u-bicycle'])
+    expect(blocks(c)).toEqual(['text "A red bicycle."'])
+  })
+
   it('leaves a subagent run\'s reply, and one shown with no agent, as the model wrote it', async () => {
     const inRun = await mountSuspended(ChatMessage, {
       props: props(withImage, { agentId: 7, runSlice: { runId: 1, position: 'last', collapsed: false } }),

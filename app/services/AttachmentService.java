@@ -306,14 +306,16 @@ public final class AttachmentService {
 
     /**
      * Flags {@code att}'s row deleted, which keeps its prompt and provenance (JCLAW-209), and once that commits frees
-     * its bytes ({@link #deleteFilesAfterCommit}) and tells every view of its conversation
-     * ({@link NotificationBus#BUS_ATTACHMENT_DELETED}); false, with nothing done or told, when it already was.
+     * its bytes ({@link #deleteFilesAfterCommit}, and a generated image's copy for the model) and tells every view of
+     * its conversation ({@link NotificationBus#BUS_ATTACHMENT_DELETED}); false, with nothing done or told, when it
+     * already was.
      */
     public static boolean markDeleted(MessageAttachment att) {
         if (att.deleted) return false;
         att.deleted = true;
         att.save();
         deleteFilesAfterCommit(List.of(att));
+        ToolImageDeletion.deleteCopyForModelAfterCommit(att);
         NotificationBus.publishDetachedAfterCommit(NotificationBus.BUS_ATTACHMENT_DELETED,
                 Map.of("conversationId", att.message.conversation.id, "uuid", att.uuid));
         return true;

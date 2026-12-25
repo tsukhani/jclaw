@@ -59,10 +59,10 @@ import java.util.regex.Pattern;
 
 /**
  * The images a turn's tools returned, on their way to the model (JF-828): an MCP tool's {@code image} parts
- * ({@code mcp.McpToolAdapter}) and the {@code browser} and {@code chrome_control} screenshots. They share one path:
- * the tool's result carries {@link ToolImage}s, {@link ParallelToolExecutor} hands each committed round here, and each
- * request the turn builds after that gets them back from {@link #weave}, never the working message list, the pruner,
- * compaction or a stored row.
+ * ({@code mcp.McpToolAdapter}), the {@code browser} and {@code chrome_control} screenshots, and what
+ * {@code generate_image} drew. They share one path: the tool's result carries {@link ToolImage}s,
+ * {@link ParallelToolExecutor} hands each committed round here, and each request the turn builds after that gets them
+ * back from {@link #weave}, never the working message list, the pruner, compaction or a stored row.
  *
  * <p>{@link #weave} places one user message after each round's last tool result, found by call id: the round's
  * images as {@code image_url} parts for a model with vision, else their captions. A user message rather than a tool
@@ -94,11 +94,11 @@ public final class ToolImages {
     public static final int MAX_PER_CALL = 4;
     public static final int MAX_RESULTS_WITH_PIXELS = 3;
     /**
-     * Where a tool saves an image, in the agent's workspace: an MCP tool's, and the {@code browser} and
-     * {@code chrome_control} screenshots. One saved in a conversation's or a task run's turn is named for it, and
-     * deleted with it ({@code services.ToolImageDeletion}): the chat draws a conversation's from this file, and by the
-     * operator's rule (JF-854) a task run's goes with its run, even one a delivered reply embeds in a chat. One saved
-     * in a turn with neither, as an eval capture's, is kept.
+     * Where a tool saves an image, in the agent's workspace: an MCP tool's, the {@code browser} and
+     * {@code chrome_control} screenshots, and {@code generate_image}'s. One saved in a conversation's or a task run's
+     * turn is named for it, and deleted with it ({@code services.ToolImageDeletion}): the chat draws a conversation's
+     * from this file, and by the operator's rule (JF-854) a task run's goes with its run, even one a delivered reply
+     * embeds in a chat. One saved in a turn with neither, as an eval capture's, is kept.
      */
     public static final String FOLDER = "tool-images";
     /** An image whose part to be shown is larger is refused unread: decoding one takes seconds even subsampled. */
@@ -483,6 +483,25 @@ public final class ToolImages {
             return deleted;
         } catch (NoSuchFileException _) {
             return 0;
+        }
+    }
+
+    /**
+     * Deletes from {@link #FOLDER} of {@code workspace} each image a turn of conversation {@code conversationId} saved
+     * that {@code text}, a tool's result, names there, one JClaw could not read included. The folder is opened as
+     * {@link #deleteTaken} opens it, and one that is absent leaves nothing to delete.
+     *
+     * @throws IOException when the folder cannot be opened, or is a link or a file of any other kind
+     */
+    public static void deleteNamed(Path workspace, long conversationId, String text) throws IOException {
+        var names = CONVERSATION_IMAGE.matcher(text).results()
+                .map(image -> image.group().substring(FOLDER.length() + 1))
+                .filter(name -> Objects.equals(TakenIn.CONVERSATION.idOf(name), conversationId)).toList();
+        if (names.isEmpty()) return;
+        try (var folder = openFolder(workspace)) {
+            for (var name : names) deleteRegularFile(folder, Path.of(name));
+        } catch (NoSuchFileException _) {
+            // Someone emptied the workspace of it already.
         }
     }
 

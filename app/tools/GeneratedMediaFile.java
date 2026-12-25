@@ -17,7 +17,8 @@ import java.nio.file.StandardCopyOption;
  * <p>{@code generate_image} and {@code generate_audio} deliver their bytes out-of-band as
  * an inline chat attachment and tell the model not to link it — correct for an
  * interactive turn, where the UI renders the attachment. A scheduled task has no chat
- * surface, so the model receives no path and no file exists.
+ * surface, so without this the model receives no path of the audio, and of the image only
+ * that of the copy {@code agents.ToolImages} keeps no longer than the task run.
  *
  * <p>That gap is not merely inconvenient. A task instructed to "save it to a file, then
  * send that file" cannot comply, and an agent asked to do the impossible improvises: a

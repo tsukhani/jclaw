@@ -26,10 +26,12 @@ function filesOf(tc: ToolCall): string[] {
   return files
 }
 
-/** The workspace files of the images these calls' tools returned, in call order, each once. */
+/** The workspace files of the images these calls' tools returned for the chat to add, in call order, each once. */
 export function mcpImageFiles(toolCalls: readonly ToolCall[]): string[] {
   const files: string[] = []
   for (const tc of toolCalls) {
+    // Its image is already on the reply, as the call's own attachment.
+    if (tc.name === 'generate_image') continue
     for (const file of filesOf(tc)) {
       if (!files.includes(file)) files.push(file)
     }
