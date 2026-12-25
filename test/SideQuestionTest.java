@@ -875,6 +875,7 @@ class SideQuestionTest extends UnitTest {
             assertEquals(List.of(routed ? "low" : "high"), efforts(), "the model that refused");
             assertEquals(List.of(HeldModel.OTHER_MODEL), models(reachedTheFallback));
             assertFalse(reachedTheFallback.getFirst().has("reasoning_effort"));
+            assertEquals(MODEL_MAX_TOKENS, reachedTheFallback.getFirst().get("max_tokens").getAsInt());
         }
     }
 
