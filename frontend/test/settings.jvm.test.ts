@@ -28,6 +28,9 @@ function sample(over: Record<string, unknown> = {}) {
     heapMax: 2_147_483_648,
     nonHeapUsed: 134_217_728,
     nonHeapCommitted: 150_000_000,
+    metaspaceUsed: 83_886_080,
+    metaspaceCommitted: 88_080_384,
+    metaspaceMax: -1,
     rssBytes: 1_610_612_736,
     gcCount: 412,
     gcTimeMs: 3_200,
@@ -92,6 +95,46 @@ describe('SettingsJvmPanel — memory is three figures, not one', () => {
     const c = await mountSuspended(SettingsJvmPanel)
     await flushPromises()
     expect(c.text()).toContain('no ceiling')
+    expect(c.text()).not.toContain('-1')
+  })
+})
+
+describe('SettingsJvmPanel — non-heap is metaspace and the code cache', () => {
+  it('splits non-heap into metaspace and the code cache it leaves', async () => {
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+
+    // 128 MB non-heap, 80 MB of it metaspace: the code cache is the other 48 MB.
+    expect(c.find('[data-testid="jvm-metaspace"]').text()).toBe('metaspace 80 MB · no cap')
+    expect(c.find('[data-testid="jvm-codecache"]').text()).toBe('code cache 48 MB')
+  })
+
+  it('never says non-heap holds buffers, which no memory pool does', async () => {
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+    expect(c.text()).not.toContain('buffers')
+  })
+
+  it('draws no metaspace bar without a cap, since there is nothing to be a share of', async () => {
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+    expect(c.find('[data-testid="jvm-metaspace-bar"]').exists()).toBe(false)
+  })
+
+  it('draws metaspace against its cap when one is set', async () => {
+    stats = sample({ metaspaceMax: 536_870_912 })
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+    expect(c.find('[data-testid="jvm-metaspace"]').text()).toBe('metaspace 80 MB · cap 512 MB')
+    expect(c.find('[data-testid="jvm-metaspace-bar"]').exists()).toBe(true)
+  })
+
+  it('falls back to naming the parts when the JVM reports no metaspace', async () => {
+    stats = sample({ metaspaceUsed: -1, metaspaceCommitted: -1, metaspaceMax: -1 })
+    const c = await mountSuspended(SettingsJvmPanel)
+    await flushPromises()
+    expect(c.find('[data-testid="jvm-nonheap-context"]').text()).toBe('metaspace, code cache')
+    expect(c.find('[data-testid="jvm-metaspace"]').exists()).toBe(false)
     expect(c.text()).not.toContain('-1')
   })
 })

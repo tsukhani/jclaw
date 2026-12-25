@@ -1,7 +1,11 @@
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import utils.JvmStats;
+import utils.JvmStats.PoolFigures;
+import utils.JvmStats.PoolReading;
 import utils.ProcessRss;
+
+import java.util.List;
 
 /**
  * JVM runtime figures behind the Maintenance panel.
@@ -37,6 +41,72 @@ class JvmStatsTest extends UnitTest {
         assertTrue(s.nonHeapUsed() > 0, "classes are loaded, so non-heap is in use");
         assertNotEquals(s.heapUsed(), s.nonHeapUsed(),
                 "non-heap must be its own reading, not the heap figure repeated");
+    }
+
+    private static final long MB = 1024L * 1024;
+
+    /**
+     * The pools as HotSpot names them, at a serving instance's sizes: {@code Metaspace}'s
+     * 64 MB already holds the 11 MB that {@code Compressed Class Space} reports again.
+     */
+    private static List<PoolReading> hotspotPools(long metaspaceMax) {
+        return List.of(
+                new PoolReading("ZGC Young Generation", false, 300 * MB, 400 * MB, -1),
+                new PoolReading("CodeHeap 'non-nmethods'", true, 3 * MB, 4 * MB, 6 * MB),
+                new PoolReading("Metaspace", true, 64 * MB, 66 * MB, metaspaceMax),
+                new PoolReading("CodeHeap 'profiled nmethods'", true, 29 * MB, 30 * MB, 117 * MB),
+                new PoolReading("Compressed Class Space", true, 11 * MB, 12 * MB, 1024 * MB),
+                new PoolReading("CodeHeap 'non-profiled nmethods'", true, 13 * MB, 14 * MB, 117 * MB));
+    }
+
+    @Test
+    void nonHeapCountsClassSpaceOnceAndLeavesTheHeapPoolsOut() {
+        var f = JvmStats.poolFigures(hotspotPools(-1));
+        assertEquals((64 + 3 + 29 + 13) * MB, f.nonHeapUsed());
+        assertEquals((66 + 4 + 30 + 14) * MB, f.nonHeapCommitted());
+    }
+
+    @Test
+    void metaspaceIsTheMetaspacePoolWithItsClassSpaceInside() {
+        var f = JvmStats.poolFigures(hotspotPools(-1));
+        assertEquals(64 * MB, f.metaspaceUsed());
+        assertEquals(66 * MB, f.metaspaceCommitted());
+    }
+
+    @Test
+    void reportsNoMetaspaceCapWhenThePoolIsUnbounded() {
+        assertEquals(-1, JvmStats.poolFigures(hotspotPools(-1)).metaspaceMax());
+    }
+
+    @Test
+    void reportsTheMetaspaceCapWhenOneIsSet() {
+        assertEquals(512 * MB, JvmStats.poolFigures(hotspotPools(512 * MB)).metaspaceMax());
+    }
+
+    /** A JVM other than HotSpot names its pools differently; metaspace is then absent, not 0. */
+    @Test
+    void leavesMetaspaceAbsentOnAJvmWithoutAMetaspacePool() {
+        var f = JvmStats.poolFigures(List.of(
+                new PoolReading("class storage", true, 40 * MB, 42 * MB, -1),
+                new PoolReading("JIT code cache", true, 20 * MB, 21 * MB, -1)));
+        assertEquals(new PoolFigures(60 * MB, 63 * MB, -1, -1, -1), f);
+    }
+
+    @Test
+    void readsNothingFromNoPools() {
+        assertEquals(new PoolFigures(0, 0, -1, -1, -1), JvmStats.poolFigures(List.of()));
+    }
+
+    @Test
+    void snapshotReadsMetaspaceAsTheClassMetadataPartOfNonHeap() {
+        var s = JvmStats.snapshot();
+        assertTrue(s.metaspaceUsed() > 0, "classes are loaded, so metaspace is in use");
+        assertTrue(s.metaspaceUsed() < s.nonHeapUsed(),
+                "non-heap also holds the code cache: metaspace=%d nonHeap=%d"
+                        .formatted(s.metaspaceUsed(), s.nonHeapUsed()));
+        assertTrue(s.metaspaceCommitted() >= s.metaspaceUsed(),
+                "committed must cover used: used=%d committed=%d"
+                        .formatted(s.metaspaceUsed(), s.metaspaceCommitted()));
     }
 
     @Test

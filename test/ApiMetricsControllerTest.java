@@ -94,6 +94,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
 
         var json = JsonParser.parseString(getContent(response)).getAsJsonObject();
         for (var field : new String[]{"heapUsed", "heapCommitted", "nonHeapUsed",
+                "metaspaceUsed", "metaspaceCommitted", "metaspaceMax",
                 "gcCount", "platformThreads", "uptimeMs", "availableProcessors", "javaVersion"}) {
             assertTrue(json.has(field), "jvm must report '" + field + "'; got: " + json);
         }
@@ -102,6 +103,9 @@ class ApiMetricsControllerTest extends FunctionalTest {
         assertTrue(heapUsed > 0, "a serving JVM has a non-empty heap");
         assertTrue(nonHeapUsed > 0, "classes are loaded, so non-heap is in use");
         assertNotEquals(heapUsed, nonHeapUsed, "non-heap must be its own reading");
+        var metaspaceUsed = json.get("metaspaceUsed").getAsLong();
+        assertTrue(metaspaceUsed > 0 && metaspaceUsed < nonHeapUsed,
+                "metaspace is in use and is only part of non-heap; got: " + json);
         assertTrue(json.get("heapCommitted").getAsLong() >= heapUsed,
                 "committed must cover used; got: " + json);
     }

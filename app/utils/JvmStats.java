@@ -3,22 +3,32 @@ package utils;
 import org.jspecify.annotations.Nullable;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryType;
+import java.util.List;
 
 /**
  * Point-in-time JVM runtime state for the Settings → Performance panel (JCLAW-1057).
  *
  * <p>Memory is reported as three separate figures because collapsing them is how a
  * healthy JVM gets read as a sick one: the heap is what the JVM allocates inside its
- * own arena, non-heap is metaspace / code cache / direct buffers (where the OkHttp and
- * Okio buffers live, invisible to every heap figure), and {@link #rssBytes} is what the
- * OS actually charges the process.
+ * own arena, non-heap is metaspace and the JIT's code cache (invisible to every heap
+ * figure), and {@link #rssBytes} is what the OS actually charges the process. Direct
+ * buffers are in neither of the first two, since no memory pool holds them: a 64 MB
+ * {@code allocateDirect} moved non-heap by about 110 KB (JF-1501). They show only in
+ * {@link #rssBytes}.
  *
  * @param heapUsed            bytes live in the heap
  * @param heapCommitted       bytes the JVM currently holds for the heap
  * @param heapMax             heap ceiling, or -1 when undefined
- * @param nonHeapUsed         metaspace + code cache + direct buffers in use
- * @param nonHeapCommitted    bytes currently held for non-heap
- * @param rssBytes            resident set size, or null where unreadable — see
+ * @param nonHeapUsed         metaspace + code cache in use, class space counted once — see
+ *                            {@link #poolFigures}
+ * @param nonHeapCommitted    bytes currently held for non-heap, counted the same way
+ * @param metaspaceUsed       class metadata in use, class space included, or -1 when the JVM
+ *                            has no {@code Metaspace} pool
+ * @param metaspaceCommitted  bytes held for class metadata, or -1 likewise
+ * @param metaspaceMax        the {@code -XX:MaxMetaspaceSize} cap, or -1 when there is none
+ * @param rssBytes            what the OS charges the process ({@code VmRSS} on Linux,
+ *                            {@code phys_footprint} on macOS), or null where unreadable — see
  *                            {@link ProcessRss}; never a substituted heap figure
  * @param gcCount             collections across every collector since start, or -1
  * @param gcTimeMs            accumulated collection time, or -1
@@ -41,6 +51,7 @@ import java.lang.management.ManagementFactory;
  */
 public record JvmStats(long heapUsed, long heapCommitted, long heapMax,
                        long nonHeapUsed, long nonHeapCommitted,
+                       long metaspaceUsed, long metaspaceCommitted, long metaspaceMax,
                        @Nullable Long rssBytes,
                        long gcCount, long gcTimeMs,
                        int platformThreads, int peakPlatformThreads,
@@ -66,6 +77,43 @@ public record JvmStats(long heapUsed, long heapCommitted, long heapMax,
         return rawLoad < 0 ? null : Math.min(1.0, rawLoad);
     }
 
+    static final String METASPACE_POOL = "Metaspace";
+    static final String CLASS_SPACE_POOL = "Compressed Class Space";
+
+    /** One memory pool's reading, as {@link #poolFigures} takes it; {@code max} is -1 when undefined. */
+    public record PoolReading(String name, boolean nonHeap, long used, long committed, long max) {}
+
+    /** Non-heap and metaspace, from one pass over the pools. */
+    public record PoolFigures(long nonHeapUsed, long nonHeapCommitted,
+                              long metaspaceUsed, long metaspaceCommitted, long metaspaceMax) {}
+
+    /**
+     * Non-heap and metaspace from the memory pools.
+     *
+     * <p>HotSpot's {@code Metaspace} pool already includes class space, which it reports
+     * again as {@code Compressed Class Space}, so {@code getNonHeapMemoryUsage()}, which
+     * sums every non-heap pool, counts class space twice: about 11 MB of a serving
+     * instance's 120 MB (JF-1501). Leaving that pool out counts it once.
+     */
+    public static PoolFigures poolFigures(List<PoolReading> pools) {
+        long used = 0;
+        long committed = 0;
+        long metaUsed = -1;
+        long metaCommitted = -1;
+        long metaMax = -1;
+        for (var pool : pools) {
+            if (!pool.nonHeap() || CLASS_SPACE_POOL.equals(pool.name())) continue;
+            used += pool.used();
+            committed += pool.committed();
+            if (METASPACE_POOL.equals(pool.name())) {
+                metaUsed = pool.used();
+                metaCommitted = pool.committed();
+                metaMax = pool.max() > 0 ? pool.max() : -1;
+            }
+        }
+        return new PoolFigures(used, committed, metaUsed, metaCommitted, metaMax);
+    }
+
     /**
      * Read every figure from the platform MXBeans.
      *
@@ -82,7 +130,13 @@ public record JvmStats(long heapUsed, long heapCommitted, long heapMax,
     public static JvmStats snapshot() {
         var memory = ManagementFactory.getMemoryMXBean();
         var heap = memory.getHeapMemoryUsage();
-        var nonHeap = memory.getNonHeapMemoryUsage();
+        var pools = poolFigures(ManagementFactory.getMemoryPoolMXBeans().stream()
+                .map(p -> {
+                    var u = p.getUsage();
+                    return new PoolReading(p.getName(), p.getType() == MemoryType.NON_HEAP,
+                            u.getUsed(), u.getCommitted(), u.getMax());
+                })
+                .toList());
         var threads = ManagementFactory.getThreadMXBean();
         var version = Runtime.version();
 
@@ -108,7 +162,8 @@ public record JvmStats(long heapUsed, long heapCommitted, long heapMax,
 
         return new JvmStats(
                 heap.getUsed(), heap.getCommitted(), heap.getMax(),
-                nonHeap.getUsed(), nonHeap.getCommitted(),
+                pools.nonHeapUsed(), pools.nonHeapCommitted(),
+                pools.metaspaceUsed(), pools.metaspaceCommitted(), pools.metaspaceMax(),
                 ProcessRss.bytes(),
                 gcCount, gcTimeMs,
                 threads.getThreadCount(), threads.getPeakThreadCount(),

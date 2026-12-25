@@ -44,5 +44,5 @@ Method <tools.SubagentAcpRunner.runAcpRpc(java.lang.Long, java.util.List, java.l
 Method <tools.SubagentAcpRunner.runAcpRpc(java.lang.Long, java.util.List, java.lang.String, tools.HarnessAdapter, models.Agent, tools.SubagentAcpRunner$Workplace, java.util.List, java.util.Map)> calls method <java.lang.ProcessBuilder.start()> in (SubagentAcpRunner.java:440)
 Method <tools.SubagentAcpRunner.runAcpStreaming(java.util.List, java.lang.String, java.lang.Long, tools.HarnessAdapter, tools.SubagentAcpRunner$Workplace, java.util.List, java.util.Map)> calls constructor <java.lang.ProcessBuilder.<init>(java.util.List)> in (SubagentAcpRunner.java:373)
 Method <tools.SubagentAcpRunner.runAcpStreaming(java.util.List, java.lang.String, java.lang.Long, tools.HarnessAdapter, tools.SubagentAcpRunner$Workplace, java.util.List, java.util.Map)> calls method <java.lang.ProcessBuilder.start()> in (SubagentAcpRunner.java:376)
-Method <utils.ProcessRss.fromPs()> calls constructor <java.lang.ProcessBuilder.<init>([Ljava.lang.String;)> in (ProcessRss.java:91)
-Method <utils.ProcessRss.fromPs()> calls method <java.lang.ProcessBuilder.start()> in (ProcessRss.java:94)
+Method <utils.ProcessRss.fromFootprint()> calls constructor <java.lang.ProcessBuilder.<init>([Ljava.lang.String;)> in (ProcessRss.java:98)
+Method <utils.ProcessRss.fromFootprint()> calls method <java.lang.ProcessBuilder.start()> in (ProcessRss.java:102)

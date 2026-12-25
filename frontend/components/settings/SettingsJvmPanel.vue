@@ -16,6 +16,11 @@ interface JvmStats {
   heapMax: number
   nonHeapUsed: number
   nonHeapCommitted: number
+  /** Part of non-heap; -1 when the JVM has no Metaspace pool. */
+  metaspaceUsed: number
+  metaspaceCommitted: number
+  /** The MaxMetaspaceSize cap, or -1 when there is none. */
+  metaspaceMax: number
   /** Null where the platform has no supported way to report it — never a heap figure. */
   rssBytes: number | null
   gcCount: number
@@ -160,6 +165,31 @@ const heapTotal = computed(() => {
   return s.heapMax > 0 ? s.heapMax : s.heapCommitted
 })
 
+const metaspaceKnown = computed(() => (stats.value?.metaspaceUsed ?? -1) >= 0)
+
+const metaspaceContext = computed(() => {
+  const s = stats.value
+  if (!s) return ''
+  const cap = s.metaspaceMax > 0 ? `cap ${bytes(s.metaspaceMax)}` : 'no cap'
+  return `metaspace ${bytes(s.metaspaceUsed)} · ${cap}`
+})
+
+/** Non-heap is metaspace plus the code cache, so the code cache is the remainder. */
+const codeCacheContext = computed(() => {
+  const s = stats.value
+  if (!s) return ''
+  return `code cache ${bytes(Math.max(0, s.nonHeapUsed - s.metaspaceUsed))}`
+})
+
+const metaspaceSegments = computed(() => {
+  const s = stats.value
+  if (!s) return []
+  return [
+    { label: 'Used', value: s.metaspaceUsed, class: 'bg-emerald-500' },
+    { label: 'Held, unused', value: Math.max(0, s.metaspaceCommitted - s.metaspaceUsed), class: 'bg-emerald-500/30' },
+  ]
+})
+
 const cpuLabel = computed(() => {
   const c = stats.value?.processCpuLoad
   // Distinguish "not reported" from "idle": 0% is a measurement, — is the absence of one.
@@ -255,8 +285,37 @@ const gcContext = computed(() => {
           >
             {{ stats ? bytes(stats.nonHeapUsed) : '—' }}
           </dd>
-          <dd class="text-xs text-fg-muted">
-            metaspace, code cache, buffers
+          <template v-if="metaspaceKnown">
+            <dd
+              class="text-xs text-fg-muted"
+              data-testid="jvm-metaspace"
+            >
+              {{ metaspaceContext }}
+            </dd>
+            <dd
+              class="text-xs text-fg-muted"
+              data-testid="jvm-codecache"
+            >
+              {{ codeCacheContext }}
+            </dd>
+          </template>
+          <dd
+            v-else
+            class="text-xs text-fg-muted"
+            data-testid="jvm-nonheap-context"
+          >
+            metaspace, code cache
+          </dd>
+          <!-- A bar needs a real bound: without a cap there is nothing to be a share of. -->
+          <dd
+            v-if="metaspaceKnown && stats && stats.metaspaceMax > 0"
+            class="mt-auto pt-2"
+          >
+            <MetricBar
+              data-testid="jvm-metaspace-bar"
+              :segments="metaspaceSegments"
+              :total="stats.metaspaceMax"
+            />
           </dd>
         </div>
 
@@ -399,8 +458,8 @@ const gcContext = computed(() => {
       <p class="border-t border-border px-4 py-2.5 text-xs text-fg-muted">
         <span class="font-medium">Process memory</span> is what the operating system
         charges JClaw and is the figure to compare against the machine's RAM. It sits
-        well above the heap, because the JVM also holds non-heap memory and reserves
-        address space the heap has not filled — a large gap is normal, not a leak.
+        well above the heap, because the JVM also holds non-heap memory and keeps memory
+        it committed for the heap but has not filled — a large gap is normal, not a leak.
         <span class="font-medium">Platform threads</span> excludes virtual threads,
         which is where chat turns and tool calls actually run, so a low, flat count here
         does not mean the instance is idle.
