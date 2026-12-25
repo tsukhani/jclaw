@@ -601,19 +601,20 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     expect(chevron.attributes('aria-label')).toBe(`${words[1]} of ${item.name}`)
   })
 
-  // Beside the toggle, the tip near the rail's bottom edge is pushed up onto the Stop above. The boxes are the browser's
-  // at the 288 px rail; jsdom gives the tip no width, so where it starts is where its right edge goes.
+  // Near the rail's bottom edge the tip is held 8 px inside it, which beside the toggle puts it on the Stop above. jsdom
+  // lays nothing out, so every size here is the browser's at the 288 px rail.
   const TOGGLE_LEFT = 250
   const STOP_LEFT = 218
   it.each([
-    { where: '8 px above the rail\'s bottom edge', below: 8, left: TOGGLE_LEFT },
-    { where: '7 px above it', below: 7, left: STOP_LEFT },
-    { where: 'on it', below: 0, left: STOP_LEFT },
-    { where: 'cut by it', below: -12, left: STOP_LEFT },
-    { where: 'cut by it, under a row whose lines are between', below: -12, left: TOGGLE_LEFT, above: 'expanded' },
-    { where: 'cut by it, under a row that is stopping', below: -12, left: TOGGLE_LEFT, above: 'stopping' },
-    { where: 'cut by it, under no other row', below: -12, left: TOGGLE_LEFT, above: 'none' },
-  ])('opens the tip of a toggle $where at $left px, clear of the Stop above', async ({ below, left, above }) => {
+    { where: '30 px above the rail\'s bottom edge', below: 30, right: TOGGLE_LEFT, foot: 738 },
+    { where: '8 px above it', below: 8, right: TOGGLE_LEFT, foot: 760 },
+    { where: '7 px above it', below: 7, right: STOP_LEFT, foot: 760 },
+    { where: 'on it', below: 0, right: STOP_LEFT, foot: 760 },
+    { where: 'cut by it', below: -12, right: STOP_LEFT, foot: 760 },
+    { where: 'cut by it, under a row whose lines are between', below: -12, right: TOGGLE_LEFT, foot: 760, above: 'expanded' },
+    { where: 'cut by it, under a row that is stopping', below: -12, right: TOGGLE_LEFT, foot: 760, above: 'stopping' },
+    { where: 'cut by it, under no other row', below: -12, right: TOGGLE_LEFT, foot: 760, above: 'none' },
+  ])('ends the tip of a toggle $where at $right px across and $foot px down, clear of the Stop above', async ({ below, right, foot, above }) => {
     registerEndpoint('/api/subagent-runs/418/steps', () => [])
     const upper = { ...hook, stopping: above === 'stopping' }
     serve(above === 'none' ? [research] : [upper, research])
@@ -621,26 +622,40 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     if (above === 'expanded') await row(w, 'CODING#418').find('[data-testid="chat-background-expand"]').trigger('click')
     const toggle = row(w, 'SUBAGENT#41').find('[data-testid="chat-background-expand"]').element
     const top = 768 - below - 24
+    const rail = new DOMRect(0, 0, 288, 768)
+    const tip = new DOMRect(0, 0, 115, 34)
     const boxes = new Map<Element, DOMRect>([
-      [document.querySelector('#chat-rail-panel')!, new DOMRect(0, 0, 288, 768)],
+      [document.documentElement, rail],
+      [document.querySelector('#chat-rail-panel')!, rail],
       [toggle, new DOMRect(TOGGLE_LEFT, top, 24, 24)],
     ])
     const stopAbove = document.querySelector('[data-testid="chat-background-row-CODING#418"] [data-testid="chat-background-stop"]')
     if (stopAbove) boxes.set(stopAbove, new DOMRect(STOP_LEFT, top - 36, 56, 24))
+    const boxOf = (el: Element) => boxes.get(el) ?? (el.matches('[data-reka-popper-content-wrapper]') ? tip : new DOMRect())
     const spies = [
       vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-        return boxes.get(this) ?? new DOMRect()
+        return boxOf(this)
       }),
-      vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(288),
-      vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768),
+      vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+        return boxOf(this).width
+      }),
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+        return boxOf(this).height
+      }),
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return boxOf(this).width
+      }),
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return boxOf(this).height
+      }),
     ]
     onTestFinished(() => spies.forEach(spy => spy.mockRestore()))
 
     toggle.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
 
     await vi.waitFor(() => {
-      const content = document.body.querySelector('[role="tooltip"]')?.closest<HTMLElement>('[data-reka-popper-content-wrapper]')
-      expect(content?.style.transform).toMatch(new RegExp(`^translate\\(${left}px, `))
+      const placed = document.body.querySelector('[role="tooltip"]')?.closest<HTMLElement>('[data-reka-popper-content-wrapper]')
+      expect(placed?.style.transform).toBe(`translate(${right - tip.width}px, ${foot - tip.height}px)`)
     })
   })
 
