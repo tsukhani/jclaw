@@ -852,15 +852,17 @@ then looks up whole), and a line with no newline in its first 256 bytes keeps 25
 interpreter's name ends inside them.
 env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line assigns, else on execvp's default once
 `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS 27.3's env and uutils 0.10.0's), so
-the program is locked there, not on the server's `PATH`. One reader, `EnvReader`, reads env's words on a `#!` line and
-in a server's own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string
-all name `python3` (JF-859). env is known by the file a link leads to and by its name: `env`, or the name a package
-gives it beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev
-image's), uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other
-name is not known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and
-the script's own, in the environment and the folder env gives it. So everything below that a server's arguments name or
-a runner reads is locked for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or
-uv's cache and project files for `env -S uv run`.
+the program is locked there, not on the server's `PATH`. What that program starts in its turn, such as the interpreter
+its own `#!` line names, npm's node or uv's Python, is locked on the `PATH` env leaves it (`Run.inherited`), which `-P`
+does not change (measured on macOS 27.3). One reader, `EnvReader`, reads env's words on a `#!` line and in a server's
+own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string all name
+`python3` (JF-859). env is known by the file a link leads to and by its name: `env`, or the name a package gives it
+beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev image's),
+uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other name is not
+known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and the script's
+own, in the environment and the folder env gives it. So everything below that a server's arguments name or a runner
+reads is locked for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or uv's cache
+and project files for `env -S uv run`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each

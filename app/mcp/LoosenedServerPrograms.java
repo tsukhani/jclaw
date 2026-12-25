@@ -673,12 +673,14 @@ public final class LoosenedServerPrograms {
      *
      * @param words      its name and its arguments; none where an env in front of it is given no program
      * @param paths      each {@code PATH} it may be looked up on, one at a time
+     * @param inherited  each {@code PATH} what it starts may be looked up on: for a {@code #!} line's program not env's
+     *                   {@code -P} folders, which find that program and leave {@code PATH} as it is (measured on macOS 27.3)
      * @param folder     the folder it runs in
      * @param throughEnv whether an env stands in front of it
      * @param script     the script whose {@code #!} line runs it, or null for the start's own command
      */
-    private record Run(List<String> words, Map<String, String> env, List<String> paths, Path folder, boolean throughEnv,
-            @Nullable Path script) {
+    private record Run(List<String> words, Map<String, String> env, List<String> paths, List<String> inherited, Path folder,
+            boolean throughEnv, @Nullable Path script) {
         String program() {
             return words.getFirst();
         }
@@ -687,16 +689,17 @@ public final class LoosenedServerPrograms {
             return words.subList(1, words.size());
         }
 
-        /** {@code program}, given no arguments, where this one runs. */
+        /** {@code program}, given no arguments, as this one starts it. */
         Run running(String program) {
-            return new Run(List.of(program), env, paths, folder, throughEnv, script);
+            return new Run(List.of(program), env, inherited, inherited, folder, throughEnv, script);
         }
     }
 
     /** {@code start}'s command as it stands, an env in front of what it runs included. */
     private static Run command(Start start, Host host) {
-        return new Run(Stream.concat(Stream.of(start.command()), start.args().stream()).toList(), start.env(),
-                searchPaths(start, host), host.workingFolder(), false, null);
+        var paths = searchPaths(start, host);
+        return new Run(Stream.concat(Stream.of(start.command()), start.args().stream()).toList(), start.env(), paths, paths,
+                host.workingFolder(), false, null);
     }
 
     /** {@link #command} past each env in front of it; null where {@link EnvReader} cannot read one exactly. */
@@ -705,8 +708,8 @@ public final class LoosenedServerPrograms {
         while (!run.words().isEmpty() && nameOnAny(run, ENV_NAMES) != null) {
             var env = new EnvReader(run.words(), run.env(), false).read();
             if (!env.exact()) return null;
-            run = new Run(env.words(), env.env(), Stream.concat(run.paths().stream(), env.paths().stream()).toList(),
-                    env.folderFrom(run.folder()), true, null);
+            var paths = Stream.concat(run.paths().stream(), env.paths().stream()).toList();
+            run = new Run(env.words(), env.env(), paths, paths, env.folderFrom(run.folder()), true, null);
         }
         return run;
     }
@@ -938,15 +941,16 @@ public final class LoosenedServerPrograms {
     /**
      * What env runs, as {@link EnvReader} read it.
      *
-     * @param words  its program and that program's arguments, none if it runs none
-     * @param env    the environment it gives the program
-     * @param paths  every {@code PATH} besides the server's it may search for the program
-     * @param path   the one it does search, or null where its words give none
-     * @param folder the folder it runs the program in, or null where its words give none
-     * @param exact  whether its words were read exactly
+     * @param words     its program and that program's arguments, none if it runs none
+     * @param env       the environment it gives the program
+     * @param paths     every {@code PATH} besides the server's it may search for the program
+     * @param path      the one it does search, or null where its words give none
+     * @param inherited the {@code PATH} it leaves the program to search, or null where its words leave its own
+     * @param folder    the folder it runs the program in, or null where its words give none
+     * @param exact     whether its words were read exactly
      */
     public record EnvRun(List<String> words, Map<String, String> env, List<String> paths, @Nullable String path,
-            @Nullable String folder, boolean exact) {
+            @Nullable String inherited, @Nullable String folder, boolean exact) {
         /** The folder the program runs in where env itself runs in {@code base}. */
         Path folderFrom(Path base) {
             var named = folder == null ? null : pathOf(folder, base);
@@ -983,6 +987,8 @@ public final class LoosenedServerPrograms {
         /** Whether macOS's kernel parted these words, which uutils' env never sees so. */
         private final boolean macLine;
         private final List<String> paths = new ArrayList<>();
+        /** The last {@code PATH} set, or execvp's default where it was last cleared. */
+        private @Nullable String inherited;
         private @Nullable String programFolders;
         private @Nullable String folder;
         private boolean split;
@@ -1027,9 +1033,8 @@ public final class LoosenedServerPrograms {
             }
             if (optionsEnd < 0) optionsEnd = i;
             if (optionsEnd < splitEnd && !macLine && rest.stream().skip(splitEnd).anyMatch(EnvReader::splits)) exact = false;
-            var path = programFolders;
-            if (path == null && !paths.isEmpty()) path = paths.getLast();
-            return new EnvRun(rest.subList(i, rest.size()), env, paths, path, folder, exact);
+            return new EnvRun(rest.subList(i, rest.size()), env, paths, programFolders == null ? inherited : programFolders,
+                    inherited, folder, exact);
         }
 
         /** Whether {@code word} gives {@code -S} its string as every env that has the option reads it. */
@@ -1039,19 +1044,24 @@ public final class LoosenedServerPrograms {
 
         private void clear() {
             env.clear();
-            paths.add(EXECVP_DEFAULT_PATH);
+            leavePath(EXECVP_DEFAULT_PATH);
         }
 
         private void unset(String name) {
             env.remove(name);
-            if ("PATH".equals(name)) paths.add(EXECVP_DEFAULT_PATH);
+            if ("PATH".equals(name)) leavePath(EXECVP_DEFAULT_PATH);
         }
 
         private void assign(String word) {
             var equals = word.indexOf('=');
             var value = word.substring(equals + 1);
             env.put(word.substring(0, equals), value);
-            if (word.startsWith("PATH=")) paths.add(value);
+            if (word.startsWith("PATH=")) leavePath(value);
+        }
+
+        private void leavePath(String value) {
+            paths.add(value);
+            inherited = value;
         }
 
         /**
@@ -1459,24 +1469,27 @@ public final class LoosenedServerPrograms {
         /**
          * What {@code shebang}, the line of the script {@code real} that {@code run} starts as {@code file}, runs: the line's
          * words, then the script and the words it was given. For env, found as env finds it: on the {@code PATH} the line
-         * sets, its {@code $PATH} standing for each one the server's start may have, and from the folder it names. Null
-         * where the line names no program.
+         * sets or {@code -P}'s folders, and from the folder it names. Null where the line names no program.
          */
         private static @Nullable Run lineRun(Shebang shebang, Path file, Path real, Run run) {
             if (shebang.words().isEmpty()) return null;
             var words = Stream.of(shebang.words(), List.of(file.toString()), run.args()).flatMap(List::stream).toList();
             var env = shebang.env();
-            if (env == null) return new Run(words, run.env(), run.paths(), run.folder(), run.throughEnv(), real);
-            var own = env.path();
-            List<String> searched;
-            if (own == null) {
-                searched = run.paths();
-            } else if (own.contains("$PATH") || own.contains("${PATH}")) {
-                searched = run.paths().stream().map(p -> own.replace("${PATH}", p).replace("$PATH", p)).distinct().toList();
-            } else {
-                searched = List.of(own);
+            if (env == null) {
+                return new Run(words, run.env(), run.inherited(), run.inherited(), run.folder(), run.throughEnv(), real);
             }
-            return new Run(words, env.env(), searched, env.folderFrom(run.folder()), true, real);
+            return new Run(words, env.env(), pathsFrom(env.path(), run), pathsFrom(env.inherited(), run),
+                    env.folderFrom(run.folder()), true, real);
+        }
+
+        /**
+         * Each {@code PATH} {@code own}, one the words of an env that {@code run} starts give, may be, its {@code $PATH}
+         * standing for each one that env may inherit; those where the words give none.
+         */
+        private static List<String> pathsFrom(@Nullable String own, Run run) {
+            if (own == null) return run.inherited();
+            if (!own.contains("$PATH") && !own.contains("${PATH}")) return List.of(own);
+            return run.inherited().stream().map(p -> own.replace("${PATH}", p).replace("$PATH", p)).distinct().toList();
         }
 
         /**
@@ -1553,7 +1566,7 @@ public final class LoosenedServerPrograms {
                 addPrefix(prefixes, command.getParent().getParent().resolve("npmrc"), base);
             }
             for (var config : userConfigs) addPrefix(prefixes, config, base);
-            var node = found("node", run.paths(), base);
+            var node = found("node", run.inherited(), base);
             if (node != null) {
                 var bin = SandboxHiddenRoots.canonical(node).getParent();
                 if (bin != null && bin.getParent() != null) prefixes.add(bin.getParent());

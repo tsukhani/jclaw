@@ -963,6 +963,53 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
+     * JF-859: {@code -P}'s folders find env's own program and nothing after it: what that program starts is looked up on
+     * the {@code PATH} it inherits, the server's or the one the line sets, and never on a {@code PATH} {@code -i} cleared
+     * (each measured on macOS 27.3, whose env alone has {@code -P}). So the interpreter its own env line names is locked
+     * there with its name in each folder ahead, and so are the node npm takes its global packages from and uv's Python.
+     */
+    @Test
+    void whatAProgramEnvFindsInItsOwnFoldersStartsIsLockedOnThePathItInherits() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var found = root.resolve("found");
+        var starter = executable(found.resolve("starter"), "#!" + env + " run\n");
+        for (var name : List.of("npx", "uv", "node", "python3", "python", "run")) executable(found.resolve(name), ELF);
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var node = executable(root.resolve("nodejs/bin/node"), ELF);
+        var own = root.resolve("own");
+        for (var folder : List.of(node.getParent(), own)) {
+            for (var name : List.of("run", "python3", "python")) executable(folder.resolve(name), ELF);
+        }
+        var script = root.resolve("srv/server");
+        var path = Map.of("PATH", ahead + ":" + node.getParent());
+        var inherited = List.of(missingFile(ahead.resolve("run")), present(root.resolve("nodejs")));
+        var cases = new LinkedHashMap<String, List<LockedPath>>();
+        cases.put("-S -P " + found + " starter", inherited);
+        cases.put("-S -P" + found + " starter", inherited);
+        cases.put("-S -P " + found + " PATH=" + own + " starter", List.of(present(own.resolve("run"))));
+        cases.put("-S -i -P " + found + " starter", List.of());
+        cases.put("-S PATH=" + found + " starter", List.of(present(found.resolve("run"))));
+
+        var expected = new LinkedHashMap<String, List<LockedPath>>();
+        var locked = new LinkedHashMap<String, List<LockedPath>>();
+        cases.forEach((line, started) -> expected.put(line, concat(List.of(present(script), present(root.resolve("sys")),
+                present(starter)), started)));
+        for (var line : cases.keySet()) {
+            executable(script, "#!" + env + " " + line + "\n");
+            locked.put(line, lockedHere(lock(script.toString(), List.of(), path)));
+        }
+        assertEquals(expected, locked);
+
+        for (var runner : List.of("npx", "uv")) {
+            executable(script, "#!" + env + " -S -P " + found + " " + runner + " run --script\n");
+            var byItsPath = new HashSet<>(commandLock(host(), path, found.resolve(runner).toString(), "run", "--script")
+                    .locked());
+            byItsPath.addAll(List.of(present(script), present(root.resolve("sys"))));
+            assertEquals(byItsPath, Set.copyOf(lock(script.toString(), List.of(), path).locked()), runner);
+        }
+    }
+
+    /**
      * JF-859: the program an env line names is told only where every env that starts the line starts that one, and is
      * else {@code ?}: a {@code -S} string is split as macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's split it, quotes,
      * escapes and a comment included, and one with a variable, an escape env refuses, an open quote or a second

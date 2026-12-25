@@ -17,6 +17,8 @@ import okhttp3.ResponseBody;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.Fixtures;
 import play.test.UnitTest;
@@ -487,6 +489,30 @@ class LoosenedServerProgramLockTest extends UnitTest {
 
         assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
         assertEquals("serving with -u", started(startOf(row)));
+    }
+
+    /**
+     * JF-859: the server is a script whose {@code #!} line has env find its program in {@code -P}'s folder, an option
+     * macOS's env alone has, and that program's own line names an interpreter, which macOS starts from the server's
+     * {@code PATH}: the Main Agent's command cannot leave one of that name in the folder ahead, and the server starts the
+     * operator's.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void theMainAgentsCommandCannotLeaveAnInterpreterAheadOfTheOneAProgramInEnvsOwnFolderNames() throws Exception {
+        assumeWorkingSandbox();
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var runner = executable(root.resolve("tools/jf859run"));
+        var starter = executable(root.resolve("found/jf859start"));
+        Files.writeString(starter, "#!/usr/bin/env jf859run\n");
+        Files.writeString(script, "#!/usr/bin/env -P" + starter.getParent() + " jf859start\n");
+        var row = seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of("PATH",
+                ahead + ":" + runner.getParent()));
+
+        var planted = run("echo planted > " + ahead.resolve("jf859run"));
+
+        assertNotEquals(0, planted.get("exitCode").getAsInt(), planted.toString());
+        assertEquals("serving", started(startOf(row)));
     }
 
     /**
