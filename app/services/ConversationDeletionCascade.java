@@ -1,7 +1,9 @@
 package services;
 
 import agents.SideConversations;
+import jakarta.persistence.Cache;
 import models.Agent;
+import models.MessageAttachment;
 import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 
@@ -13,7 +15,7 @@ import java.util.stream.Gatherers;
  * {@link ConversationService#deleteByIds} (JCLAW-829) and mirroring the
  * established {@link AgentDeletionCascade} pattern. A Conversation delete
  * carries {@code ON DELETE CASCADE} for its FK-linked children (JCLAW-542), but
- * four things live outside the FK graph and need an explicit sweep over the
+ * five things live outside the FK graph and need an explicit sweep over the
  * subagent-child subtree before the root rows go:
  * <ul>
  *   <li>the on-disk attachment bytes under {@code workspace/{agent}/attachments/{conversationId}/}, and the images
@@ -22,6 +24,7 @@ import java.util.stream.Gatherers;
  *   <li>the external Lucene index docs for messages and subagent runs — a store
  *       the DB cascade structurally cannot reach, and which a bulk / cascade
  *       delete never fires {@code @PostRemove} for;</li>
+ *   <li>its attachments' entries in Hibernate's second-level cache, once the delete commits;</li>
  *   <li>the conversation's {@link ConversationTurnStream} state, its turn and open streams, its
  *       {@link SideThreads} thread, what {@link ConversationTopics} keeps of its outline, its
  *       {@link ConversationQueue} line, and the staged uploads of its {@link InterruptedRequests}, once the delete
@@ -145,8 +148,12 @@ public final class ConversationDeletionCascade {
         List<Long> messageIds = em.createQuery(
                 "SELECT m.id FROM Message m WHERE m.conversation.id IN :ids", Long.class)
                 .setParameter("ids", ids).getResultList();
+        List<Long> attachmentIds = em.createQuery(
+                "SELECT a.id FROM MessageAttachment a WHERE a.message.conversation.id IN :ids", Long.class)
+                .setParameter("ids", ids).getResultList();
         int deleted = em.createQuery("DELETE FROM Conversation c WHERE c.id IN :ids")
                 .setParameter("ids", ids).executeUpdate();
+        evictAttachmentsAfterCommit(em.getEntityManagerFactory().getCache(), attachmentIds);
         evictAndCommit(LuceneIndexer.Scope.CONVERSATION_MESSAGE, messageIds);
         // JCLAW-673: evict the SUBAGENT_RUN docs for the rows swept in step 2.
         evictAndCommit(LuceneIndexer.Scope.SUBAGENT_RUN, subagentRunIds);
@@ -158,6 +165,19 @@ public final class ConversationDeletionCascade {
             if (childAgent != null) AgentService.delete(childAgent);
         }
         return deleted;
+    }
+
+    /**
+     * The database deletes attachments without Hibernate, which evicts only the rows it deletes itself, and their region
+     * has no bound, so an entry left there would stay until a restart or an agent delete (JF-925). After the commit, since
+     * a reader before it still finds the row and may cache it again.
+     */
+    private static void evictAttachmentsAfterCommit(Cache cache, List<Long> attachmentIds) {
+        Tx.afterCommit(() -> {
+            for (var id : attachmentIds) {
+                cache.evict(MessageAttachment.class, id);
+            }
+        });
     }
 
     /**

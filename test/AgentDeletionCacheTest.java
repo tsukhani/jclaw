@@ -1,11 +1,8 @@
 import jakarta.persistence.Cache;
-import jakarta.persistence.metamodel.EntityType;
 import models.Agent;
 import models.AgentToolConfig;
 import models.ChannelConfig;
 import models.Config;
-import org.hibernate.annotations.OnDelete;
-import org.hibernate.annotations.OnDeleteAction;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.UnitTest;
@@ -13,11 +10,6 @@ import services.AgentDeletionCascade;
 import services.AgentService;
 import services.ConfigService;
 import services.Tx;
-
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
 
 /**
  * What an agent delete leaves in Hibernate's second-level cache (JF-905): the agents it does not delete, and the
@@ -138,35 +130,9 @@ class AgentDeletionCacheTest extends UnitTest {
      */
     @Test
     void everyCachedTypeTheAgentCascadeReachesIsEvicted() {
-        var entities = Tx.run(() -> JPA.em().getMetamodel().getEntities()).stream()
-                .<Class<?>>map(EntityType::getJavaType).toList();
-        var reached = new HashSet<Class<?>>(Set.of(Agent.class));
-        for (boolean grew = true; grew; ) {
-            grew = false;
-            for (var type : entities) {
-                if (!reached.contains(type) && cascadeParents(type).stream().anyMatch(reached::contains)) {
-                    reached.add(type);
-                    grew = true;
-                }
-            }
-        }
-        var cached = reached.stream()
-                .filter(type -> type != Agent.class && type.isAnnotationPresent(org.hibernate.annotations.Cache.class))
-                .map(Class::getSimpleName).sorted().toList();
+        var cached = CascadeCachedTypes.reachedFrom(Agent.class);
 
         assertTrue(cached.size() >= 2, "the walk must still find the cascade's cached types; it found " + cached);
         assertEquals(cached, AgentDeletionCascade.CASCADE_CACHED_TYPES.stream().map(Class::getSimpleName).sorted().toList());
-    }
-
-    /** The entity types a row of {@code type} is deleted with, by an {@code ON DELETE CASCADE} foreign key. */
-    private static List<Class<?>> cascadeParents(Class<?> type) {
-        var parents = new ArrayList<Class<?>>();
-        for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
-            for (var field : c.getDeclaredFields()) {
-                var onDelete = field.getAnnotation(OnDelete.class);
-                if (onDelete != null && onDelete.action() == OnDeleteAction.CASCADE) parents.add(field.getType());
-            }
-        }
-        return parents;
     }
 }
