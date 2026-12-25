@@ -317,10 +317,11 @@ EXPOSE 9443/udp
 # ZUncommitDelay so memory goes back after load — -Xms is the floor ZGC
 # never uncommits below — compact object headers, a heap dump named by start
 # time and pid (the JVM is pid 7 on every start here) and exit on OOM (so
-# `restart: unless-stopped` brings the container back), the
-# direct-memory cap and the GC log. Override per-flag with `-e JCLAW_JVM_XMS`
-# / `-e JCLAW_JVM_XMX` / `-e JCLAW_JVM_SOFTMAX`, or pin both heap bounds with
-# `-e JCLAW_JVM_HEAP=4g`.
+# `restart: unless-stopped` brings the container back), the direct-memory
+# and metaspace caps (an uncapped metaspace leak meets the container's memory
+# limit as a kernel OOM kill, with no dump) and the GC log. Override per-flag
+# with `-e JCLAW_JVM_XMS` / `-e JCLAW_JVM_XMX` / `-e JCLAW_JVM_SOFTMAX`, or pin
+# both heap bounds with `-e JCLAW_JVM_HEAP=4g`.
 #
 # Every java process in the container inherits JAVA_TOOL_OPTIONS, including
 # one an agent starts from another directory, so its paths are absolute. The
@@ -381,4 +382,4 @@ EXPOSE 9443/udp
 # is itself replaced by `bash ./play` (exec), which is itself replaced
 # by `java` (exec inside the launcher), so the signal chain is intact
 # end-to-end.
-CMD ["sh", "-c", "started=$(date -u +%Y%m%dT%H%M%SZ) && export JAVA_TOOL_OPTIONS=\"-Xms${JCLAW_JVM_XMS:-${JCLAW_JVM_HEAP:-128m}} -Xmx${JCLAW_JVM_XMX:-${JCLAW_JVM_HEAP:-2g}} -XX:+UseZGC -XX:SoftMaxHeapSize=${JCLAW_JVM_SOFTMAX:-1g} -XX:ZUncommitDelay=60 -XX:+UseCompactObjectHeaders -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/heap-oom-${started}-%p.hprof -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/app/logs/hs_err-${started}-%p.log -XX:MaxDirectMemorySize=256m -Dio.netty.leakDetection.level=DISABLED -Dh2.bindAddress=127.0.0.1 ${JAVA_TOOL_OPTIONS:-}\" && { bash ./jclaw.sh aot-cache --https.port=${JCLAW_HTTPS_PORT:-9443} || true; } && exec ./play run --%prod --https.port=${JCLAW_HTTPS_PORT:-9443} '-Xlog:gc*:file=/app/logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M'"]
+CMD ["sh", "-c", "started=$(date -u +%Y%m%dT%H%M%SZ) && export JAVA_TOOL_OPTIONS=\"-Xms${JCLAW_JVM_XMS:-${JCLAW_JVM_HEAP:-128m}} -Xmx${JCLAW_JVM_XMX:-${JCLAW_JVM_HEAP:-2g}} -XX:+UseZGC -XX:SoftMaxHeapSize=${JCLAW_JVM_SOFTMAX:-1g} -XX:ZUncommitDelay=60 -XX:+UseCompactObjectHeaders -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/logs/heap-oom-${started}-%p.hprof -XX:+ExitOnOutOfMemoryError -XX:ErrorFile=/app/logs/hs_err-${started}-%p.log -XX:MaxDirectMemorySize=256m -XX:MaxMetaspaceSize=512m -Dio.netty.leakDetection.level=DISABLED -Dh2.bindAddress=127.0.0.1 ${JAVA_TOOL_OPTIONS:-}\" && { bash ./jclaw.sh aot-cache --https.port=${JCLAW_HTTPS_PORT:-9443} || true; } && exec ./play run --%prod --https.port=${JCLAW_HTTPS_PORT:-9443} '-Xlog:gc*:file=/app/logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M'"]

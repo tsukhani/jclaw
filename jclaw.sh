@@ -4142,6 +4142,12 @@ do_start_prod() {
     #     named the same way.
     #   - MaxDirectMemorySize: caps Netty off-heap buffer allocation so a
     #     leak here can't exhaust native memory unnoticed.
+    #   - MaxMetaspaceSize 512m: metaspace is unbounded by default, and in a
+    #     container an unbounded leak ends in the kernel's OOM kill, with no
+    #     dump and no log line. Capped, it is an OutOfMemoryError, which
+    #     HeapDumpOnOutOfMemoryError and ExitOnOutOfMemoryError dump and exit
+    #     on. Measured 64 MB with the AOT cache and 130 MB in the training run,
+    #     which has none (JF-1500).
     #   - io.netty.leakDetection.level=DISABLED: Netty defaults to SIMPLE,
     #     which allocates an Exception (with captured stack) per sampled
     #     ByteBuf (~1/128) to support leak diagnostics. Under sustained SSE
@@ -4191,6 +4197,7 @@ do_start_prod() {
         "-XX:+ExitOnOutOfMemoryError"
         "-XX:ErrorFile=logs/hs_err-${started}-%p.log"
         "-XX:MaxDirectMemorySize=256m"
+        "-XX:MaxMetaspaceSize=512m"
         "-Dio.netty.leakDetection.level=DISABLED"
         "$H2_BIND_LOOPBACK"
         "$AWT_HEADLESS"
