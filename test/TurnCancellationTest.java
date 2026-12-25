@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** JCLAW-1385: the per-turn cancel-action registry every stop path runs. */
 class TurnCancellationTest extends UnitTest {
@@ -247,6 +248,23 @@ class TurnCancellationTest extends UnitTest {
         TurnCancellation.cancel(flag);
 
         assertEquals(List.of(), hold.steps);
+    }
+
+    @Test
+    void anActionWhoseScopeClosesAsTheCancelClaimsItNeverRunsAndGivesBackWhatItHolds() {
+        var flag = new AtomicBoolean(false);
+        var hold = new Hold();
+        var scope = new AtomicReference<TurnCancellation.Registration>();
+        try (var registration = TurnCancellation.register(flag, () -> hold.steps.add("ran"), () -> {
+            // By now the cancel has taken the registration out of the registry: only the claim can stop the action.
+            scope.get().close();
+            return hold.take();
+        })) {
+            scope.set(registration);
+            TurnCancellation.cancel(flag);
+        }
+
+        assertEquals(List.of(takenHere(), "given back"), hold.steps);
     }
 
     private static String takenHere() {
