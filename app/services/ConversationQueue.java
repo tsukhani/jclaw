@@ -64,6 +64,7 @@ public class ConversationQueue {
 
     private static final ConcurrentHashMap<Long, QueueState> queues = new ConcurrentHashMap<>();
     private static final ScopedValue<Runnable> BEFORE_LOCK_FOR_TEST = ScopedValue.newInstance();
+    private static final ScopedValue<Runnable> BEFORE_READ_LOCK_FOR_TEST = ScopedValue.newInstance();
     private static final ScopedValue<Consumer<Long>> BEFORE_SWEEP_LOCK_FOR_TEST = ScopedValue.newInstance();
     /**
      * How many requests may wait. In a web conversation a Chat send past it is refused, so the operator chooses in the
@@ -1963,6 +1964,7 @@ public class ConversationQueue {
         while (true) {
             var state = queues.get(conversationId);
             if (state == null) return null;
+            if (BEFORE_READ_LOCK_FOR_TEST.isBound()) BEFORE_READ_LOCK_FOR_TEST.get().run();
             synchronized (state) {
                 if (queues.get(conversationId) == state) return body.apply(state);
             }
@@ -1975,6 +1977,14 @@ public class ConversationQueue {
      */
     public static <T> T callWithBeforeLockHookForTest(Runnable beforeLock, Supplier<T> body) {
         return ScopedValue.where(BEFORE_LOCK_FOR_TEST, beforeLock).call(body::get);
+    }
+
+    /**
+     * Run {@code body} with {@code beforeLock} run by each {@link #holds} it makes, each time that has the
+     * conversation's state from the map and before it locks it, so a test can land an idle sweep in between.
+     */
+    public static <T> T callWithReadHookForTest(Runnable beforeLock, Supplier<T> body) {
+        return ScopedValue.where(BEFORE_READ_LOCK_FOR_TEST, beforeLock).call(body::get);
     }
 
     /**

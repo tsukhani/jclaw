@@ -70,9 +70,10 @@ the proxy reads the owner's cookie jars and stores a jar's cookies (JF-376); `Se
 `SkillLoader.callWithScanHookForTest` runs a hook in each skill scan once it has read the config, so a test can change
 what a running scan read (JF-390); `KeptSkillFiles.callWithOpenHookForTest` and `AtomicDirSwap.callWithMoveHookForTest`
 run a hook before each kept file opens and each swap's move (JF-389). `ConversationQueue.callWithBeforeLockHookForTest`
-runs a hook in each acquire of a conversation, once it has its state from the queue's map and before it locks it, and
+runs a hook in each acquire of a conversation, once it has its state from the queue's map and before it locks it,
+`ConversationQueue.callWithReadHookForTest` one at the same point in each `holds` (JF-1261), and
 `ConversationQueue.callWithSweepHookForTest` one in each idle sweep, with each conversation whose state it has read,
-before it locks that state, so a test lands a sweep, or a delete and an acquire, in either gap (JF-1233).
+before it locks that state, so a test lands a sweep, or a delete and an acquire, in any of the gaps (JF-1233).
 `SpeechEngines.callWithStubsForTest` binds the transcriber and synthesizer a voice turn uses, so a test drives
 `VoiceController.runTurn` with no ASR or TTS sidecar (JF-221), and `WaitingBeat.callWithIntervalForTest` how often a
 voice turn whose utterance waits in the queue tells the overlay it is still thinking, in place of every 30 s (JF-702),

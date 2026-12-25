@@ -1,6 +1,7 @@
 import com.google.gson.JsonParser;
 import models.Agent;
 import models.Conversation;
+import models.Message;
 import models.PendingInbound;
 import org.awaitility.core.ConditionFactory;
 import org.awaitility.core.ConditionTimeoutException;
@@ -23,15 +24,19 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 class ConversationQueueTest extends TransactionalUnitTest {
+
+    private static final Message.Kind COPY = new Message.Kind("side_answer", "{}");
 
     private Agent agent;
 
@@ -625,7 +630,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
         }
     }
 
-    // ── JF-1233: a sweep that takes the state between an acquire's map read and its lock ──
+    // ── JF-1233: a sweep that takes the state between a caller's map read and its lock ──
 
     @Test
     void aMessageWhoseStateASweepTookBeforeItsLockStillOwnsTheConversation() {
@@ -766,9 +771,91 @@ class ConversationQueueTest extends TransactionalUnitTest {
         }
     }
 
+    @Test
+    void aCopyWaitingInTheLineThatReplacedTheOneASweepTookBeforeTheReadsLockIsHeld() {
+        long convId = 8013L;
+        try {
+            assertTrue(holdsAfterASweep(convId, () -> {
+                ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent));
+                ConversationQueue.tryAcquire(convId, copyMessage());
+            }, () -> false), "the copy waits behind A, though no row holds it");
+            assertEquals(List.of("copy"), texts(QueueSnapshots.waiting(convId)));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void aSavedCopyIsHeldThoughQueueAgainTakesItWhileTheReadFollowsTheLineThatReplacedTheSweptOne() throws Exception {
+        long convId = 8014L;
+        var saved = new AtomicBoolean(true);
+        var requeue = new FutureTask<>(() -> ConversationQueue.queueAgain(convId, copyMessage(),
+                () -> saved.compareAndSet(true, false)));
+        var requeuer = Thread.ofVirtual().unstarted(requeue);
+        try {
+            assertTrue(holdsAfterASweep(convId,
+                    () -> ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent)),
+                    () -> {
+                        requeuer.start();
+                        AwaitFixture.await().until(
+                                () -> requeue.isDone() || requeuer.getState() == Thread.State.BLOCKED);
+                        return saved.get();
+                    }), "Queue again waits for the read of the rows, so the copy is still in one");
+            assertEquals(InterruptedRequests.Requeue.QUEUED, requeue.get(10, TimeUnit.SECONDS));
+            assertEquals(List.of("copy"), texts(QueueSnapshots.waiting(convId)), "then takes it from there to the line");
+            assertFalse(saved.get());
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void noCopyIsHeldWhenNeitherTheLineThatReplacedTheSweptOneNorARowHasOne() {
+        long convId = 8015L;
+        try {
+            assertFalse(holdsAfterASweep(convId, () -> {
+                ConversationQueue.tryAcquire(convId, new QueuedMessage("A", "web", "admin", agent));
+                ConversationQueue.tryAcquire(convId, new QueuedMessage("B", "web", "admin", agent));
+            }, () -> false));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
+    @Test
+    void theRowsAloneDecideWhetherACopyIsHeldWhenNoLineReplacedTheOneASweepTook() {
+        long convId = 8016L;
+        try {
+            assertTrue(holdsAfterASweep(convId, () -> { }, () -> true));
+            assertFalse(holdsAfterASweep(convId, () -> { }, () -> false));
+        } finally {
+            ConversationQueue.forgetForTest(convId);
+        }
+    }
+
     /**
-     * The hook an acquire runs between its map read and its lock: the first time only, the idle sweep takes the state
-     * it read, then {@code then} runs.
+     * What {@link ConversationQueue#holds} answers for {@link #COPY} when the idle sweep takes the line it read before
+     * it locks it, and {@code then} runs before that lock.
+     */
+    private boolean holdsAfterASweep(long convId, Runnable then, BooleanSupplier saved) {
+        ConversationQueue.releaseOwnership(convId, ConversationQueue.tryAcquireOwnership(convId,
+                new QueuedMessage("idle", "web", "admin", agent), null));
+        var swept = new AtomicBoolean();
+        boolean held = ConversationQueue.callWithReadHookForTest(evictOnce(convId, () -> {
+            swept.set(true);
+            then.run();
+        }), () -> ConversationQueue.holds(convId, COPY::equals, saved));
+        assertTrue(swept.get(), "test precondition: the sweep ran between the read and its lock");
+        return held;
+    }
+
+    private QueuedMessage copyMessage() {
+        return new QueuedMessage("copy", "web", "admin", agent, false, List.of(), null, false, null, null, null, COPY);
+    }
+
+    /**
+     * The hook an acquire or a {@link ConversationQueue#holds} runs between its map read and its lock: the first time
+     * only, the idle sweep takes the state it read, then {@code then} runs.
      */
     private static Runnable evictOnce(long convId, Runnable then) {
         var fired = new AtomicBoolean();
