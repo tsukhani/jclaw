@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises } from '@vue/test-utils'
 import { readBody, setResponseStatus } from 'h3'
@@ -351,6 +351,31 @@ describe('Settings page — Chat advanced compaction', () => {
     const component = await mountAdvanced()
 
     expect([KEEP, MIN, FORCED_KEEP, FORCED_MIN].map(key => shown(component, key))).toEqual(['40', '0', '5', '50'])
+  })
+
+  it('saves a safety multiplier typed into its editor, which stays within the 1.0 to 2.5 the backend takes', async () => {
+    baseEndpoints()
+    const component = await mountAdvanced()
+    const tip = component.find('button[aria-label="About jtokkit safety multiplier"]')
+    const field = component.findAll('div').filter(d => d.element.contains(tip.element)).at(-1)!
+    await field.find('button[title="Edit"]').trigger('click')
+    await flushPromises()
+    const input = field.find('input')
+    expect({ min: input.attributes('min'), max: input.attributes('max') }).toEqual({ min: '1.0', max: '2.5' })
+
+    await input.setValue('2.3')
+    await field.find('button[title="Save"]').trigger('click')
+    await flushPromises()
+    expect(posted).toEqual([{ key: 'jtokkit.safetyMultiplier.unmatched', value: 2.3 }])
+  })
+
+  it('says in the safety multiplier\'s tip which numbers it takes', async () => {
+    baseEndpoints()
+    const component = await mountAdvanced()
+    await component.find('button[aria-label="About jtokkit safety multiplier"]').trigger('focus')
+    await flushPromises()
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent)
+      .toMatch(/OpenAI-family models use 1\.0 regardless\. Takes a number from 1\.0 to 2\.5\.\s*$/))
   })
 
   const QUOTE = 'chat.compaction.verbatimUserTokens'

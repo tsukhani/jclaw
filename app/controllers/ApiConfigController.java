@@ -10,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
 import services.ConfigService;
+import services.EventLogger;
 import services.InternalApiTokenService;
 import services.LoadTestRunner;
 import services.LoggerLevelService;
@@ -18,6 +19,7 @@ import services.PrivilegedConfig;
 import utils.ApiErrorTemplates;
 import utils.ApiResponses;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -172,7 +174,8 @@ public class ApiConfigController extends Controller {
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigUpdateResponse.class)))
     @Operation(summary = "Change or clear config keys, all or none: the body is {\"<key>\": \"<value>\"}, null clears a "
             + "key. Takes the provider and model keys of chromeBridge.find, subagent, subagent.acp, caption, "
-            + "skillsPromotion and transcription.diarization, a pair together and the model on its provider's list, and "
+            + "skillsPromotion and transcription.diarization, a pair together and the model on its provider's list "
+            + "(subagent.acp: what the coding harness takes, the model alone for pi and gemini), and "
             + "jtokkit.safetyMultiplier.*. The operator and the main agent only")
     @AgentAccess(value = OPEN, reason = "writes only the keys services.MainConfigWrites lists, no credential, channel "
             + "or security control among them, and refuses every agent but main (JF-1002)")
@@ -184,13 +187,23 @@ public class ApiConfigController extends Controller {
             throw ApiResponses.unreachable();
         }
         switch (MainConfigWrites.write(body)) {
-            case MainConfigWrites.Written(var set, var cleared, var notSet) ->
-                    renderJSON(gson.toJson(new ConfigUpdateResponse(set, cleared, notSet)));
+            case MainConfigWrites.Written(var set, var cleared, var notSet) -> {
+                logChanged(set.keySet(), " set by PATCH /api/config");
+                logChanged(cleared, " cleared by PATCH /api/config");
+                renderJSON(gson.toJson(new ConfigUpdateResponse(set, cleared, notSet)));
+            }
             case MainConfigWrites.NotOpen(var keys) -> ApiResponses.error(403, ApiResponses.OPERATOR_ONLY,
                     KEYS_NOT_OPEN.formatted(String.join(", ", keys), String.join(", ", MainConfigWrites.openKeys())));
             // 400, not save's 403: an agent must tell a value to correct from a write it may not make.
             case MainConfigWrites.Refused(var reason) -> ApiResponses.error(400, ApiResponses.INVALID_REQUEST, reason);
         }
+    }
+
+    // One line a key: jclaw_api's own line stops at 12 fields, and an event's message at EventLogger.MESSAGE_MAX_CHARS.
+    private static void logChanged(Collection<String> keys, String what) {
+        var caller = RequestPrincipal.callingAgent();
+        var agent = caller == null ? null : caller.name;
+        for (var key : keys) EventLogger.info("config", agent, null, key + what);
     }
 
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ConfigDeleteResponse.class)))

@@ -20,13 +20,26 @@ class DiarizeAudioToolGuardTest extends UnitTest {
         ConfigService.set("provider.guardtest.models",
                 "[{\"id\":\"text-only-model\",\"supportsAudio\":false}]");
         try {
-            var result = new DiarizeAudioTool().execute("{}", null);
-            assertTrue(result.contains("not audio-capable"),
-                    "guard must fire for a supportsAudio=false model: " + result);
+            assertEquals("Error: the configured diarization model 'text-only-model' (guardtest) is not audio-capable — it cannot "
+                    + "listen to recordings. The operator picks an audio-capable model under Settings → Transcription → "
+                    + "Diarization, or the main agent sets transcription.diarization.provider and "
+                    + "transcription.diarization.model through jclaw_api with PATCH /api/config.",
+                    new DiarizeAudioTool().execute("{}", null));
         } finally {
             ConfigService.set("transcription.diarization.provider", "");
             ConfigService.set("transcription.diarization.model", "");
         }
+    }
+
+    @Test
+    void withNoModelSetTheErrorSaysWhoCanSetOneAndHow() {
+        ConfigService.set("transcription.diarization.provider", "");
+        ConfigService.set("transcription.diarization.model", "");
+
+        assertEquals("Error: no diarization model is configured, so recordings cannot be speaker-labeled yet. The operator picks an "
+                + "audio-capable model (or the local pyannote diarizer) under Settings → Transcription → Diarization, or the main "
+                + "agent sets transcription.diarization.provider and transcription.diarization.model through jclaw_api with "
+                + "PATCH /api/config.", new DiarizeAudioTool().execute("{}", null));
     }
 
     @Test

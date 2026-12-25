@@ -434,7 +434,7 @@ async function saveChatField(configKey: string, value: string) {
               label="About jtokkit safety multiplier"
               content-class="w-72 font-mono"
             >
-              Multiplier applied to jtokkit's token estimate when the model uses a fallback encoding (models such as Kimi, DeepSeek, Gemma, Qwen, GLM). Higher = trim/compact earlier, safer. Lower = closer to raw estimate, more provider-rejection risk. OpenAI-family models use 1.0 regardless.
+              Multiplier applied to jtokkit's token estimate when the model uses a fallback encoding (models such as Kimi, DeepSeek, Gemma, Qwen, GLM). Higher = trim/compact earlier, safer. Lower = closer to raw estimate, more provider-rejection risk. OpenAI-family models use 1.0 regardless. Takes a number from 1.0 to 2.5.
             </InfoTip>
           </span>
           <template v-if="editingChatField === 'jtokkitSafetyMultiplier'">
@@ -442,7 +442,7 @@ async function saveChatField(configKey: string, value: string) {
               v-model="chatFieldEdit"
               type="number"
               min="1.0"
-              max="2.0"
+              max="2.5"
               step="0.1"
               aria-label="jtokkit safety multiplier"
               class="w-24 px-2 py-1 bg-muted border border-input text-sm text-fg-strong font-mono focus:outline-hidden"

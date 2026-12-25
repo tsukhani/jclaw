@@ -16,15 +16,15 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
- * Model-assisted {@code find}: one call to the operator's chosen model with the page's element list, answering with
+ * Model-assisted {@code find}: one call to the configured model with the page's element list, answering with
  * the refs that do what the request means. A word match cannot tell "the box for my confirmation email" from the
  * footer's newsletter box; a model reading the labels can. Measured on three real pages, DeepSeek 4.1 Flash picked
  * the right element for 21 of 22 requests in one call of about 0.6 s, where a decision model needed five calls to
  * reach 20 of 23.
  *
- * <p>The page's words reach the model, so this is off until the operator names one (Settings → Chrome), and an
- * answer is only ever used to choose among refs the page listed: text the page planted can mislead the pick but
- * cannot produce an element that is not there.
+ * <p>The page's words reach the model, so this is off until the operator (Settings → Chrome) or the main agent
+ * ({@link services.MainConfigWrites}) names one, and an answer is only ever used to choose among refs the page
+ * listed: text the page planted can mislead the pick but cannot produce an element that is not there.
  */
 public final class ChromeFinder {
 
@@ -40,7 +40,7 @@ public final class ChromeFinder {
     /** One model call: the prompt in, the reply text out. */
     public interface Model extends Function<List<ChatMessage>, @Nullable String> {}
 
-    /** The operator's finder model, or null when none is set or its provider is not configured. */
+    /** The configured finder model, or null when none is set or its provider is not configured. */
     static @Nullable Model configured() {
         var providerName = ConfigService.get(PROVIDER_KEY);
         var modelId = ConfigService.get(MODEL_KEY);

@@ -46,6 +46,16 @@ public final class HarnessModelBinding {
 
     private HarnessModelBinding() {}
 
+    /** The harness id coding runs launch with, {@code generic} when {@code subagent.acp.harness} names none. */
+    public static String configuredHarness() {
+        return SubagentAcpRunner.resolveHarnessId();
+    }
+
+    /** Whether {@code harnessId} can be pointed at a JClaw provider, not only told which model to use. */
+    public static boolean takesProvider(String harnessId) {
+        return rejection(harnessId, new HarnessModel("any", null, null, "any")) == null;
+    }
+
     /** Why {@code harnessId} cannot take {@code model}, or {@code null} when it can. */
     public static @Nullable String rejection(String harnessId, HarnessModel model) {
         return switch (harnessId) {

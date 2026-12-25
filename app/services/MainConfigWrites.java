@@ -4,10 +4,13 @@ import agents.ContextWindowManager;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import llm.ProviderRegistry;
+import llm.ProviderType;
 import org.jspecify.annotations.Nullable;
 import services.caption.CaptionRouter;
 import tools.ChromeFinder;
 import tools.DiarizeAudioTool;
+import tools.HarnessModel;
+import tools.HarnessModelBinding;
 import tools.SubagentSpawnTool;
 import utils.JsonArgs;
 
@@ -34,6 +37,8 @@ public final class MainConfigWrites {
      */
     private record ModelSetting(String providerKey, String modelKey, @Nullable String needs) {}
 
+    private static final ModelSetting CODING =
+            new ModelSetting(SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY, SubagentSpawnTool.ACP_MODEL_ID_KEY, null);
     private static final ModelSetting CAPTION = new ModelSetting("caption.provider", "caption.model", "supportsVision");
     private static final ModelSetting DIARIZATION =
             new ModelSetting(DiarizeAudioTool.PROVIDER_KEY, DiarizeAudioTool.MODEL_KEY, "supportsAudio");
@@ -43,7 +48,7 @@ public final class MainConfigWrites {
     private static final List<ModelSetting> MODEL_SETTINGS = List.of(
             new ModelSetting(ChromeFinder.PROVIDER_KEY, ChromeFinder.MODEL_KEY, null),
             new ModelSetting(SubagentSpawnTool.CFG_SUBAGENT_PROVIDER, SubagentSpawnTool.CFG_SUBAGENT_MODEL, null),
-            new ModelSetting(SubagentSpawnTool.ACP_MODEL_PROVIDER_KEY, SubagentSpawnTool.ACP_MODEL_ID_KEY, null),
+            CODING,
             CAPTION,
             new ModelSetting("skillsPromotion.provider", "skillsPromotion.model", null),
             DIARIZATION);
@@ -162,20 +167,52 @@ public final class MainConfigWrites {
 
     private static @Nullable String settingRejection(ModelSetting setting, String provider, String model) {
         if (provider.isEmpty() && model.isEmpty()) return null;
-        if (setting == DIARIZATION && provider.equals(DiarizeAudioTool.PROVIDER_LOCAL)) {
-            return model.isEmpty() ? null : "The " + provider + " diarizer takes no model: send " + setting.modelKey()
-                    + " as null with it.";
-        }
-        if (setting == CAPTION && !provider.isEmpty() && !CaptionRouter.dispatches(provider)) {
-            return setting.providerKey() + " takes openrouter or ollama-local: no other provider captions images.";
-        }
+        if (setting == DIARIZATION && provider.equals(DiarizeAudioTool.PROVIDER_LOCAL)) return localDiarizerRejection(model);
+        var rejection = setting == CODING ? harnessRejection(provider, model) : unusableProvider(setting, provider);
+        if (rejection != null || (setting == CODING && provider.isEmpty())) return rejection;
         var hasDefaultModel = setting == CAPTION && provider.equals(CAPTION_PROVIDER_WITH_DEFAULT);
         if (provider.isEmpty() || (model.isEmpty() && !hasDefaultModel)) {
             return setting.providerKey() + " and " + setting.modelKey()
                     + " go together: send a value for both, or null for both to clear the setting.";
         }
-        var rejection = providerRejection(provider);
+        rejection = providerRejection(provider);
         return rejection != null || model.isEmpty() ? rejection : modelRejection(provider, model, setting);
+    }
+
+    private static @Nullable String localDiarizerRejection(String model) {
+        return model.isEmpty() ? null : "The " + DiarizeAudioTool.PROVIDER_LOCAL + " diarizer takes no model: send "
+                + DIARIZATION.modelKey() + " as null with it.";
+    }
+
+    /** Why {@code setting} cannot run on {@code provider}, whatever the model, or null when it can or none is named. */
+    private static @Nullable String unusableProvider(ModelSetting setting, String provider) {
+        if (setting == CAPTION && !provider.isEmpty() && !CaptionRouter.dispatches(provider)) {
+            return setting.providerKey() + " takes openrouter or ollama-local: no other provider captions images.";
+        }
+        if (setting == DIARIZATION && ProviderType.declared(provider) == ProviderType.ANTHROPIC_COMPATIBLE) {
+            return setting.providerKey() + " takes no provider of type " + ProviderType.ANTHROPIC_COMPATIBLE.value() + ", as '"
+                    + provider + "' is: the recording is sent as an OpenAI-compatible chat request.";
+        }
+        return null;
+    }
+
+    /**
+     * Why the configured coding harness cannot take {@code provider} and {@code model}. A spawn refuses what this does,
+     * so a pair saved past it would stop every coding run that names no model of its own.
+     */
+    private static @Nullable String harnessRejection(String provider, String model) {
+        var harness = HarnessModelBinding.configuredHarness();
+        var both = CODING.providerKey() + " and " + CODING.modelKey();
+        var noModel = HarnessModelBinding.rejection(harness, new HarnessModel(null, null, null, model));
+        if (noModel != null) return noModel + " Here, only null for both " + both + " is accepted, which clears the setting.";
+        if (provider.isEmpty()) {
+            // A spawn takes the model alone here too, but then no provider's list could show a mistyped one.
+            return HarnessModelBinding.takesProvider(harness) ? "With the " + harness + " harness, send " + both
+                    + " together, since a model is checked against its provider's list, or null for both to clear the setting."
+                    : null;
+        }
+        var noProvider = HarnessModelBinding.rejection(harness, new HarnessModel(provider, null, null, model));
+        return noProvider == null ? null : noProvider + " Here, send " + CODING.providerKey() + " as null with the model.";
     }
 
     // A multiplier for a model its provider does not list applies to nothing, which is how the stale ones came about.

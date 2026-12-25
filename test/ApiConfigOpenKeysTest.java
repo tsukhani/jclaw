@@ -1,3 +1,4 @@
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.EventLogger;
 import services.MainConfigWrites;
 import services.Tx;
 
@@ -20,7 +22,10 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * {@code PATCH /api/config}: the one config write open to an agent, and to no agent but {@code main} (JF-1002).
@@ -35,6 +40,9 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     private static final String FIND_MODEL = "chromeBridge.find.model";
     private static final String DIARIZE_PROVIDER = "transcription.diarization.provider";
     private static final String DIARIZE_MODEL = "transcription.diarization.model";
+    private static final String CODING_PROVIDER = "subagent.acp.modelProvider";
+    private static final String CODING_MODEL = "subagent.acp.modelId";
+    private static final String HARNESS = "subagent.acp.harness";
     private static final String MULTIPLIER = "jtokkit.safetyMultiplier.";
     private static final String OPEN_KEYS = "chromeBridge.find.provider, chromeBridge.find.model, subagent.modelProvider, "
             + "subagent.modelId, subagent.acp.modelProvider, subagent.acp.modelId, caption.provider, caption.model, "
@@ -48,7 +56,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         var pairs = new LinkedHashMap<String, String>();
         pairs.put(FIND_PROVIDER, FIND_MODEL);
         pairs.put("subagent.modelProvider", "subagent.modelId");
-        pairs.put("subagent.acp.modelProvider", "subagent.acp.modelId");
+        pairs.put(CODING_PROVIDER, CODING_MODEL);
         pairs.put("caption.provider", "caption.model");
         pairs.put("skillsPromotion.provider", "skillsPromotion.model");
         pairs.put(DIARIZE_PROVIDER, DIARIZE_MODEL);
@@ -69,6 +77,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         });
         remember(MULTIPLIER + "unmatched");
         remember("alerts.delivery");
+        remember(HARNESS);
         customAgentId = Tx.run(() -> {
             before.keySet().forEach(ConfigService::delete);
             seedProvider(provider);
@@ -121,7 +130,8 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
     @Test
     void everyPairTakesAModelOnItsProvidersListAndNullForBothClearsIt() {
-        for (var pair : List.of("subagent.modelProvider", "subagent.acp.modelProvider", "skillsPromotion.provider",
+        store(HARNESS, "claude");
+        for (var pair : List.of("subagent.modelProvider", CODING_PROVIDER, "skillsPromotion.provider",
                 FIND_PROVIDER, DIARIZE_PROVIDER)) {
             var modelKey = PAIRS.get(pair);
             assertEquals(200, patch(change(pair, provider, modelKey, "hears")).status, pair);
@@ -179,8 +189,74 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     }
 
     @Test
+    void aHarnessThatCanBePointedAtAProviderTakesAModelOnThatProvidersListAndNeverTheModelAlone() {
+        for (var harness : List.of("claude", "codex")) {
+            store(HARNESS, harness);
+            store(CODING_PROVIDER, provider);
+            store(CODING_MODEL, "never-listed");
+
+            assertIsOk(patch(change(CODING_MODEL, "plain/m1:cloud")));
+            assertEquals(List.of(provider, "plain/m1:cloud"), stored(CODING_PROVIDER, CODING_MODEL));
+
+            assertRefused(400, "invalid_request", "Provider '%s' lists no model 'plain/m9'. GET /api/providers/%s/models lists the ones it has."
+                    .formatted(provider, provider), patch(change(CODING_MODEL, "plain/m9")));
+            assertRefused(400, "invalid_request", ("With the %s harness, send subagent.acp.modelProvider and subagent.acp.modelId "
+                    + "together, since a model is checked against its provider's list, or null for both to clear the setting.")
+                    .formatted(harness), patch(change(CODING_PROVIDER, null)));
+            assertRefused(400, "invalid_request", "subagent.acp.modelProvider and subagent.acp.modelId go together: send a value for "
+                    + "both, or null for both to clear the setting.", patch(change(CODING_MODEL, null)));
+            assertEquals(List.of(provider, "plain/m1:cloud"), stored(CODING_PROVIDER, CODING_MODEL));
+        }
+    }
+
+    @Test
+    void aHarnessWithItsOwnProvidersTakesTheModelAloneAndNoProvider() {
+        for (var harness : List.of("pi", "gemini")) {
+            var noProvider = ("harness '%s' resolves providers from its own registry, so JClaw cannot point it at provider '%s'. "
+                    + "Override the model only, or use the claude or codex harness. Here, send subagent.acp.modelProvider as null "
+                    + "with the model.").formatted(harness, provider);
+            store(HARNESS, harness);
+            store(CODING_PROVIDER, provider);
+            store(CODING_MODEL, "old-model");
+
+            assertRefused(400, "invalid_request", noProvider, patch(change(CODING_MODEL, "new-model")));
+            assertRefused(400, "invalid_request", noProvider, patch(change(CODING_PROVIDER, provider, CODING_MODEL, "plain/m1:cloud")));
+            assertEquals(List.of(provider, "old-model"), stored(CODING_PROVIDER, CODING_MODEL));
+
+            assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, "new-model")));
+            assertEquals(Arrays.asList(null, "new-model"), stored(CODING_PROVIDER, CODING_MODEL));
+
+            assertIsOk(patch(change(CODING_MODEL, "newer-model")));
+            assertEquals(Arrays.asList(null, "newer-model"), stored(CODING_PROVIDER, CODING_MODEL));
+
+            assertIsOk(patch(change(CODING_MODEL, null)));
+            assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL));
+        }
+    }
+
+    @Test
+    void aHarnessThatPicksItsOwnModelTakesNeitherAndAStaleSettingIsCleared() {
+        for (var harness : Arrays.asList(null, "generic", "opencode", "antigravity")) {
+            var noModel = ("harness '%s' takes no model override from JClaw; set its model in the harness's own configuration. "
+                    + "Here, only null for both subagent.acp.modelProvider and subagent.acp.modelId is accepted, which clears the "
+                    + "setting.").formatted(harness == null ? "generic" : harness);
+            if (harness != null) store(HARNESS, harness);
+            store(CODING_PROVIDER, provider);
+            store(CODING_MODEL, "old-model");
+
+            assertRefused(400, "invalid_request", noModel, patch(change(CODING_PROVIDER, provider, CODING_MODEL, "plain/m1:cloud")));
+            assertRefused(400, "invalid_request", noModel, patch(change(CODING_PROVIDER, null, CODING_MODEL, "plain/m1:cloud")));
+            assertRefused(400, "invalid_request", noModel, patch(change(CODING_MODEL, null)));
+            assertEquals(List.of(provider, "old-model"), stored(CODING_PROVIDER, CODING_MODEL));
+
+            assertIsOk(patch(change(CODING_PROVIDER, null, CODING_MODEL, null)));
+            assertEquals(Arrays.asList(null, null), stored(CODING_PROVIDER, CODING_MODEL));
+        }
+    }
+
+    @Test
     void captionsTakeOnlyAProviderThatCaptionsWithAModelThatSeesOrOpenRoutersDefault() {
-        withCaptionProviders(() -> {
+        withCaptionProviders(ApiConfigOpenKeysTest::seedProvider, () -> {
             assertRefused(400, "invalid_request", "caption.provider takes openrouter or ollama-local: no other provider captions images.",
                     patch(change("caption.provider", provider, "caption.model", "sees")));
             assertRefused(400, "invalid_request", "caption.model needs a model marked supportsVision, and 'plain/m1:cloud' of provider "
@@ -200,6 +276,16 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
     }
 
     @Test
+    void openRoutersDefaultCaptionModelNeedsOpenRouterConfigured() {
+        withCaptionProviders(name -> ConfigService.delete("provider." + name + ".baseUrl"), () -> {
+            assertRefused(400, "invalid_request", "Provider 'openrouter' is not configured. GET /api/providers lists the ones that are.",
+                    patch(change("caption.provider", "openrouter", "caption.model", null)));
+
+            assertEquals(Arrays.asList(null, null), stored("caption.provider", "caption.model"));
+        });
+    }
+
+    @Test
     void speakerLabelsTakeAModelThatHearsOrTheLocalDiarizerWithNoModel() {
         assertRefused(400, "invalid_request", ("transcription.diarization.model needs a model marked supportsAudio, and 'sees' of "
                 + "provider '%s' is not. If it has that ability, mark it first with PUT /api/providers/%s/models/sees.")
@@ -214,6 +300,19 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
         assertIsOk(patch(change(DIARIZE_PROVIDER, "pyannote-local", DIARIZE_MODEL, null)));
         assertEquals(Arrays.asList("pyannote-local", null), stored(DIARIZE_PROVIDER, DIARIZE_MODEL));
+    }
+
+    @Test
+    void speakerLabelsTakeNoProviderOfTheAnthropicType() {
+        store("provider." + provider + ".type", "anthropic-compatible");
+        ProviderRegistry.refreshNow();
+
+        assertRefused(400, "invalid_request", ("transcription.diarization.provider takes no provider of type anthropic-compatible, as '%s' "
+                + "is: the recording is sent as an OpenAI-compatible chat request.").formatted(provider),
+                patch(change(DIARIZE_PROVIDER, provider, DIARIZE_MODEL, "hears")));
+        assertEquals(Arrays.asList(null, null), stored(DIARIZE_PROVIDER, DIARIZE_MODEL));
+
+        assertIsOk(patch(change(FIND_PROVIDER, provider, FIND_MODEL, "hears")));
     }
 
     @Test
@@ -342,7 +441,44 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         assertEquals(401, patch(change(MULTIPLIER + "unmatched", "1.5")).status);
     }
 
+    // --- the record of a write ---
+
+    @Test
+    void aSavedChangeLogsEachKeySetOrClearedHoweverManyAndNeverAValue() {
+        var stale = IntStream.range(0, 13).mapToObj(i -> MULTIPLIER + provider + ".gone-" + i).toList();
+        stale.forEach(key -> store(key, "1.62"));
+        var body = new JsonObject();
+        stale.forEach(key -> body.add(key, JsonNull.INSTANCE));
+        body.add(MULTIPLIER + provider + ".never-there", JsonNull.INSTANCE);
+        body.addProperty(FIND_PROVIDER, provider);
+        body.addProperty(FIND_MODEL, "plain/m1:cloud");
+
+        var logged = configEvents(() -> assertIsOk(patch(body.toString())));
+
+        assertEquals(Stream.concat(Stream.of(FIND_PROVIDER + " set by PATCH /api/config", FIND_MODEL + " set by PATCH /api/config"),
+                stale.stream().map(key -> key + " cleared by PATCH /api/config")).toList(), logged);
+    }
+
+    @Test
+    void aRefusedChangeAndOneThatChangesNothingLogNoKey() {
+        assertEquals(List.of(), configEvents(() -> {
+            assertEquals(400, patch(change(MULTIPLIER + "unmatched", "1.5", FIND_PROVIDER, provider, FIND_MODEL, "plain/m9")).status);
+            assertEquals(403, patch(change("alerts.delivery", "x")).status);
+            assertIsOk(patch(change(MULTIPLIER + provider + ".never-there", null)));
+        }));
+    }
+
     // --- writes at once ---
+
+    @Test
+    void theRowsAreCommittedBeforeTheRequestsOwnTransactionEnds() {
+        var seenElsewhere = Tx.run(() -> {
+            MainConfigWrites.write(JsonParser.parseString(change(FIND_PROVIDER, provider, FIND_MODEL, "plain/m1:cloud")).getAsJsonObject());
+            return SeparateTx.run(() -> stored(FIND_PROVIDER, FIND_MODEL));
+        });
+
+        assertEquals(List.of(provider, "plain/m1:cloud"), seenElsewhere);
+    }
 
     @Test
     void aModelCheckedAgainstOneProviderIsNeverSavedBesideAnother() throws Exception {
@@ -383,8 +519,14 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         return Tx.run(() -> MainConfigWrites.write(JsonParser.parseString(body).getAsJsonObject()));
     }
 
-    /** The two providers captions run on, each with one model that sees and one that does not. */
-    private void withCaptionProviders(Runnable body) {
+    /** What a write to the route logged about config keys, in order. */
+    private static List<String> configEvents(Runnable requests) {
+        return EventLogger.captureMatchingForTest(e -> e.category().equals("config") && e.message().endsWith("PATCH /api/config"),
+                _ -> requests.run()).stream().map(EventLogger.Captured::message).toList();
+    }
+
+    /** Runs {@code body} with the rows of the two providers captions run on as {@code setUp} leaves them. */
+    private static void withCaptionProviders(Consumer<String> setUp, Runnable body) {
         var names = List.of("openrouter", "ollama-local");
         var rows = new LinkedHashMap<String, String>();
         for (var name : names) {
@@ -393,7 +535,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
             }
         }
         try {
-            Tx.run(() -> names.forEach(ApiConfigOpenKeysTest::seedProvider));
+            Tx.run(() -> names.forEach(setUp));
             ProviderRegistry.refreshNow();
             body.run();
         } finally {

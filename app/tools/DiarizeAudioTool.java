@@ -54,7 +54,7 @@ import java.util.regex.Pattern;
  * human-arbitrated benchmark) at a fraction of the wall-clock; a local
  * audio-native LLM via Ollama is that same single-call shape, run locally.
  * This tool is the thin wrapper: it sends the recording plus a
- * verbatim-diarization prompt to the model the operator picked in Settings →
+ * verbatim-diarization prompt to the model set in Settings →
  * Transcription → Diarization ({@code transcription.diarization.provider} /
  * {@code .model}, filtered to audio-capable models) and returns the model's
  * transcript.
@@ -74,6 +74,10 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
 
     public static final String PROVIDER_KEY = "transcription.diarization.provider";
     public static final String MODEL_KEY = "transcription.diarization.model";
+
+    /** The end of an error naming a model to set: a custom agent cannot set one, so it names who can. */
+    private static final String WHO_SETS_IT = "under Settings → Transcription → Diarization, or the main agent sets "
+            + PROVIDER_KEY + " and " + MODEL_KEY + " through jclaw_api with PATCH /api/config.";
 
     /** Sentinel {@code provider} value selecting the fully-local pyannote
      *  diarization sidecar instead of a cloud audio-model (JCLAW-565 revival). */
@@ -221,10 +225,8 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         var model = ConfigService.get(MODEL_KEY, "");
         boolean local = PROVIDER_LOCAL.equals(provider);
         if (provider.isBlank() || (!local && model.isBlank())) {
-            return "Error: no diarization model is configured. The operator must pick an "
-                    + "audio-capable model (or the local pyannote diarizer) under "
-                    + "Settings → Transcription → Diarization before recordings can be "
-                    + "speaker-labeled.";
+            return "Error: no diarization model is configured, so recordings cannot be speaker-labeled yet. "
+                    + "The operator picks an audio-capable model (or the local pyannote diarizer) " + WHO_SETS_IT;
         }
         String baseUrl = "";
         if (!local) {
@@ -293,8 +295,8 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         }
         if (audioCapability(provider, model) == AudioCapability.NOT_AUDIO) {
             return ("Error: the configured diarization model '%s' (%s) is not audio-capable — "
-                    + "it cannot listen to recordings. The operator must pick an audio-capable "
-                    + "model under Settings → Transcription → Diarization.").formatted(model, provider);
+                    + "it cannot listen to recordings. The operator picks an audio-capable model "
+                    + WHO_SETS_IT).formatted(model, provider);
         }
         return null;
     }
@@ -442,7 +444,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
             var transcript = contentEl == null || contentEl.isJsonNull() ? "" : contentEl.getAsString();
             if (transcript.isBlank()) {
                 throw new IOException("model returned an empty transcript (a reasoning-only model? "
-                        + "pick a plain audio-capable instruct model in Settings)");
+                        + "set a plain audio-capable instruct model for diarization instead)");
             }
             return transcript.strip();
         }

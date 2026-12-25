@@ -4,6 +4,7 @@ import tools.HarnessModel;
 import tools.HarnessModelBinding;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * The per-harness translation of an acp model override. Each case pins what the
@@ -83,6 +84,12 @@ class HarnessModelBindingTest extends UnitTest {
             assertTrue(why.contains(id) && why.contains("ollama"), why);
             assertTrue(HarnessModelBinding.env(id, OLLAMA).isEmpty(), "no env surface: " + id);
         }
+    }
+
+    @Test
+    void onlyClaudeAndCodexCanBePointedAtAProvider() {
+        assertEquals(List.of("claude", "codex"), Stream.of("claude", "codex", "pi", "gemini", "opencode", "antigravity", "generic")
+                .filter(HarnessModelBinding::takesProvider).toList());
     }
 
     @Test
