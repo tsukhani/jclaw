@@ -371,11 +371,8 @@ public final class CompactionGate {
         var routed = RoutedTurn.current(conversation);
         if (routed == null) return () -> FallbackTurn.run(agent, conversation, body::get);
         var decision = routed.decision();
-        boolean failedOver = routed.failedOver();
-        return () -> RoutedTurn.callWith(decision, conversation, () -> {
-            if (failedOver) Objects.requireNonNull(RoutedTurn.current(conversation)).promote();
-            return body.get();
-        });
+        var active = routed.active();
+        return () -> RoutedTurn.callWith(decision, active, conversation, body::get);
     }
 
     /** The compaction running for {@code conversationId}, completing when it ends; null when none is. */

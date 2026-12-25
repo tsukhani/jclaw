@@ -139,13 +139,25 @@ public final class UsageMetricsBuilder {
             return buildNoProviderUsageJson(durationMs, reasoningMs, streamBodyMs);
         }
 
-        var usageMap = tokenUsage(turnUsage, modelInfo, durationMs, reasoningMs, streamBodyMs);
         var provider = ModelResolver.effectiveModelProvider(agent, conversation);
         var modelId = ModelResolver.effectiveModelId(agent, conversation);
-        int compactAt = compactAt(turnUsage, modelInfo, provider, modelId);
+        var info = modelInfo;
+        var recordedProvider = turnUsage.recordedProvider();
+        var recordedModel = turnUsage.recordedModel();
+        // A routed turn promoted after its first model answered a call keeps that model's name on the record, whose counts
+        // are that model's (JF-1251), so its prices and window are too.
+        if (recordedProvider != null && recordedModel != null
+                && !(recordedProvider.equals(provider) && recordedModel.equals(modelId))) {
+            provider = recordedProvider;
+            modelId = recordedModel;
+            var recordedOn = ProviderRegistry.get(recordedProvider);
+            info = recordedOn == null ? null : ModelResolver.modelInfo(agent, recordedOn, recordedModel);
+        }
+        var usageMap = tokenUsage(turnUsage, info, durationMs, reasoningMs, streamBodyMs);
+        int compactAt = compactAt(turnUsage, info, provider, modelId);
         if (compactAt < Integer.MAX_VALUE) usageMap.addProperty("compactAt", compactAt);
-        addListedWindow(usageMap, modelInfo, provider, modelId);
-        addResolvedModelIdentity(usageMap, agent, conversation);
+        addListedWindow(usageMap, info, provider, modelId);
+        addModelIdentity(usageMap, provider, modelId, agent, conversation);
         addServingHost(usageMap, provider, modelId, turnUsage.own());
         addDiscardedCall(usageMap, turnUsage.discarded());
         addFailover(usageMap, turnUsage.failover(), agent);
@@ -444,15 +456,15 @@ public final class UsageMetricsBuilder {
      * cost aggregator can attribute each turn without needing live
      * provider lookup. Writes the RESOLVED values (the routed model in
      * a routed turn, else the conversation override when present, else
-     * the agent's default) — the identity of the model the turn ran on,
-     * whose calls the record's own counts are; a fallback's calls name
-     * their model in the {@code failover} part.
+     * the agent's default) — the identity of the model whose calls the
+     * record's own counts are; the calls of a fallback, or of the model a
+     * routed turn was promoted to after that one had answered, name their
+     * model in the {@code failover} part.
      */
-    private static void addResolvedModelIdentity(JsonObject usageMap, Agent agent, Conversation conversation) {
-        var resolvedProvider = ModelResolver.effectiveModelProvider(agent, conversation);
-        var resolvedModelId = ModelResolver.effectiveModelId(agent, conversation);
-        if (resolvedProvider != null) usageMap.addProperty("modelProvider", resolvedProvider);
-        if (resolvedModelId != null) usageMap.addProperty("modelId", resolvedModelId);
+    private static void addModelIdentity(JsonObject usageMap, @Nullable String provider, @Nullable String modelId,
+                                         Agent agent, Conversation conversation) {
+        if (provider != null) usageMap.addProperty("modelProvider", provider);
+        if (modelId != null) usageMap.addProperty("modelId", modelId);
         // JCLAW-1222: a routed turn also records why this model answered; the next turn reads it back.
         var route = ModelResolver.routeJson(agent, conversation);
         if (route != null) usageMap.add("route", route);

@@ -66,7 +66,8 @@ final class AgentPromptPreparer {
         List<ToolDef> tools,
         List<VisionAudioAssembler.AudioBearer> audioBearers,
         List<VisionAudioAssembler.ImageBearer> imageBearers,
-        List<VisionAudioAssembler.VideoBearer> videoBearers
+        List<VisionAudioAssembler.VideoBearer> videoBearers,
+        @Nullable RequestSource source
     ) {}
 
     /**
@@ -84,7 +85,8 @@ final class AgentPromptPreparer {
         Set<String> disabledTools,
         List<VisionAudioAssembler.AudioBearer> audioBearers,
         List<VisionAudioAssembler.ImageBearer> imageBearers,
-        List<VisionAudioAssembler.VideoBearer> videoBearers
+        List<VisionAudioAssembler.VideoBearer> videoBearers,
+        @Nullable RequestSource source
     ) {}
 
     /**
@@ -131,14 +133,14 @@ final class AgentPromptPreparer {
                 sink.appendAssistantMessage(error, null);
                 return Optional.empty();
             }
-            var fallback = ModelResolver.fallbackFor(agent, conv);
+            var fallback = TurnModel.agentsFallback(agent, conv);
 
             EventLogger.info("llm", agent.name, conv.channelType,
                     "Calling %s / %s".formatted(primary.config().name(), ModelResolver.effectiveModelId(agent, conv)));
 
             return Optional.of(new PreparedData(hydration.messages(), assembled.recalledMemories(),
                     withheldFor(assembled, ownerReadsAlone), primary, fallback, tools,
-                    hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers()));
+                    hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null));
         });
     }
 
@@ -167,25 +169,27 @@ final class AgentPromptPreparer {
         // JCLAW-1232: the bearers travel WITH the list. Compaction rebuilds it and the trim drops
         // its head, so the hydration-time positions the media rewrites below address are only
         // valid if each step hands back the bearers that match the list it produced.
-        var compacted = CompactionGate.maybeCompactAndRebuild(
-                agent, conversationId, null, prepared.primary(),
-                new MessageHydrator.Hydration(compressedMessages, prepared.audioBearers(),
-                        prepared.imageBearers(), prepared.videoBearers()),
+        var hydrated = new MessageHydrator.Hydration(compressedMessages, prepared.audioBearers(),
+                prepared.imageBearers(), prepared.videoBearers());
+        var compacted = CompactionGate.maybeCompactAndRebuild(agent, conversationId, null, prepared.primary(), hydrated,
                 prepared.tools(), trailingTokens);
-        var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
-                prepared.primary(), prepared.tools(), trailingTokens);
-        var finalMessages = withUploadsFor(hydration, agent,
-                ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null),
-                MediaAccess.forTurn(agent, prepared.tools()));
+        var access = MediaAccess.forTurn(agent, prepared.tools());
+        var hydration = fitted(compacted, agent, conversation, prepared.primary(),
+                ModelResolver.resolveModelInfo(agent, conversation, prepared.primary()).orElse(null), prepared.tools(),
+                access, trailingTokens, agent);
         // Clock and recall ride a trailing message rather than the system prompt (see
         // CurrentTimeInjector). Must mirror applyMediaRewrite's placement: last,
         // after compaction/trim/media, since each of those rebuilds the list.
-        finalMessages = CurrentTimeInjector.inject(finalMessages, prepared.recalledMemories(),
-                prepared.withheldSkills() + Objects.toString(CheckListTool.reminder(conversation, finalMessages), ""));
+        var finalMessages = CurrentTimeInjector.inject(hydration.messages(), prepared.recalledMemories(),
+                prepared.withheldSkills()
+                        + Objects.toString(CheckListTool.reminder(conversation, hydration.messages()), ""));
         return new PreparedData(finalMessages, prepared.recalledMemories(), prepared.withheldSkills(),
                 prepared.primary(), prepared.fallback(),
                 prepared.tools(),
-                hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers());
+                hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(),
+                sourceOf(compacted == hydrated ? hydrated.afterDroppingOldest(prepared.messages(), 0) : compacted, agent,
+                        conversation, prepared.tools(), access, prepared.recalledMemories() + prepared.withheldSkills(),
+                        finalMessages, hydration.messages().size()));
     }
 
     /**
@@ -224,7 +228,7 @@ final class AgentPromptPreparer {
                     MediaAccess.forTurn(agent, toolDefs));
             return new PreparedPrologue(assembled0, withheldFor(assembled0, ownerReadsAlone), hydration.messages(),
                     toolDefs, disabledTools,
-                    hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers());
+                    hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(), null);
         });
     }
 
@@ -250,23 +254,51 @@ final class AgentPromptPreparer {
                 conversation, primary);
         // JCLAW-1232: bearers travel with the list through the rebuild and the trim — see the
         // sibling comment in rewriteSyncMedia.
-        var compacted = CompactionGate.maybeCompactAndRebuild(
-                agent, conversation.id, prepared.disabledTools(), primary,
-                new MessageHydrator.Hydration(compressedMessages, prepared.audioBearers(),
-                        prepared.imageBearers(), prepared.videoBearers()),
-                prepared.tools(), trailingTokens);
-        var hydration = ContextWindowManager.trimToContextWindow(compacted, agent, conversation,
-                primary, prepared.tools(), trailingTokens);
-        var finalMessages = withUploadsFor(hydration, agent, model, MediaAccess.forTurn(agent, prepared.tools()));
+        var hydrated = new MessageHydrator.Hydration(compressedMessages, prepared.audioBearers(),
+                prepared.imageBearers(), prepared.videoBearers());
+        var compacted = CompactionGate.maybeCompactAndRebuild(agent, conversation.id, prepared.disabledTools(), primary,
+                hydrated, prepared.tools(), trailingTokens);
+        var access = MediaAccess.forTurn(agent, prepared.tools());
+        var hydration = fitted(compacted, agent, conversation, primary, model, prepared.tools(), access, trailingTokens,
+                agent);
         // The clock and recall ride a trailing message instead of the system prompt so
         // the cacheable prefix — and the whole history sitting behind it — stays
         // byte-stable across turns. Injected last, after compaction/trim/media
         // rewrites, so nothing downstream rebuilds the list and drops it.
-        return new PreparedPrologue(prepared.assembled(), prepared.withheldSkills(),
-                CurrentTimeInjector.inject(finalMessages, recalled, prepared.withheldSkills()
-                        + Objects.toString(CheckListTool.reminder(conversation, finalMessages), "")),
+        var finalMessages = CurrentTimeInjector.inject(hydration.messages(), recalled, prepared.withheldSkills()
+                + Objects.toString(CheckListTool.reminder(conversation, hydration.messages()), ""));
+        return new PreparedPrologue(prepared.assembled(), prepared.withheldSkills(), finalMessages,
                 prepared.tools(), prepared.disabledTools(),
-                hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers());
+                hydration.audioBearers(), hydration.imageBearers(), hydration.videoBearers(),
+                sourceOf(compacted == hydrated ? hydrated.afterDroppingOldest(prepared.messages(), 0) : compacted, agent,
+                        conversation, prepared.tools(), access, recalled + prepared.withheldSkills(), finalMessages,
+                        hydration.messages().size()));
+    }
+
+    /** The source of {@code sent}, whose first {@code fitted} messages came of {@code history}; null unless it is wanted. */
+    @SuppressWarnings("java:S107") // the source's parts, less the trailing messages it finds in sent
+    static @Nullable RequestSource sourceOf(MessageHydrator.Hydration history, Agent agent, Conversation conversation,
+                                            @Nullable List<ToolDef> tools, MediaAccess access, String recalled,
+                                            List<ChatMessage> sent, int fitted) {
+        return RequestSource.wanted(agent, conversation) ? new RequestSource(agent, conversation, tools, access, history,
+                recalled, List.copyOf(sent.subList(fitted, sent.size()))) : null;
+    }
+
+    /**
+     * {@code history} cut to the window of the model {@code conversation} resolves to on {@code provider}, less
+     * {@code reservedTokens}, then its uploads fitted to {@code model}, that model as its provider lists it
+     * ({@link #withUploadsFor}): the one builder of a request's history, for the turn's own model and for one that
+     * takes a call over ({@link RequestSource}). {@code overviewFrom} is the agent whose own model writes the overview
+     * of a new video summary; null for a model taking over, when that model may be the one that failed (JF-838).
+     */
+    @SuppressWarnings("java:S107") // the trim's surface plus the model the uploads are fitted to
+    static MessageHydrator.Hydration fitted(MessageHydrator.Hydration history, Agent agent, Conversation conversation,
+                                            LlmProvider provider, @Nullable ModelInfo model,
+                                            @Nullable List<ToolDef> tools, MediaAccess access, int reservedTokens,
+                                            @Nullable Agent overviewFrom) {
+        var trimmed = ContextWindowManager.trimToContextWindow(history, agent, conversation, provider, tools,
+                reservedTokens);
+        return trimmed.afterDroppingOldest(withUploadsFor(trimmed, overviewFrom, model, access), 0);
     }
 
     /**
@@ -281,7 +313,7 @@ final class AgentPromptPreparer {
      * @param model  as its provider lists it; null for one it does not list, which is sent every upload as text
      * @param access the turn's ({@link MediaAccess#forTurn}), as {@code hydration} was built with
      */
-    static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, Agent agent,
+    static List<ChatMessage> withUploadsFor(MessageHydrator.Hydration hydration, @Nullable Agent overviewFrom,
                                             @Nullable ModelInfo model, MediaAccess access) {
         var supportsAudio = model != null && model.supportsAudio();
         var supportsVision = model != null && model.supportsVision();
@@ -290,7 +322,8 @@ final class AgentPromptPreparer {
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
                 supportsVision, supportsAudio, access);
-        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), agent, model, access);
+        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), overviewFrom, model,
+                access);
     }
 
     /** The withheld skills name the operator's secrets, so only a turn the owner reads alone is told them (JF-327). */

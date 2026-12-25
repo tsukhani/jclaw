@@ -32,6 +32,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
@@ -77,6 +79,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -117,6 +120,8 @@ class ToolImageTurnTest extends UnitTest {
             + "[00:00:00] A test pattern\n[00:00:02] A test pattern";
     private static final String AUDIO = ",\"supportsAudio\":true";
     private static final String VIDEO = ",\"supportsVideo\":true";
+    /** Holds the system prompt and the turn's question, and not {@link #EARLIER_ANSWER} beside them. */
+    private static final int SMALL_WINDOW = 6000;
     private static final String RECORDING_QUESTION = "What is said in this recording?";
     private static final byte[] RECORDING = {1, 2, 3, 4, 5};
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
@@ -1004,7 +1009,8 @@ class ToolImageTurnTest extends UnitTest {
     private void assertUnbuiltFallbackAskedNobody(Conversation convo, String picture, List<EventLogger.Captured> events,
                                                   List<String> captionRequests) {
         assertEquals(3, bodies.size(), "the round, its empty continuation and the primary's retry: " + bodies.size());
-        assertEquals(List.of(), captionRequests);
+        assertEquals(1, captionRequests.size(),
+                "the tool's image, whose caption the request is fitted to the fallback's window with; never the upload");
         assertEquals(List.of("The request for " + blindProvider + " / " + MODEL + " could not be built, so it is not "
                         + "asked: Failed to read attachment bytes: "
                         + AgentService.workspacePath(convo.agent.name).resolve(picture)),
@@ -1157,6 +1163,183 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(List.of("text", "image_url", "video_url"),
                 partTypes(primary.get(pictureIndex(primary)).getAsJsonObject().getAsJsonArray("content")));
         assertEquals(primary, messages(bodies.get(1)));
+    }
+
+    // --- a fallback asked with a request of its own (JF-946) ---
+
+    /** The three ways a turn's calls fail over: a streamed turn's with and without a reader, and the sync loop's. */
+    private enum Engine {
+        READ {
+            @Override
+            String reply(ToolImageTurnTest test, Conversation convo) {
+                return test.streamed(convo).reply();
+            }
+        },
+        UNREAD {
+            @Override
+            String reply(ToolImageTurnTest test, Conversation convo) {
+                return test.unread(convo).reply();
+            }
+        },
+        SYNC {
+            @Override
+            String reply(ToolImageTurnTest test, Conversation convo) {
+                return AgentRunner.run(convo.agent, convo, ASK).response();
+            }
+        };
+
+        abstract String reply(ToolImageTurnTest test, Conversation convo);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackThatTakesMediaThePrimaryDoesNotGetsEachUploadItself(Engine engine) throws Exception {
+        var taking = registered("-taking", VISION + AUDIO + VIDEO);
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle, a pattern and noon."))));
+        var convo = seedConversation(blindProvider, taking);
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+        var recording = seedRecording(convo, TRANSCRIPT);
+
+        assertEquals("A bicycle, a pattern and noon.", engine.reply(this, convo));
+
+        assertEquals(2, bodies.size());
+        var primary = messages(bodies.get(0));
+        assertFalse(bodies.get(0).contains("_url") || bodies.get(0).contains("input_audio"),
+                "precondition: the primary got them as text");
+        var expected = primary.deepCopy();
+        expected.set(textIndex(expected, PICTURE_QUESTION), wholePictureAndClip(picture));
+        expected.set(textIndex(expected, RECORDING_QUESTION), recordingAsAudio(recording));
+        assertEquals(expected, messages(bodies.get(1)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackWithVisionAskedAfterAToolRoundGetsTheUploadAndTheToolImageAsPixels(Engine engine) {
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both seen."))));
+        var convo = seedConversation(blindProvider, provider);
+        var picture = seedPicture(convo);
+
+        assertEquals("Both seen.", engine.reply(this, convo));
+
+        assertEquals(3, bodies.size());
+        assertEquals(0, imageParts(bodies.get(1)), "precondition: the primary got both as text");
+        assertBothAsPixels(convo, picture, bodies.get(2));
+        assertEquals(roles(bodies.get(1)), roles(bodies.get(2)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aPictureOnlyTheFallbackTookAndRefusedGoesToBothAsItsCaptionFromThenOn(Engine engine) {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), status(400, IMAGE_REFUSAL), status(400, PRIMARY_DOWN),
+                json(reply("A bicycle."))));
+        var convo = seedConversation(blindProvider, provider);
+        var picture = seedPicture(convo);
+
+        assertEquals("A bicycle.", engine.reply(this, convo));
+
+        assertEquals(List.of(0, 1, 0, 0), bodies.stream().map(ToolImageTurnTest::imageParts).toList(),
+                "the primary, the fallback with the pixels it refused, then both again without them");
+        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
+        var last = messages(bodies.get(3));
+        assertEquals(pictureAsCaption(picture), last.get(pictureIndex(last)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackIsAskedWithItsOwnOutputLimitAndEffortInEveryRound(Engine engine) {
+        var primary = thinking("-thinking", 100_000, 4096, "low");
+        var fallback = thinking("-also-thinking", 100_000, 2000, "high");
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Seen."))));
+        var convo = seedConversation(primary, fallback, "high");
+
+        assertEquals("Seen.", engine.reply(this, convo));
+
+        assertEquals(List.of("4096 none", "2000 high", "4096 none", "2000 high"),
+                bodies.stream().map(ToolImageTurnTest::limitAndEffort).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackThatDoesNotOfferTheTurnsEffortIsAskedWithNone(Engine engine) {
+        var primary = thinking("-thinking", 100_000, 2000, "high");
+        var fallback = thinking("-also-thinking", 100_000, 4096, "low");
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Seen."))));
+        var convo = seedConversation(primary, fallback, "high");
+
+        assertEquals("Seen.", engine.reply(this, convo));
+
+        assertEquals(List.of("2000 high", "4096 none"), bodies.stream().map(ToolImageTurnTest::limitAndEffort).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aSynthesisRetryOnTheFallbackIsAskedWithItsOwnOutputLimitAndNoEffort(Engine engine) {
+        var primary = thinking("-thinking", 100_000, 4096, "high");
+        var fallback = thinking("-also-thinking", 100_000, 2000, "high");
+        script.addAll(List.of(json(snapCall()), json(reply("")), json(reply("")), json(reply("Seen."))));
+        var convo = seedConversation(primary, fallback, "high");
+
+        assertEquals("Seen.", engine.reply(this, convo));
+
+        assertEquals(List.of("4096 high", "4096 high", "4096 none", "2000 none"),
+                bodies.stream().map(ToolImageTurnTest::limitAndEffort).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackWithALargerWindowGetsTheHistoryThePrimarysWindowLeftOut(Engine engine) {
+        var small = thinking("-small", SMALL_WINDOW, 1000, "low");
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Seen."))));
+        var convo = seedConversation(small, provider);
+        seedExchange(convo);
+
+        assertEquals("Seen.", withoutCompaction(() -> engine.reply(this, convo)));
+
+        assertEquals(List.of(false, true), bodies.stream().map(b -> b.contains(EARLIER_QUESTION)).toList());
+        assertEquals(List.of(false, true), bodies.stream().map(b -> b.contains("An earlier answer.")).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackWithASmallerWindowIsSentOnlyTheHistoryItsOwnWindowHolds(Engine engine) {
+        var small = thinking("-small", SMALL_WINDOW, 1000, "low");
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Seen."))));
+        var convo = seedConversation(provider, small);
+        seedExchange(convo);
+
+        assertEquals("Seen.", withoutCompaction(() -> engine.reply(this, convo)));
+
+        assertEquals(List.of(true, false), bodies.stream().map(b -> b.contains("An earlier answer.")).toList());
+        assertEquals(List.of(true, true), bodies.stream().map(b -> b.contains(ASK)).toList());
+    }
+
+    /** {@code body} with no history long enough to be worth a summary, so only the trim shortens a request. */
+    private static <T> T withoutCompaction(Supplier<T> body) {
+        return withConfig("chat.compaction.minSummaryTokens", "100000", body);
+    }
+
+    private String thinking(String suffix, int contextWindow, int maxTokens, String level) {
+        var name = provider + suffix;
+        register(name, contextWindow, maxTokens, ",\"supportsThinking\":true,\"thinkingLevels\":[\"" + level + "\"]");
+        return name;
+    }
+
+    /** {@code body}'s output limit and reasoning effort. */
+    private static String limitAndEffort(String body) {
+        var json = JsonParser.parseString(body).getAsJsonObject();
+        return json.get("max_tokens") + " " + json.get("reasoning_effort").getAsString();
+    }
+
+    private static List<String> roles(String body) {
+        return messages(body).asList().stream().map(m -> m.getAsJsonObject().get("role").getAsString()).toList();
+    }
+
+    /** Where {@code question} is asked, as one text or as parts. */
+    private static int textIndex(JsonArray messages, String question) {
+        return IntStream.range(0, messages.size())
+                .filter(i -> messages.get(i).getAsJsonObject().get("content").toString().contains(question))
+                .findFirst().orElseThrow(() -> new AssertionError("no question \"" + question + "\": " + messages));
     }
 
     // --- a clip's interpretation kept for the turns after (JF-1041) ---
@@ -1376,6 +1559,11 @@ class ToolImageTurnTest extends UnitTest {
     /** The one call carried the picture's pixels and the whole clip, as a model with vision and video takes them. */
     private void assertSentWhole(String picture) {
         assertEquals(1, bodies.size());
+        assertEquals(turnAfter(wholePictureAndClip(picture)), betweenPromptAndClock(bodies.getFirst()));
+    }
+
+    /** The picture's question with its pixels and the whole of {@link #CLIP}. */
+    private static JsonObject wholePictureAndClip(String picture) {
         var question = pictureAsPixels(picture);
         var url = new JsonObject();
         url.addProperty("url", "data:video/mp4;base64," + Base64.getEncoder().encodeToString(CLIP));
@@ -1383,7 +1571,7 @@ class ToolImageTurnTest extends UnitTest {
         video.addProperty("type", "video_url");
         video.add("video_url", url);
         question.getAsJsonArray("content").add(video);
-        assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
+        return question;
     }
 
     /** {@code question}, its answer and the turn's own message, as a turn on the picture's conversation sends them. */
@@ -1683,11 +1871,16 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     private void register(String name, String capabilities) {
+        register(name, 100_000, 4096, capabilities);
+    }
+
+    private void register(String name, int contextWindow, int maxTokens, String capabilities) {
         providers.add(name);
         ConfigService.set("provider." + name + ".baseUrl", "http://127.0.0.1:" + llmServer.getAddress().getPort());
         ConfigService.set("provider." + name + ".apiKey", "sk-test");
         ConfigService.set("provider." + name + ".models", "[{\"id\":\"" + MODEL
-                + "\",\"name\":\"ToolImage\",\"contextWindow\":100000,\"maxTokens\":4096" + capabilities + "}]");
+                + "\",\"name\":\"ToolImage\",\"contextWindow\":" + contextWindow + ",\"maxTokens\":" + maxTokens
+                + capabilities + "}]");
         for (var i = 0; i < 50 && ProviderRegistry.get(name) == null; i++) ProviderRegistry.refresh();
         assertNotNull(ProviderRegistry.get(name), "test precondition: the stub provider must register");
     }
@@ -1705,16 +1898,21 @@ class ToolImageTurnTest extends UnitTest {
     }
 
     private Conversation seedConversation(String agentProvider, String fallbackProvider) {
+        return seedConversation(agentProvider, fallbackProvider, null);
+    }
+
+    private Conversation seedConversation(String agentProvider, String fallbackProvider, @Nullable String thinkingMode) {
         var agentName = "jf828-" + UUID.randomUUID().toString().substring(0, 8);
         agentNames.add(agentName);
         var convo = Tx.run(() -> {
             var agent = AgentService.create(agentName, agentProvider, MODEL, null, null, false);
             agentIds.add(agent.id);
+            agent.thinkingMode = thinkingMode;
             if (fallbackProvider != null) {
                 agent.fallbackProvider = fallbackProvider;
                 agent.fallbackModelId = MODEL;
-                agent.save();
             }
+            agent.save();
             var allowed = new AgentSkillAllowedTool();
             allowed.agent = agent;
             allowed.skillName = McpAllowlist.SKILL_PREFIX + server;

@@ -1165,16 +1165,22 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      * on the agent and the model registered there. The model is part of the choice rather than
      * derived, because the primary's model id need not exist on the fallback.
      *
-     * @param reshape how a request built for the primary is made one for this model, as {@link #request} applies it;
-     *                null to send the primary's as it is
+     * @param reshape how the messages built for the primary are made ones for this model, for a caller that builds no
+     *                request of its own; null to send them as they are
+     * @param build   the request this model is sent, built for it from what the primary's was built from; null for a
+     *                caller that sends the primary's, reshaped or not
      */
-    public record Fallback(LlmProvider provider, String modelId, @Nullable UnaryOperator<List<ChatMessage>> reshape) {
+    public record Fallback(LlmProvider provider, String modelId, @Nullable UnaryOperator<List<ChatMessage>> reshape,
+                           @Nullable Supplier<Request> build) {
+
+        /** What one call sends its model: the messages, its output limit and its reasoning effort. */
+        public record Request(List<ChatMessage> messages, @Nullable Integer maxTokens, @Nullable String thinkingMode) {}
 
         /** What {@link #observeRequestBuildsForTest} registered; empty outside a test. */
         private static final List<Consumer<Fallback>> REQUEST_BUILD_OBSERVERS = new CopyOnWriteArrayList<>();
 
         public Fallback(LlmProvider provider, String modelId) {
-            this(provider, modelId, null);
+            this(provider, modelId, null, null);
         }
 
         /**
@@ -1190,23 +1196,37 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
 
         /** This fallback, sent each request as {@code reshape} makes it from the one built for the primary. */
         public Fallback sending(UnaryOperator<List<ChatMessage>> reshape) {
-            return new Fallback(provider, modelId, reshape);
+            return new Fallback(provider, modelId, reshape, null);
         }
 
         /**
-         * The request this fallback is sent in place of {@code messages}, the one built for the primary; null, after a
-         * WARN, when the reshape failed, so the caller ends the call with the primary's failure rather than one the
-         * fallback was never asked.
+         * This fallback, sent the request {@code build} makes for its own model (JF-946). It runs once per failover, on
+         * whichever thread that is, so it captures what it reads rather than looking to a scoped binding of the turn's.
          */
-        public @Nullable List<ChatMessage> request(List<ChatMessage> messages) {
+        public Fallback building(Supplier<Request> build) {
+            return new Fallback(provider, modelId, null, build);
+        }
+
+        /**
+         * The request this fallback is sent in place of {@code primarys}; null, after a WARN, when it could not be
+         * built, so the caller ends the call with the primary's failure rather than one the fallback was never asked.
+         */
+        public @Nullable Request requestInPlaceOf(Request primarys) {
             try {
-                for (var observer : REQUEST_BUILD_OBSERVERS) observer.accept(this);
-                return reshape == null ? messages : reshape.apply(messages);
+                announceBuild();
+                if (build != null) return build.get();
+                return reshape == null ? primarys
+                        : new Request(reshape.apply(primarys.messages()), primarys.maxTokens(), primarys.thinkingMode());
             } catch (RuntimeException e) {
                 EventLogger.warn("llm", "The request for %s could not be built, so it is not asked: %s"
                         .formatted(describe(), e.getMessage()));
                 return null;
             }
+        }
+
+        /** Tells {@link #observeRequestBuildsForTest}'s observers that a request for this model is about to be built. */
+        public void announceBuild() {
+            for (var observer : REQUEST_BUILD_OBSERVERS) observer.accept(this);
         }
 
         /** The model as its provider lists it, whose capabilities say what media it takes; null when it is not listed. */
@@ -1228,6 +1248,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                 return null;
             }
             return new Fallback(provider, agent.fallbackModelId);
+        }
+
+        /** Whether its request takes work to make, which can wait on a model or a transcript. */
+        boolean prepares() {
+            return build != null || reshape != null;
         }
 
         /** A fallback that resolves to the primary itself is no fallback: it is the provider that just failed. */
@@ -1272,10 +1297,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (fallback == null || !fallback.coversFor(primary)) throw e;
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
                     .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
-            var request = fallback.request(messages);
+            var request = fallback.requestInPlaceOf(new Fallback.Request(messages, maxTokens, thinkingMode));
             if (request == null) throw e;
             onFailover.run();
-            return fallback.provider().chat(fallback.modelId(), request, tools, maxTokens, thinkingMode, channel);
+            return fallback.provider().chat(fallback.modelId(), request.messages(), tools, request.maxTokens(),
+                    request.thinkingMode(), channel);
         }
     }
 
@@ -1322,13 +1348,13 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
         var callerContext = Context.current();
         Consumer<Exception> failOver = failure -> {
             // The primary's cancel does nothing once its failure settled it, a refused call never had one, and the
-            // reshape can wait a minute on a transcript, so until the fallback's stream takes over, a stop settles it.
+            // build can wait a minute on a transcript, so until the fallback's stream takes over, a stop settles it.
             accumulator.cancelWith(() -> settle.accept(failure));
             // Unsettled, the call would hold its turn until the turn is stopped, so every way out settles it.
             Runnable toFallback = () -> {
                 try (var _ = callerContext.makeCurrent(); var _ = LatencyTrace.bind(trace)) {
-                    var request = fallback.request(messages);
-                    // A turn stopped while its request was reshaped would spend the fallback's admission.
+                    var request = fallback.requestInPlaceOf(new Fallback.Request(messages, maxTokens, thinkingMode));
+                    // A turn stopped while its request was built would spend the fallback's admission.
                     if (request == null || accumulator.canceled()) {
                         settle.accept(failure);
                         return;
@@ -1336,7 +1362,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     var fallbackProvider = fallback.provider();
                     fallbackProvider.streamInto(accumulator,
                             LlmResilience.beginStream(fallbackProvider.config().name()), fallback.modelId(),
-                            request, tools, onToken, onReasoning, maxTokens, thinkingMode, channel,
+                            request.messages(), tools, onToken, onReasoning, request.maxTokens(),
+                            request.thinkingMode(), channel,
                             fallbackFailure -> settle.accept(carryingPrimary(fallbackFailure, failure)));
                 } catch (RuntimeException | Error e) {
                     EventLogger.warn("llm", "Failing over to %s broke off: %s".formatted(fallback.describe(), e));
@@ -1344,10 +1371,10 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
                     if (e instanceof Error error) throw error;
                 }
             };
-            // A reshape can wait on a model, such as a caption's, which would hold the turn's thread past its stop, and
+            // A build can wait on a model, such as a caption's, which would hold the turn's thread past its stop, and
             // a stalled stream's failure arrives on the one stall sweeper every stream shares.
-            if (fallback.reshape() == null) toFallback.run();
-            else Thread.ofVirtual().name("llm-failover").start(toFallback);
+            if (fallback.prepares()) Thread.ofVirtual().name("llm-failover").start(toFallback);
+            else toFallback.run();
         };
         if (admission == null) {
             var refused = LlmResilience.openBreakerFailure(primary.config().name());
@@ -1378,6 +1405,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
      */
     public static <T> T callCountingRounds(TurnUsage usage, Supplier<T> body) {
         return ScopedValue.where(TURN_ROUNDS, usage).call(body::get);
+    }
+
+    /** The usage {@link #callCountingRounds} folds this thread's rounds into; null outside one. */
+    public static @Nullable TurnUsage countedRounds() {
+        return TURN_ROUNDS.isBound() ? TURN_ROUNDS.get() : null;
     }
 
     /**
@@ -1411,12 +1443,12 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             if (fallback == null || !fallback.coversFor(primary)) throw e;
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
                     .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
-            var request = fallback.request(messages);
+            var request = fallback.requestInPlaceOf(new Fallback.Request(messages, maxTokens, thinkingMode));
             if (request == null) throw e;
             onFailover.run();
             try {
-                return fallback.provider().chatStreamed(fallback.modelId(), request, tools, maxTokens, thinkingMode,
-                        channel, false);
+                return fallback.provider().chatStreamed(fallback.modelId(), request.messages(), tools,
+                        request.maxTokens(), request.thinkingMode(), channel, false);
             } catch (LlmException fallbackFailure) {
                 throw carryingPrimary(fallbackFailure, e);
             }
@@ -1464,11 +1496,11 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             SubscriptionUsage.noteFailure(e);
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
                     .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
-            var request = fallback.request(messages);
+            var request = fallback.requestInPlaceOf(new Fallback.Request(messages, maxTokens, thinkingMode));
             if (request == null) return failedCall(e, attempts);
             try {
-                return fallback.provider().chatStreamedAccumulate(fallback.modelId(), request, tools, maxTokens,
-                        thinkingMode, channel, false, attempts);
+                return fallback.provider().chatStreamedAccumulate(fallback.modelId(), request.messages(), tools,
+                        request.maxTokens(), request.thinkingMode(), channel, false, attempts);
             } catch (LlmException fallbackFailure) {
                 return failedCall(carryingPrimary(fallbackFailure, e), attempts);
             }

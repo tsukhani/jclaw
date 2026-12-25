@@ -69,8 +69,10 @@ public final class VideoUnderstandingDispatcher {
      * asked for a text summary's overview line.
      *
      * @param model as its provider lists it; null for one it does not list, which is sent the video as text
+     * @param agent null writes a new summary without the overview, as for a model taking over from the agent's own
      */
-    public static List<Map<String, Object>> dispatch(MessageAttachment video, @Nullable ModelInfo model, Agent agent) {
+    public static List<Map<String, Object>> dispatch(MessageAttachment video, @Nullable ModelInfo model,
+                                                     @Nullable Agent agent) {
         if (video == null || !video.isVideo()) {
             throw new VideoAdapterException("not a video attachment");
         }

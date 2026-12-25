@@ -268,6 +268,36 @@ class LlmStreamFailoverTest extends UnitTest {
     }
 
     @Test
+    void anAdmittedFailureBuildsTheSecondarysOwnRequestOffTheStreamsThread() throws Exception {
+        var primary = provider("jf946-admitted-primary",
+                new MockResponse.Builder().code(500).body("upstream is unwell").build());
+        assertBuiltOffTheCallersThread(primary, streamingProvider("jf946-admitted-secondary", "from-secondary"));
+    }
+
+    @Test
+    void anOpenPrimaryBuildsTheSecondarysOwnRequestOffTheCallersThread() throws Exception {
+        var primary = streamingProvider("jf946-open-primary", "from-primary");
+        LlmResilience.breakerFor("jf946-open-primary").trip();
+        assertBuiltOffTheCallersThread(primary, streamingProvider("jf946-open-secondary", "from-secondary"));
+        assertEquals(0, server(primary).getRequestCount());
+    }
+
+    private void assertBuiltOffTheCallersThread(LlmProvider primary, LlmProvider secondary) throws Exception {
+        var builtOn = new AtomicReference<String>();
+        var fallback = new LlmProvider.Fallback(secondary, "x-fallback").building(() -> {
+            builtOn.set(Thread.currentThread().getName());
+            return new LlmProvider.Fallback.Request(List.of(ChatMessage.user("built for it")), null, null);
+        });
+
+        var accumulator = streamVia(primary, fallback);
+
+        assertNull(accumulator.error());
+        assertEquals("from-secondary", accumulator.content());
+        assertEquals(sentMessages(ChatMessage.user("built for it")), messages(server(secondary)));
+        assertEquals("llm-failover", builtOn.get(), "a build may wait on a model, so it gets a thread of its own");
+    }
+
+    @Test
     void anOpenPrimarysStreamStoppedWhileItsFallbackRequestIsBuiltEndsAtTheStopInTheRefusalAndAsksNoSecondary()
             throws Exception {
         var primary = streamingProvider("jf1022-stopped-primary", "from-primary");

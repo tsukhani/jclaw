@@ -483,7 +483,7 @@ public final class VisionAudioAssembler {
 
     /**
      * {@link #forModel}'s version of {@code sent}, which {@code withMedia} describes; inside a Tx. It is rebuilt again
-     * for a later model that takes less, as a routed turn's promoted model's fallback is sent the promoted request.
+     * for a later model that takes less, as a side question's fallback is sent the request refitted for its first model.
      */
     private static ChatMessage rebuiltFor(Takes model, MediaAccess access, ChatMessage sent, WithMedia withMedia,
                                           @Nullable Map<Long, List<Map<String, Object>>> videoParts) {
@@ -838,7 +838,8 @@ public final class VisionAudioAssembler {
      * through {@link VideoUnderstandingDispatcher} (native-video / multi-image / text-summary,
      * chosen from {@code model}'s capabilities) and splice the resulting content parts into that turn.
      * {@code model} is the one the request goes to, as its provider lists it, null for one it does not
-     * list; its audio and vision decide the rest of each rebuilt message too.
+     * list; its audio and vision decide the rest of each rebuilt message too. {@code agent}'s own model
+     * writes a new text summary's overview, and null writes one without.
      *
      * <p>Every strategy samples frames (ffmpeg) and text-summary additionally captions + summarizes, so the
      * dispatch runs in Phase 1 with NO JPA transaction held — matching the codebase rule that slow
@@ -854,7 +855,7 @@ public final class VisionAudioAssembler {
      * functional test can drive it directly from the default test package.
      */
     public static List<ChatMessage> applyVideoForCapability(List<ChatMessage> messages,
-                                                            List<VideoBearer> videoBearers, Agent agent,
+                                                            List<VideoBearer> videoBearers, @Nullable Agent agent,
                                                             @Nullable ModelInfo model, MediaAccess access) {
         if (videoBearers == null || videoBearers.isEmpty()) return messages;
         var supportsAudio = model != null && model.supportsAudio();
@@ -907,8 +908,8 @@ public final class VisionAudioAssembler {
      * takes the clip whole is sent it, any other a note, and neither the clip nor its frames reach the video or caption
      * model (JF-1160).
      */
-    private static List<Map<String, Object>> videoFor(MessageAttachment video, @Nullable ModelInfo model, Agent agent,
-                                                      MediaAccess access) {
+    private static List<Map<String, Object>> videoFor(MessageAttachment video, @Nullable ModelInfo model,
+                                                      @Nullable Agent agent, MediaAccess access) {
         if (access.switches().videoInterpretation()) return VideoUnderstandingDispatcher.dispatch(video, model, agent);
         var whole = VideoUnderstandingDispatcher.wholeClipOrNull(video, model);
         return whole != null ? whole : videoNote(access);

@@ -88,21 +88,55 @@ class RoutedTurnTest extends UnitTest {
             var binding = RoutedTurn.current(bound);
             assertNotNull(binding);
             assertFalse(binding.failedOver());
-            assertEquals(FALLBACK, binding.promote());
+            assertEquals(FALLBACK, binding.fallback());
+            binding.promoteTo(FALLBACK);
             assertTrue(binding.failedOver());
             assertEquals("openrouter", ModelOverrideResolver.provider(bound, agent));
             assertNull(binding.fallback(), "the fallback is in use; there is nothing left to fail over to");
-            assertNull(binding.promote());
             return null;
         });
     }
 
     @Test
-    void withoutAFallbackPromotionDoesNothing() {
+    void aTurnHandedPastTheRoutersFallbackRunsOnTheModelItWasHandedTo() {
+        var agent = routerAgent();
+        var bound = conversation(46L);
+        var agents = new Target("local", "small-model");
+        RoutedTurn.callWith(decision(FALLBACK), bound, () -> {
+            var binding = RoutedTurn.current(bound);
+            assertNotNull(binding);
+            binding.promoteTo(FALLBACK);
+            binding.promoteTo(agents);
+            assertEquals(agents, binding.active());
+            assertTrue(binding.failedOver());
+            assertNull(binding.fallback());
+            assertEquals("local", ModelOverrideResolver.provider(bound, agent));
+            assertEquals("small-model", ModelOverrideResolver.modelId(bound, agent));
+            return null;
+        });
+    }
+
+    @Test
+    void workBoundToTheModelTheTurnEndedOnRunsOnItAndCountsAsFailedOver() {
+        var agent = routerAgent();
+        var bound = conversation(47L);
+        RoutedTurn.callWith(decision(FALLBACK), new Target("local", "small-model"), bound, () -> {
+            var binding = RoutedTurn.current(bound);
+            assertNotNull(binding);
+            assertEquals("local", ModelOverrideResolver.provider(bound, agent));
+            assertEquals("small-model", ModelOverrideResolver.modelId(bound, agent));
+            assertTrue(binding.failedOver());
+            assertNull(binding.fallback(), "the turn is past the router's fallback");
+            return null;
+        });
+    }
+
+    @Test
+    void withoutAFallbackTheTurnStaysOnTheRoutersChoice() {
         var bound = conversation(45L);
         RoutedTurn.callWith(decision(null), bound, () -> {
             var binding = RoutedTurn.current(bound);
-            assertNull(binding.promote());
+            assertNull(binding.fallback());
             assertEquals(PRIMARY, binding.active());
             return null;
         });

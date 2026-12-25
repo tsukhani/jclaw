@@ -10,6 +10,9 @@ import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
+import llm.routing.ModelRouter;
+import llm.routing.RouterPolicy;
+import llm.routing.TaskClass;
 import models.Message;
 import models.MessageRole;
 import models.Task;
@@ -77,6 +80,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
 
     private volatile Primary primaryMode = Primary.REFUSES;
     private volatile boolean fallbackAnswers;
+    private volatile boolean fallbackRejects;
     /** A task whose running fire the primary cancels as it refuses the call, as an operator or a deadline would. */
     private volatile Long cancelFireOfTask;
     private final AtomicBoolean cancelReachedAFire = new AtomicBoolean();
@@ -108,6 +112,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
         fallbackServer = server((exchange, _) -> {
             fallbackCalls.incrementAndGet();
             if (fallbackAnswers) LlmReplyFixture.send(exchange, answer(FALLBACK_ANSWER));
+            else if (fallbackRejects) reply(exchange, 400, REJECTION);
             else refuse(exchange);
         });
         register(primary, primaryServer);
@@ -174,6 +179,36 @@ class TaskFireCallFailureTest extends FunctionalTest {
         assertEquals("PENDING", task.get("status").getAsString(), task::toString);
         assertNeitherCompletedNorDelivered(seeded, events);
         assertEndsWithAnUnbilledApology(seeded);
+    }
+
+    @Test
+    void aRoutedFireRetriesWhenItsFirstModelFailedInPassingThoughTheNextRejectedTheRequest() {
+        fallbackRejects = true;
+        for (var taskClass : TaskClass.values()) {
+            ConfigService.set(RouterPolicy.modelsKey(taskClass),
+                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
+                            .formatted(primary, MODEL, fallback, MODEL));
+        }
+        try {
+            var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+            Tx.run(() -> {
+                var agent = Objects.requireNonNull(AgentService.findById(seeded.agentId()));
+                agent.modelProvider = ModelRouter.PROVIDER;
+                agent.modelId = ModelRouter.MODEL_ID;
+                agent.save();
+            });
+
+            var fired = fire(seeded);
+
+            assertEquals("HTTP 400: " + REJECTION, fired.thrown().getMessage());
+            assertEquals(1, fallbackCalls.get());
+            assertEquals(List.of("All retries exhausted for " + primary),
+                    Arrays.stream(fired.thrown().getSuppressed()).map(Throwable::getMessage).toList());
+            assertEquals(new JClawFailureHandler.Decision.Reschedule(FIXED_NOW.instant().plusSeconds(30), 1),
+                    decide(seeded, fired.thrown(), new ArrayList<>(fired.events())));
+        } finally {
+            for (var taskClass : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(taskClass));
+        }
     }
 
     @Test

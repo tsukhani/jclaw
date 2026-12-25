@@ -890,6 +890,50 @@ class AgentRunnerUsageTest extends UnitTest {
         assertEquals(600, usage.get("firstCached").getAsInt(), usage::toString);
     }
 
+    // --- JF-946: a turn handed to another model ---
+
+    @Test
+    void aTurnHandedOnBeforeItsModelAnsweredIsRecordedUnderTheModelThatTookIt() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("first", "small");
+
+        assertTrue(turn.canHold("next", "big"));
+        turn.handedTo("next", "big");
+        assertTrue(turn.canHold("third", "other"));
+        turn.handedTo("third", "other");
+        turn.addRound(servedRound("third", "other", new Usage(100, 5, 105, 0, 0, 0)));
+
+        assertEquals("third", turn.recordedProvider());
+        assertEquals("other", turn.recordedModel());
+        assertEquals(1, turn.own().calls());
+        assertNull(turn.failover());
+    }
+
+    @Test
+    void aTurnHandedOnAfterItsModelAnsweredKeepsItsNameAndHoldsOneOtherModelsCalls() {
+        var turn = new LlmProvider.TurnUsage();
+        turn.recordedOn("first", "small");
+        turn.addRound(servedRound("first", "small", new Usage(100, 5, 105, 0, 0, 0)));
+
+        assertTrue(turn.canHold("next", "big"));
+        turn.handedTo("next", "big");
+        assertTrue(turn.canHold("third", "other"), "the next model has answered nothing yet");
+        turn.addRound(servedRound("next", "big", new Usage(200, 9, 209, 0, 0, 0)));
+
+        assertEquals("first", turn.recordedProvider());
+        assertEquals("small", turn.recordedModel());
+        assertEquals(1, turn.own().calls());
+        var failover = turn.failover();
+        assertNotNull(failover);
+        assertEquals("next", failover.provider());
+        assertEquals("big", failover.modelId());
+        assertEquals(1, failover.sums().calls());
+        assertFalse(turn.canHold("third", "other"), "no part is left for a third model's calls");
+        assertFalse(turn.canHold("next", "other"), "another model of the same provider is a third one");
+        assertTrue(turn.canHold("next", "big"));
+        assertTrue(turn.canHold("first", "small"));
+    }
+
     @Test
     void withNoRecordedModelEveryRoundCountsInTheSums() {
         var turn = new LlmProvider.TurnUsage();

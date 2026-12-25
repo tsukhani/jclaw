@@ -13,11 +13,12 @@ import java.util.List;
 /**
  * A streamed turn's media downgrades, by the sync loop's rules ({@code ToolCallLoopRunner.handleLlmCallException}): a
  * call refused for its audio format is sent again with the transcripts, and one refused for its image format with the
- * captions, once each per turn, in whichever round the refusal comes. Only media the model was sent natively is
- * downgraded, as the prologue already sent a model without audio or vision support the text, and a call that streamed
- * anything is never sent again. The images the turn's tools returned ({@link ToolImages}) go to captions with the
- * uploaded ones. One instance serves a whole turn, on the turn's thread, or a routed turn until its promotion
- * ({@link #promotedTo}); a side question's call ({@link SideQuestion}) uses {@link #downgrade} alone.
+ * captions, once each per turn, in whichever round the refusal comes. Only media sent natively, to the turn's model or
+ * to its fallback, is downgraded, as a model without audio or vision support is sent the text from the start, and a call
+ * that streamed anything is never sent again. The images the turn's tools returned ({@link ToolImages}) go to captions
+ * with the uploaded ones. One instance serves a whole turn, on the turn's thread, or a routed turn until its promotion
+ * ({@link #forNextModel}). The sync loop keeps its state here too and rewrites the messages itself, and a side
+ * question's call ({@link SideQuestion}) uses {@link #downgrade} alone.
  */
 public final class StreamedMediaRetry {
 
@@ -39,6 +40,8 @@ public final class StreamedMediaRetry {
     private final boolean imagesNative;
     private final MediaAccess access;
     private final ToolImages toolImages;
+    private volatile boolean audioToFallback;
+    private volatile boolean imagesToFallback;
     private boolean audioDowngraded;
     private boolean imagesDowngraded;
     private boolean transcriptMissing;
@@ -46,16 +49,85 @@ public final class StreamedMediaRetry {
     StreamedMediaRetry(List<VisionAudioAssembler.AudioBearer> audioBearers,
                        List<VisionAudioAssembler.ImageBearer> imageBearers, boolean audioNative, boolean imagesNative,
                        MediaAccess access) {
+        this(audioBearers, imageBearers, audioNative, imagesNative, access, new ToolImages(access));
+    }
+
+    private StreamedMediaRetry(List<VisionAudioAssembler.AudioBearer> audioBearers,
+                               List<VisionAudioAssembler.ImageBearer> imageBearers, boolean audioNative,
+                               boolean imagesNative, MediaAccess access, ToolImages toolImages) {
         this.audioBearers = List.copyOf(audioBearers);
         this.imageBearers = List.copyOf(imageBearers);
         this.audioNative = audioNative;
         this.imagesNative = imagesNative;
         this.access = access;
-        this.toolImages = new ToolImages(access);
+        this.toolImages = toolImages;
     }
 
     MediaAccess access() {
         return access;
+    }
+
+    List<VisionAudioAssembler.AudioBearer> audioBearers() {
+        return audioBearers;
+    }
+
+    List<VisionAudioAssembler.ImageBearer> imageBearers() {
+        return imageBearers;
+    }
+
+    boolean audioNative() {
+        return audioNative;
+    }
+
+    boolean imagesNative() {
+        return imagesNative;
+    }
+
+    boolean audioDowngraded() {
+        return audioDowngraded;
+    }
+
+    boolean imagesDowngraded() {
+        return imagesDowngraded;
+    }
+
+    /** True when the turn sends its voice notes as transcripts: the model lacks audio, or refused their format. */
+    boolean sendsTranscripts() {
+        return audioDowngraded || !audioNative;
+    }
+
+    /** True when the turn sends its pictures as captions: the model lacks vision, or refused their format. */
+    boolean sendsCaptions() {
+        return imagesDowngraded || !imagesNative;
+    }
+
+    /** The sync loop's downgrade of the uploaded audio, which rewrites the messages itself. */
+    void audioRefused() {
+        audioDowngraded = true;
+    }
+
+    /** The sync loop's downgrade of the uploaded pictures, which rewrites the messages itself. */
+    void imagesRefused() {
+        imagesDowngraded = true;
+    }
+
+    /** What the turn sends as text to its fallback too, whichever of the two refused it. */
+    RequestSource.Refused refused() {
+        return new RequestSource.Refused(audioDowngraded, imagesDowngraded);
+    }
+
+    /**
+     * The fallback, {@code model}, is sent the uploads it takes as such, whether or not the turn's own model takes them:
+     * its refusal of one then downgrades it as the model's own does.
+     */
+    void fallbackTakes(@Nullable ModelInfo model) {
+        audioToFallback = model != null && model.supportsAudio();
+        imagesToFallback = model != null && model.supportsVision();
+    }
+
+    /** Whether the fallback alone was sent the voice notes as audio, the turn's own model having what stands in for them. */
+    boolean onlyFallbackHeard() {
+        return audioToFallback && !audioNative;
     }
 
     /** A turn with no uploaded media to downgrade. */
@@ -63,15 +135,11 @@ public final class StreamedMediaRetry {
         return new StreamedMediaRetry(List.of(), List.of(), false, false, access);
     }
 
-    /**
-     * This turn's uploads as a routed turn's promoted call sends them to {@code model}, which the request was rebuilt for
-     * ({@link VisionAudioAssembler#forModel}): natively only what this call sent natively and {@code model} takes, so a
-     * downgrade never puts back a medium the promoted model does not take.
-     */
-    StreamedMediaRetry promotedTo(@Nullable ModelInfo model) {
-        return new StreamedMediaRetry(audioBearers, imageBearers,
-                audioNative && !audioDowngraded && model != null && model.supportsAudio(),
-                imagesNative && !imagesDowngraded && model != null && model.supportsVision(), access);
+    /** The uploads of {@code opened}, a routed turn's messages built for its next model, which has refused none of them. */
+    static StreamedMediaRetry forNextModel(RequestSource.Opening opened, MediaAccess access, ToolImages toolImages) {
+        var model = opened.model();
+        return new StreamedMediaRetry(opened.hydration().audioBearers(), opened.hydration().imageBearers(),
+                model != null && model.supportsAudio(), model != null && model.supportsVision(), access, toolImages);
     }
 
     ToolImages toolImages() {
@@ -124,14 +192,15 @@ public final class StreamedMediaRetry {
      */
     @Nullable List<ChatMessage> downgrade(Agent agent, Conversation conversation, LlmProvider provider,
                                           List<ChatMessage> sent, Exception refusal) {
-        if (!audioDowngraded && audioNative && !audioBearers.isEmpty()
+        if (!audioDowngraded && (audioNative || audioToFallback) && !audioBearers.isEmpty()
                 && AudioRetryStrategy.isAudioFormatRejection(refusal)) {
             audioDowngraded = true;
             // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
             // refusal usually comes back ahead of (JCLAW-165).
             var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(sent, audioBearers, false, access);
             // With transcription off the agent's audio goes as a note, which nothing is missing for.
-            if (access.switches().transcription() && !AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
+            if (!onlyFallbackHeard() && access.switches().transcription()
+                    && !AudioRetryStrategy.anyTranscriptAvailable(audioBearers)) {
                 transcriptMissing = true;
                 AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
                         "no_transcript_after_rejection", true, true);
@@ -146,7 +215,7 @@ public final class StreamedMediaRetry {
                     ? VisionAudioAssembler.applyCaptionsForCapability(rewritten, imageBearers, false, false, access)
                     : rewritten;
         }
-        var uploads = !imagesDowngraded && imagesNative && !imageBearers.isEmpty();
+        var uploads = !imagesDowngraded && (imagesNative || imagesToFallback) && !imageBearers.isEmpty();
         var tools = !toolImages.downgraded() && toolImages.pixelsSent();
         if ((uploads || tools) && ImageRetryStrategy.isImageFormatRejection(refusal)) {
             // Either kind may be the one refused, and the turn resends its images once.

@@ -7,9 +7,7 @@ import llm.FallbackTurn;
 import llm.LlmProvider;
 import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ModelInfo;
-import llm.LlmTypes.ToolDef;
 import llm.ProviderRegistry;
-import llm.ReportedWindows;
 import llm.routing.RouteDecision;
 import llm.routing.RoutedTurn;
 import llm.routing.SubscriptionUsage;
@@ -1059,7 +1057,7 @@ final class StreamingAgentRunner {
     /** Round 1's request as the prompt build left it, for the model the turn's route binds. */
     private record Round1Request(LlmProvider primary, AgentPromptPreparer.PreparedPrologue prepared,
                                  @Nullable String thinkingMode, @Nullable Integer maxTokens,
-                                 @Nullable ModelInfo modelInfo, boolean supportsAudio) {}
+                                 @Nullable ModelInfo modelInfo) {}
 
     /**
      * Phase 2's prologue: resolve the provider, build and rewrite the prompt, and size the call. Null when the turn
@@ -1081,7 +1079,6 @@ final class StreamingAgentRunner {
         trace.mark(LatencyTrace.PROLOGUE_PROMPT_BUILT);
 
         var modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
-        var supportsAudioForStream = modelInfo != null && modelInfo.supportsAudio();
         prepared = rewriteReportingCompaction(agent, conversation, primary, prepared, modelInfo, cb.onStatus());
         var messages = prepared.messages();
 
@@ -1101,7 +1098,7 @@ final class StreamingAgentRunner {
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, messages, tools);
 
         trace.mark(LatencyTrace.PROLOGUE_DONE);
-        return new Round1Request(primary, prepared, thinkingMode, maxTokens, modelInfo, supportsAudioForStream);
+        return new Round1Request(primary, prepared, thinkingMode, maxTokens, modelInfo);
     }
 
     /**
@@ -1128,10 +1125,7 @@ final class StreamingAgentRunner {
         if (request == null) return;
         var primary = request.primary();
         var prepared = request.prepared();
-        var messages = prepared.messages();
         var tools = prepared.tools();
-        var thinkingMode = request.thinkingMode();
-        var maxTokens = request.maxTokens();
         var modelInfo = request.modelInfo();
 
         // Stream with tool call handling (HTTP, no JPA)
@@ -1147,65 +1141,31 @@ final class StreamingAgentRunner {
         // JCLAW-108: route the actual LLM call through the effective modelId,
         // so conversation overrides take effect on the wire. Failover and
         // tool-loop continuations use the same effective id.
-        var effectiveModelIdForCall = Objects.requireNonNull(
-                ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured");
-        turnUsage.recordedOn(primary.config().name(), effectiveModelIdForCall);
-        // JCLAW-1190: resolved once per turn; round 1 and every continuation round share it.
-        var fallback = ModelResolver.fallbackFor(agent, conversation);
-        // A routed turn fails over by promotion below, which moves the whole turn; the provider-level
-        // failover would switch this one call and leave the rest of the turn on the model that refused.
-        var routed = RoutedTurn.current(conversation);
-        var roundOneFallback = routed != null ? null : fallback;
-        var overflow = new ContextWindowManager.OverflowBudget();
-        var access = MediaAccess.forTurn(agent, tools);
-        var media = new StreamedMediaRetry(prepared.audioBearers(), prepared.imageBearers(), request.supportsAudio(),
-                modelInfo != null && modelInfo.supportsVision(), access);
-        // Round-1 stream, with a transient-5xx retry and a media-format refusal's resend. A resend's
-        // messages carry transcripts or captions in place of the refused media, so the tool-call
-        // continuation loop below goes on from them rather than sending the refused media again.
-        var round1 = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
-                maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, overflow, media, true,
-                roundOneFallback, kept != null ? kept.call() : null);
+        turnUsage.recordedOn(primary.config().name(), Objects.requireNonNull(
+                ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured"));
+        // JCLAW-1190: the turn's model and its fallback are resolved once per turn, and round 1 and every continuation
+        // round share them.
+        var model = new TurnModel(agent, conversation, primary, request.thinkingMode(),
+                TurnModel.agentsFallback(agent, conversation), new ContextWindowManager.OverflowBudget(),
+                new StreamedMediaRetry(prepared.audioBearers(), prepared.imageBearers(),
+                        modelInfo != null && modelInfo.supportsAudio(), modelInfo != null && modelInfo.supportsVision(),
+                        MediaAccess.forTurn(agent, tools)),
+                prepared.source(), prepared.messages().size(), turnUsage);
+        // JCLAW-104: the image collector lives at turn scope (not per recursion level) so a screenshot
+        // captured mid-chain still reaches buildImagePrefix when the final synthesis happens in round N.
+        var turn = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools, model, cb,
+                isCancelled, trace, turnUsage, new ArrayList<>(), channelType, sink, new AtomicBoolean());
+        var round1 = streamRound1(turn, prepared.messages(), request.maxTokens(), kept != null ? kept.call() : null);
         if (round1 == null) return; // canceled mid-stream
         var accumulator = round1.accumulator();
-        messages = round1.messages();
+        var messages = round1.messages();
 
-        if (CancellationManager.checkCancelled(isCancelled, agent, channelType, cb)) return;
-
-        if (accumulator.error() != null) SubscriptionUsage.noteFailure(accumulator.error());
-        var promoted = routed != null ? promoteRoutedFailover(routed, accumulator, agent, conversation, channelType, cb) : null;
-        if (promoted != null) {
-            primary = promoted;
-            effectiveModelIdForCall = Objects.requireNonNull(
-                    ModelResolver.effectiveModelId(agent, conversation), "agent has no model configured");
-            turnUsage.recordedOn(primary.config().name(), effectiveModelIdForCall);
-            thinkingMode = ModelResolver.resolveThinkingMode(agent, conversation, primary);
-            maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, primary, messages, tools);
-            modelInfo = ModelResolver.resolveModelInfo(agent, conversation, primary).orElse(null);
-            fallback = ModelResolver.fallbackFor(agent, conversation);
-            roundOneFallback = fallback;
-            // The prologue built the uploads for the model that refused (JF-838, JF-852).
-            messages = VisionAudioAssembler.forModel(messages, modelInfo, access);
-            media = media.promotedTo(modelInfo);
-            // The promoted call starts round 1 again, from its checkpoint.
-            AgentRunner.checkSubagentCancel(conversation);
-            var promotedRound = streamRound1SettlingMedia(primary, effectiveModelIdForCall, messages, tools, cb,
-                    maxTokens, thinkingMode, channelType, isCancelled, agent, conversation, overflow, media, false,
-                    fallback, null);
-            if (promotedRound == null) return; // canceled mid-stream
-            accumulator = promotedRound.accumulator();
-            messages = promotedRound.messages();
-            if (accumulator.error() != null) SubscriptionUsage.noteFailure(accumulator.error());
-        }
-
-        // After a routed turn's promotion, so the next-best model's window is tried before anything is trimmed.
-        if (ToolCallLoopRunner.overflowed(primary, accumulator)) {
-            var ctx = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools,
-                    primary, roundOneFallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(),
-                    channelType, sink, overflow);
-            var recovered = ToolCallLoopRunner.recoverOverflowedStream(ctx, messages, accumulator);
+        // After a routed turn's promotions, so its next model's window is tried before anything is trimmed.
+        if (ToolCallLoopRunner.overflowed(model.provider(), accumulator)) {
+            var recovered = ToolCallLoopRunner.recoverOverflowedStream(turn, messages,
+                    model.fallbackFor(messages, null, tools, true), accumulator);
             if (recovered == null) return; // canceled mid-stream
-            // Round 1's own failure was noted above; a later call's that ends the turn is noted here, as
+            // Round 1's own failure was noted as it came; a later call's that ends the turn is noted here, as
             // continuationFailure notes a continuation's.
             if (recovered != accumulator && recovered.error() != null) SubscriptionUsage.noteFailure(recovered.error());
             accumulator = recovered;
@@ -1214,7 +1174,7 @@ final class StreamingAgentRunner {
         // The AUDIO_PASSTHROUGH_OUTCOME log already fired inside the helper; here we only surface a
         // terminal round-1 error to the caller (a streamed error can't be un-sent, so this ends the turn).
         if (accumulator.error() != null) {
-            cb.onError().accept(accumulator.error());
+            cb.onError().accept(model.carryingEarlier(accumulator.error()));
             return;
         }
 
@@ -1223,34 +1183,29 @@ final class StreamingAgentRunner {
         // turn-level reasoningDurationMs spans first-reasoning → first-content
         // across every round (matches the frontend's live measurement).
         UsageMetricsBuilder.addRoundAndReport(turnUsage, accumulator, cb);
-        var turnModel = modelInfo;
-        var turnPrimary = primary;
         terminal.countingRounds(() -> turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
-                        ? UsageMetricsBuilder.buildUsageJson(turnUsage, withReportedWindow(turnPrimary, turnModel),
-                                streamStartMs, agent, conversation, trace.streamBodyMs())
+                        ? UsageMetricsBuilder.buildUsageJson(turnUsage, model.info(), streamStartMs, agent, conversation,
+                                trace.streamBodyMs())
                         : null,
-                () -> CompactionGate.afterReply(agent, conversation, turnPrimary, turnUsage));
+                () -> CompactionGate.afterReply(agent, conversation, model.provider(), turnUsage));
 
-        // JCLAW-104: the image collector lives at turn scope (not per recursion level) so a screenshot
-        // captured mid-chain still reaches buildImagePrefix when the final synthesis happens in round N.
-        var turn = new ToolCallLoopRunner.StreamingTurnContext(agent, conversation, conversation.id, tools, primary,
-                fallback, cb, thinkingMode, isCancelled, trace, turnUsage, new ArrayList<>(), channelType, sink, overflow,
-                new AtomicBoolean(), media);
         StreamingPostAccumulator post;
         try {
-            var resent = ToolCallLoopRunner.resendCutOffStream(turn, messages, accumulator, 0);
-            if (resent == null) {
+            var settled = ToolCallLoopRunner.resendCutOffStream(turn,
+                    new StreamedMediaRetry.Sent(accumulator, messages), 0);
+            if (settled == null) {
                 CancellationManager.checkCancelled(isCancelled, agent, channelType, cb);
                 return;
             }
+            var resent = settled.accumulator();
             if (resent.error() != null) {
-                cb.onError().accept(resent.error());
+                cb.onError().accept(model.carryingEarlier(resent.error()));
                 return;
             }
             // A second cut-off in the turn (max tokens hit mid-tool-call): the call is not run.
             post = ToolCallLoopRunner.isCutOffToolCall(resent)
                     ? new StreamingPostAccumulator(cutOffReply(resent.content(), agent, channelType, cb), true)
-                    : runPostAccumulatorToolLoop(resent, turn, messages);
+                    : runPostAccumulatorToolLoop(resent, turn, settled.messages());
         } catch (LlmProvider.LlmException continuationFailed) {
             // Told inside the turn's model binding, as round 1's failure is: a no-reader turn's saved error reply then
             // starts its compaction on the model the turn ran on, not on the configured one (a router's is "auto").
@@ -1277,8 +1232,8 @@ final class StreamingAgentRunner {
 
         trace.mark(LatencyTrace.STREAM_BODY_END);
         terminal.replying(post.replyTruncated());
-        boolean committed = finalizeStreamingTurn(post.content(), post.replyTruncated(), turnUsage, modelInfo,
-                streamStartMs, agent, conversation, primary, channelType, trace, sink, cb);
+        boolean committed = finalizeStreamingTurn(post.content(), post.replyTruncated(), turnUsage, model,
+                streamStartMs, agent, conversation, channelType, trace, sink, cb);
 
         // JCLAW-39: async memory auto-capture for the completed streaming turn.
         // Placed after finalize (response persisted + terminal emitted) so it
@@ -1289,31 +1244,8 @@ final class StreamingAgentRunner {
         }
     }
 
-    /**
-     * JCLAW-1222: hand a routed turn to the router's next-best model when round 1 failed before the user
-     * saw anything — no visible or thinking delta — and a fallback on another provider exists.
-     * Once anything has streamed the failure stands, for the reason JCLAW-1182 gives: a second model
-     * cannot silently take over an answer already on screen. Returns the promoted provider, or null.
-     */
-    private static @Nullable LlmProvider promoteRoutedFailover(RoutedTurn.Binding routed,
-                                                               LlmProvider.StreamAccumulator accumulator,
-                                                               Agent agent, Conversation conversation,
-                                                               String channelType,
-                                                               AgentRunner.StreamingCallbacks cb) {
-        if (!(accumulator.error() instanceof LlmProvider.LlmException failure) || accumulator.deltaSent()) return null;
-        var from = routed.active();
-        var to = routed.fallback();
-        var provider = to != null ? ProviderRegistry.get(to.provider()) : null;
-        if (to == null || provider == null) return null;
-        routed.promote();
-        EventLogger.warn("router", agent.name, channelType, "Failing over from %s to %s: %s"
-                .formatted(from.describe(), to.describe(), failure.getMessage()));
-        cb.onStatus().accept(routeFrame(agent, conversation));
-        return provider;
-    }
-
     /** The route status frame; call inside the {@link RoutedTurn} binding. */
-    private static String routeFrame(Agent agent, Conversation conversation) {
+    static String routeFrame(Agent agent, Conversation conversation) {
         var frame = new JsonObject();
         frame.add("route", Objects.requireNonNull(ModelResolver.routeJson(agent, conversation)));
         return frame.toString();
@@ -1346,21 +1278,12 @@ final class StreamingAgentRunner {
      * since JCLAW-300. It fails over only while the user cannot see the switch: on a breaker
      * refusal, or a failure before the call's first delta.
      */
-    @SuppressWarnings("java:S107") // Streaming first-round invocation needs the full call surface
     private static LlmProvider.@Nullable StreamAccumulator streamFirstRoundWithRetry(
-            LlmProvider primary, String effectiveModelIdForCall, List<ChatMessage> messages,
-            @Nullable List<ToolDef> tools,
-            AgentRunner.StreamingCallbacks cb, @Nullable Integer maxTokens,
-            @Nullable String thinkingMode, @Nullable String channelType,
-            AtomicBoolean isCancelled, Agent agent, Conversation conversation,
-            ContextWindowManager.OverflowBudget overflow, LlmProvider.@Nullable Fallback fallback,
-            LlmProvider.@Nullable StreamAccumulator started)
-            throws InterruptedException {
-        var accumulator = started != null ? started : StreamedCall.start(
-                primary, fallback, effectiveModelIdForCall, messages, tools,
-                cb.onToken(), cb.onReasoning(), maxTokens, thinkingMode, channelType);
-
-        if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) return null;
+            ToolCallLoopRunner.StreamingTurnContext turn, List<ChatMessage> messages, @Nullable Integer maxTokens,
+            LlmProvider.@Nullable StreamAccumulator started) throws InterruptedException {
+        var fallback = turn.model().fallbackFor(messages, null, turn.tools(), true);
+        var accumulator = started != null ? started : streamRound1Call(turn, messages, maxTokens, fallback);
+        if (!awaitRound1(turn, accumulator)) return null;
 
         // Retry once on transient 5xx errors. Matched on the class the driver attaches
         // (JCLAW-1167), not on the message, which a 4xx body quoting "HTTP 5" also matches.
@@ -1373,54 +1296,78 @@ final class StreamingAgentRunner {
         // the doubled start, a trade the operator chose over ending in an error (JF-1389).
         if (!StreamedCall.unread() && accumulator.error() instanceof LlmProvider.LlmException.ServerError
                 && !(accumulator.error() instanceof LlmProvider.LlmException.BreakerOpen)
-                && !smallerResendFollows(agent, conversation, primary, messages, tools, overflow, accumulator)) {
-            EventLogger.warn("llm", agent.name, channelType, "Retrying streaming after transient error");
-            accumulator = StreamedCall.start(
-                    primary, fallback, effectiveModelIdForCall, messages, tools,
-                    cb.onToken(), cb.onReasoning(), maxTokens, thinkingMode, channelType);
-            if (!CancellationManager.awaitAccumulatorOrCancel(accumulator, isCancelled, agent, channelType, cb)) return null;
+                && !smallerResendFollows(turn, messages, accumulator)) {
+            EventLogger.warn("llm", turn.agent().name, turn.channelType(), "Retrying streaming after transient error");
+            accumulator = streamRound1Call(turn, messages, maxTokens, fallback);
+            if (!awaitRound1(turn, accumulator)) return null;
         }
         return accumulator;
     }
 
+    private static LlmProvider.StreamAccumulator streamRound1Call(ToolCallLoopRunner.StreamingTurnContext turn,
+                                                                  List<ChatMessage> messages, @Nullable Integer maxTokens,
+                                                                  LlmProvider.@Nullable Fallback fallback) {
+        return turn.model().stream(messages, turn.tools(), maxTokens, fallback, turn.cb(), turn.channelType());
+    }
+
+    private static boolean awaitRound1(ToolCallLoopRunner.StreamingTurnContext turn, LlmProvider.StreamAccumulator call)
+            throws InterruptedException {
+        return CancellationManager.awaitAccumulatorOrCancel(call, turn.isCancelled(), turn.agent(), turn.channelType(),
+                turn.cb());
+    }
+
     /**
      * Whether the turn's overflow recovery answers {@code acc}, a round-1 call on {@code messages}, with a smaller resend
-     * to {@code primary}: before any output, it failed in the primary's own refusal for length, or in a fallback's
+     * to the turn's model: before any output, it failed in the primary's own refusal for length, or in a fallback's
      * failure carrying it, and the trim has something to drop. Round 1's 5xx retry would resend what the primary
      * refused, so the resend takes its place; when the trim has nothing to drop, no resend follows and the retry is made.
      */
-    private static boolean smallerResendFollows(Agent agent, Conversation conversation, LlmProvider primary,
-                                                List<ChatMessage> messages, @Nullable List<ToolDef> tools,
-                                                ContextWindowManager.OverflowBudget overflow,
+    private static boolean smallerResendFollows(ToolCallLoopRunner.StreamingTurnContext turn, List<ChatMessage> messages,
                                                 LlmProvider.StreamAccumulator acc) {
+        var primary = turn.model().provider();
         var refusal = ContextWindowManager.refusalBy(primary, acc.error());
         // Round 1 carries no tool images, so the recovery's trim adds nothing to messages.
-        return refusal != null && !acc.deltaSent() && overflow.wouldTrim(messages, agent, conversation, primary, tools,
-                ContextWindowManager.Additions.NONE, refusal);
+        return refusal != null && !acc.deltaSent() && turn.model().overflow().wouldTrim(messages, turn.agent(),
+                turn.conversation(), primary, turn.tools(), ContextWindowManager.Additions.NONE, refusal);
     }
 
     /**
      * Round 1's stream with the 5xx retry ({@link #streamFirstRoundWithRetry}), sent again with transcripts or captions
-     * when the provider refused its media ({@link StreamedMediaRetry}); null when the turn was canceled while waiting.
-     * {@code firstCall} is false for a routed turn's promoted call, whose model the turn's first call already logged
-     * each medium's passthrough for.
+     * when the provider refused its media ({@link StreamedMediaRetry}), so the tool-call continuation loop goes on from
+     * them rather than sending the refused media again; null when the turn was canceled while waiting.
+     *
+     * <p>JCLAW-1222: a routed turn's that failed before the user saw anything, no visible or thinking delta, starts again
+     * on the turn's next model ({@link TurnModel#promote}). Once anything has streamed the failure stands, for the reason
+     * JCLAW-1182 gives: a second model cannot silently take over an answer already on screen.
      */
-    @SuppressWarnings("java:S107") // streamFirstRoundWithRetry's call surface, the media, which call it is and a started call
-    private static StreamedMediaRetry.@Nullable Sent streamRound1SettlingMedia(
-            LlmProvider primary, String effectiveModelId, List<ChatMessage> messages,
-            @Nullable List<ToolDef> tools,
-            AgentRunner.StreamingCallbacks cb, @Nullable Integer maxTokens,
-            @Nullable String thinkingMode, @Nullable String channelType,
-            AtomicBoolean isCancelled, Agent agent, Conversation conversation,
-            ContextWindowManager.OverflowBudget overflow, StreamedMediaRetry media,
-            boolean firstCall, LlmProvider.@Nullable Fallback fallback,
-            LlmProvider.@Nullable StreamAccumulator started) throws InterruptedException {
-        var acc = streamFirstRoundWithRetry(primary, effectiveModelId, messages, tools, cb, maxTokens,
-                thinkingMode, channelType, isCancelled, agent, conversation, overflow, fallback, started);
-        if (acc == null) return null;
-        return media.settle(agent, conversation, primary, firstCall, messages, acc, rewritten ->
-                streamFirstRoundWithRetry(primary, effectiveModelId, rewritten, tools, cb, maxTokens,
-                        thinkingMode, channelType, isCancelled, agent, conversation, overflow, fallback, null));
+    private static StreamedMediaRetry.@Nullable Sent streamRound1(ToolCallLoopRunner.StreamingTurnContext turn,
+                                                                  List<ChatMessage> firstMessages,
+                                                                  @Nullable Integer firstMaxTokens,
+                                                                  LlmProvider.@Nullable StreamAccumulator started)
+            throws InterruptedException {
+        var model = turn.model();
+        var messages = firstMessages;
+        var maxTokens = firstMaxTokens;
+        var acc = streamFirstRoundWithRetry(turn, messages, maxTokens, started);
+        // The turn's first model logs each medium's passthrough, and a promoted one those it was refused.
+        for (boolean firstModel = true; acc != null; firstModel = false) {
+            var cap = maxTokens;
+            var sent = model.media().settle(turn.agent(), turn.conversation(), model.provider(), firstModel, messages, acc,
+                    rewritten -> streamFirstRoundWithRetry(turn, rewritten, cap, null));
+            if (sent == null || CancellationManager.checkCancelled(turn.isCancelled(), turn.agent(), turn.channelType(),
+                    turn.cb())) return null;
+            var failure = sent.accumulator().error();
+            if (failure == null) return sent;
+            SubscriptionUsage.noteFailure(failure);
+            var rebuilt = model.handsOver(sent.accumulator())
+                    ? model.promote(sent.messages(), failure, turn.cb().onStatus()) : null;
+            if (rebuilt == null) return sent;
+            messages = rebuilt;
+            maxTokens = ContextWindowManager.effectiveMaxTokens(turn.agent(), turn.conversation(), model.provider(),
+                    messages, turn.tools());
+            acc = streamFirstRoundWithRetry(turn, messages, maxTokens, null);
+        }
+        return null;
     }
 
     /**
@@ -1486,14 +1433,6 @@ final class StreamingAgentRunner {
     }
 
     /**
-     * {@code modelInfo}, resolved before round 1, with the window {@code provider} reported since, as a refusal of this
-     * turn's teaches one (JF-1275), so the usage records the window the next turn runs on, as the sync turn's does.
-     */
-    private static @Nullable ModelInfo withReportedWindow(LlmProvider provider, @Nullable ModelInfo modelInfo) {
-        return provider.config() != null ? ReportedWindows.applyTo(provider.config().name(), modelInfo) : modelInfo;
-    }
-
-    /**
      * Persist the final assistant message and emit the terminal usage frame. Persist
      * BEFORE the terminal frame so the assistant message is committed by the time
      * {@code emitUsageAndComplete} fires {@code cb.onComplete}.
@@ -1503,15 +1442,15 @@ final class StreamingAgentRunner {
     @SuppressWarnings("java:S107") // Final persist receives every piece of turn state by design
     private static boolean finalizeStreamingTurn(String content, boolean replyTruncated,
                                                LlmProvider.TurnUsage turnUsage,
-                                               @Nullable ModelInfo modelInfo, long streamStartMs,
-                                               Agent agent, Conversation conversation, LlmProvider primary,
+                                               TurnModel model, long streamStartMs,
+                                               Agent agent, Conversation conversation,
                                                String channelType, LatencyTrace trace, AgentExecutionSink sink,
                                                AgentRunner.StreamingCallbacks cb) {
         // Build usage JSON before persisting so it can be stored alongside the message.
         // JCLAW-108: pass the conversation so resolved (override-aware) model identity
         // goes into usageJson. streamBodyMs (FIRST_TOKEN → STREAM_BODY_END) is the
         // denominator for realized generation rate.
-        var usageJson = UsageMetricsBuilder.buildUsageJson(turnUsage, withReportedWindow(primary, modelInfo),
+        var usageJson = UsageMetricsBuilder.buildUsageJson(turnUsage, model.info(),
                 streamStartMs, agent, conversation, trace.streamBodyMs());
 
         var finalContent = content;
@@ -1524,7 +1463,7 @@ final class StreamingAgentRunner {
         // Ahead of the completion, which releases the conversation: a turn sent on it finds the compaction this reply
         // starts already running, and the close-out reads the list before that turn's message is stored.
         if (committed) {
-            CompactionGate.afterReply(agent, conversation, primary, turnUsage);
+            CompactionGate.afterReply(agent, conversation, model.provider(), turnUsage);
             ChecklistCloseout.afterReply(agent, conversation.id, content, replyTruncated);
         }
         UsageMetricsBuilder.emitUsageAndComplete(agent, channelType, content, turnUsage, streamStartMs, usageJson, cb);

@@ -260,9 +260,8 @@ public final class ContextWindowManager {
      * <p>A window the provider reported ({@link ReportedWindows}) bounds the cap only while it leaves the request at
      * least {@link #MIN_OUTPUT_TOKENS}. Past that, the trim could not fit the request, as when the newest message is
      * larger than the window or a tool round in the turn outgrew it, and whatever the cap says the provider refuses it
-     * or has little room left to answer. The cap then matters mostly to the agent's fallback, which the call's failover
-     * sends the same one, so it is sized within the window Settings lists, as it was before the provider reported its
-     * own (JF-1275).
+     * or has little room left to answer, so it is sized within the window Settings lists, as it was before the provider
+     * reported its own (JF-1275).
      */
     static @Nullable Integer effectiveMaxTokens(Agent agent, Conversation conv,
                                                 LlmProvider provider,
@@ -280,18 +279,6 @@ public final class ContextWindowManager {
             }
         }
         return capWithin(modelInfo, promptTokens);
-    }
-
-    /**
-     * {@link #effectiveMaxTokens} within the window the catalog lists, not one the provider reported since: the reply cap
-     * a fallback is sent when the provider's refusal may just have taught it a window the request is over.
-     */
-    static @Nullable Integer listedMaxTokens(Agent agent, Conversation conv, LlmProvider provider,
-                                             List<ChatMessage> messages, @Nullable List<ToolDef> tools) {
-        var listed = ModelResolver.listedModelInfo(agent, conv, provider).orElse(null);
-        if (listed == null || listed.maxTokens() <= 0) return null;
-        if (listed.contextWindow() <= 0) return listed.maxTokens();
-        return capWithin(listed, promptTokensForCap(agent, conv, provider, messages, tools));
     }
 
     /**
@@ -362,6 +349,14 @@ public final class ContextWindowManager {
         var modelId = modelIdFor(agent, conv, provider);
         var count = TokenUsageEstimator.estimateText(modelId, text);
         return adjustedMessageTokens(count.tokens(), count.modelMatched(), providerNameFor(provider), modelId);
+    }
+
+    /** What {@code messages} cost the prompt of the model {@code conv} resolves to, each scaled as the trim scales one. */
+    static int reservedTokens(List<ChatMessage> messages, Agent agent, Conversation conv, LlmProvider provider) {
+        var pictures = picturesSent(ModelResolver.resolveModelInfo(agent, conv, provider).orElse(null));
+        var providerName = providerNameFor(provider);
+        var modelId = modelIdFor(agent, conv, provider);
+        return messages.stream().mapToInt(m -> messageTokens(m, pictures, providerName, modelId)).sum();
     }
 
     /** The trimmed list plus how many oldest messages went, which is what a position re-base needs. */
@@ -625,15 +620,31 @@ public final class ContextWindowManager {
                                                  LlmProvider provider, @Nullable List<ToolDef> tools,
                                                  Additions additions, LlmErrorTemplates.@Nullable Failure refusal) {
             if (tokens != null) return null;
+            int budget = learned(refused, agent, conv, provider, tools, additions, refusal);
+            var fitted = fitToBudget(refused, agent, conv, provider, tools, budget, additions);
+            if (fitted != null) tokens = budget;
+            return fitted;
+        }
+
+        /**
+         * Sets the budget {@link #trimForRetry} would, for a model this call does not resend to: the agent's fallback,
+         * whose next request, on the resend to the turn's model or in a later round, is then fitted to it.
+         */
+        void refused(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
+                     @Nullable List<ToolDef> tools, Additions additions, LlmErrorTemplates.Failure refusal) {
+            if (tokens == null) tokens = learned(refused, agent, conv, provider, tools, additions, refusal);
+        }
+
+        /** The budget {@code refusal} of {@code refused} gives, its count kept beside the window it reported. */
+        private static int learned(List<ChatMessage> refused, Agent agent, Conversation conv, LlmProvider provider,
+                                   @Nullable List<ToolDef> tools, Additions additions,
+                                   LlmErrorTemplates.@Nullable Failure refusal) {
             var raw = estimateProviderPromptTokens(agent, conv, provider, additions.to(refused), tools);
             var providerName = providerNameFor(provider);
             var modelId = modelIdFor(agent, conv, provider);
             int estimate = adjustedPromptTokens(providerName, modelId, raw);
             noteCount(refusal, provider, estimate, appliedMultiplier(providerName, modelId, raw));
-            int budget = overflowBudget(estimate, agent, conv, provider, refusal);
-            var fitted = fitToBudget(refused, agent, conv, provider, tools, budget, additions);
-            if (fitted != null) tokens = budget;
-            return fitted;
+            return overflowBudget(estimate, agent, conv, provider, refusal);
         }
 
         /**

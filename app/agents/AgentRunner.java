@@ -30,7 +30,6 @@ import services.Tx;
 import utils.LatencyTrace;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -897,13 +896,15 @@ public class AgentRunner {
         var assembled = prelude.assembled();
         var tools = prelude.tools();
 
-        var messages = new ArrayList<ChatMessage>();
-        messages.add(ChatMessage.system(assembled.systemPrompt()));
-        messages.add(ChatMessage.user(userPrompt));
+        var history = List.of(ChatMessage.system(assembled.systemPrompt()), ChatMessage.user(userPrompt));
+        var withheldSkills = AgentPromptPreparer.withheldFor(assembled, ownerTools);
         // Task fires reuse the same clock and recall placement as the streaming path: as
         // a trailing message, not in the system prompt (see CurrentTimeInjector).
-        messages = new ArrayList<>(CurrentTimeInjector.inject(messages, assembled.recalledMemories(),
-                AgentPromptPreparer.withheldFor(assembled, ownerTools)));
+        var messages = CurrentTimeInjector.inject(history, assembled.recalledMemories(), withheldSkills);
+        // Fires carry no attachments.
+        var source = AgentPromptPreparer.sourceOf(new MessageHydrator.Hydration(history, List.of(), List.of(), List.of()),
+                agent, stubConv, tools, MediaAccess.forTurn(agent, tools), assembled.recalledMemories() + withheldSkills,
+                messages, history.size());
 
         var providerName = ModelResolver.effectiveModelProvider(agent, stubConv);
         var primary = providerName != null ? ProviderRegistry.get(providerName) : null;
@@ -913,7 +914,7 @@ public class AgentRunner {
             Tx.run(() -> sink.appendAssistantMessage(error, null));
             return new ToolCallLoopRunner.LoopOutcome(error);
         }
-        var fallback = ModelResolver.fallbackFor(agent, stubConv);
+        var fallback = TurnModel.agentsFallback(agent, stubConv);
 
         EventLogger.info("llm", agent.name, null,
                 "Task fire: calling %s / %s".formatted(
@@ -924,23 +925,28 @@ public class AgentRunner {
         var turnUsage = new LlmProvider.TurnUsage();
         turnUsage.recordedOn(primary.config().name(), Objects.requireNonNull(
                 ModelResolver.effectiveModelId(agent, stubConv), "agent has no model configured"));
-        var loopMessages = messages;
         var outcome = LlmProvider.callCountingRounds(turnUsage, () -> ToolCallLoopRunner.callWithToolLoop(
-                agent, stubConv, null, loopMessages, tools, primary, fallback,
-                new ArrayList<>(), new ArrayList<>(), // fires carry no attachments
+                agent, stubConv, null, messages, tools, primary, fallback, List.of(), List.of(),
                 sink, taskRunId, maxToolRounds(), null,
-                steer == null ? null : steer.turnFlag(), steer == null ? null : steer.conversationId()));
+                steer == null ? null : steer.turnFlag(), steer == null ? null : steer.conversationId(), source));
 
         final var response = outcome.content();
         final var truncated = outcome.truncated();
         // A run whose every call failed ends in an error reply that counted no round, so it has no usage to record.
         final var usageJson = turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
                 ? UsageMetricsBuilder.buildUsageJson(turnUsage,
-                        ModelResolver.resolveModelInfo(agent, stubConv, primary).orElse(null),
+                        ModelResolver.resolveModelInfo(agent, stubConv, servingProvider(stubConv, primary)).orElse(null),
                         Duration.ofNanos(System.nanoTime() - loopStartNs), agent, stubConv)
                 : null;
         Tx.run(() -> sink.appendAssistantMessage(response, null, usageJson, null, truncated));
         return outcome;
+    }
+
+    /** The provider {@code conversation}'s turn ended on: {@code primary}, or the one a routed turn was handed to since. */
+    private static LlmProvider servingProvider(Conversation conversation, LlmProvider primary) {
+        var routed = RoutedTurn.current(conversation);
+        var active = routed == null ? null : ProviderRegistry.get(routed.active().provider());
+        return active == null ? primary : active;
     }
 
     /**
@@ -1148,7 +1154,9 @@ public class AgentRunner {
         var outcome = LlmProvider.callCountingRounds(turnUsage, () -> ToolCallLoopRunner.callWithToolLoop(agent,
                 conversation, conversationId, loopInput.messages(), loopInput.tools(), loopInput.primary(),
                 loopInput.fallback(), loopInput.audioBearers(), loopInput.imageBearers(), sink,
-                null, maxToolRounds(), frames, turnCancel));  // JCLAW-414: chat path is not task-cancellable
+                null, maxToolRounds(), frames, turnCancel, conversationId,  // JCLAW-414: chat path is not task-cancellable
+                loopInput.source()));
+        var served = servingProvider(conversation, loopInput.primary());
         var response = outcome.content();
         var truncated = outcome.truncated();
         trace.mark(LatencyTrace.STREAM_BODY_END);
@@ -1169,7 +1177,7 @@ public class AgentRunner {
         // A turn whose every call failed ends in an error reply that counted no round, so it has no usage to record.
         var usageJson = turnUsage.hasProviderUsage() || turnUsage.hasJtokkitUsage()
                 ? UsageMetricsBuilder.buildUsageJson(turnUsage,
-                        ModelResolver.resolveModelInfo(agent, conversation, loopInput.primary()).orElse(null),
+                        ModelResolver.resolveModelInfo(agent, conversation, served).orElse(null),
                         Duration.ofNanos(System.nanoTime() - loopStartNs), agent, conversation)
                 : null;
 
@@ -1181,7 +1189,7 @@ public class AgentRunner {
         boolean committed = sink.commitReply(() ->
                 sink.appendAssistantMessage(response, null, usageJson, null, truncated));
         if (committed) {
-            CompactionGate.afterReply(agent, conversation, loopInput.primary(), turnUsage);
+            CompactionGate.afterReply(agent, conversation, served, turnUsage);
         }
 
         EventLogger.info("llm", agent.name, conversation.channelType,

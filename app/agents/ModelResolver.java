@@ -70,15 +70,15 @@ public final class ModelResolver {
     }
 
     /**
-     * Where a turn goes when its primary fails it. In a routed turn (JCLAW-1222) that is the router's
-     * next-best model on another provider; otherwise, or when the router found none, the operator's
-     * fallback for {@code agent} (JCLAW-1190). Null when neither exists, or when the chosen provider
-     * has since lost its configuration — logged by {@link LlmProvider.Fallback#forAgent}, so a
-     * fallback that silently stopped existing is visible. Not subject to the conversation override:
-     * the fallback is the agent's, and a per-turn provider override that lands on it is handled by
-     * the failover entry points. One whose model lacks vision, audio or video is sent each request
-     * with the uploads it does not take rebuilt by {@link VisionAudioAssembler#forModel} and, without
-     * vision, its tools' images by {@link ToolImages#withCaptions} (JF-838, JF-852).
+     * Where a side question or the checklist closeout goes when its primary fails it; a turn's own calls go where
+     * {@link TurnModel} sends them. In a routed turn (JCLAW-1222) that is the router's next-best model on another
+     * provider; otherwise, or when the router found none, the operator's fallback for {@code agent} (JCLAW-1190). Null
+     * when neither exists, or when the chosen provider has since lost its configuration, which
+     * {@link LlmProvider.Fallback#forAgent} logs, so a fallback that silently stopped existing is visible. Not subject to
+     * the conversation override: the fallback is the agent's, and a per-turn provider override that lands on it is
+     * handled by the failover entry points. One whose model lacks vision, audio or video is sent each request with the
+     * uploads it does not take rebuilt by {@link VisionAudioAssembler#forModel} and, without vision, its tools' images by
+     * {@link ToolImages#withCaptions} (JF-838, JF-852).
      */
     public static LlmProvider.@Nullable Fallback fallbackFor(@Nullable Agent agent, @Nullable Conversation conv) {
         var routed = RoutedTurn.current(conv);

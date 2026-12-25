@@ -821,17 +821,43 @@ public final class ToolImages {
         return new Weave(vision);
     }
 
+    /**
+     * {@link #forModel} for the agent's fallback, asked for one call of the turn: a trim that turns this call's pictures
+     * to captions leaves the turn's own model its pixels.
+     */
+    Weave forOneCall(boolean vision) {
+        return new Weave(vision, false);
+    }
+
+    /** The turn's images for the model a routed turn is handed to, none of which it has refused. */
+    ToolImages forNextModel() {
+        var next = new ToolImages(access);
+        next.rounds.addAll(rounds);
+        next.captions.putAll(captions);
+        return next;
+    }
+
     /** {@link #weave} for one model, and what its request adds as the overflow trim counts it. */
     public final class Weave implements UnaryOperator<List<ChatMessage>>, ContextWindowManager.Additions {
-        private final boolean vision;
+        private final boolean ofTheTurn;
+        private boolean vision;
 
         private Weave(boolean vision) {
+            this(vision, true);
+        }
+
+        private Weave(boolean vision, boolean ofTheTurn) {
             this.vision = vision;
+            this.ofTheTurn = ofTheTurn;
         }
 
         @Override
         public List<ChatMessage> apply(List<ChatMessage> view) {
-            return weave(view, vision);
+            if (ofTheTurn) return weave(view, vision);
+            var woven = woven(view, vision);
+            // A picture the fallback refuses is refused for the turn, so what its model sent still counts.
+            pixelsSent |= woven.pixels();
+            return woven.messages();
         }
 
         /** {@link #apply} without changing what {@link #pixelsSent} says of the request last sent. */
@@ -847,7 +873,8 @@ public final class ToolImages {
 
         @Override
         public void toText() {
-            downgrade();
+            if (ofTheTurn) downgrade();
+            else vision = false;
         }
     }
 

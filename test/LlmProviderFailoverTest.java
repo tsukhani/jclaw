@@ -478,6 +478,138 @@ class LlmProviderFailoverTest extends UnitTest {
         }
     }
 
+    // === a fallback sent a request of its own (JF-946) ===
+
+    @Test
+    void aFailoverSendsTheFallbackTheMessagesOutputLimitAndEffortBuiltForItAndThePrimaryItsOwn() throws Exception {
+        primaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        secondaryServer = started(jsonResponse(200, completionBody("from-secondary", "ok")));
+        var primaryName = "jf946-sync-primary-" + System.nanoTime();
+        var secondaryName = "jf946-sync-secondary-" + System.nanoTime();
+        try {
+            var builds = new AtomicInteger();
+            var fallback = builtForTheFallback(secondaryServer, secondaryName, builds);
+
+            var result = LlmProvider.chatWithFailover(openAiPointingAt(primaryServer, primaryName), fallback,
+                    "test-model", List.of(ChatMessage.user("hi")), List.of(), 4096, "low", "web");
+
+            assertEquals("from-secondary", result.id());
+            assertEquals(1, builds.get());
+            assertEquals("hi 4096 low", contentLimitAndEffort(primaryServer));
+            assertEquals("built for it 2000 high", contentLimitAndEffort(secondaryServer));
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStreamedFailoverSendsTheFallbackTheMessagesOutputLimitAndEffortBuiltForIt(Engine engine) throws Exception {
+        primaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        secondaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "Built."))));
+        var primaryName = "jf946-streamed-primary-" + System.nanoTime();
+        var secondaryName = "jf946-streamed-secondary-" + System.nanoTime();
+        try {
+            var builds = new AtomicInteger();
+
+            assertEquals("Built.", engine.ask(openAiPointingAt(primaryServer, primaryName),
+                    builtForTheFallback(secondaryServer, secondaryName, builds)));
+            assertEquals(1, builds.get());
+            assertEquals("built for it 2000 high", contentLimitAndEffort(secondaryServer));
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aPrimaryThatAnswersBuildsNoRequestForTheFallback(Engine engine) throws Exception {
+        primaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-primary", "Answered."))));
+        secondaryServer = started();
+        var primaryName = "jf946-answers-primary-" + System.nanoTime();
+        var secondaryName = "jf946-answers-secondary-" + System.nanoTime();
+        try {
+            var builds = new AtomicInteger();
+
+            assertEquals("Answered.", engine.ask(openAiPointingAt(primaryServer, primaryName),
+                    builtForTheFallback(secondaryServer, secondaryName, builds)));
+            assertEquals(0, builds.get());
+            assertEquals(0, secondaryServer.getRequestCount());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @Test
+    void aSyncCallWhoseFallbacksOwnRequestCannotBeBuiltThrowsThePrimarysFailureAndTakesNoAdmission() throws Exception {
+        primaryServer = started(jsonResponse(400, "{\"error\":\"refused\"}"));
+        secondaryServer = started(jsonResponse(200, completionBody("from-secondary", "ok")));
+        var primaryName = "jf946-unbuilt-sync-primary-" + System.nanoTime();
+        var secondaryName = "jf946-unbuilt-sync-secondary-" + System.nanoTime();
+        try {
+            var fallback = unbuildable(secondaryServer, secondaryName);
+            var thrown = new AtomicReference<LlmProvider.LlmException>();
+
+            var events = EventLogger.captureForTest(() -> thrown.set(assertThrows(LlmProvider.LlmException.class,
+                    () -> LlmProvider.chatWithFailover(openAiPointingAt(primaryServer, primaryName), fallback,
+                            "test-model", List.of(ChatMessage.user("hi")), List.of(), null, null, "web"))));
+
+            assertEquals("HTTP 400 from " + primaryName + ": {\"error\":\"refused\"}", thrown.get().getMessage());
+            assertEquals(0, secondaryServer.getRequestCount());
+            assertEquals(List.of("The request for " + secondaryName
+                    + " / fallback-model could not be built, so it is not asked: no history"), events.stream()
+                    .map(EventLogger.Captured::message).filter(m -> m.startsWith("The request for ")).toList());
+            assertEquals(0, LlmResilience.breakerFor(secondaryName).stats().samples(),
+                    "a fallback never asked is not counted against its breaker");
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStreamedCallWhoseFallbacksOwnRequestCannotBeBuiltEndsInThePrimarysFailure(Engine engine) throws Exception {
+        var refused = jsonResponse(400, "{\"error\":\"refused\"}");
+        primaryServer = started(refused, refused);
+        secondaryServer = started(sseResponse(LlmReplyFixture.sse(completionBody("from-secondary", "Built."))));
+        var primaryName = "jf946-unbuilt-streamed-primary-" + System.nanoTime();
+        var secondaryName = "jf946-unbuilt-streamed-secondary-" + System.nanoTime();
+        try {
+            var primary = openAiPointingAt(primaryServer, primaryName);
+            var alone = engine.ask(primary, null);
+
+            assertEquals(alone, engine.ask(primary, unbuildable(secondaryServer, secondaryName)));
+            assertNotEquals("Built.", alone, "test precondition: the primary fails on its own");
+            assertEquals(0, secondaryServer.getRequestCount());
+        } finally {
+            forgetBreakers(primaryName, secondaryName);
+        }
+    }
+
+    /** A fallback sent one message, an output limit and an effort of its own, each build of them counted. */
+    private static LlmProvider.Fallback builtForTheFallback(MockWebServer server, String name, AtomicInteger builds) {
+        var model = new ModelInfo("fallback-model", "Fallback", 100000, 2000, true);
+        var provider = new OpenAiProvider(new ProviderConfig(name, baseUrl(server), "sk-test", List.of(model)));
+        return new LlmProvider.Fallback(provider, model.id()).building(() -> {
+            builds.incrementAndGet();
+            return new LlmProvider.Fallback.Request(List.of(ChatMessage.user("built for it")), 2000, "high");
+        });
+    }
+
+    private static LlmProvider.Fallback unbuildable(MockWebServer server, String name) {
+        return new LlmProvider.Fallback(openAiPointingAt(server, name), "fallback-model").building(() -> {
+            throw new IllegalStateException("no history");
+        });
+    }
+
+    /** The one request {@code server} took: its only message, its output limit and its reasoning effort. */
+    private static String contentLimitAndEffort(MockWebServer server) throws InterruptedException {
+        var body = JsonParser.parseString(server.takeRequest().getBody().utf8()).getAsJsonObject();
+        assertEquals(1, body.getAsJsonArray("messages").size(), body::toString);
+        return body.getAsJsonArray("messages").get(0).getAsJsonObject().get("content").getAsString() + " "
+                + body.get("max_tokens") + " " + body.get("reasoning_effort").getAsString();
+    }
+
     @Test
     void aSyncCallWhoseFallbackCannotBeSentItsRequestThrowsThePrimarysFailureAndAsksNoFallback() throws Exception {
         var refused = jsonResponse(400, "{\"error\":\"refused\"}");
@@ -564,11 +696,11 @@ class LlmProviderFailoverTest extends UnitTest {
     }
 
     @Test
-    void aFallbackWithNoReshapeIsSentThePrimarysRequestItself() {
+    void aFallbackWithNoRequestOfItsOwnIsSentThePrimarysItself() {
         var provider = new OpenAiProvider(new ProviderConfig("jf838-plain", "http://127.0.0.1:9", "sk-test", List.of()));
-        var request = List.of(ChatMessage.user("hi"));
+        var request = new LlmProvider.Fallback.Request(List.of(ChatMessage.user("hi")), 4096, "low");
 
-        assertSame(request, new LlmProvider.Fallback(provider, "m").request(request));
+        assertSame(request, new LlmProvider.Fallback(provider, "m").requestInPlaceOf(request));
     }
 
     @Test

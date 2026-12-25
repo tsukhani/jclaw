@@ -1,5 +1,6 @@
 import agents.AgentRunner;
 import agents.CurrentTimeInjector;
+import agents.ToolRegistry;
 import agents.TurnRouting;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -36,10 +37,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -68,10 +73,14 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     private final AtomicInteger perTokenCalls = new AtomicInteger();
     private final List<String> subscriptionBodies = new CopyOnWriteArrayList<>();
     private final List<String> perTokenBodies = new CopyOnWriteArrayList<>();
+    /** What each provider answers its next calls with, before the reply {@link #startServer} gave it. */
+    private final Queue<Answer> subscriptionScript = new ConcurrentLinkedQueue<>();
+    private final Queue<Answer> perTokenScript = new ConcurrentLinkedQueue<>();
 
     @BeforeEach
     void setUp() {
         DecisionBreakers.reset();
+        ToolRegistryFixture.publishForTest(List.of(lookupTool()));
         var id = UUID.randomUUID().toString().substring(0, 8);
         subscription = "rt-sub-" + id;
         perToken = "rt-pt-" + id;
@@ -91,6 +100,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             }
         } finally {
             DecisionBreakers.reset();
+            ToolRegistryFixture.release();
         }
     }
 
@@ -271,6 +281,167 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     }
 
     @Test
+    void aFallbackWithVideoThatTakesOverTheTurnGetsAnUploadedClipItselfInPlaceOfItsSummary() throws Exception {
+        startServer(402, 200);
+        configure("", ",\"supportsVision\":true,\"supportsVideo\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-clip");
+        seedClip(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
+                    message("user", "hello there")), afterThePromptBeforeTheClock(subscriptionBodies.getFirst()));
+            assertEquals(List.of("text", "video_url"), partTypes(perTokenBodies.getFirst(), CLIP_QUESTION));
+            assertEquals(dataUrl("video/mp4", CLIP_BYTES),
+                    mediaPart(perTokenBodies.getFirst(), CLIP_QUESTION).getAsJsonObject("video_url").get("url").getAsString());
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aFallbackWithVisionThatTakesOverTheTurnGetsAnUploadedPictureItselfInPlaceOfItsCaption() throws Exception {
+        startServer(402, 200);
+        configure("", ",\"supportsVision\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-picture");
+        var picture = seedPicture(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertEquals(List.of("text"), partTypes(subscriptionBodies.getFirst(), PICTURE_QUESTION),
+                    "the model without vision got the caption");
+            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
+                    + "\" — use that path with the printer, documents or filesystem tools]", "image_url"),
+                    questionParts(perTokenBodies.getFirst(), PICTURE_QUESTION));
+            assertEquals(dataUrl("image/png", PICTURE_BYTES),
+                    mediaPart(perTokenBodies.getFirst(), PICTURE_QUESTION).getAsJsonObject("image_url").get("url").getAsString());
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aFallbackWithAudioThatTakesOverTheTurnGetsAnUploadedRecordingItselfInPlaceOfItsTranscript() throws Exception {
+        startServer(402, 200);
+        configure("", ",\"supportsAudio\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-recording");
+        var recording = seedRecording(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertEquals(List.of("text"), partTypes(subscriptionBodies.getFirst(), RECORDING_QUESTION),
+                    "the model without audio got the transcript");
+            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording
+                    + "\" — use that path with the documents, filesystem or diarize_audio tools]", "input_audio"),
+                    questionParts(perTokenBodies.getFirst(), RECORDING_QUESTION));
+            assertEquals(Base64.getEncoder().encodeToString(RECORDING_BYTES),
+                    mediaPart(perTokenBodies.getFirst(), RECORDING_QUESTION).getAsJsonObject("input_audio").get("data").getAsString());
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aFallbackThatTakesOverInTheFirstRoundIsAskedWithItsOwnMaxTokensAndEffort() throws Exception {
+        startServer(402, 200);
+        configure();
+        listPerTokenModel(2_000, "\"medium\",\"high\"", "");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-limits");
+        commit();
+
+        var harness = streamAndAwait(agent, convo, "hello there");
+
+        assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+        assertEquals(List.of("4096", "low"), maxTokensAndEffort(subscriptionBodies.getFirst()));
+        assertEquals(List.of("2000", "medium"), maxTokensAndEffort(perTokenBodies.getFirst()));
+    }
+
+    @Test
+    void aModelThatRefusesAfterAToolRoundHandsTheStreamedTurnToTheFallbackWithItsOwnRequest() throws Exception {
+        startServer(200, 200);
+        subscriptionScript.addAll(List.of(TOOL_CALL, REFUSED));
+        perTokenScript.add(TOOL_CALL);
+        configure();
+        listPerTokenModel(2_000, "\"medium\",\"high\"", ",\"supportsVision\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-later");
+        seedPicture(agent, convo);
+        commit();
+        try {
+            var harness = streamAndAwait(agent, convo, "hello there");
+
+            assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
+            assertEquals("from per-token", harness.completed.get());
+            assertTakenOverAfterAToolRound();
+            assertEquals(1, harness.statuses.stream()
+                            .filter(s -> s.startsWith("{\"route\"") && s.contains("\"failover\":true")).count(),
+                    () -> "the switch is announced once: " + harness.statuses);
+            assertServedByBoth(lastAssistantUsage(convo));
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aModelThatRefusesAfterAToolRoundHandsTheSyncTurnToTheFallbackWithItsOwnRequest() throws Exception {
+        startServer(200, 200);
+        subscriptionScript.addAll(List.of(TOOL_CALL, REFUSED));
+        perTokenScript.add(TOOL_CALL);
+        configure();
+        listPerTokenModel(2_000, "\"medium\",\"high\"", ",\"supportsVision\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-later-sync");
+        seedPicture(agent, convo);
+        commit();
+        try {
+            assertEquals("from per-token", runSync(agent, convo, "hello there"));
+
+            assertTakenOverAfterAToolRound();
+            assertServedByBoth(lastAssistantUsage(convo));
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
+    void aSyncTurnWhoseModelRefusesTheFirstCallRunsOnTheFallbackWithItsOwnRequest() throws Exception {
+        startServer(402, 200);
+        configure();
+        listPerTokenModel(2_000, "\"medium\",\"high\"", ",\"supportsVision\":true,\"supportsVideo\":true");
+        var agent = persistAgent();
+        var convo = ConversationService.create(agent, "web", "u-promoted-sync");
+        seedClip(agent, convo);
+        commit();
+        try {
+            assertEquals("from per-token", runSync(agent, convo, "hello there"));
+
+            assertEquals(1, subscriptionCalls.get());
+            assertEquals(1, perTokenCalls.get());
+            assertEquals(List.of("text", "video_url"), partTypes(perTokenBodies.getFirst(), CLIP_QUESTION));
+            assertEquals(List.of("2000", "medium"), maxTokensAndEffort(perTokenBodies.getFirst()));
+            var usage = lastAssistantUsage(convo);
+            assertEquals(perToken, usage.get("modelProvider").getAsString(), usage::toString);
+            assertTrue(usage.getAsJsonObject("route").get("failover").getAsBoolean(), usage::toString);
+            assertFalse(usage.has("failover"), "the promoted model is the one the reply is recorded under: " + usage);
+        } finally {
+            deleteDir(AgentService.workspacePath(agent.name));
+        }
+    }
+
+    @Test
     void aRoutedTurnOnAModelWithoutVideoGetsAClipAsItsSummaryThoughAnotherListedModelTakesVideo() throws Exception {
         startServer(200, 200);
         configure("", ",\"supportsVision\":true,\"supportsVideo\":true");
@@ -396,24 +567,34 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
     private void startServer(int subscriptionStatus, int perTokenStatus) throws Exception {
         llmServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/sub/chat/completions", exchange -> answer(exchange, subscriptionStatus,
-                "from the subscription", subscriptionCalls, subscriptionBodies));
+                "from the subscription", subscriptionScript, subscriptionCalls, subscriptionBodies));
         llmServer.createContext("/pt/chat/completions",
-                exchange -> answer(exchange, perTokenStatus, "from per-token", perTokenCalls, perTokenBodies));
+                exchange -> answer(exchange, perTokenStatus, "from per-token", perTokenScript, perTokenCalls,
+                        perTokenBodies));
         llmServer.start();
     }
 
-    private static void answer(HttpExchange exchange, int status, String content, AtomicInteger calls,
-                               List<String> bodies) throws IOException {
+    private record Answer(int status, String body) {}
+
+    private static final Answer REFUSED = new Answer(402,
+            "{\"error\":{\"message\":\"this model uses extra usage only\"}}");
+    private static final Answer TOOL_CALL = new Answer(200, """
+            data: {"id":"r","object":"chat.completion.chunk","model":"x","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+
+            data: [DONE]
+
+            """);
+
+    private static void answer(HttpExchange exchange, int status, String content, Queue<Answer> script,
+                               AtomicInteger calls, List<String> bodies) throws IOException {
         calls.incrementAndGet();
         bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-        byte[] bytes;
-        if (status == 200) {
-            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-            bytes = SSE_REPLY.formatted(content).getBytes();
-        } else {
-            bytes = "{\"error\":{\"message\":\"this model uses extra usage only\"}}".getBytes();
-        }
-        exchange.sendResponseHeaders(status, bytes.length);
+        var scripted = script.poll();
+        var answer = scripted != null ? scripted
+                : status == 200 ? new Answer(200, SSE_REPLY.formatted(content)) : new Answer(status, REFUSED.body());
+        if (answer.status() == 200) exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        var bytes = answer.body().getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(answer.status(), bytes.length);
         try (var os = exchange.getResponseBody()) {
             os.write(bytes);
         }
@@ -451,6 +632,98 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
                         .formatted(perToken, subscription));
     }
 
+    /** The per-token model listed again, with its own output limit, thinking levels and capabilities. */
+    private void listPerTokenModel(int maxTokens, String thinkingLevels, String capabilities) {
+        ConfigService.set("provider." + perToken + ".models", """
+                [{"id":"test-model","name":"Test","contextWindow":100000,"maxTokens":%d,"supportsThinking":true,\
+                "thinkingLevels":[%s]%s}]""".formatted(maxTokens, thinkingLevels, capabilities));
+        ProviderRegistry.refresh();
+        assertEquals(maxTokens, Objects.requireNonNull(ProviderRegistry.get(perToken)).config().models().getFirst().maxTokens());
+    }
+
+    private static ToolRegistry.Tool lookupTool() {
+        return new ToolRegistry.Tool() {
+            @Override public String name() { return "lookup"; }
+            @Override public String description() { return "Looks something up."; }
+            @Override public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+            @Override public String execute(String argsJson, Agent agent) {
+                return "found it";
+            }
+        };
+    }
+
+    /**
+     * The subscription's model, without vision, ran one tool round and refused the next; the per-token one, with it,
+     * ran the refused round and one more, each request built for it.
+     */
+    private void assertTakenOverAfterAToolRound() {
+        assertEquals(2, subscriptionCalls.get(), "the model that refused is not asked again");
+        assertEquals(2, perTokenCalls.get());
+        for (var body : subscriptionBodies) {
+            assertEquals(List.of("text"), partTypes(body, PICTURE_QUESTION), "the model without vision got the caption");
+            assertEquals(List.of("4096", "low"), maxTokensAndEffort(body));
+        }
+        for (var body : perTokenBodies) {
+            assertEquals(List.of("text", "image_url"), partTypes(body, PICTURE_QUESTION));
+            assertEquals(List.of("2000", "medium"), maxTokensAndEffort(body));
+        }
+        assertEquals(List.of("system", "user", "assistant", "user", "user", "assistant", "tool"),
+                roles(perTokenBodies.get(0)), "the tool round the first model ran is kept");
+        assertEquals(List.of("system", "user", "assistant", "user", "user", "assistant", "tool", "assistant", "tool"),
+                roles(perTokenBodies.get(1)));
+    }
+
+    /** The record of a turn whose first call the subscription answered and whose later two the per-token model did. */
+    private void assertServedByBoth(JsonObject usage) {
+        assertEquals(subscription, usage.get("modelProvider").getAsString(), usage::toString);
+        assertEquals(List.of(1, 10, 2), List.of(usage.get("calls").getAsInt(), usage.get("prompt").getAsInt(),
+                usage.get("completion").getAsInt()), usage::toString);
+        var failover = usage.getAsJsonObject("failover");
+        assertEquals(perToken, failover.get("provider").getAsString(), usage::toString);
+        assertEquals(List.of(2, 22, 5), List.of(failover.get("calls").getAsInt(), failover.get("prompt").getAsInt(),
+                failover.get("completion").getAsInt()), usage::toString);
+        var route = usage.getAsJsonObject("route");
+        assertEquals(perToken, route.get("provider").getAsString(), usage::toString);
+        assertTrue(route.get("failover").getAsBoolean(), usage::toString);
+    }
+
+    private static List<String> roles(String body) {
+        var roles = new ArrayList<String>();
+        for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
+            roles.add(message.getAsJsonObject().get("role").getAsString());
+        }
+        return roles;
+    }
+
+    private static List<String> maxTokensAndEffort(String body) {
+        var request = JsonParser.parseString(body).getAsJsonObject();
+        var effort = request.get("reasoning_effort");
+        return List.of(request.get("max_tokens").getAsString(), effort == null ? "none sent" : effort.getAsString());
+    }
+
+    private static String dataUrl(String mimeType, byte[] bytes) {
+        return "data:" + mimeType + ";base64," + Base64.getEncoder().encodeToString(bytes);
+    }
+
+    /** The parts of {@code question} in {@code body}, by type. */
+    private static List<String> partTypes(String body, String question) {
+        return questionParts(body, question).stream().map(part -> part.startsWith(question) ? "text" : part).toList();
+    }
+
+    /** The one part of {@code question} in {@code body} that is not text. */
+    private static JsonObject mediaPart(String body, String question) {
+        for (var message : JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")) {
+            var content = message.getAsJsonObject().get("content");
+            if (!content.isJsonArray() || !content.toString().contains(question)) continue;
+            for (var part : content.getAsJsonArray()) {
+                if (!"text".equals(part.getAsJsonObject().get("type").getAsString())) return part.getAsJsonObject();
+            }
+        }
+        throw new AssertionError("the request carried no media with \"" + question + "\": " + body);
+    }
+
     private Agent persistAgent() {
         var agent = new Agent();
         agent.name = "rt-agent-" + UUID.randomUUID().toString().substring(0, 8);
@@ -461,6 +734,9 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         return agent;
     }
 
+    private static final byte[] PICTURE_BYTES = {0, 1, 2, 3, 4, 5, 6, 7};
+    private static final byte[] RECORDING_BYTES = {1, 2, 3, 4, 5};
+    private static final byte[] CLIP_BYTES = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
     private static final String PICTURE_QUESTION = "What is in this picture?";
     private static final String PICTURE_CAPTION = "A red bicycle leaning on a brick wall";
 
@@ -475,7 +751,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         var relative = "attachments/" + convo.id + "/" + uuid + ".png";
         var file = AgentService.acquireWorkspacePath(agent.name, relative);
         Files.createDirectories(file.getParent());
-        Files.write(file, new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
+        Files.write(file, PICTURE_BYTES);
         var att = new MessageAttachment();
         att.message = question;
         att.uuid = uuid;
@@ -508,7 +784,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         var relative = "attachments/" + convo.id + "/" + uuid + ".mp3";
         var file = AgentService.acquireWorkspacePath(agent.name, relative);
         Files.createDirectories(file.getParent());
-        Files.write(file, new byte[] {1, 2, 3, 4, 5});
+        Files.write(file, RECORDING_BYTES);
         var att = new MessageAttachment();
         att.message = question;
         att.uuid = uuid;
@@ -542,7 +818,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         var relative = "attachments/" + convo.id + "/" + uuid + ".mp4";
         var file = AgentService.acquireWorkspacePath(agent.name, relative);
         Files.createDirectories(file.getParent());
-        Files.write(file, new byte[] {0, 0, 0, 24, 'f', 't', 'y', 'p'});
+        Files.write(file, CLIP_BYTES);
         var att = new MessageAttachment();
         att.message = question;
         att.uuid = uuid;

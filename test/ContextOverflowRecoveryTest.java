@@ -8,6 +8,7 @@ import agents.StreamedMediaRetry;
 import agents.ToolCallLoopRunner;
 import agents.ToolResultPruner;
 import agents.TurnFrames;
+import agents.TurnModel;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import agents.VisionAudioAssembler;
@@ -725,12 +726,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var primary = serve("primary", calls, refusal(), text("never sent"));
         var secondary = serve("fallback", calls, text("The fallback's larger window took it."));
         var builds = new AtomicInteger();
-        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
-            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
-            return messages;
-        });
+        var fallback = provider("fallback", secondary);
 
-        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+        var result = runContinuationFailingBuilds(provider("primary", primary), fallback, 1, builds);
 
         assertEquals("The fallback's larger window took it.", result);
         assertEquals(List.of("primary", "fallback"), calls);
@@ -740,19 +738,16 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aFallbackAskedAloneAfterThePrimaryReportedASmallerWindowIsSentTheReplyCapOfTheWindowSettingsLists()
+    void aFallbackAskedAloneAfterThePrimaryReportedASmallerWindowIsSentTheReplyCapOfItsOwnWindow()
             throws Exception {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, llamaCppUpFrontRefusal(REPORTED_WINDOW, 2 * REPORTED_WINDOW),
                 text("never sent"));
         var secondary = serve("fallback", calls, text("The fallback's larger window took it."));
         var builds = new AtomicInteger();
-        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
-            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
-            return messages;
-        });
+        var fallback = provider("fallback", secondary);
 
-        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+        var result = runContinuationFailingBuilds(provider("primary", primary), fallback, 1, builds);
 
         assertEquals("The fallback's larger window took it.", result);
         assertEquals(List.of("primary", "fallback"), calls);
@@ -767,12 +762,9 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var primary = serve("primary", calls, refusal(), text("Answer after the fallback failed."));
         var secondary = serve("fallback", calls, serverError(), text("never sent"));
         var builds = new AtomicInteger();
-        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
-            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
-            return messages;
-        });
+        var fallback = provider("fallback", secondary);
 
-        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+        var result = runContinuationFailingBuilds(provider("primary", primary), fallback, 1, builds);
 
         assertEquals("Answer after the fallback failed.", result);
         assertEquals(List.of("primary", "fallback", "primary"), calls);
@@ -829,14 +821,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var secondary = provider("fallback", serve("fallback", calls, outOfCredit(), text("never sent")));
         var fallbackName = secondary.config().name();
         var builds = new AtomicInteger();
-        var fallback = new LlmProvider.Fallback(secondary, MODEL).sending(messages -> {
-            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
-            return messages;
-        });
         var events = new ArrayList<EventLogger.Captured>();
 
         var result = capturing(e -> e.message().startsWith(fallbackName), events,
-                () -> runContinuation(provider("primary", primary), fallback, _ -> {}));
+                () -> runContinuationFailingBuilds(provider("primary", primary), secondary, 1, builds));
 
         assertEquals("Answer after the fallback failed.", result);
         assertEquals(List.of("primary", "fallback", "primary"), calls);
@@ -852,13 +840,10 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var primary = serve("primary", calls, refusal(), text("never sent"));
         var secondary = serve("fallback", calls, textThenServerError("Partial answer"), text("never sent"));
         var builds = new AtomicInteger();
-        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(messages -> {
-            if (builds.incrementAndGet() == 1) throw new IllegalStateException("no captions");
-            return messages;
-        });
+        var fallback = provider("fallback", secondary);
 
         var thrown = assertThrows(LlmProvider.LlmException.class,
-                () -> runContinuation(provider("primary", primary), fallback, _ -> {}));
+                () -> runContinuationFailingBuilds(provider("primary", primary), fallback, 1, builds));
 
         assertEquals(List.of("primary", "fallback"), calls,
                 "a resend would answer again from the top, after the text the reader already saw");
@@ -871,11 +856,8 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var calls = new CopyOnWriteArrayList<String>();
         var primary = serve("primary", calls, refusal(), text("Answer after trimming."));
         var secondary = serve("fallback", calls, text("never sent"));
-        var fallback = new LlmProvider.Fallback(provider("fallback", secondary), MODEL).sending(_ -> {
-            throw new IllegalStateException("no captions");
-        });
-
-        var result = runContinuation(provider("primary", primary), fallback, _ -> {});
+        var result = runContinuationFailingBuilds(provider("primary", primary), provider("fallback", secondary),
+                Integer.MAX_VALUE, new AtomicInteger());
 
         assertEquals("Answer after trimming.", result);
         assertEquals(List.of("primary", "primary"), calls);
@@ -2484,11 +2466,14 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
         var media = StreamedMediaRetry.class.getDeclaredConstructor(List.class, List.class, boolean.class,
                 boolean.class, MediaAccess.class);
         media.setAccessible(true);
-        var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, List.of(), primary,
-                new LlmProvider.Fallback(secondary, MODEL), callbacks(), null, new AtomicBoolean(false),
-                new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web", new ConversationSink(convo),
-                new ContextWindowManager.OverflowBudget(), new AtomicBoolean(),
-                media.newInstance(List.of(), question.bearers(), false, true, MediaAccess.forTurn(convo.agent, List.of())));
+        var usage = new LlmProvider.TurnUsage();
+        var model = new TurnModel(convo.agent, convo, primary, null, new LlmProvider.Fallback(secondary, MODEL),
+                new ContextWindowManager.OverflowBudget(),
+                media.newInstance(List.of(), question.bearers(), false, true, MediaAccess.forTurn(convo.agent, List.of())),
+                null, 0, usage);
+        var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, List.of(), model,
+                callbacks(), new AtomicBoolean(false), new LatencyTrace(), usage, new ArrayList<>(), "web",
+                new ConversationSink(convo), new AtomicBoolean());
         Method m = ToolCallLoopRunner.class.getDeclaredMethod("handleToolCallsStreaming",
                 ToolCallLoopRunner.StreamingTurnContext.class, List.class, List.class, String.class, int.class);
         m.setAccessible(true);
@@ -2526,6 +2511,24 @@ class ContextOverflowRecoveryTest extends TransactionalUnitTest {
 
     private String runContinuation(LlmProvider primary, LlmProvider secondary) throws Exception {
         return runContinuation(primary, secondary == null ? null : new LlmProvider.Fallback(secondary, MODEL), _ -> {});
+    }
+
+    /**
+     * {@link #runContinuation} whose first {@code failing} builds of the request for {@code secondary} fail, as a passing
+     * cause such as a database error fails one; {@code builds} counts them all.
+     */
+    private String runContinuationFailingBuilds(LlmProvider primary, LlmProvider secondary, int failing,
+                                                AtomicInteger builds) throws Exception {
+        var stopObserving = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
+            if (built.provider() == secondary && builds.incrementAndGet() <= failing) {
+                throw new IllegalStateException("no captions");
+            }
+        });
+        try {
+            return runContinuation(primary, secondary);
+        } finally {
+            stopObserving.run();
+        }
     }
 
     private String runContinuation(LlmProvider primary, LlmProvider.Fallback fallback,

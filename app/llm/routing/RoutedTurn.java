@@ -31,11 +31,11 @@ public final class RoutedTurn {
         private final Conversation conversation;
         private volatile Target active;
 
-        private Binding(RouteDecision decision, Conversation conversation) {
+        private Binding(RouteDecision decision, Target active, Conversation conversation) {
             this.decision = decision;
             this.conversationId = conversation.id;
             this.conversation = conversation;
-            this.active = decision.primary();
+            this.active = active;
         }
 
         public RouteDecision decision() {
@@ -55,11 +55,9 @@ public final class RoutedTurn {
             return failedOver() ? null : decision.fallback();
         }
 
-        /** Hand the rest of the turn to the fallback. Returns it, or null when there is none to promote. */
-        public @Nullable Target promote() {
-            var fallback = fallback();
-            if (fallback != null) active = fallback;
-            return fallback;
+        /** Hand the rest of the turn to {@code next}, the router's fallback or, past it, the agent's own (JF-946). */
+        public void promoteTo(Target next) {
+            active = next;
         }
 
         boolean appliesTo(Conversation candidate) {
@@ -70,7 +68,14 @@ public final class RoutedTurn {
     public static <R extends @Nullable Object, X extends Throwable> R callWith(RouteDecision decision,
                                                                                Conversation conversation,
                                                                                CallableOp<R, X> body) throws X {
-        return ScopedValue.where(BOUND, new Binding(decision, conversation)).call(body);
+        return callWith(decision, decision.primary(), conversation, body);
+    }
+
+    /** {@link #callWith} for work that goes on after the turn on {@code active}, the model the turn ended on. */
+    public static <R extends @Nullable Object, X extends Throwable> R callWith(RouteDecision decision, Target active,
+                                                                               Conversation conversation,
+                                                                               CallableOp<R, X> body) throws X {
+        return ScopedValue.where(BOUND, new Binding(decision, active, conversation)).call(body);
     }
 
     /** The routed turn bound for {@code conversation}, or null outside one or inside another conversation's. */

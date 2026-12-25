@@ -136,7 +136,7 @@ interface LlmStreamCarriers {
         }
 
         /** Whether the call's caller ended it, which leaves its failure to the caller rather than to a failover. */
-        boolean canceled() {
+        public boolean canceled() {
             return canceled;
         }
 
@@ -613,6 +613,39 @@ interface LlmStreamCarriers {
             recordedModel = modelId;
         }
 
+        /** The provider {@link #recordedOn} named; null when none was. */
+        public synchronized @Nullable String recordedProvider() {
+            return recordedProvider;
+        }
+
+        /** The model {@link #recordedOn} named; null when none was. */
+        public synchronized @Nullable String recordedModel() {
+            return recordedModel;
+        }
+
+        /**
+         * Whether the record has a part for the calls {@code modelId} on {@code provider} would answer from here on: it
+         * holds the recorded model's calls and one other's, and the recorded name can move only while its model has
+         * answered none.
+         */
+        public synchronized boolean canHold(String provider, String modelId) {
+            var other = failover;
+            return own.calls == 0 || other == null || recorded(provider, modelId)
+                    || (provider.equals(other.provider()) && modelId.equals(other.modelId()));
+        }
+
+        /**
+         * The rest of the turn runs on {@code modelId} of {@code provider}: the record names it when the recorded model
+         * has answered no call, and otherwise keeps its name, the new model's calls going to {@link #failover()}.
+         */
+        public synchronized void handedTo(String provider, String modelId) {
+            if (own.calls == 0) recordedOn(provider, modelId);
+        }
+
+        private boolean recorded(String provider, String modelId) {
+            return provider.equals(recordedProvider) && modelId.equals(recordedModel);
+        }
+
         /** The recorded model's calls: the usage record's own counts. */
         public synchronized Sums own() {
             return own;
@@ -644,8 +677,9 @@ interface LlmStreamCarriers {
             var servedProvider = acc.servedProvider;
             var servedModel = acc.servedModel;
             if (recordedProvider != null && servedProvider != null && servedModel != null
-                    && !(recordedProvider.equals(servedProvider) && servedModel.equals(recordedModel))) {
-                // A turn resolves its fallback once, so every round it answers names the same provider and model.
+                    && !recorded(servedProvider, servedModel)) {
+                // A turn resolves its fallback once, and a routed one is promoted only to a model that canHold allows, so
+                // every such round names the same provider and model.
                 var part = failover;
                 if (part == null) {
                     part = new FailoverPart(servedProvider, servedModel, new Sums());
