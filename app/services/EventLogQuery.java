@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * One page of the event log for {@code GET /api/logs}, which the Logs page polls every 5 s: newest first, the higher
@@ -157,6 +158,14 @@ public final class EventLogQuery {
         var counts = new Counts(byCategoryAndLevel);
         snapshot = new Snapshot(counts, System.nanoTime());
         return counts;
+    }
+
+    /** Test seam: the counts kept become {@code by} older, so a test reaches their age limit without waiting for it. */
+    public static void ageCountsForTest(Duration by) {
+        synchronized (COUNTS_LOCK) {
+            var current = Objects.requireNonNull(snapshot, "no counts are kept yet");
+            snapshot = new Snapshot(current.counts(), current.takenAtNanos() - by.toNanos());
+        }
     }
 
     private static boolean isH2() {

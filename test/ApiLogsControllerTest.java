@@ -1,5 +1,6 @@
 import com.google.gson.JsonParser;
 import models.EventLog;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
@@ -10,6 +11,7 @@ import services.EventLogQuery.Filter;
 import services.EventLogQuery.Plan;
 import services.Tx;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 class ApiLogsControllerTest extends FunctionalTest {
 
@@ -328,6 +331,35 @@ class ApiLogsControllerTest extends FunctionalTest {
         assertEquals(100, counts.matching(COMMON, null));
         assertEquals(2, counts.matching(RARE, null));
         assertEquals(0, counts.matching(RARE, "INFO"));
+    }
+
+    /**
+     * The category is 100 of some 100 events, but the counts were taken before it had any: until they are taken again its
+     * page is not read by walking the timestamp index.
+     */
+    @Test
+    void aPagesPlanFollowsTheCountsTakenAgainOnceTheyAreFiveMinutesOld() {
+        login();
+        refreshedCounts();
+        var seeded = seedCommonAndRare();
+        var expected = newestFirst(seeded, s -> s.category().equals(COMMON));
+        long before = timestampIndexWalks();
+
+        EventLogQuery.ageCountsForTest(Duration.ofMinutes(4));
+        assertEquals(expected, listedIds("category=" + COMMON + "&limit=500", seeded));
+        assertEquals(before, timestampIndexWalks(), "counts four minutes old are kept");
+
+        EventLogQuery.ageCountsForTest(Duration.ofMinutes(1));
+        assertEquals(expected, listedIds("category=" + COMMON + "&limit=500", seeded));
+        assertEquals(before + 1, timestampIndexWalks(), "counts five minutes old are taken again");
+    }
+
+    /** How many pages were read by walking the timestamp index since the application started. */
+    private static long timestampIndexWalks() {
+        var stats = Tx.run(() -> JPA.em().getEntityManagerFactory()).unwrap(SessionFactory.class).getStatistics();
+        assertTrue(stats.isStatisticsEnabled(), "precondition: hibernate.generate_statistics counts each query");
+        return Stream.of(stats.getQueries()).filter(sql -> sql.contains("USE INDEX (" + EventLog.TIMESTAMP_INDEX + ")"))
+                .mapToLong(sql -> stats.getQueryStatistics(sql).getExecutionCount()).sum();
     }
 
     @Test
