@@ -17,8 +17,8 @@ import java.util.stream.Collectors;
  */
 class NginxExampleConformanceTest extends UnitTest {
 
-    private static final Pattern LOCATION = Pattern.compile("(?ms)^ {4}location (\\S+) \\{\\n(.*?)^ {4}\\}");
-    private static final Pattern PROXY_PASS = Pattern.compile("(?m)^\\s*proxy_pass http://([^/;]+)");
+    private static final Pattern LOCATION = Pattern.compile("(?ms)^\\s*location\\s+([^{]+?)\\s*\\{(.*?)\\}");
+    private static final Pattern PROXY_PASS = Pattern.compile("\\bproxy_pass\\s+([^;]+);");
     private static final Pattern UPGRADE_MAP = Pattern.compile(
             "(?ms)^map \\$http_upgrade \\$connection_upgrade \\{\\n(.*?)^\\}");
     private static final Pattern PORT = Pattern.compile("(?m)^http\\.port=(\\d+)$");
@@ -26,10 +26,12 @@ class NginxExampleConformanceTest extends UnitTest {
 
     @Test
     void everyRequestGoesToThePortPlayListensOn() throws IOException {
-        var play = "127.0.0.1:" + groups(PORT, read("conf/application.conf")).getFirst();
+        var play = "http://127.0.0.1:" + groups(PORT, read("conf/application.conf")).getFirst();
 
-        assertEquals(Map.of("/", List.of(play), "/api/", List.of(play)), locations().entrySet().stream()
+        assertEquals(Map.of("/", List.of(play), "/api/", List.of(play + "/api/")), locations().entrySet().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, e -> groups(PROXY_PASS, e.getValue()))));
+        assertEquals(2, groups(PROXY_PASS, example()).size(),
+                "the example proxies from somewhere other than the locations checked above");
     }
 
     @Test
@@ -52,16 +54,21 @@ class NginxExampleConformanceTest extends UnitTest {
 
     @Test
     void onlyARequestThatAsksToUpgradeIsSentOnAsOne() throws IOException {
-        var maps = groups(UPGRADE_MAP, read("conf/nginx.example.conf"));
+        var maps = groups(UPGRADE_MAP, example());
 
         assertEquals(List.of(List.of("default upgrade;", "'' close;")), maps.stream()
                 .map(map -> map.lines().map(line -> line.strip().replaceAll("\\s+", " ")).toList()).toList());
     }
 
-    /** Each location's body by its prefix. */
+    /** Each location's body by its prefix, with the modifier in front of it if it has one, up to its first closing brace. */
     private static Map<String, String> locations() throws IOException {
-        return LOCATION.matcher(read("conf/nginx.example.conf")).results()
+        return LOCATION.matcher(example()).results()
                 .collect(Collectors.toMap(m -> m.group(1), m -> m.group(2)));
+    }
+
+    /** The example without its comments, whose text may hold a brace. */
+    private static String example() throws IOException {
+        return read("conf/nginx.example.conf").replaceAll("#.*", "");
     }
 
     private static List<String> groups(Pattern pattern, String text) {
