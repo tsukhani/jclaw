@@ -8,7 +8,7 @@ argument-hint: "[empty | caps | frontend | backend | <branch-substring>]"
 
 **Renovate Merge Workflow**
 
-Incorporate the dangling `renovate/*` dependency-bump branches that Renovate pushes to **origin** (Bitbucket) but that never auto-merge (Jenkins doesn't gate-build them). Merge each into **local `main` one at a time**, and validate each by its ecosystem: **backend** bumps run the full test suite (`./gradlew test --rerun`); **frontend** bumps run the frontend gate (`pnpm test` + `lint` + `typecheck` + `stylelint`). Use `/usr/bin/git` for every git invocation (project convention).
+Incorporate the dangling `renovate/*` dependency-bump branches that Renovate pushes to **origin** (Bitbucket) and never merges itself (`renovate.json5`, JF-1492). Merge each into **local `main` one at a time**, and validate each by its ecosystem: **backend** bumps run the full test suite (`./gradlew test --rerun`); **frontend** bumps run the frontend gate (`pnpm test` + `lint` + `typecheck` + `stylelint`). Use `/usr/bin/git` for every git invocation (project convention).
 
 This works on `main` directly — the user wants the bumps *merged with main*, so there is **no worktree**. Stop at the local merge commits; **never push** — pushing is `/deploy`'s job.
 
@@ -31,7 +31,7 @@ A version cap suppresses the PR *entirely*, so a cap whose cause has expired is 
 
 0a. **Enumerate every blocker in `renovate.json5`**, and sort them into the two kinds — they are not the same thing and only the first is in scope here:
    - **Blocking:** `allowedVersions` with an upper bound (`<7`), and any `enabled: false` rule. These stop the PR being opened at all.
-   - **Not blocking:** `allowedVersions` with a *lower* bound (`>4.4.5` is a floor — it blocks nothing going forward), `automerge: false`, `minimumReleaseAge`, and group rules. These only shape *how* an update lands. List them for completeness and move on.
+   - **Not blocking:** `allowedVersions` with a *lower* bound (`>4.4.5` is a floor — it blocks nothing going forward), `automerge: false`, `prCreation`, `minimumReleaseAge`, and group rules. These only shape *how* an update lands. List them for completeness and move on.
 
 0b. **For each blocking cap, test its lift condition against the installed tree — not against the comment.** The comment records why the cap was added, which is not the same as whether it still applies. Two rules, both learned the hard way:
    - **Check the property, never a proxy for it.** A condition written as a version number ("lift once vue-tsc > 3.3.7") or as an expected release shape ("lift when @nuxt/test-utils ships a major") *will* drift: the first green-lights a release that still carries the breaking call, and the second never fires when the fix arrives in a patch. Restate the condition as something greppable — *is the `typescript/lib/tsc` shim still in `vue-tsc/index.js`?*, *does `peerDependencies.vitest` admit 5?* — and answer that.

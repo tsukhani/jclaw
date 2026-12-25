@@ -34,7 +34,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
 const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
-  + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
+  + String.raw`|\b(?:merge|rebase|cherry-pick)\b(?!-)|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
 export const REASONS = {
@@ -59,6 +59,10 @@ export const REASONS = {
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
+  landing: "A ticket's branch lands only through bin/land.mjs (AGENTS.md Policy), which reruns its tests on the commit that "
+    + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...]. For a ticket no recorded review covers, add "
+    + "--unreviewed \"<why>\". Rebase, reset, cherry-pick and pull are no way around it. Given anything else here, each "
+    + "names its commit itself, not through a shell variable or xargs; a path to reset goes after --.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   stopMatch: "This pkill -f also reaches the live JClaw server through its command line, which lists every library it "
@@ -73,6 +77,9 @@ export const REASONS = {
 };
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
+
+/** A ticket's branch as AGENTS.md's Policy names it, its key captured; the factory's agent/<KEY> has a merge of its own. */
+export const TICKET_BRANCH = /^(?:epic\/[A-Z]+-\d+\/)?(?!agent\/|epic\/)[a-z-]+\/([A-Z]+-\d+)$/;
 
 // JF's workflow ids for To Do, In Progress and Review. Done, and any id this does not know, is refused, so a renumbered
 // workflow fails closed.
@@ -362,6 +369,8 @@ const VALUE_OPTS = {
   commit: new Set(["--message", "--file", "--author", "--date", "--template", "--reuse-message", "--reedit-message",
     "--fixup", "--squash", "--cleanup", "--trailer", "--pathspec-from-file"]),
   merge: new Set(["-m", "-F", "-s", "-X", "--message", "--file", "--strategy", "--strategy-option", "--into-name"]),
+  "cherry-pick": new Set(["-m", "-X", "--mainline", "--strategy", "--strategy-option", "--cleanup"]),
+  reset: new Set(["--pathspec-from-file"]),
   rebase: new Set(["-s", "-X", "-x", "-C", "--onto", "--exec", "--strategy", "--strategy-option"]),
   pull: new Set(["-s", "-X", "--strategy", "--strategy-option", "--depth", "--upload-pack"]),
   am: new Set([]),
@@ -524,6 +533,26 @@ function gitReadsOnly(args, line) {
   return FORK_GIT_READS.has(sub) || (sub === "worktree" && rest[0] === "list");
 }
 
+// The subcommands that put another branch's commits on the one checked out.
+const TAKES_COMMITS = new Set(["merge", "rebase", "reset", "cherry-pick", "pull"]);
+
+function landsTicket(sub, words, viaXargs, state) {
+  // Only reset takes paths, after a --; to the others it is no more than the end of the options.
+  const paths = sub === "reset" ? words.indexOf("--") : -1;
+  if (viaXargs && paths < 0) return true;
+  const rest = paths < 0 ? words : words.slice(0, paths);
+  const revs = [];
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "--onto") revs.push(rest[++i] ?? "");
+    else if (VALUE_OPTS[sub].has(rest[i])) i++;
+    else if (!rest[i].startsWith("-")) revs.push(rest[i]);
+  }
+  // A variable's value is unknown until the shell runs it; under a remote's name it cannot be a local ticket branch.
+  return revs.some((rev) => (/[$\0]/.test(rev) && !/^(?:origin|github)\//.test(rev))
+    // Each end of a range, and a pull's source without its destination.
+    || rev.replace(/^[+^]/, "").replace(/:.*$/, "").split(/\.{2,3}/).some((end) => end && state(end).ticketBranch));
+}
+
 function gitRule(cmd, ctx, line) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
@@ -535,6 +564,12 @@ function gitRule(cmd, ctx, line) {
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
   const wholeTree = (sub === "add" && addsWholeTree(rest)) || (sub === "commit" && commitsWholeTree(rest));
   if (wholeTree && ctx.state(where).sharedCheckout) return deny("stageAll");
+  if (TAKES_COMMITS.has(sub) && ctx.state(where).sharedCheckout
+    && landsTicket(sub, rest, cmd.viaXargs, (rev) => ctx.state(where, rev))) return deny("landing");
+  // `git -C "$MAIN" merge <ticket>` names its directory only when the shell runs it, so the ticket is looked up from here.
+  // The other subcommands are ordinary in a worktree a variable names.
+  if (sub === "merge" && (!ctx.dirKnown || EXPANSION.test(dir ?? ""))
+    && rest.some((rev) => !rev.startsWith("-") && ctx.state(ctx.cwd, rev).ticketBranch)) return deny("landing");
   return null;
 }
 
@@ -817,7 +852,7 @@ export function commandVerdict(line, ctx) {
       else cmdDir = resolve(dir, cmd.chdir);
       dirs.push(cmdDir);
     }
-    const v = commandRule(cmd, { ...ctx, dir: cmdDir }, line);
+    const v = commandRule(cmd, { ...ctx, dir: cmdDir, dirKnown: cmdDirKnown }, line);
     if (v) return v;
     steps.push({ cmd, dir: cmdDir, dirKnown: cmdDirKnown });
   }
@@ -899,6 +934,18 @@ function releaseVersion(dir, rev) {
   }
 }
 
+// A ticket branch holding rev, unless main holds it already; an earlier commit of the branch counts, as part of it.
+function ticketBranchOf(dir, rev) {
+  if (isAncestor(dir, rev, "refs/heads/main")) return "";
+  try {
+    return git(dir, "for-each-ref", `--contains=${git(dir, "rev-parse", "--verify", `${rev}^{commit}`)}`,
+      "--format=%(refname:lstrip=2)", "refs/heads").split("\n").find((branch) => TICKET_BRANCH.test(branch)) ?? "";
+  } catch {
+    // A path, as in `git reset <file>`, or a name git will refuse itself.
+    return "";
+  }
+}
+
 function gitState(dir, rev = "HEAD") {
   try {
     const gitDir = git(dir, "rev-parse", "--path-format=absolute", "--git-dir");
@@ -907,10 +954,11 @@ function gitState(dir, rev = "HEAD") {
     return { branch: git(dir, "rev-parse", "--abbrev-ref", "HEAD"), subject: git(dir, "log", "-1", "--format=%s", rev),
       mainCheckout: gitDir === common, onMain: isAncestor(dir, rev, "refs/heads/main"), common,
       get sharedCheckout() { return gitDir === common && common === guardCommon(); },
+      get ticketBranch() { return ticketBranchOf(dir, rev); },
       get releaseOverMain() { return releaseOverMain(dir, rev); }, get version() { return releaseVersion(dir, rev); } };
   } catch {
-    return { branch: "", subject: "", mainCheckout: false, sharedCheckout: false, onMain: false, releaseOverMain: false,
-      version: "", common: "" };
+    return { branch: "", subject: "", mainCheckout: false, sharedCheckout: false, onMain: false, ticketBranch: "",
+      releaseOverMain: false, version: "", common: "" };
   }
 }
 

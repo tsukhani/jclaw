@@ -55,6 +55,10 @@
   prConcurrentLimit: 10,
   prHourlyLimit: 10,
 
+  // Renovate merges nothing: /deploy is the only push of main (AGENTS.md
+  // Policy), and /renovate merges these branches into local main after the tests.
+  automerge: false,
+
   // Match JClaw's '<scope>: <message>' commit convention so bot commits read
   // consistently with manual ones in git log.
   commitMessagePrefix: "deps:",
@@ -186,36 +190,30 @@
       matchPackageNames: ["vitest", "@vitest/**", "@vue/test-utils", "happy-dom"],
     },
 
-    // Auto-merge patch and minor bumps directly to main via signed git push,
-    // skipping Bitbucket's merge UI (which can't sign commits on Bitbucket
-    // Server 7.21.10 — see JCLAW-180). Renovate runs as a catch-all here:
-    // grouped bumps inherit automerge from this rule, ungrouped ones still
-    // match by updateType. Major bumps fall through (matchUpdateTypes excludes
-    // them) and continue to open PRs for human review, merged locally with a
-    // signed git merge. Requires gitPrivateKey configured on the runner so the
-    // resulting commits land verified on the github mirror.
+    // Minor and patch bumps get a branch first and a PR only once it has sat for
+    // prNotPendingHours (25), since Jenkins builds no renovate/* branch and its
+    // checks stay pending: /renovate usually merges the branch before a PR opens.
     {
       matchUpdateTypes: ["minor", "patch"],
-      automerge: true,
-      automergeType: "branch",
+      prCreation: "not-pending",
     },
 
-    // Carve Java/Gradle bumps back out of the catch-all above. Tika,
+    // Java/Gradle bumps get their PR at once, being the ones to review. Tika,
     // Playwright, and OkHttp minors have historically required exclude-graph
     // adjustments in build.gradle.kts (the long `exclude(group = ...)` lists
     // for tika-core / tika-parsers-standard-package / flexmark / telegrambots
     // exist precisely because each minor reshuffles the transitive set).
-    // Gradle patches wait too: a dependency bump has to rewrite
+    // Gradle patches need work too: a dependency bump has to rewrite
     // gradle.lockfile (JF-176), which this runner leaves stale, since Renovate
     // runs ./gradlew only when the admin config's allowedUnsafeExecutions lists
     // gradleWrapper, and its container has no /opt/play1 for
     // settings.gradle.kts. Until /renovate rewrites the lock, the branch fails
-    // to resolve. Plugin bumps leave the lock alone but wait with them.
-    // Must sit after the catch-all because Renovate evaluates packageRules
+    // to resolve. Plugin bumps leave the lock alone but come with them.
+    // Must sit after the rule above because Renovate evaluates packageRules
     // in order, last match wins.
     {
       matchManagers: ["gradle"],
-      automerge: false,
+      prCreation: "immediate",
     },
 
     // The AFK factory's Sandcastle. Before 1.0 it ships breaking changes as patch releases, and
@@ -223,17 +221,17 @@
     // bump is reviewed and `pnpm exec tsx sandbox-check.ts` run before merging.
     {
       matchPackageNames: ["@ai-hero/sandcastle"],
-      automerge: false,
+      prCreation: "immediate",
       prBodyNotes: [
         ":warning: Run `cd .sandcastle && pnpm install --frozen-lockfile && pnpm exec tsx sandbox-check.ts` before merging: the factory's `.git` lockdown wraps Sandcastle's Docker provider.",
       ],
     },
 
-    // The play1 fork pin. See the custom manager below for why this can never
-    // automerge: the matching checkout in /opt/play1 is a step no PR can take.
+    // The play1 fork pin. See the custom manager below for why merging its
+    // branch is never enough: the matching checkout in /opt/play1 is a step no PR can take.
     {
       matchDepNames: ["tsukhani/play1"],
-      automerge: false,
+      prCreation: "immediate",
       prBodyNotes: [
         ":warning: Bumping `.play-version` alone breaks the build. `build.gradle.kts` requires the fork installed at `/opt/play1` to be checked out at the same version, so check out the matching tag there before merging, then rewrite `gradle.lockfile` (`./gradlew dependencies --write-locks`): a library the fork starts or stops shipping changes the locked graph. Then run `play gradle-sync` and `play pnpm-sync`, and commit what they change (`gradle/wrapper/`, `gradlew`, `gradlew.bat`, `frontend/package.json`, `frontend/pnpm-lock.yaml`): the Gradle wrapper and the pnpm pin follow the fork.",
       ],
@@ -256,8 +254,7 @@
     // /opt/play1 to be checked out at the same version. extractVersion strips
     // the release tag's leading 'v' so semver compares bare versions.
     //
-    // Never automerge this one. The catch-all packageRule automerges every
-    // minor and patch, but a bumped .play-version fails the build on every
+    // Never automerge this one: a bumped .play-version fails the build on every
     // clone whose /opt/play1 has not been checked out to match — the bump is
     // only half the change, and the other half happens outside this repo.
     {

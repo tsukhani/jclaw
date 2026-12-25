@@ -31,6 +31,8 @@ Reject anything else with a clear message; do not guess. `/deploy` passes its ow
 
 Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out of step with `main` since the last `v*` tag (JF-504), such as one still In Progress that a commit names or one in Review that none does. It changes nothing, and exit 1 only means it listed something; exit 2, Jira or git not asked, is reported the same way. Keep its lines for the report: moving a listed ticket is its owner's or the operator's call, and a ticket left out of Review is one the release's `done` step will leave behind.
 
+Beside it, on the same terms, `node bin/land.mjs audit` lists each ticket's commit on `main` since that tag that landed without `bin/land.mjs` or without a review (JF-1492), with the reason given. Keep its lines for the report too.
+
 **Write the release notes**
 
 5. **The range the notes cover.** The commit body *is* the GitHub release notes: `Jenkinsfile`'s RELEASE stage copies it verbatim (minus the `Co-Authored-By:` trailer) into `gh release create`. So the audience is a reader on the Releases page, and the span they see is **from the last published Release**, not from the last tag. Those differ: `/deploy` tags every version whose build passes, while a Release is cut only when the operator asks for one, so several versions routinely sit between them.

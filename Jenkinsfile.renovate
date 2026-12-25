@@ -23,7 +23,7 @@
 //       limits hit fast on a busy run.
 //   - renovate-signing-key          (Secret file)
 //       SSH private key file used by Renovate to sign every commit it
-//       authors (bump commits and auto-merge commits both). The matching
+//       authors. The matching
 //       public key must be registered on the dedicated renovate-bot
 //       GitHub account's Signing Keys (distinct from auth keys) so
 //       commits land with the Verified badge on the github mirror.
@@ -45,10 +45,9 @@
 // Single stage. Each Monday at ~6am the cron fires, the docker run pulls
 // the renovate/renovate image and points it at this clone's repo on
 // Bitbucket Server. Renovate scans renovate.json5 + the source tree,
-// auto-merges patch and minor bumps directly to main via signed git push
-// (renovate.json5's automergeType: "branch" rule), and opens PRs for the
-// rest. The /deploy flow propagates
-// the resulting commits to the github mirror via its second remote push.
+// pushes a signed renovate/* branch for each bump and opens PRs as its
+// prCreation rules say. It merges nothing: /renovate merges the branches
+// into local main once their tests pass, and /deploy pushes main.
 
 pipeline {
     agent any

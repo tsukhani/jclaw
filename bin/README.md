@@ -11,6 +11,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
 | `policy-guard.test.mjs` | Its tests: `node --test bin/policy-guard.test.mjs` |
+| `land.mjs` | Lands a ticket's branch on `main`, rerunning its tests on the commit that lands and refusing code changed since its review — see below |
+| `land.test.mjs` | Its tests, against scratch repositories with signed commits: `node --test bin/land.test.mjs` |
 | `candidate-keep.mjs` | Un-keeps the green `/release-check` candidate builds no release will publish — see below |
 | `candidate-keep.test.mjs` | Its tests: `node --test bin/candidate-keep.test.mjs` |
 | `candidate-registry.mjs` | Deletes from the Jenkins host's candidate registry the images of builds no longer kept — see below |
@@ -482,6 +484,44 @@ context re-read on every call, so the records that stay in that context are what
 It prints counts and sizes only, never a transcript's text, a file it read or a hook's message. Exit codes: 0 with
 the report, 1 when no transcript folder exists, 2 on an option it does not know.
 
+## land.mjs
+
+```bash
+node bin/land.mjs reviewed <branch> --by "<who>"        # after a passing review: ties it to the branch's content
+node bin/land.mjs delta <branch>                        # the diff of what changed since that review
+node bin/land.mjs land <branch> [--tests <name>,...]    # checks and tests the branch, then fast-forwards main
+node bin/land.mjs land <branch> --unreviewed "<why>"    # the same, for a ticket no review covers
+node bin/land.mjs audit [<from>]                        # what landed since the last v* tag past it, or unreviewed
+```
+
+The one way a ticket's branch reaches `main` (AGENTS.md Policy, JF-1492). `land` runs the tests itself, on the commit
+that lands, so "tested" is never the word of the agent that wrote the code. In this order, it:
+
+- refuses a branch that is not rebased onto `main` or whose worktree has uncommitted changes, a commit not signed by
+  the main checkout's own `user.email`, and an uncommitted edit in the main checkout to a file the branch changes;
+- compares the branch with its recorded review. It replays the reviewed commit over the branch's present base with
+  `git merge-tree` and compares the trees, so a clean rebase keeps the review, while any other change voids it, a
+  resolved conflict and a whitespace-only edit included;
+- waits up to 30 minutes for a full suite or `/deploy`'s pre-push hook to end;
+- runs `./jclaw.sh check`, then every `test/*Test.java`, `frontend/test/` and `*.test.mjs` test file the branch
+  changes and every one `--tests` names (a Java class by its name), then `./jclaw.sh check-arch`. It reads each test's
+  own JUnit report, so a class that did not run is refused rather than taken as green. A class whose every test was
+  skipped lands, named as proving nothing. The Playwright specs need a live instance and are not run;
+- refuses if `main` or the branch moved meanwhile, fast-forwards `main`, and writes the landing's record.
+
+A deleted test file is not run, nor is an abstract base class. Name the tests that cover the changed code with
+`--tests`: it cannot tell which those are.
+
+The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
+nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
+record, and each ticket that landed unreviewed. A landing uses up its review, so a ticket's next branch needs its own.
+`audit` leaves out the factory's merges, which `.sandcastle/merge.ts` checks
+itself, and what landed before this script did.
+
+All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself, and
+who reviewed is only what `--by` says. Exit codes: 0 when done or nothing is listed, 1 when it refused or listed
+something, 2 when misused or a tool could not run.
+
 ## jira-release.mjs
 
 ```bash
@@ -555,6 +595,13 @@ The command layer refuses:
 - **a whole-tree add or commit in the shared main checkout**: `git add` with `-A`, `-u` or `--no-ignore-removal` and
   no path, or a path of `.`, `:/` or `*`; `git commit -a` or `--all`, or a whole-tree path. A worktree of one's own
   is left alone;
+- **landing a ticket's branch in the shared main checkout** other than through `land.mjs` (JF-1492): `git merge`,
+  `rebase`, `reset`, `cherry-pick` or `pull` given a commit that a ticket's branch holds and `main` does not, whether by
+  branch, SHA or range. A shell variable, a substitution or `xargs` in its place is refused as well, since its value is
+  not known yet, unless it sits under `origin/` or `github/` or is a path after `reset --`. In a directory only a
+  variable names, a `merge` of a ticket's branch is refused. The factory's `agent/<KEY>` branches and the commands' own
+  merges pass, and so does moving `main` by other means, such as `checkout -B` or `update-ref`: this stops a mistake,
+  not a bypass;
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);
