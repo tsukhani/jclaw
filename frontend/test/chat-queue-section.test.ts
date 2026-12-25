@@ -9,7 +9,7 @@ import ChatQueueSideList from '~/components/chat/queue/ChatQueueSideList.vue'
 import type { SideConversation } from '~/composables/useChatSides'
 import { useConfirm } from '~/composables/useConfirm'
 import { queuedStatus, queueWriteFailure, useChatQueueActions } from '~/composables/useChatQueueActions'
-import type { ConversationQueueStatus, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
+import type { AnsweredRequestView, ConversationQueueStatus, InterruptedRequestView, QueuedMessageView, RunningRequestView } from '~/composables/useChatQueue'
 import { focusoutAsChromium } from './chromium-focusout'
 import { clickWithPointer, stubFocusVisible } from './focus-visible'
 import { until } from './until'
@@ -25,6 +25,8 @@ interface Request { method: string, path: string, body: unknown }
 let requests: Request[]
 let line: QueuedMessageView[]
 let running: RunningRequestView | null
+let answered: AnsweredRequestView[]
+let interrupted: InterruptedRequestView[]
 let clears: number
 let unregister: Array<() => void> = []
 /** What the section handed the page's live region, in order. */
@@ -46,7 +48,7 @@ function renumber() {
 
 function status(): ConversationQueueStatus {
   return { busy: running != null, queueSize: line.length, stoppable: true, stopDropsQueue: false,
-    pending: line, clears, running, limit: 20, channel: 'web', ...(zone ? { timezone: zone } : {}) }
+    pending: line, clears, running, answered, interrupted, limit: 20, channel: 'web', ...(zone ? { timezone: zone } : {}) }
 }
 
 function serve(path: string, method: 'POST' | 'DELETE', act: (body: unknown, event: H3Event) => unknown) {
@@ -176,6 +178,8 @@ const Host = defineComponent({
       running: shown.value.running ?? null,
       limit: shown.value.limit ?? 20,
       timezone: shown.value.timezone ?? null,
+      answered: shown.value.answered ?? [],
+      interrupted: shown.value.interrupted ?? [],
     }, props.sides ? { side: () => h(ChatQueueSideList, { sides: props.sides!, timezone: 'Asia/Singapore' }) } : undefined))
   },
 })
@@ -218,6 +222,8 @@ beforeEach(() => {
   clears = 0
   override = {}
   zone = undefined
+  answered = []
+  interrupted = []
   running = { turn: 41, text: 'Add the timeline as a table', attachmentNames: [], startedAt: '2026-12-05T07:38:48Z' }
   line = [
     item(42, 'Compare these two nginx configs and tell me which one dropped the webhook location block',
@@ -1235,6 +1241,21 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     expect(document.activeElement).toBe(next)
   })
 
+  it('a move that changed nothing takes no focus back on a later read once focus is on no control', async () => {
+    const w = await mountQueue({ attach: true })
+    const first = button(w, 'Cancel: Compare these two nginx configs and…')
+    ;(first.element as HTMLElement).focus()
+    await first.trigger('keydown', { key: 'ArrowUp', altKey: true })
+    await settle()
+    ;(first.element as HTMLElement).blur()
+
+    find(44)!.paused = true
+    await rereadNow()
+    await until(() => textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]') === 'Paused')
+
+    expect([focusAt(), requests]).toEqual(['BODY', []])
+  })
+
   it('focus the operator took out of the section stays where they put it', async () => {
     const w = await mountQueue({ attach: true })
     const elsewhere = document.createElement('button')
@@ -1415,15 +1436,15 @@ describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)',
 })
 
 describe('ChatQueueSection: focus through a drag while the other list changes (JF-1293)', () => {
-  const answered: SideConversation = { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered',
+  const side: SideConversation = { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered',
     at: '2026-12-05T07:34:12Z', reason: null }
 
   it.each(['mouse', 'finger'] as const)('a side whose focused Include leaves mid-drag puts focus on no control until the %s drag ends, then on the dragged request\'s handle', async (by) => {
-    const w = await mountRows([answered])
+    const w = await mountRows([side])
     ;(w.find('[data-side-id="9306"] [data-action="include"]').element as HTMLElement).focus()
     await drag(w, 44, 290, by)
 
-    await w.setProps({ sides: [{ ...answered, state: 'included' }] })
+    await w.setProps({ sides: [{ ...side, state: 'included' }] })
     await settle()
     expect([focusAt(), w.find('[data-side-id="9306"] [data-action="include"]').exists()]).toEqual(['BODY', false])
 
@@ -1432,20 +1453,129 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
     expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44'], []])
   })
 
-  it('a request whose focused control leaves while a side is dragged with a finger puts focus on no control until the drag ends, then on the side\'s handle', async () => {
-    const w = await mountRows([answered])
-    ;(w.find('[data-item-id="42"] [data-action="pause"]').element as HTMLElement).focus()
+  it.each([
+    ['a request\'s Pause', '[data-item-id="42"] [data-action="pause"]', drainFirst],
+    ['Remove answered', '[data-testid="queue-remove-answered"]', () => {
+      answered = []
+    }],
+    ['an interrupted request\'s Queue again', '[data-entry-id="61"] [data-action="requeue"]', () => {
+      interrupted = []
+    }],
+    ['Clear interrupted', '[data-testid="queue-interrupted-clear"]', () => {
+      interrupted = []
+    }],
+  ])('%s that leaves with focus while a side is dragged with a finger puts focus on no control until the drag ends, then on the side\'s handle', async (_, control, leave) => {
+    answered = [{ id: 202, text: 'Which guest messages arrived after 2 am?', attachmentNames: [], answeredAt: '2026-12-05T07:30:00Z' }]
+    interrupted = [{ id: 61, text: 'Rewrite the incident note in a less technical tone', attachmentNames: [], interruptedFor: null,
+      interruptedAt: '2026-12-05T07:38:48Z', markerMessageId: null }]
+    const w = await mountRows([side])
+    ;(w.find(control).element as HTMLElement).focus()
     await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('pointerdown', { button: 0, clientY: 400 })
     pointer('pointermove', 420)
     await until(() => w.find('[data-testid="queue-drop-line"]').exists())
 
-    drainFirst()
+    leave()
     await reread()
-    expect([focusAt(), ids(w)]).toEqual(['BODY', ['43', '44']])
+    expect([focusAt(), w.find(control).exists()]).toEqual(['BODY', false])
 
     pointer('pointerup', 420)
     await settle()
     expect(focusAt()).toBe('side 9306 handle')
+  })
+
+  it('focus outside the section stays there through a side\'s drag with a finger', async () => {
+    const w = await mountRows([side])
+    const outside = document.createElement('textarea')
+    outside.dataset.testid = 'composer'
+    document.body.appendChild(outside)
+    onTestFinished(() => outside.remove())
+    outside.focus()
+
+    await w.find(`[data-side-id="9306"] ${HANDLE}`).trigger('pointerdown', { button: 0, clientY: 400 })
+    pointer('pointermove', 420)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+    expect(focusAt()).toBe('composer')
+    pointer('pointerup', 420)
+    await settle()
+
+    expect(focusAt()).toBe('composer')
+  })
+})
+
+describe('ChatQueueSection: a request that joins the line during a drag held at its end (JF-1293)', () => {
+  /** An included side answer joins behind every waiting request. */
+  async function join() {
+    line.push(item(45, 'From side conversation “Find which certbot hook reloads nginx on this host”:\n\nThe deploy hook.'))
+    renumber()
+    await reread()
+  }
+  const dropLine = (w: Wrapper) => w.findAll('[data-item-id], [data-testid="queue-drop-line"]')
+    .map(li => li.attributes('data-item-id') ?? `line ${li.find('span.rounded-full.border').text()}`)
+
+  it('leaves the drop line where it was, and a release with the last request held in place sends nothing', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    expect(dropLine(w)).toEqual(['42', '43', '44', 'line 2'])
+
+    await join()
+    expect([focusAt(), dropLine(w)]).toEqual(['BODY', ['42', '43', '44', 'line 2', '45']])
+    // Still above its line, as at the end: below it, the copy could fall past the rail's end.
+    expect(w.find('[data-testid="queue-drop-line"] > div').classes('bottom-1.5')).toBe(true)
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), ids(w), requests]).toEqual(['44 handle', ['42', '43', '44', '45'], []])
+  })
+
+  it('drops a request held at the end ahead of the one that joined, where the drop line shows', async () => {
+    const w = await mountRows()
+    await drag(w, 42, 300)
+
+    await join()
+    expect(dropLine(w)).toEqual(['42', '43', '44', 'line 2', '45'])
+    pointer('pointerup', 300)
+    await until(() => live() === 'Moved to position 3 of 4.')
+
+    expect([focusAt(), ids(w)]).toEqual(['42 handle', ['43', '44', '42', '45']])
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 2, order: [42, 43, 44, 45] } }])
+  })
+
+  it('goes back to the end when the one that joined leaves again, and the drop moves it there', async () => {
+    const w = await mountRows()
+    await drag(w, 42, 300)
+    await join()
+    line = line.filter(q => q.id !== 45)
+    await reread()
+    expect(dropLine(w)).toEqual(['42', '43', '44', 'line 2'])
+
+    pointer('pointerup', 300)
+    await until(() => live() === 'Moved to position 3 of 3.')
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/42/move`, body: { to: 2, order: [42, 43, 44] } }])
+  })
+
+  it('drops it behind the one that joined once the pointer moves past that one', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    await join()
+    vi.spyOn(w.find('[data-item-id="45"]').element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 310, 280, 68))
+
+    pointer('pointermove', 360)
+    await settle()
+    expect(dropLine(w)).toEqual(['42', '43', '44', '45', 'line 3'])
+    pointer('pointerup', 360)
+    await until(() => live() === 'Moved to position 4 of 4.')
+
+    expect(requests).toEqual([{ method: 'POST', path: `${BASE}/44/move`, body: { to: 3, order: [42, 43, 44, 45] } }])
+  })
+
+  it('leaves the drop line ahead of the request it was held ahead of', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 200)
+
+    await join()
+
+    expect(dropLine(w)).toEqual(['42', 'line 2', '43', '44', '45'])
   })
 })
 

@@ -340,8 +340,11 @@ watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, in
   () => props.running], keepFocus, { flush: 'post' })
 
 // ── Dragging (M1-26) ──
-/** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
-interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean }
+/**
+ * `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. `atEnd`: the pointer put the
+ * drop line at the line's end, though `before` names a request that joined there since.
+ */
+interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean, atEnd?: boolean }
 const drag = ref<Drag | null>(null)
 const DRAG_START_PX = 4
 
@@ -374,7 +377,16 @@ function onDragMove(e: PointerEvent) {
   if (!d.active && document.activeElement?.closest('[data-side-id]')) handleOf(d.id)?.focus({ preventScroll: true })
   d.active = true
   d.before = dropBefore(e.clientY, d.id)
+  d.atEnd = d.before == null
 }
+// A drop line at the line's end stays where it shows when a request joins there. Carried behind the new one, it would
+// leave the pointer held still, and the last request released in place would move behind that one.
+watch(items, (now, was) => {
+  const d = drag.value
+  if (!d?.active || !d.atEnd || now.some(i => i.id === d.before)) return
+  const known = new Set(was.map(i => i.id))
+  d.before = now[now.findLastIndex(i => known.has(i.id)) + 1]?.id ?? null
+})
 function stopListening() {
   window.removeEventListener('pointermove', onDragMove, true)
   window.removeEventListener('pointerup', onDragEnd)
@@ -641,6 +653,7 @@ const draggedRank = computed(() => {
               v-if="dragging && dragging.before === item.id"
               :item="draggedItem"
               :rank="draggedRank"
+              :at-end="dragging.atEnd"
             />
 
             <!-- M1-14 waiting / M1-15 paused; while dragged, the gap it left. -->

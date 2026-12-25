@@ -135,9 +135,10 @@ function onDragMove(e: PointerEvent) {
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
   if (!d.active) {
-    // A finger's press moves no focus, so it can still be on a waiting or interrupted request's control: if that leaves
-    // mid-drag, the Queue section hands focus to a neighbor, and the rail scrolls to it under the finger.
-    if (document.activeElement?.closest('[data-item-id], [data-entry-id]')) handleOf(d.id)?.focus({ preventScroll: true })
+    // A finger's press moves no focus, so it can still be on a control elsewhere in the Queue section, such as Remove
+    // answered: if that leaves mid-drag, the section hands focus on, and the rail scrolls to it under the finger.
+    const el = document.activeElement
+    if (!items.value?.contains(el) && items.value?.closest('section')?.contains(el)) handleOf(d.id)?.focus({ preventScroll: true })
     d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
   }
   d.active = true
