@@ -170,6 +170,12 @@ A scheduled task with a tool list follows the same rule, using only the tools on
 
 `skill_read` is **off by default for every agent**, the main agent included. An agent that has `filesystem` does not need it.
 
+### Reading this guide
+
+`jclaw_docs` lets an agent look things up in this user guide. When you ask how something in JClaw works, or whether JClaw can do something, the agent sends your question to the tool. It gets back the sections of the guide that match best, three at most, each with a link to its page. It answers from those sections and can give you the links.
+
+The tool is **on by default for every agent** and needs no setup. It reads the copy of the guide that comes with your JClaw, so it works without the internet, and it cannot change anything. It looks for the words of the question, not for their meaning, so a question that uses the guide's own words, such as "binding" or "reminder", finds the right section more often.
+
 ### Printing
 
 The `printer` tool discovers printers on the local network and sends jobs to them, with no CUPS, no `lp`, and no OS printing subsystem. It is JVM-native end to end, so it behaves identically on macOS, Linux, and Windows, and works inside a container that has no print stack at all.
@@ -205,6 +211,22 @@ If `discover` returns nothing, that is often the network rather than the printer
 The agent also sees the image while it works on that reply, so it can check the image and draw a new one. A model that supports vision gets the image itself. Any other model gets a description of it written by the [Image Captioning](/guide#settings-image-captioning) model, so the image is sent to that model's provider. This works as it does for [the pictures a tool returns](/guide#skills-tools-mcp-pictures-a-tool-returns), with the same switches and limits. For this, JClaw saves a copy of the image in the `tool-images` folder of the agent's workspace. The copy is deleted with its conversation or task run, and when you click **Delete image from workspace** under the image in the chat. A copy the agent wrote with `save_to` stays.
 
 On the Replicate backend, `model` picks the model for one image, as an owner/name slug such as `black-forest-labs/flux-kontext-pro`; the configured model is left as it is. The call is refused, and nothing is sent to the provider, when the backend is not Replicate, when the slug is not in the Replicate catalog (the refusal lists the ones that are), or when that catalog cannot be loaded.
+
+### Audio generation
+
+`generate_audio` speaks a text aloud and attaches the clip to the reply. An agent uses it when someone asks for a spoken answer, or sends a voice message and would expect one back.
+
+It is **off by default for every agent**, because making a clip takes time. To switch it on, open the agent on the [Agents](/agents) page and turn on the switch next to `generate_audio` under **Tools**.
+
+The voice comes from the engine, model and voice you chose in [Settings → Speech](/guide#settings-speech), the same ones that read replies aloud. The agent cannot pick another. The first clip can take longer, while the engine starts or downloads its model. When the engine cannot make a clip, for example because the **Sidecar** engine does not find `uv`, the agent is told why and to answer in text.
+
+- **In Chat**, the clip shows in the reply with a player.
+- **On Telegram**, JClaw sends it as a voice note, and **on Slack** as an MP3 file. Both need `ffmpeg`; without it, JClaw sends a WAV file.
+- **On WhatsApp**, JClaw does not send the clip. Only you can play it, when you open the conversation in [Chat](/chat).
+
+By default one clip speaks at most 5,000 characters. For a longer text, the agent is told to say the main part or to split it. Unlike [an image it draws](/guide#skills-tools-mcp-image-generation), the agent does not get the clip back: it knows only the words it wrote.
+
+An agent can also write a copy of the clip to its workspace with `save_to`. In a scheduled task that copy is the only one, because a task run has no reply to attach the clip to.
 
 ---
 

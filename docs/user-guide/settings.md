@@ -660,7 +660,7 @@ Below the backend picker, a **Diarization** subsection covers the who-spoke-when
 
 ## Speech
 
-Text-to-speech for reading replies aloud (the **speaker icon** on a message) and for real-time [Voice mode](/guide#chat). Pick an **engine**, a **model**, and, where the model offers presets, a **voice**. Changes apply on the next read-aloud, no restart.
+Text-to-speech for reading replies aloud (the **speaker icon** on a message), for real-time [Voice mode](/guide#chat), and for the clips an agent makes with [`generate_audio`](/guide#skills-tools-mcp-audio-generation). Pick an **engine**, a **model**, and, where the model offers presets, a **voice**. Changes apply on the next read-aloud, no restart.
 
 An **Active:** status line at the top names the selected engine and its state: for the sidecar **running**, **ready — starts on first use**, or that it needs `uv` on PATH, with the reason; for JVM-native **ready**, **downloading model**, or **model downloads on first use**.
 
