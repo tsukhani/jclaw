@@ -612,7 +612,8 @@ pipeline {
 
         stage('Candidate Artifacts') {
             // Side by side, since none reads what another writes: the rehearsals take only dist/jclaw-bundle.zip and work
-            // under mktemp on ports from 19400 and 19450, and the image builds from a context .dockerignore keeps dist/ out of.
+            // under mktemp on ports from 19400 and 19450, the transcription smoke reads only the checkout and opens no port,
+            // and the image builds from a context .dockerignore keeps dist/ out of.
             // No failFast, as on Test: each branch is a verdict of its own (JF-579).
             when {
                 expression { params.CANDIDATE }
@@ -637,6 +638,15 @@ pipeline {
                         withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
                             sh 'bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip'
                         }
+                    }
+                }
+
+                stage('Transcription Smoke') {
+                    // Nothing else in a candidate transcribes, so PyAV 19 broke every Linux transcription unseen for three
+                    // months (JF-1506): the worker, provisioned from this commit as the speech sidecar provisions it, must
+                    // transcribe a clip's key words. uv and the model stay in this agent's caches between builds (JF-1510).
+                    steps {
+                        sh 'node bin/transcription-smoke.mjs bin/fixtures/speech-smoke.wav'
                     }
                 }
 

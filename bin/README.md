@@ -46,6 +46,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `secret-scan-range.test.mjs` | Its tests, a pattern the release matched nothing for among them: `node --test bin/secret-scan-range.test.mjs` |
 | `third-party-outside-bundle.mjs` | Writes `gradle/third-party-outside-bundle.json`, the licenses of what an install puts in place outside the release bundle — see below |
 | `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
+| `transcription-smoke.mjs` | Transcribes a speech clip with the transcription worker, provisioned as a sidecar provisions it, for the candidate pipeline — see below |
+| `transcription-smoke.test.mjs`, `fixtures/speech-smoke.wav` | Its tests, against a stand-in worker, and the clip the pipeline transcribes: `node --test bin/transcription-smoke.test.mjs` |
 | `eslint.config.mjs` | ESLint's recommended rules for these scripts, which `./jclaw.sh check` runs; it loads ESLint from `frontend/`'s dependencies |
 | `coverage-blend.mjs` | SonarQube-style blended coverage from `jacoco.xml` + `lcov.info` |
 | `llms-full.mjs` | Writes the gitignored `docs/user-guide/llms-full.txt`, the guide's `llms.txt` followed by every page it lists: `node bin/llms-full.mjs`. Tested in `frontend/test/llms-txt.test.ts` |
@@ -855,3 +857,22 @@ ran the scan.
 
 Exit 0 printed what it found, which may be nothing. Exit 2 means a malformed command line, or a git that failed, such
 as an invalid pattern or a checkout with no `v*` tag, so a pass that could not run never reads as a clean one.
+
+## transcription-smoke.mjs
+
+```bash
+node bin/transcription-smoke.mjs bin/fixtures/speech-smoke.wav                  # the worker from this checkout
+node bin/transcription-smoke.mjs clip.wav --audio-as /tmp/clip.wav -- <command>  # a worker elsewhere, e.g. in a container
+```
+
+The candidate pipeline's Transcription Smoke stage runs it (JF-1510). Nothing else in a candidate transcribes, so when
+PyAV 19 broke every Linux transcription it shipped unnoticed for three months (JF-1506). It starts
+`uv run -q --script sidecar/asr/transcribe.py --worker` from the checkout, the command the speech sidecar runs, waits
+for the worker's ready line, sends one request for the clip with the `small` model (`--model` picks another), and
+checks that the transcript holds the clip's key words, which a transcription should neither miss nor spell another
+way. After `--`, a different worker command replaces that one, and `--audio-as` is the clip's path as that worker sees
+it. A first run provisions the worker's environment and downloads the model, so each wait is bounded at 15 minutes.
+
+Exit 0 printed the transcript. Exit 1 means the worker did not start, exited, printed something other than its
+protocol, ran out its bound, answered an error, or returned a transcript missing a key word, and the line says which.
+Exit 2 means a malformed command line.

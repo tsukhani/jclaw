@@ -203,6 +203,18 @@ test("a candidate rehearses its upgrade, small and large, and builds its image s
   strictEqual(/^\s*failFast\b/m.test(artifacts), false, "each branch is a verdict of its own");
 });
 
+test("a candidate transcribes a speech clip, as a branch beside the others (JF-1510)", () => {
+  const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
+  const at = jenkinsfile.indexOf("stage('Candidate Artifacts')");
+  const artifacts = jenkinsfile.slice(at, jenkinsfile.indexOf("stage('Release')", at));
+  strictEqual(artifacts.indexOf("stage('Transcription Smoke')") > artifacts.indexOf("parallel {"), true);
+  strictEqual(jenkinsfile.split("stage('Transcription Smoke')").length, 2, "the smoke runs only as a branch");
+  strictEqual(artifacts.split("sh 'node bin/transcription-smoke.mjs bin/fixtures/speech-smoke.wav'").length, 2,
+    "it transcribes the committed clip with the checkout's worker");
+  strictEqual(spawnSync("git", ["ls-files", "--error-unmatch", "bin/fixtures/speech-smoke.wav"], { cwd: ROOT }).status, 0,
+    "git tracks the clip");
+});
+
 // The Cleanup stage's block, run as Jenkins runs it (sh -xe), against a stub gh that lists the release's assets.
 const zipCleanup = (assets, ghExit = 0) => {
   const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
