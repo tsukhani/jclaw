@@ -7,6 +7,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.test.UnitTest;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.LockedPath;
@@ -943,6 +945,61 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
+     * Linux starts a program through a chain of 40 links and refuses one of 41, where macOS stops at 32: each of the 40
+     * is locked with the program, and in a chain of 41 the lock stops at the fortieth, as the kernel does.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void eachOfTheFortyLinksLinuxStartsAProgramThroughIsLocked() throws Exception {
+        assertEachLinkOfTheLongestChainIsLocked(40);
+
+        var tooLong = chain(root.resolve("longer"), root.resolve("real/server"), 41);
+        assertEquals(links(tooLong.subList(0, 40)), lockedHere(lock(tooLong.getFirst().toString(), List.of(), Map.of())));
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void eachOfTheThirtyTwoLinksMacOsStartsAProgramThroughIsLocked() throws Exception {
+        assertEachLinkOfTheLongestChainIsLocked(32);
+    }
+
+    /** The kernel this runs on starts a program through {@code longest} links and no more, and each is locked with it. */
+    private void assertEachLinkOfTheLongestChainIsLocked(int longest) throws Exception {
+        var real = executable(root.resolve("real/server"), "#!/bin/sh\necho serving\n");
+        var chain = chain(root.resolve("chain"), real, longest + 1);
+        var first = chain.get(1);
+
+        // At exactly its limit Linux at times answers ELOOP while another process changes mounts, as a starting bwrap does.
+        AwaitFixture.await().ignoreExceptionsInstanceOf(IOException.class).untilAsserted(() -> {
+            var server = new ProcessBuilder(first.toString()).start();
+            assertEquals("serving\n", new String(server.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            assertEquals(0, server.waitFor());
+        });
+        var oneMore = new ProcessBuilder(chain.getFirst().toString());
+        var refused = assertThrows(IOException.class, oneMore::start);
+        assertTrue(refused.getMessage().contains("Too many levels of symbolic links"), refused.getMessage());
+
+        assertEquals(concat(links(chain.subList(1, chain.size())), List.of(present(real))),
+                lockedHere(lock(first.toString(), List.of(), Map.of())));
+    }
+
+    /** {@code length} links in {@code folder}, each leading to the next and the last to {@code target}, in that order. */
+    private static List<Path> chain(Path folder, Path target, int length) throws IOException {
+        Files.createDirectories(folder);
+        var chain = new ArrayList<Path>();
+        var next = target;
+        for (int i = length; i >= 1; i--) {
+            next = Files.createSymbolicLink(folder.resolve("link" + i), next);
+            chain.addFirst(next);
+        }
+        return chain;
+    }
+
+    private static List<LockedPath> links(List<Path> paths) {
+        return paths.stream().map(p -> new LockedPath(p, Shape.LINK)).toList();
+    }
+
+    /**
      * A link no command can replace in place still moves with its folder: where a command could rename that folder and
      * make another in its place holding a link of its own, that folder is pinned, as is each above it a command could
      * rename.
@@ -1253,6 +1310,28 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(linkRefusal(current + " leads to " + release + "; " + other + " leads to " + release),
                 refusal(start, saved(start)));
+    }
+
+    /**
+     * The last of the 40 links Linux starts a program through, and the only one in a folder a command can write: a
+     * command could point it at a program of its own, so the start is refused, naming it.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aStartWhoseFortiethLinkACommandCouldReplaceIsRefusedNamingThatLink() throws IOException {
+        var real = executable(root.resolve("real/server"), ELF);
+        var last = chain(root.resolve("rw"), real, 1).getFirst();
+        var readOnly = root.resolve("ro");
+        var first = chain(readOnly, last, 39).getFirst();
+        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
+            var start = new Start(first.toString(), List.of(), Map.of(), true);
+
+            assertEquals(linkRefusal(last + " leads to " + real), refusal(start, saved(start)));
+        } finally {
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
     }
 
     /**

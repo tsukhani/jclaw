@@ -850,7 +850,9 @@ macOS, on execvp's default once `-i` or `-u PATH` leaves none, and from the fold
 27.2.1's env and uutils 0.10.0's), so the program is locked there, not on the server's `PATH`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
-leads through one it can locks the second; the folder holding each is pinned;
+leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each
+started a program through that many links and refused one more, measured on macOS 27.3 and in the dev image on Linux
+7.0.14); the folder holding each is pinned;
 the installation above a program's `bin` folder (npm's package for `npx`, the node beside it), or only
 the program's own file where that folder holds many programs' (`/`, `/usr`, `/usr/local`, `/opt/homebrew`,
 Linuxbrew's, the home folder, `~/.local`, `~/go`, `~/.cargo`, `~/.bun`, `~/.deno`), or in a conda environment (one

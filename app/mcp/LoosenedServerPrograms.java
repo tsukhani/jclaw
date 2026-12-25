@@ -99,8 +99,11 @@ public final class LoosenedServerPrograms {
 
     private static final Pattern SPACES_OR_TABS = Pattern.compile("[ \t]+");
 
-    /** How many links one path's lookup is followed through, as the kernel's own limit on macOS and Linux. */
-    private static final int LINK_DEPTH = 32;
+    /**
+     * How many links one path's lookup is followed through: as many as Linux follows, where macOS follows 32 (each
+     * started a program through that many links and refused one more). On a Mac the rest lock links no start goes through.
+     */
+    private static final int LINK_DEPTH = 40;
 
     /** execvp's search path where the environment has none: macOS's {@code _PATH_DEFPATH}. */
     private static final String DEFAULT_PATH = "/usr/bin:/bin";
@@ -1397,7 +1400,7 @@ public final class LoosenedServerPrograms {
          */
         private void linksOn(Path path, boolean withLast, int depth) {
             var at = path.getRoot();
-            if (at == null || depth > LINK_DEPTH) return;
+            if (at == null || depth >= LINK_DEPTH) return;
             var names = path.getNameCount() - (withLast ? 0 : 1);
             for (int i = 0; i < names; i++) {
                 var next = at.resolve(path.getName(i));
