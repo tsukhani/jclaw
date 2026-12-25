@@ -1762,6 +1762,14 @@ class TelegramChannelTest extends TransactionalUnitTest {
         return mock.answered().stream().map(r -> r.method().toLowerCase()).toList();
     }
 
+    /** Has a photo's document copy still uploading once the turn's closing line is answered, however late that is. */
+    private void letTheClosingLineLandBeforeTheCopy() {
+        mock.beforeAnswering(request -> {
+            if (!request.method().equalsIgnoreCase("sendDocument")) return;
+            AwaitFixture.await().until(() -> answered().contains("sendmessage"));
+        });
+    }
+
     @Test
     void aPhotosDocumentCopyThatUploadsWithinTheWaitLandsBeforeTheTurnsSendReturns() {
         String token = "copy-in-time-" + System.nanoTime();
@@ -1769,6 +1777,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
+            letTheClosingLineLandBeforeTheCopy();
             mock.respondWithDelay("sendDocument", 200, SENT, 500);
             boolean sent = TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofSeconds(10), () ->
                     TelegramChannel.forToken(token).sendTurn("12345", "[chart.png](<chart.png>)\n\nThat is all.",
@@ -1818,6 +1827,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
         services.AgentService.writeWorkspaceFile(agent.name, "chart.png", "x");
         try {
             TelegramChannel.installForTest(token, mock.telegramUrl());
+            letTheClosingLineLandBeforeTheCopy();
             mock.respondWithDelay("sendDocument", 400,
                     "{\"ok\":false,\"error_code\":400,\"description\":\"file rejected\"}", 300);
             boolean sent = TelegramChannel.callWithBackgroundCopyWaitForTest(Duration.ofSeconds(10), () ->
@@ -1828,6 +1838,22 @@ class TelegramChannelTest extends TransactionalUnitTest {
         } finally {
             TelegramChannel.clearForTest(token);
         }
+    }
+
+    /** Every test of the wait binds a short one or has its copy land early, so only this one sees the shipped wait cut. */
+    @Test
+    void theShippedWaitForABackgroundCopyLastsAsLongAsAnUploadMayTakeToBeAnswered() throws Exception {
+        var wait = (Duration) constant("channels.TelegramMessageSender", "BACKGROUND_COPY_WAIT");
+        var uploadReadTimeout = Duration.ofSeconds(
+                (int) constant("channels.TelegramBotApiHttpClients", "BOT_API_UPLOAD_READ_TIMEOUT_SEC"));
+        assertTrue(wait.compareTo(uploadReadTimeout) >= 0, () -> "a turn's send returns after " + wait
+                + ", while a copy may still upload for " + uploadReadTimeout + ", so the next reply can overtake it");
+    }
+
+    private static Object constant(String className, String name) throws ReflectiveOperationException {
+        var field = Class.forName(className).getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
     }
 
     @Test

@@ -695,7 +695,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.ShellExecTool", Set.of("callWithSentinelGraceForTest")),
             Map.entry("tools.SubagentSpawnTool", Set.of("callWithModelChoiceForTest", "failChildSetupStepForTest",
                     "doomChildSetupForTest", "failChildDiscardForTest", "callWithFailingWakeForTest",
-                    "runWithParentWakeHookForTest")),
+                    "runWithParentWakeHookForTest", "setStopGraceForTest")),
             Map.entry("tools.JclawEditApprovals",
                     Set.of("callWithWaitForTest", "callWithPlayModeForTest", "callWithApplicationFolderForTest")),
             Map.entry("services.EventLogger", Set.of("captureForTest", "captureMatchingForTest")),

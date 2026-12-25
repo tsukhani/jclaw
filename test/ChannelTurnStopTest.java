@@ -4103,7 +4103,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
 
         /**
          * Waits until a reply none of the overlay's utterances asked for waits for its floor, where it can send nothing,
-         * or until a frame past the first {@code sent} arrives; whether one arrived.
+         * or until a frame past the first {@code sent} arrives; whether one arrived. It returns once the reply waits, so
+         * that the reply goes on waiting for as long as the floor is taken is {@code SpeakingFloorTest}'s to show.
          */
         boolean speaksRatherThanWaits(int sent) throws ReflectiveOperationException {
             var floor = floor();
