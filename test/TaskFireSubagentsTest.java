@@ -10,10 +10,12 @@ import services.ConversationService;
 import services.SubagentRegistry;
 import services.TaskFireDeadline;
 import services.TaskRunRegistry;
+import services.Tx;
 
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 
@@ -68,17 +70,43 @@ class TaskFireSubagentsTest extends TransactionalUnitTest {
 
             AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                     assertTrue(childFuture.isCancelled(), "the subagent the fire was waiting on is stopped"));
-            // kill cancels the future before it writes the row, so the row can lag.
-            var row = AwaitFixture.await().atMost(Duration.ofSeconds(5)).alias("the child run's row marked KILLED")
-                    .until(() -> {
-                        JPA.em().clear();
-                        return (SubagentRun) SubagentRun.findById(childRunId);
-                    }, r -> r.status == SubagentRun.Status.KILLED);
-            assertTrue(row.outcome.contains("task run that started it was canceled"), row.outcome);
+            assertEquals("KILLED: The task run that started it was canceled", SeparateTx.run(() -> {
+                SubagentRun row = SubagentRun.findById(childRunId);
+                return row.status + ": " + row.outcome;
+            }), "a run is stopped once its kill is committed");
         } finally {
             SubagentRegistry.unregister(childRunId);
             TaskRunRegistry.unregister(taskRunId);
         }
+    }
+
+    @Test
+    void deletingATaskRunStopsEachRunItStartedThoughTheFirstOnesDeleteTakesTheOther() {
+        var sharingItsChild = Tx.run(() -> {
+            SubagentRun first = SubagentRun.findById(childRunId);
+            var second = new SubagentRun();
+            second.parentAgent = first.parentAgent;
+            second.childAgent = first.childAgent;
+            second.parentTaskRun = first.parentTaskRun;
+            second.childConversation = first.childConversation;
+            second.save();
+            return second.id;
+        });
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        JPA.em().clear();
+        var futures = List.of(new CompletableFuture<Void>(), new CompletableFuture<Void>());
+        SubagentRegistry.register(childRunId, futures.getFirst());
+        SubagentRegistry.register(sharingItsChild, futures.getLast());
+        try {
+            SubagentRegistry.deleteRunsStartedBy("r.id = :id", q -> q.setParameter("id", taskRunId));
+        } finally {
+            SubagentRegistry.unregister(childRunId);
+            SubagentRegistry.unregister(sharingItsChild);
+        }
+
+        assertEquals(List.of(true, true), futures.stream().map(CompletableFuture::isCancelled).toList());
+        assertEquals(0, SubagentRun.count("parentTaskRun.id = ?1", taskRunId));
     }
 
     @Test

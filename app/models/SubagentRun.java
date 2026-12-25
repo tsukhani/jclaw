@@ -12,6 +12,7 @@ import jakarta.persistence.PostRemove;
 import jakarta.persistence.PostUpdate;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.OnDelete;
 import org.hibernate.annotations.OnDeleteAction;
 import play.db.jpa.Model;
@@ -44,6 +45,10 @@ import java.time.Instant;
         @Index(name = "idx_subagent_run_started_at", columnList = "started_at"),
         @Index(name = "idx_subagent_run_status", columnList = "status")
 })
+// An update writes only the columns it changed (JF-1224). A run's end, the parent's yield on it and a coding run's folder
+// are written by different threads, and a full update would put back what its transaction read before another committed:
+// a lost yield flag leaves the parent suspended for good, and a lost end has a killed run read as running.
+@DynamicUpdate
 public class SubagentRun extends Model {
 
     public enum Status { RUNNING, COMPLETED, FAILED, KILLED, TIMEOUT }

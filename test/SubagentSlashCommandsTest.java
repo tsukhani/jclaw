@@ -214,6 +214,9 @@ class SubagentSlashCommandsTest extends TransactionalUnitTest {
     @Test
     void killTransitionsRunningRowToKilledAndEmitsEvent() {
         var run = seedRun(SubagentRun.Status.RUNNING);
+        // A kill reads the row in a transaction of its own.
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
 
         // JCLAW-291: register a Future against the run id (as the production
         // spawn path does at start). The kill primitive flips the

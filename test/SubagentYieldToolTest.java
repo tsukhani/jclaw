@@ -1,11 +1,13 @@
 import agents.AgentRunner;
 import agents.DangerousActionGate;
 import agents.MessageHydrator;
+import agents.ToolContext;
 import agents.ToolRegistry;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
 import models.Agent;
+import models.AgentSkillAllowedTool;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
@@ -30,12 +32,16 @@ import tools.SubagentSpawnTool;
 import tools.SubagentYieldTool;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * JCLAW-273 tests: companion {@code subagent_yield} tool plus the
@@ -60,6 +66,8 @@ import java.util.concurrent.atomic.AtomicReference;
 class SubagentYieldToolTest extends TransactionalUnitTest {
 
     private com.sun.net.httpserver.HttpServer llmServer;
+    /** One call each, so a call a test holds keeps no other waiting. */
+    private final ExecutorService llmThreads = Executors.newCachedThreadPool();
     private int port;
 
     @BeforeEach
@@ -77,6 +85,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
             llmServer.stop(0);
             llmServer = null;
         }
+        llmThreads.shutdownNow();
         EventLogger.clear();
     }
 
@@ -1063,105 +1072,213 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertParentResumedWithTheKill(yielded, "Killed by agent main", chosen, List.of(RESUMED_REPLY));
     }
 
-    // ───────── A second yield on the run before its kill commits (JF-762) ─────────
+    // ───────── A yield on a run another transaction is ending (JF-762, JF-1224) ─────────
 
     private static final String KILL_REASON = "Killed by operator via the Subagents page";
 
     @Test
-    void aYieldAgainBeforeTheKillCommitsIsToldItYieldedOnARunNothingWillAnnounce() throws Exception {
-        // Pins defect JF-1224: the resumed parent should hear the kill, not suspend on the killed run.
-        var yieldArgs = new AtomicReference<String>();
-        var parentCalls = new AtomicInteger();
-        var yielded = startYieldedRun("p-jf762-reyield", SubagentSpawnTool.SUBAGENT_CHANNEL, null,
-                exchange -> LlmReplyFixture.send(exchange, parentCalls.getAndIncrement() == 0
-                        ? yieldCall(yieldArgs.get()) : simpleResponse(RESUMED_REPLY)));
-        var runId = yielded.runId();
-        yieldArgs.set("{\"runId\":\"" + runId + "\"}");
-
-        HeldKill kill = null;
-        SubagentRun.Status readWhileOpen;
-        try {
-            kill = killHoldingItsTransactionOpen(runId);
-            // The stub server answers one call at a time, so the parent's resumed call waits behind the child's.
-            yielded.childReply().countDown();
-            yielded.announcer().join(15_000);
-            assertFalse(yielded.announcer().isAlive(), "the resumed parent's turn ends while the kill is open");
-            readWhileOpen = statusOf(runId);
-        } finally {
-            if (kill != null) kill.commit().countDown();
-            yielded.childReply().countDown();
-        }
-        kill.thread().join(15_000);
-        assertTrue(kill.result().get().killed(), "test precondition: the kill stopped a running run");
-        assertEquals(SubagentRun.Status.RUNNING, readWhileOpen, "test precondition: the kill had not committed");
-
-        EventLogger.flush();
-        JPA.em().clear();
-        assertEquals(List.of("user: Subagent killed (" + HELPER_LABEL + "): " + KILL_REASON,
-                        "assistant: null", "tool: {\"action\":\"yielded\",\"runId\":\"" + runId + "\"}"),
-                transcript(yielded.parentConvId()), "the parent is told it yielded, and its turn ends without a reply");
-        assertEquals(1, parentCalls.get(), "nothing asks the model for the parent after its yield");
-        assertFalse(SubagentRegistry.isActive(runId), "no thread of the run is left to announce its end");
-        SubagentRun row = SubagentRun.findById(runId);
-        assertEquals(SubagentRun.Status.KILLED, row.status);
-        assertEquals(KILL_REASON, row.outcome);
+    void aYieldAgainBeforeTheKillersRequestCommitsIsAnsweredWithTheKill() throws Exception {
+        assertAYieldAgainIsAnsweredWithTheKill("p-jf762-reyield", "");
     }
 
     @Test
-    void aYieldAgainWithANewTimeoutBeforeTheKillCommitsPutsTheKilledRunBackToRunning() throws Exception {
-        // Pins defect JF-1224: the yield's write of the row it read waits for the kill's commit, then replaces it.
+    void aYieldAgainWithANewTimeoutBeforeTheKillersRequestCommitsIsAnsweredWithTheKillAndLeavesTheRunKilled()
+            throws Exception {
+        assertAYieldAgainIsAnsweredWithTheKill("p-jf762-reyield-timeout", ",\"timeoutSeconds\":60");
+    }
+
+    /** The parent a kill resumes yields on the run again, with {@code moreArgs}, while the killer's request is still open. */
+    private void assertAYieldAgainIsAnsweredWithTheKill(String parentName, String moreArgs) throws Exception {
         var yieldArgs = new AtomicReference<String>();
         var parentCalls = new AtomicInteger();
-        var yielded = startYieldedRun("p-jf762-reyield-timeout", SubagentSpawnTool.SUBAGENT_CHANNEL, null,
+        var yielded = startYieldedRun(parentName, SubagentSpawnTool.SUBAGENT_CHANNEL, null,
                 exchange -> LlmReplyFixture.send(exchange, parentCalls.getAndIncrement() == 0
                         ? yieldCall(yieldArgs.get()) : simpleResponse(RESUMED_REPLY)));
         var runId = yielded.runId();
-        yieldArgs.set("{\"runId\":\"" + runId + "\",\"timeoutSeconds\":60}");
+        yieldArgs.set("{\"runId\":\"" + runId + "\"" + moreArgs + "}");
 
         HeldKill kill = null;
+        String rowWhileOpen;
         try {
             kill = killHoldingItsTransactionOpen(runId);
-            yielded.childReply().countDown();
-            awaitAWriteBlockedOnTheRunRow();
+            yielded.announcer().join(15_000);
+            assertFalse(yielded.announcer().isAlive(), "the resumed parent's turn ends while the killer's request is open");
+            rowWhileOpen = rowOf(runId);
         } finally {
             if (kill != null) kill.commit().countDown();
             yielded.childReply().countDown();
         }
         kill.thread().join(15_000);
-        yielded.announcer().join(15_000);
-        assertFalse(yielded.announcer().isAlive(), "the resumed parent's turn ends once the kill commits");
         assertTrue(kill.result().get().killed(), "test precondition: the kill stopped a running run");
+        var killedRow = "KILLED, outcome " + KILL_REASON + ", ended true, yielded true, yield timeout "
+                + SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS;
+        assertEquals(killedRow, rowWhileOpen, "the kill is committed by the time the parent hears of it");
 
         EventLogger.flush();
         JPA.em().clear();
         assertEquals(List.of("user: Subagent killed (" + HELPER_LABEL + "): " + KILL_REASON,
-                        "assistant: null", "tool: {\"action\":\"yielded\",\"runId\":\"" + runId + "\"}"),
-                transcript(yielded.parentConvId()), "the parent is told it yielded, and its turn ends without a reply");
-        assertEquals(1, parentCalls.get(), "nothing asks the model for the parent after its yield");
-        SubagentRun row = SubagentRun.findById(runId);
-        assertEquals("RUNNING, outcome null, ended null, yield timeout 60",
-                row.status + ", outcome " + row.outcome + ", ended " + row.endedAt + ", yield timeout "
-                        + row.yieldTimeoutSeconds, "the yield's write replaced the kill's");
+                        "assistant: null",
+                        "tool: " + alreadyTerminal(runId, "KILLED", KILL_REASON, yielded.childConvId()),
+                        "assistant: " + RESUMED_REPLY),
+                transcript(yielded.parentConvId()), "the yield answers with the kill, and the parent's turn goes on");
+        assertEquals(2, parentCalls.get(), "the model is asked for the yield and then for the reply");
+        assertEquals(killedRow, rowOf(runId));
     }
 
-    /** A kill made as a request makes it: its row write joins a transaction that stays open until {@code commit}. */
+    @Test
+    void aYieldThatWaitedForTheKillsWriteIsAnsweredWithTheKillAndNoLaterTurnAnswersItAgain() throws Exception {
+        var yieldArgs = new AtomicReference<String>();
+        var parentCalls = new AtomicInteger();
+        var parentAsked = new CountDownLatch(1);
+        var killWritten = new CountDownLatch(1);
+        var yielded = startYieldedRun("p-jf1224-kill-write", SubagentSpawnTool.SUBAGENT_CHANNEL, null, exchange -> {
+            if (parentCalls.getAndIncrement() > 0) {
+                LlmReplyFixture.send(exchange, simpleResponse(RESUMED_REPLY));
+                return;
+            }
+            parentAsked.countDown();
+            RaceFixture.awaitLatch(killWritten);
+            LlmReplyFixture.send(exchange, yieldCall(yieldArgs.get()));
+        });
+        var runId = yielded.runId();
+        yieldArgs.set("{\"runId\":\"" + runId + "\",\"timeoutSeconds\":60}");
+        var grantId = grantAnMcpToolToTheChildOf(runId);
+        // The operator's next message starts a turn of the parent, which yields on the run again.
+        var turn = RaceFixture.fork(() -> AgentRunner.run(Tx.run(() -> (Agent) Agent.findById(yielded.parentId())),
+                Tx.run(() -> (Conversation) Conversation.findById(yielded.parentConvId())), "Is the helper done?"));
+        SubagentRegistry.KillResult killed;
+        try {
+            RaceFixture.awaitLatch(parentAsked);
+            var grantLocked = new CountDownLatch(1);
+            // The kill writes the run's row and then releases the child's MCP grants, so holding one holds the kill
+            // between its write and its commit.
+            var grantHolder = RaceFixture.fork(() -> Tx.run(() -> {
+                AgentSkillAllowedTool grant = AgentSkillAllowedTool.findById(grantId);
+                grant.toolName = "held";
+                grant.save();
+                grantLocked.countDown();
+                RaceFixture.awaitASessionWaitingOnThisTransaction();
+                killWritten.countDown();
+                awaitAWriteBlockedOnTheRunRow();
+                return null;
+            }));
+            RaceFixture.awaitLatch(grantLocked);
+            killed = onVt(() -> SubagentRegistry.kill(runId, KILL_REASON));
+            grantHolder.get(15, TimeUnit.SECONDS);
+            assertEquals(RESUMED_REPLY, turn.get(15, TimeUnit.SECONDS).response());
+        } finally {
+            killWritten.countDown();
+            yielded.childReply().countDown();
+        }
+        assertTrue(killed.killed(), "test precondition: the kill stopped a running run");
+        yielded.announcer().join(15_000);
+        assertFalse(yielded.announcer().isAlive(), "the announce thread returns after the kill");
+        AwaitFixture.awaitIdle(yielded.parentConvId());
+
+        EventLogger.flush();
+        JPA.em().clear();
+        var announce = "system: Subagent killed (" + HELPER_LABEL + "): " + KILL_REASON;
+        var transcript = transcript(yielded.parentConvId());
+        assertEquals(List.of("user: Is the helper done?", "assistant: null",
+                        "tool: " + alreadyTerminal(runId, "KILLED", KILL_REASON, yielded.childConvId()),
+                        "assistant: " + RESUMED_REPLY),
+                transcript.stream().filter(row -> !row.equals(announce)).toList());
+        assertEquals(1, transcript.stream().filter(announce::equals).count(),
+                "the kill's announce is the card that wakes nobody: " + transcript);
+        assertEquals(2, parentCalls.get(), "no turn is started to answer the kill again");
+        assertEquals("KILLED, outcome " + KILL_REASON + ", ended true, yielded true, yield timeout "
+                + SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS, rowOf(runId));
+    }
+
+    @Test
+    void aParentWhoseFirstYieldTheKillsWriteWaitedForIsResumedWithTheKill() throws Exception {
+        var started = startRun("p-jf1224-first-yield", SubagentSpawnTool.SUBAGENT_CHANNEL, null,
+                exchange -> LlmReplyFixture.send(exchange, simpleResponse(RESUMED_REPLY)));
+        var runId = started.runId();
+        var yieldWritten = new CountDownLatch(1);
+        var yield = RaceFixture.fork(() -> Tx.run(() -> {
+            var answer = yieldInTurnOf(started.parentId(), started.parentConvId(), "{\"runId\":\"" + runId + "\"}");
+            yieldWritten.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return answer;
+        }));
+        SubagentRegistry.KillResult killed;
+        try {
+            RaceFixture.awaitLatch(yieldWritten);
+            killed = onVt(() -> SubagentRegistry.kill(runId, KILL_REASON));
+        } finally {
+            started.childReply().countDown();
+        }
+        assertEquals("{\"action\":\"yielded\",\"runId\":\"" + runId + "\"}", yield.get(15, TimeUnit.SECONDS),
+                "test precondition: the parent yielded before the kill was written");
+        assertTrue(killed.killed(), "test precondition: the kill stopped a running run");
+
+        assertParentResumedWithTheKill(started, KILL_REASON, List.of(RESUMED_REPLY));
+    }
+
+    @Test
+    void aYieldThatWaitedForTheRunsCompletionIsAnsweredWithItsReplyAndLeavesTheRunCompleted() throws Exception {
+        var parent = createAgent("p-jf1224-completes", "test-provider", "test-model");
+        var parentConv = ConversationService.create(parent, "web", "u-jf1224-completes");
+        var run = seedRunningSubagentRun(parent, parentConv);
+        commitAndReopen();
+        var reply = "The logs show two failed deploys.";
+
+        assertEquals(alreadyTerminal(run.id, "COMPLETED", reply, run.childConversation.id),
+                yieldWaitingFor(run, row -> {
+                    row.status = SubagentRun.Status.COMPLETED;
+                    row.endedAt = Instant.now();
+                    row.outcome = reply;
+                    row.save();
+                }));
+        assertEquals("COMPLETED, outcome " + reply + ", ended true, yielded false, yield timeout null", rowOf(run.id));
+    }
+
+    @Test
+    void aYieldThatWaitedForTheRunsDeleteIsToldThereIsNoSuchRun() throws Exception {
+        var parent = createAgent("p-jf1224-deleted", "test-provider", "test-model");
+        var parentConv = ConversationService.create(parent, "web", "u-jf1224-deleted");
+        var run = seedRunningSubagentRun(parent, parentConv);
+        commitAndReopen();
+
+        assertEquals("Error: no SubagentRun found for runId " + run.id + ".", yieldWaitingFor(run, SubagentRun::delete));
+    }
+
+    /** What a yield on {@code run} answers when it finds the run running and its write then waits for {@code end} to commit. */
+    private String yieldWaitingFor(SubagentRun run, Consumer<SubagentRun> end) throws Exception {
+        var runId = run.id;
+        var written = new CountDownLatch(1);
+        var ending = RaceFixture.fork(() -> Tx.run(() -> {
+            end.accept(SubagentRun.findById(runId));
+            JPA.em().flush();
+            written.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return null;
+        }));
+        RaceFixture.awaitLatch(written);
+        var answer = invokeYieldOnVt(run.parentAgent.id, run.parentConversation.id,
+                "{\"runId\":\"" + runId + "\",\"timeoutSeconds\":60}");
+        ending.get(15, TimeUnit.SECONDS);
+        return answer;
+    }
+
+    /** A kill made as a request makes it: in a transaction that stays open, the kill done, until {@code commit}. */
     private record HeldKill(Thread thread, AtomicReference<SubagentRegistry.KillResult> result, CountDownLatch commit) {}
 
     private static HeldKill killHoldingItsTransactionOpen(Long runId) throws InterruptedException {
         var result = new AtomicReference<SubagentRegistry.KillResult>();
-        var written = new CountDownLatch(1);
+        var killed = new CountDownLatch(1);
         var commit = new CountDownLatch(1);
-        // A platform thread: it must commit within H2's 2 s lock timeout, and a virtual one can wait for a carrier (JDK-8373224).
         var thread = Thread.ofPlatform().start(() -> Tx.run(() -> {
             result.set(SubagentRegistry.kill(runId, KILL_REASON));
-            written.countDown();
+            killed.countDown();
             try {
                 commit.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
         }));
-        assertTrue(written.await(15, TimeUnit.SECONDS), "test precondition: the kill wrote the run's row");
+        assertTrue(killed.await(15, TimeUnit.SECONDS), "test precondition: the kill returned");
         return new HeldKill(thread, result, commit);
     }
 
@@ -1171,7 +1288,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
      */
     private static void awaitAWriteBlockedOnTheRunRow() {
         AwaitFixture.await().atMost(Duration.ofSeconds(15))
-                .alias("an update of the run's row waiting on the kill's open transaction")
+                .alias("an update of the run's row waiting on another transaction")
                 .until(() -> SeparateTx.run(() -> {
                     var blockers = (Number) JPA.em().createNativeQuery(
                             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID IS NOT NULL"
@@ -1181,8 +1298,29 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 }), blocked -> blocked > 0);
     }
 
-    private static SubagentRun.Status statusOf(Long runId) {
-        return SeparateTx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status);
+    private static Long grantAnMcpToolToTheChildOf(Long runId) {
+        return SeparateTx.run(() -> {
+            SubagentRun run = SubagentRun.findById(runId);
+            var grant = new AgentSkillAllowedTool();
+            grant.agent = run.childAgent;
+            grant.skillName = "mcp:jf1224";
+            grant.toolName = "search";
+            grant.save();
+            return grant.id;
+        });
+    }
+
+    private static String alreadyTerminal(Long runId, String status, String reply, Long childConvId) {
+        return "{\"action\":\"already_terminal\",\"runId\":\"" + runId + "\",\"status\":\"" + status
+                + "\",\"reply\":\"" + reply + "\",\"conversation_id\":\"" + childConvId + "\"}";
+    }
+
+    private static String rowOf(Long runId) {
+        return SeparateTx.run(() -> {
+            SubagentRun row = SubagentRun.findById(runId);
+            return "%s, outcome %s, ended %s, yielded %s, yield timeout %s".formatted(
+                    row.status, row.outcome, row.endedAt != null, row.yielded, row.yieldTimeoutSeconds);
+        });
     }
 
     private static List<String> transcript(Long conversationId) {
@@ -1199,7 +1337,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 new com.google.gson.JsonPrimitive(argsJson));
     }
 
-    /** An async run of a parent conversation that yielded on it, its child held in its model call until {@code childReply}. */
+    /** An async run of a parent conversation, its child held in its model call until {@code childReply}. */
     private record YieldedRun(Long parentId, Long parentConvId, Long runId, Long childConvId, Thread announcer,
                               CountDownLatch childReply) {}
 
@@ -1217,6 +1355,16 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
     /** {@link #startYieldedRun(String, String, String)}, with {@code laterCalls} answering every model call after the child's first. */
     private YieldedRun startYieldedRun(String parentName, String childChannel, @Nullable String childPeer,
                                        com.sun.net.httpserver.HttpHandler laterCalls) throws Exception {
+        var started = startRun(parentName, childChannel, childPeer, laterCalls);
+        assertEquals("{\"action\":\"yielded\",\"runId\":\"" + started.runId() + "\"}",
+                invokeYieldOnVt(started.parentId(), started.parentConvId(), "{\"runId\":\"" + started.runId() + "\"}"),
+                "test precondition: the parent yielded on the run");
+        return started;
+    }
+
+    /** {@link #startYieldedRun(String, String, String, com.sun.net.httpserver.HttpHandler)}, without the parent's yield. */
+    private YieldedRun startRun(String parentName, String childChannel, @Nullable String childPeer,
+                                com.sun.net.httpserver.HttpHandler laterCalls) throws Exception {
         var childAsked = new CountDownLatch(1);
         var childReply = new CountDownLatch(1);
         var calls = new AtomicInteger();
@@ -1259,9 +1407,6 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 runId, childAgentId, childConvId, parentConvId, parentName,
                 "session", "fresh", HELPER_LABEL, 3600, "Summarize the deploy logs"));
         assertTrue(childAsked.await(30, TimeUnit.SECONDS), "test precondition: the child is in its model call");
-        assertEquals("{\"action\":\"yielded\",\"runId\":\"" + runId + "\"}",
-                invokeYieldOnVt(parent.id, parentConvId, "{\"runId\":\"" + runId + "\"}"),
-                "test precondition: the parent yielded on the run");
         return new YieldedRun(parent.id, parentConvId, runId, childConvId, announcer, childReply);
     }
 
@@ -1502,6 +1647,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         llmServer = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         llmServer.createContext("/chat/completions", handler);
+        llmServer.setExecutor(llmThreads);
         llmServer.start();
         port = llmServer.getAddress().getPort();
     }
@@ -1542,10 +1688,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         var errorRef = new AtomicReference<Exception>();
         var thread = Thread.ofVirtual().start(() -> {
             try {
-                var parent = Tx.run(() -> (Agent) Agent.findById(parentAgentId));
-                var tool = new SubagentYieldTool();
-                resultRef.set(agents.ToolContext.withConversation(conversationId,
-                        () -> tool.execute(argsJson, parent)));
+                resultRef.set(yieldInTurnOf(parentAgentId, conversationId, argsJson));
             } catch (Exception e) {
                 errorRef.set(e);
             }
@@ -1554,5 +1697,10 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         assertFalse(thread.isAlive(), "subagent_yield must complete within 30s");
         if (errorRef.get() != null) throw errorRef.get();
         return resultRef.get();
+    }
+
+    private static String yieldInTurnOf(Long parentAgentId, Long conversationId, String argsJson) {
+        var parent = Tx.run(() -> (Agent) Agent.findById(parentAgentId));
+        return ToolContext.withConversation(conversationId, () -> new SubagentYieldTool().execute(argsJson, parent));
     }
 }

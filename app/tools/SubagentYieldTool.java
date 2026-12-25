@@ -8,6 +8,7 @@ import com.google.gson.JsonParser;
 import models.Agent;
 import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
+import play.db.jpa.JPA;
 import services.ConfigService;
 import services.SubagentRegistry;
 import services.Tx;
@@ -394,8 +395,8 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
      * validate parent ownership, then either answer (error /
      * already-terminal envelope), block-await a run that will never resume
      * the turn, or flip {@code yielded=true} + {@code yieldTimeoutSeconds}
-     * to suspend on it. A {@code subagentTurn} never suspends. Must be called
-     * inside an active Tx.
+     * to suspend on it, unless it ends first. A {@code subagentTurn} never
+     * suspends. Must be called inside an active Tx.
      */
     private static Target installYield(ParsedArgs parsed, Long parentAgentId, @Nullable Long callingConvId,
                                        boolean subagentTurn) {
@@ -404,9 +405,7 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         if (parsed.runId() != null) {
             resolvedRunId = parsed.runId();
             run = (SubagentRun) SubagentRun.findById(resolvedRunId);
-            if (run == null) {
-                return Target.answering("Error: no SubagentRun found for runId " + resolvedRunId + ".");
-            }
+            if (run == null) return noSuchRun(resolvedRunId);
         } else {
             run = SubagentRun.find(
                     "childConversation.id = ?1 ORDER BY startedAt DESC",
@@ -432,18 +431,41 @@ public class SubagentYieldTool implements ToolRegistry.Tool {
         if (SubagentAsyncRunner.awaitsInline(resolvedRunId)) {
             return new Target(null, resolvedRunId, true, false);
         }
-        if (run.status != SubagentRun.Status.RUNNING) {
-            return new Target(alreadyTerminalEnvelope(run, resolvedRunId), resolvedRunId, false, true);
-        }
+        if (run.status != SubagentRun.Status.RUNNING) return ended(run);
         if (subagentTurn) {
             return Target.answering("Error: a subagent cannot wait on run " + resolvedRunId + " from its own turn, "
                     + "because nothing would resume the turn. In a subagent's turn, subagent_yield waits only "
                     + "for a tasks[] batch child.");
         }
-        run.yielded = true;
-        run.yieldTimeoutSeconds = parsed.timeoutSeconds();
-        run.save();
+        if (!suspendOn(resolvedRunId, parsed.timeoutSeconds())) {
+            // Detached, or the find would return the row as it was first read.
+            JPA.em().detach(run);
+            run = (SubagentRun) SubagentRun.findById(resolvedRunId);
+            return run == null ? noSuchRun(resolvedRunId) : ended(run);
+        }
         return new Target(null, resolvedRunId, false, false);
+    }
+
+    private static Target noSuchRun(long runId) {
+        return Target.answering("Error: no SubagentRun found for runId " + runId + ".");
+    }
+
+    private static Target ended(SubagentRun run) {
+        return new Target(alreadyTerminalEnvelope(run, run.id), run.id, false, true);
+    }
+
+    /**
+     * Record the parent's yield on a run that is still running; false when it is not. The update carries the status
+     * check, since the run can end after it was read here: the update then waits for that end to commit and matches
+     * nothing, where saving the run as read would suspend the turn on a run nothing announces (JF-1224).
+     */
+    private static boolean suspendOn(long runId, int timeoutSeconds) {
+        return JPA.em().createQuery("UPDATE SubagentRun r SET r.yielded = true, r.yieldTimeoutSeconds = :timeout "
+                        + "WHERE r.id = :id AND r.status = :running")
+                .setParameter("timeout", timeoutSeconds)
+                .setParameter("id", runId)
+                .setParameter("running", SubagentRun.Status.RUNNING)
+                .executeUpdate() == 1;
     }
 
     /**

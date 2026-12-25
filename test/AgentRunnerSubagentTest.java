@@ -127,15 +127,11 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         // run id. SubagentSpawnTool's outer catch then leaves the
         // already-stamped KILLED audit row intact (vs marking it FAILED).
         //
-        // Production calls {@link SubagentRegistry#kill} which both flips
-        // the flag AND transitions the audit row to KILLED in the same
-        // call. But the checkpoint reads {@code status=RUNNING} when
-        // looking up the runId, so a test that calls kill() first would
-        // never observe the flag through the checkpoint. To pin the
-        // checkpoint's contract in isolation we flip the flag directly
-        // (mirroring the mid-kill window where status is still RUNNING
-        // but the flag has just been set) via reflection on the
-        // package-private Entry record.
+        // {@link SubagentRegistry#kill} commits KILLED before it flips
+        // the flag, and off the run's own thread the checkpoint reads
+        // {@code status=RUNNING} when looking up the runId, so a test
+        // that calls kill() first would never observe the flag here. We
+        // flip it directly, as a timeout does before it saves TIMEOUT.
         var parentAgent = createAgent("ck-throw-parent", "test-provider", "test-model");
         var childAgent = createAgent("ck-throw-child", "test-provider", "test-model");
         var parentConv = ConversationService.create(parentAgent, "web", "u-throw-parent");
@@ -153,8 +149,7 @@ class AgentRunnerSubagentTest extends TransactionalUnitTest {
         SubagentRegistry.register(run.id, new CompletableFuture<Void>());
 
         // Flip the cancel flag while keeping the audit row in RUNNING
-        // status. Mirrors the mid-kill window where the flag is set but
-        // the status-update Tx hasn't landed yet.
+        // status.
         assertTrue(SubagentRegistry.cancelForTest(run.id),
                 "test precondition: registry must contain an entry for the run before cancelForTest");
         assertTrue(SubagentRegistry.isCancelled(run.id),

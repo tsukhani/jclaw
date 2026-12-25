@@ -33,9 +33,9 @@ import java.util.function.Consumer;
  * JCLAW-271: in-memory mapping from {@link SubagentRun} id to the
  * {@link Future} carrying the child run's virtual thread, so the operator-
  * facing {@code /subagent kill} slash command (and the SubagentRuns admin
- * page's kill button) can flip a cooperative-cancellation flag the running
- * {@link agents.AgentRunner} checks at safe points, then transition the
- * audit row to {@link SubagentRun.Status#KILLED}.
+ * page's kill button) can transition the audit row to
+ * {@link SubagentRun.Status#KILLED}, then flip a cooperative-cancellation flag
+ * the running {@link agents.AgentRunner} checks at safe points.
  *
  * <p>Both spawn paths in {@link tools.SubagentSpawnTool} register their
  * Future here at start and unregister when the run terminates (success,
@@ -402,8 +402,7 @@ public final class SubagentRegistry {
 
     /**
      * What {@link #kill(Long, String, String)} tells the side awaiting {@code runId}, set before the kill cancels the
-     * run's future, whose row write can commit as late as the end of the killer's request. Null when the run is not
-     * registered or no kill reached it while it ran.
+     * run's future. Null when the run is not registered or no kill reached it while it ran.
      */
     public static @Nullable String killReason(Long runId) {
         var entry = ACTIVE.get(runId);
@@ -424,11 +423,16 @@ public final class SubagentRegistry {
     public record KillResult(boolean killed, SubagentRun.@Nullable Status finalStatus, String message) {}
 
     /**
-     * Flip the cooperative-cancellation flag for {@code runId}, cancel the
+     * Transition the audit row to {@link SubagentRun.Status#KILLED} with the
+     * given {@code reason} as the outcome, then flip the
+     * cooperative-cancellation flag for {@code runId}, cancel the
      * registered Future (so awaiting callers unblock with a CancellationException),
-     * transition the audit row to {@link SubagentRun.Status#KILLED} with the
-     * given {@code reason} as the outcome, and emit
-     * {@link EventLogger#recordSubagentKill}.
+     * and emit {@link EventLogger#recordSubagentKill}.
+     *
+     * <p>The row is written in a transaction of its own and committed on return, whatever
+     * becomes of the caller's: a run is stopped for good, so a caller's rollback must not
+     * leave it recorded as running. A caller that has written the run's row in a
+     * transaction still open would have the kill wait on its own lock.
      *
      * <p>Idempotent: if the run is already terminal (any status other than
      * RUNNING), this is a no-op aside from returning a {@code KillResult}
@@ -472,27 +476,15 @@ public final class SubagentRegistry {
             return handleAlreadyTerminal(runId, existing.status);
         }
 
-        // JCLAW-291: flip the cooperative-cancellation flag BEFORE the DB
-        // write so AgentRunner's next checkpoint observes
-        // isCancelled(runId)=true and throws RunCancelledException. The
-        // spawn-tool's catch then leaves our KILLED stamp untouched. We
-        // also cancel the Future so any awaiting caller (sync spawn's
-        // future.get(timeout)) unblocks with CancellationException rather
-        // than waiting to the full timeout.
-        //
-        // We deliberately DO NOT remove the entry from the active map here.
-        // The VT body's finally block (unregister()) is the canonical
-        // cleanup path; removing here would let the runner's checkpoint
-        // miss the flag (it would see no entry → isCancelled returns false
-        // → the round continues to LLM call).
-        flipCancelFlag(runId, told);
-
-        // JCLAW-664: after the cooperative flag, force-terminate the external
-        // harness process (and descendants) if this run is an acp run — the
-        // harness has no checkpoint to observe the flag. No-op for native runs.
-        destroyHarnessProcess(runId);
-
-        var updatedStatus = transitionToKilled(runId, reason);
+        // The KILLED row commits before the run is stopped: the stop ends the run at once, and a parent yielded on it
+        // wakes and may yield on it again, which suspends it for good if the row still reads RUNNING (JF-1224).
+        SubagentRun.Status updatedStatus;
+        try {
+            updatedStatus = transitionToKilled(runId, reason);
+        } finally {
+            // A kill that cannot be written still stops the run.
+            stopKilledRun(runId, told);
+        }
 
         if (updatedStatus == SubagentRun.Status.KILLED) {
             emitKillEvent(runId, reason);
@@ -529,7 +521,14 @@ public final class SubagentRegistry {
                 "Run " + runId + " is already " + status.name().toLowerCase() + ".");
     }
 
-    private static void flipCancelFlag(Long runId, @Nullable String told) {
+    /**
+     * JCLAW-291: set the flag {@link agents.AgentRunner}'s next checkpoint reads, and cancel the Future so an awaiting
+     * caller (sync spawn's {@code future.get(timeout)}) unblocks now rather than at its full timeout.
+     *
+     * <p>The entry stays in the active map: the VT body's finally block ({@link #unregister}) is the canonical cleanup
+     * path, and removing it here would let the runner's checkpoint miss the flag and go on to its next LLM call.
+     */
+    private static void stopKilledRun(Long runId, @Nullable String told) {
         var entry = ACTIVE.get(runId);
         if (entry != null) {
             // A later kill finds the row already KILLED and changes nothing, so it keeps the first one's reason too.
@@ -537,15 +536,18 @@ public final class SubagentRegistry {
             TurnCancellation.cancel(entry.cancelRequested());
             entry.future().cancel(false);
         }
+        // JCLAW-664: an acp run's harness has no checkpoint to observe the flag. No-op for a native run.
+        destroyHarnessProcess(runId);
     }
 
     private static String killOutcome(@Nullable String reason) {
         return reason != null && !reason.isBlank() ? reason : "Killed by operator";
     }
 
-    private static SubagentRun.Status transitionToKilled(Long runId, String reason) {
-        var killed = new AtomicReference<SubagentRun>();
-        var status = Tx.run(() -> {
+    private static SubagentRun.@Nullable Status transitionToKilled(Long runId, String reason) {
+        // Read here: the transaction's own thread carries no AppClock binding.
+        var endedAt = AppClock.now();
+        return Tx.inOwnTransaction(() -> {
             var fresh = (SubagentRun) SubagentRun.findById(runId);
             if (fresh == null) return null;
             if (fresh.status != SubagentRun.Status.RUNNING) {
@@ -553,16 +555,14 @@ public final class SubagentRegistry {
                 return fresh.status;
             }
             fresh.status = SubagentRun.Status.KILLED;
-            fresh.endedAt = AppClock.now();
+            fresh.endedAt = endedAt;
             fresh.outcome = killOutcome(reason);
             fresh.save();
             McpAllowlist.releaseSubagentGrants(fresh.childAgent);
-            killed.set(fresh);
+            // In here, so it waits for this transaction's commit and not the caller's.
+            publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_ENDED, fresh);
             return SubagentRun.Status.KILLED;
         });
-        var run = killed.get();
-        if (run != null) publishRunEvent(NotificationBus.BUS_SUBAGENT_RUN_ENDED, run);
-        return status;
     }
 
     /**
@@ -602,11 +602,13 @@ public final class SubagentRegistry {
         var query = JPA.em().createQuery("SELECT sr.id, sr.status FROM SubagentRun sr WHERE sr.parentTaskRun.id IN "
                 + "(SELECT r.id FROM TaskRun r WHERE " + taskRunWhere + ")", Object[].class);
         bind.accept(query);
-        for (var row : query.getResultList()) {
-            var runId = (Long) row[0];
-            if (row[1] == SubagentRun.Status.RUNNING) kill(runId, "The task run that started it was deleted");
-            deleteRun(runId);
+        var rows = query.getResultList();
+        // Every kill before any delete: a delete can take another of these runs with it, whose kill would then find no
+        // row and leave it running.
+        for (var row : rows) {
+            if (row[1] == SubagentRun.Status.RUNNING) kill((Long) row[0], "The task run that started it was deleted");
         }
+        for (var row : rows) deleteRun((Long) row[0]);
     }
 
     /**
@@ -630,7 +632,8 @@ public final class SubagentRegistry {
 
     /**
      * JCLAW-1206: announce a run's start or terminal status on the bus, once the transaction
-     * that wrote it commits. Call it after the {@link Tx#run} that made the write returns.
+     * that wrote it commits. Call it after the {@link Tx#run} that made the write returns, or, for a write in
+     * {@link Tx#inOwnTransaction(java.util.function.Supplier)}, inside it.
      */
     public static void publishRunEvent(String type, SubagentRun run) {
         var data = new LinkedHashMap<String, Object>();

@@ -1,3 +1,5 @@
+import agents.TurnCancellation;
+import jakarta.persistence.PersistenceException;
 import models.Agent;
 import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
@@ -11,6 +13,8 @@ import services.SubagentRegistry;
 import services.Tx;
 
 import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * Direct unit-level coverage for SubagentRegistry.kill — the controller
@@ -103,5 +107,73 @@ class SubagentRegistryTest extends UnitTest {
         SubagentRun fresh = Tx.run(() -> (SubagentRun) SubagentRun.findById(runId));
         assertEquals(SubagentRun.Status.KILLED, fresh.status);
         assertNotNull(fresh.endedAt);
+    }
+
+    @Test
+    void theRunIsStoppedOnlyOnceItsKillIsCommittedThoughTheCallersTransactionIsStillOpen() throws Exception {
+        var runId = runningRun("kill-order");
+        var future = new CompletableFuture<Void>();
+        SubagentRegistry.register(runId, future);
+        var stopFlag = SubagentRegistry.callAsRun(runId, () -> SubagentRegistry.currentRun().stopFlag());
+        var atStop = new CompletableFuture<SubagentRun.Status>();
+        var atCancel = new CompletableFuture<SubagentRun.Status>();
+        // Another thread's read, which sees committed rows alone, as the woken parent's does.
+        future.whenComplete((_, _) -> atCancel.complete(RaceFixture.fork(() -> statusOf(runId)).join()));
+
+        try (var _ = TurnCancellation.register(stopFlag, () -> atStop.complete(statusOf(runId)))) {
+            Tx.run(() -> {
+                assertTrue(SubagentRegistry.kill(runId, "operator-supplied").killed());
+                assertEquals(SubagentRun.Status.KILLED, atCancel.getNow(null), "read as the run's waiter was released");
+                assertEquals(SubagentRun.Status.KILLED, atStop.join(), "read as the run's stop flag was set");
+            });
+        }
+        assertTrue(future.isCancelled());
+    }
+
+    @Test
+    void aRunWhoseKillCannotBeWrittenIsStoppedAllTheSame() {
+        var runId = runningRun("kill-unwritten");
+        var future = new CompletableFuture<Void>();
+        SubagentRegistry.register(runId, future);
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var holder = RaceFixture.fork(() -> Tx.run(() -> {
+            SubagentRun run = SubagentRun.findById(runId);
+            run.label = "held";
+            run.save();
+            locked.countDown();
+            RaceFixture.awaitLatch(release);
+            return null;
+        }));
+        try {
+            RaceFixture.awaitLatch(locked);
+            // H2 gives up on the held row after 2 s.
+            assertThrows(PersistenceException.class, () -> SubagentRegistry.kill(runId, "operator-supplied"));
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+
+        assertTrue(future.isCancelled(), "the run's waiter is released");
+        assertTrue(SubagentRegistry.isCancelled(runId), "the run stops at its next checkpoint");
+        assertEquals(SubagentRun.Status.RUNNING, statusOf(runId), "the kill was not written");
+    }
+
+    private static SubagentRun.Status statusOf(Long runId) {
+        return Tx.run(() -> ((SubagentRun) SubagentRun.findById(runId)).status);
+    }
+
+    private static Long runningRun(String name) {
+        return Tx.run(() -> {
+            var parent = AgentService.create(name + "-p", "openrouter", "gpt-4.1");
+            var child = AgentService.create(name + "-c", "openrouter", "gpt-4.1");
+            var run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = child;
+            run.parentConversation = ConversationService.create(parent, "web", "u");
+            run.childConversation = ConversationService.create(child, "subagent", null);
+            run.save();
+            return run.id;
+        });
     }
 }

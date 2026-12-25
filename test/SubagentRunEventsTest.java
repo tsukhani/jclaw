@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * JCLAW-1206: every SubagentRun insert and terminal write announces itself on the
- * {@link NotificationBus}, and only once its transaction has committed. The bus is
+ * {@link NotificationBus}, and only once its transaction has committed, a kill's being its own. The bus is
  * process-global and carries every thread's events, so assertions match this class's run ids.
  */
 class SubagentRunEventsTest extends TransactionalUnitTest {
@@ -112,15 +112,20 @@ class SubagentRunEventsTest extends TransactionalUnitTest {
     }
 
     @Test
-    void killAnnouncesEndedOnCommitAndALaterTerminalWriteStaysSilent() throws Exception {
+    void aKillStandsAndIsAnnouncedOnceThoughItsCallerRollsBackAndALaterTerminalWriteStaysSilent() throws Exception {
         long runId = insert(seed("kill"), "doomed");
         commitAndReopen();
 
-        // Runs inside this test's transaction, as the kill endpoint runs inside its request's.
+        // Inside this test's transaction, as the kill endpoint runs inside its request's. The run is stopped by then,
+        // so its record waits for nothing the request does next.
         assertTrue(SubagentRegistry.kill(runId, "operator stop").killed());
-        assertTrue(events(ENDED, runId).isEmpty(), "a kill must not be announced before it commits");
-        commitAndReopen();
         assertEquals("KILLED", single(ENDED, runId).get("status").getAsString());
+        JPA.em().getTransaction().rollback();
+        JPA.em().getTransaction().begin();
+        assertEquals("KILLED: operator stop", SeparateTx.run(() -> {
+            SubagentRun row = SubagentRun.findById(runId);
+            return row.status + ": " + row.outcome;
+        }));
 
         onVirtualThread(() -> persistTerminalRun(runId, SubagentRun.Status.COMPLETED));
         assertEquals(1, events(ENDED, runId).size(), "a terminal write that skips a KILLED row announces nothing");
