@@ -122,7 +122,9 @@ public final class RestartService {
 
         /**
          * What the restart's caller is told, so an agent reports a request, not a finished restart. {@code jclaw.sh}'s
-         * dev-mode restart records no phases, so progress answers {@code none} after it.
+         * dev-mode restart records no phases, so progress answers {@code none} after it. An agent is also told that no
+         * turn of its own runs once JClaw is back: told only that progress "also reports", it promised to check next
+         * turn, a check nothing ever ran (JF-1496).
          *
          * @param afterTurn true for an agent's restart, which waits for the turn that asked to end
          */
@@ -133,9 +135,18 @@ public final class RestartService {
                     : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
             var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \""
                     + InboundRecoverySweep.RESTART_BACK_NOTE + "\" and says when JClaw went down and came back";
-            return "DEV".equals(mode)
-                    ? back + ". A dev-mode restart records no progress."
-                    : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
+            var dev = "DEV".equals(mode);
+            if (!afterTurn) {
+                return dev
+                        ? back + ". A dev-mode restart records no progress."
+                        : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
+            }
+            var noCheck = ". No turn of yours runs then, so never say you will check on the restart or report back: "
+                    + "say the user can ask you how it went";
+            return dev
+                    ? back + noCheck + ". A dev-mode restart records no progress."
+                    : back + " and how the restart went" + noCheck + ", which GET /api/system/restart/progress then "
+                      + "reports.";
         }
     }
 

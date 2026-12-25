@@ -216,13 +216,25 @@ class RestartServiceTest extends UnitTest {
     }
 
     @Test
-    void anAgentsRestartTellsItJclawStopsOnceItsTurnEnds() {
+    void anAgentsRestartSaysJclawStopsOnceItsTurnEndsAndPromisesNoCheckOfItsOwn() {
         assertEquals("JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still "
                         + "running, so that turn's closing reply is saved. Once JClaw is back, the conversation that "
                         + "asked gets a notice that begins \"JClaw is back after the restart you asked for.\" and "
-                        + "says when JClaw went down and came back and how the restart went, which GET "
-                        + "/api/system/restart/progress also reports.",
+                        + "says when JClaw went down and came back and how the restart went. No turn of yours runs "
+                        + "then, so never say you will check on the restart or report back: say the user can ask you "
+                        + "how it went, which GET /api/system/restart/progress then reports.",
                 RestartService.planFor("/opt/jclaw/jclaw.sh", false, false, 9000).restartNote(true));
+    }
+
+    @Test
+    void anAgentsDevRestartPromisesNoCheckOfItsOwnAndSaysItRecordsNoProgress() {
+        assertEquals("JClaw stops when the turn that asked for the restart ends, or 60 s from now if it is still "
+                        + "running, so that turn's closing reply is saved. Once JClaw is back, the conversation that "
+                        + "asked gets a notice that begins \"JClaw is back after the restart you asked for.\" and "
+                        + "says when JClaw went down and came back. No turn of yours runs then, so never say you will "
+                        + "check on the restart or report back: say the user can ask you how it went. A dev-mode "
+                        + "restart records no progress.",
+                RestartService.planFor("/opt/jclaw/jclaw.sh", true, true, 9000).restartNote(true));
     }
 
     @Test
