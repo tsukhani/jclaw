@@ -224,7 +224,7 @@ The voice comes from the engine, model and voice you chose in [Settings → Spee
 - **On Telegram**, JClaw sends it as a voice note, and **on Slack** as an MP3 file. Both need `ffmpeg`; without it, JClaw sends a WAV file.
 - **On WhatsApp**, JClaw does not send the clip. Only you can play it, when you open the conversation in [Chat](/chat).
 
-By default one clip speaks at most 5,000 characters. For a longer text, the agent is told to say the main part or to split it. Unlike [an image it draws](/guide#skills-tools-mcp-image-generation), the agent does not get the clip back: it knows only the words it wrote.
+By default one clip speaks at most 5,000 characters. That is the config key `tts.maxChars`, which has no row in Settings; set it with `POST /api/config`. For a longer text, the agent is told to say the main part or to split it. Unlike [an image it draws](/guide#skills-tools-mcp-image-generation), the agent does not get the clip back: it knows only the words it wrote.
 
 An agent can also write a copy of the clip to its workspace with `save_to`. In a scheduled task that copy is the only one, because a task run has no reply to attach the clip to.
 
