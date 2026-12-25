@@ -8,8 +8,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
-const MAIN_CLASSES = join(PROJECT_ROOT, "build", "classes", "java", "main");
-const TEST_CLASSES = join(PROJECT_ROOT, "build", "classes", "java", "test");
 
 const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--depth N] [--json]
        node bin/select-tests.mjs --rules
@@ -96,6 +94,16 @@ export function routesOf(routesText, controller) {
 }
 
 /**
+ * Whether a test's {@code source} names the file at {@code path}. A bare file name counts only when it is distinctive:
+ * README.md and SKILL.md are named by tests about other files.
+ */
+export function namesFile(source, path) {
+  const base = path.split("/").pop();
+  const byName = base.includes(".") && base.length > 8 && !base.endsWith(".md");
+  return source.includes(path) || (byName && source.includes(base));
+}
+
+/**
  * The selection for {@code changes}, a list of {status, path} from `git diff --name-status`.
  * {@code graph} gives the jdeps edges, the test class names, each test's source, and conf/routes.
  */
@@ -121,12 +129,9 @@ export function select(changes, graph, versionOnlyConf, maxDepth = Infinity) {
       continue;
     }
     // Any other file (jclaw.sh, bin/, sidecar/, evals/, archunit_store/, frontend/, docs/, .sandcastle/): the tests
-    // that name it. A bare file name counts only when it is distinctive; README.md and SKILL.md are named by tests
-    // about other files.
-    const base = path.split("/").pop();
-    const byName = base.includes(".") && base.length > 8 && !base.endsWith(".md");
+    // that name it.
     for (const [test, source] of graph.testSources) {
-      if (source.includes(path) || (byName && source.includes(base))) note(test, `names ${path}`);
+      if (namesFile(source, path)) note(test, `names ${path}`);
     }
   }
   if (fullBecause.length > 0) return { mode: "all", tests: [], fullBecause, reasons: {} };
@@ -152,47 +157,57 @@ export function select(changes, graph, versionOnlyConf, maxDepth = Infinity) {
   return { mode: "some", tests, fullBecause, reasons: Object.fromEntries([...reasons].sort()) };
 }
 
-function git(...args) {
-  const r = spawnSync("/usr/bin/git", args, { cwd: PROJECT_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) fail(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
+function git(root, ...args) {
+  const r = spawnSync("/usr/bin/git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
   return r.stdout;
 }
 
-function jdeps(...dirs) {
-  const r = spawnSync("jdeps", ["-verbose:class", "-cp", MAIN_CLASSES, ...dirs], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0) fail(`jdeps failed: ${r.stderr.trim()}`);
+function jdeps(mainClasses, dir, filter) {
+  const r = spawnSync("jdeps", ["-verbose:class", ...filter, "-cp", mainClasses, dir], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`jdeps failed: ${(r.stderr || r.error?.message || "").trim()}`);
   return r.stdout;
 }
 
-function testClassNames() {
-  return readdirSync(join(PROJECT_ROOT, "test"))
+/** The {status, path} of each file {@code git diff <range>} finds changed, a rename as the two paths it touched. */
+export function changedFiles(range, root = PROJECT_ROOT) {
+  return git(root, "diff", "--name-status", "--no-renames", range)
+    .split("\n").filter(Boolean)
+    .map((l) => { const [status, path] = l.split("\t"); return { status, path }; });
+}
+
+function testClassNames(root = PROJECT_ROOT) {
+  return readdirSync(join(root, "test"))
     .filter((f) => f.endsWith("Test.java"))
     .map((f) => f.slice(0, -".java".length));
 }
 
 /** Each test class under test/, by name, with its source. */
-export function readTestSources() {
-  return new Map(testClassNames().map((t) => [t, readFileSync(join(PROJECT_ROOT, "test", `${t}.java`), "utf8")]));
+export function readTestSources(root = PROJECT_ROOT) {
+  return new Map(testClassNames(root).map((t) => [t, readFileSync(join(root, "test", `${t}.java`), "utf8")]));
 }
 
-function loadGraph() {
-  if (!existsSync(MAIN_CLASSES) || !existsSync(TEST_CLASSES)) fail("no compiled classes: run ./gradlew compileJava compileTestJava first");
-  const edges = parseJdeps(jdeps(MAIN_CLASSES) + jdeps(TEST_CLASSES));
-  const testSources = readTestSources();
-  const routes = readFileSync(join(PROJECT_ROOT, "conf", "routes"), "utf8");
+/**
+ * What {@link select} judges changes by, read from the checkout at {@code root} and its compiled classes. jdeps leaves
+ * out what a class uses of its own package, a test's fixtures included, unless {@code samePackage}: the gates still
+ * select without it, since it lengthens every pre-push run (JF-1503).
+ */
+export function loadGraph(root = PROJECT_ROOT, { samePackage = false } = {}) {
+  const main = join(root, "build", "classes", "java", "main");
+  const test = join(root, "build", "classes", "java", "test");
+  if (!existsSync(main) || !existsSync(test)) throw new Error("no compiled classes: run ./gradlew compileJava compileTestJava first");
+  const filter = samePackage ? ["-filter:none"] : [];
+  const edges = parseJdeps(jdeps(main, main, filter) + jdeps(main, test, filter));
+  const testSources = readTestSources(root);
+  const routes = readFileSync(join(root, "conf", "routes"), "utf8");
   return { edges, tests: [...testSources.keys()], testSources, routes };
 }
 
-/** Whether conf/application.conf changed only in its application.version line and its comments. */
-function versionOnly(base, head) {
-  const diff = git("diff", "-U0", `${base}...${head}`, "--", "conf/application.conf");
+/** Whether {@code git diff <range>} changed conf/application.conf only in its application.version line and its comments. */
+export function versionOnly(range, root = PROJECT_ROOT) {
+  const diff = git(root, "diff", "-U0", range, "--", "conf/application.conf");
   const lines = diff.split("\n").filter((l) => /^[+-](?![+-])/.test(l));
   return lines.length > 0 && lines.every((l) => /^[+-](application\.version=|\s*#|\s*$)/.test(l));
-}
-
-function fail(message) {
-  process.stderr.write(`select-tests: ${message}\n`);
-  process.exit(2);
 }
 
 function main(argv) {
@@ -216,12 +231,17 @@ function main(argv) {
       process.exit(argv[i] === "--help" ? 0 : 2);
     }
   }
-  const changes = git("diff", "--name-status", "--no-renames", `${base}...${head}`)
-    .split("\n").filter(Boolean)
-    .map((l) => { const [status, path] = l.split("\t"); return { status, path }; });
-  const result = select(changes, loadGraph(), versionOnly(base, head), depth);
+  const range = `${base}...${head}`;
+  const result = select(changedFiles(range), loadGraph(), versionOnly(range), depth);
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else process.stdout.write(`${result.mode === "all" ? "ALL" : result.mode === "none" ? "NONE" : result.tests.join(",")}\n`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`select-tests: ${error.message}\n`);
+    process.exit(2);
+  }
+}

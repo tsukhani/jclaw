@@ -7,14 +7,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { jenkinsFrom, testedCommit, vouchingBuild } from "./candidate-vouch.mjs";
+import { testedCommit, vouchingBuild } from "./candidate-vouch.mjs";
+import { isBackendClass, jenkinsAt, listBuilds, testReport } from "./jenkins-results.mjs";
 
 const JOB = "JClaw-candidate";
-const TIMEOUT_MS = 30_000;
-const LISTED_BUILDS = 100;
+// What Jenkins kept when THRESHOLDS were measured. It keeps 60 since JF-966, and the suite grows with every release, so
+// an oldest median from three times as far back would flag a creep at each one.
+const LISTED_BUILDS = 20;
 const SHA = /^[0-9a-f]{40}$/;
-// Test sources are the default package, so a backend class's suite is a bare name; the frontend's are file names.
-const CLASS = /^[A-Za-z_$][\w$]*$/;
 const RECENT_BUILDS = 5;
 const OLDEST_BUILDS = 3;
 const DEFAULT_SLOWEST = 9;
@@ -64,7 +64,7 @@ export function versionOf(label) {
 
 /**
  * The green candidate build that tested {@code sha}, and two sets of green candidates of earlier versions to compare
- * it with: the five newest, which show a sudden jump, and the three oldest Jenkins still lists, which show a slowdown
+ * it with: the five newest, which show a sudden jump, and the three oldest of {@code builds}, which show a slowdown
  * the recent median has absorbed and a slow creep. A candidate of the same version tested an rc of this release, not
  * an earlier one. Builds come newest first, as Jenkins lists them. Null when no green candidate tested the commit.
  */
@@ -80,7 +80,7 @@ export function comparisonBuilds(builds, sha) {
 
 /** The backend classes of a test report, by name, in seconds. */
 export function classTimes(report) {
-  return new Map((report?.suites ?? []).filter((s) => CLASS.test(s.name ?? "")).map((s) => [s.name, s.duration]));
+  return new Map((report?.suites ?? []).filter((s) => isBackendClass(s.name)).map((s) => [s.name, s.duration]));
 }
 
 function median(values) {
@@ -161,7 +161,7 @@ export function reportLines(target, recent, oldest, thresholds = THRESHOLDS) {
   }
   const flags = flagged(recent.result, oldest?.result ?? null, thresholds);
   const rule = `${thresholds.ratio}x and ${thresholds.seconds} s or more`;
-  const lines = [`Test class times: candidate ${named(target)} against the median of ${recent.builds.map(named).join(", ")}${oldest ? `, and of the oldest candidates Jenkins still lists, ${oldest.builds.map(named).join(", ")}` : ""}.`];
+  const lines = [`Test class times: candidate ${named(target)} against the median of ${recent.builds.map(named).join(", ")}${oldest ? `, and of the oldest candidates among the last ${LISTED_BUILDS} builds, ${oldest.builds.map(named).join(", ")}` : ""}.`];
   const list = (title, classes) => {
     lines.push(`${title}: ${classes.length}`);
     for (const c of classes) lines.push(`  ${label(c)}: ${s(c.before)} -> ${s(c.now)} (${(c.now / c.before).toFixed(1)}x)`);
@@ -198,24 +198,11 @@ export function slowest(times, count) {
   return [...times].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, count).map(([name]) => name);
 }
 
-async function jenkinsJson(jenkins, path) {
-  const response = await fetch(`${jenkins.base}${path}`, {
-    headers: { Authorization: jenkins.authorization },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Jenkins answered ${response.status} for ${path.split("?")[0]}`);
-  return response.json();
-}
-
-const listPath = `/job/${JOB}/api/json?tree=builds[number,result,building,displayName,description]{0,${LISTED_BUILDS}}`;
-const reportPath = (number) => `/job/${JOB}/${number}/testReport/api/json?tree=suites[name,duration]`;
-
 /** The builds whose test report Jenkins still holds, with their class times: retention may have deleted some. */
 async function withReports(jenkins, builds) {
   const kept = [];
   for (const build of builds) {
-    const times = classTimes(await jenkinsJson(jenkins, reportPath(build.number)));
+    const times = classTimes(await testReport(jenkins, JOB, build.number));
     if (times.size > 0) kept.push({ build, times });
   }
   return kept;
@@ -227,25 +214,20 @@ export async function run(args, configPath, testDir = TEST_DIR) {
   const count = args.length === 2 ? Number(args[1]) : DEFAULT_SLOWEST;
   const slowestMode = args[0] === "slowest" && args.length <= 2 && Number.isInteger(count) && count > 0;
   if (!compareMode && !slowestMode) return { code: 2, lines: ["give compare <full sha>, or slowest [count]"] };
-  let jenkins;
-  try {
-    jenkins = jenkinsFrom(JSON.parse(readFileSync(configPath, "utf8")));
-  } catch {
-    jenkins = null;
-  }
+  const jenkins = jenkinsAt(configPath);
   if (!jenkins) return { code: 2, lines: ["no jenkins MCP server with an Authorization header in " + configPath] };
   try {
-    const builds = (await jenkinsJson(jenkins, listPath))?.builds ?? [];
+    const builds = await listBuilds(jenkins, JOB, LISTED_BUILDS);
     if (slowestMode) {
       const latest = builds.find((b) => b.result === "SUCCESS" && b.building === false && testedCommit(b, JOB));
       if (!latest) return { code: 2, lines: [`no green ${JOB} build to read class times from`] };
-      const times = classTimes(await jenkinsJson(jenkins, reportPath(latest.number)));
+      const times = classTimes(await testReport(jenkins, JOB, latest.number));
       if (times.size === 0) return { code: 2, lines: [`candidate ${named(latest)} has no test report`] };
       return { code: 0, lines: [slowest(times, count).join(",")] };
     }
     const picked = comparisonBuilds(builds, args[1]);
     if (!picked) return { code: 2, lines: [`no green ${JOB} build tested ${args[1]}`] };
-    const target = classTimes(await jenkinsJson(jenkins, reportPath(picked.target.number)));
+    const target = classTimes(await testReport(jenkins, JOB, picked.target.number));
     if (target.size === 0) return { code: 2, lines: [`candidate ${named(picked.target)} has no test report`] };
     const groups = fixtureGroups(testDir);
     const recentKept = await withReports(jenkins, picked.recent);

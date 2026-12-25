@@ -84,7 +84,8 @@ pipeline {
 
     options {
         buildDiscarder(logRotator(
-            numToKeepStr: '20',
+            // bin/flaky-report.mjs looks for a test that fails now and then over the last 50 builds (JF-966).
+            numToKeepStr: '60',
             artifactNumToKeepStr: '5'
         ))
         // Ceiling, not a target: the longest legitimate run is a candidate,

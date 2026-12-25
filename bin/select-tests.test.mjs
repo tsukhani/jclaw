@@ -3,9 +3,11 @@
 // silently selecting nothing.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { classOfPath, dependents, isRuleCheck, outerClass, parseJdeps, readTestSources, routesOf, select } from "./select-tests.mjs";
+import { classOfPath, dependents, isRuleCheck, namesFile, outerClass, parseJdeps, readTestSources, routesOf, select } from "./select-tests.mjs";
 
 const JDEPS = `build/classes/java/test -> build/classes/java/main
    MemoryToolTest                                     -> tools.MemoryTool                                   main
@@ -166,4 +168,19 @@ test("the rule checks are the three named classes and every conformance class", 
     "MemoryToolTest", "ConformanceHelperTest"];
   deepStrictEqual(tests.filter(isRuleCheck),
     ["ArchitectureTest", "CapabilityRulesTest", "WallClockDisciplineTest", "SpaBuildInputsConformanceTest"]);
+});
+
+test("a test names a file by its path, or by a bare name distinctive enough to mean that file alone", () => {
+  strictEqual(namesFile('join(ROOT, "docs/agents/testing.md")', "docs/agents/testing.md"), true);
+  strictEqual(namesFile('read("policy-guard.mjs")', "bin/policy-guard.mjs"), true);
+  strictEqual(namesFile('read("testing.md")', "docs/agents/testing.md"), false);
+  strictEqual(namesFile('read("play.key")', "conf/play.key"), false);
+  strictEqual(namesFile('run("jclaw")', "bin/jclaw"), false);
+  strictEqual(namesFile("", "bin/policy-guard.mjs"), false);
+});
+
+test("the CLI exits 2 and says why when git cannot read the base", () => {
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL("select-tests.mjs", import.meta.url)), "--base", "no-such-ref"], { encoding: "utf8" });
+  deepStrictEqual([cli.status, cli.stdout, cli.stderr.split("\n")[0].replace(/failed: .*/, "failed")],
+    [2, "", "select-tests: git diff --name-status --no-renames no-such-ref...HEAD failed"]);
 });

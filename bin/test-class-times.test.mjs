@@ -4,12 +4,12 @@
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { withJenkins } from "./jenkins-stub.mjs";
 import { anyFlag, classTimes, compare, comparisonBuilds, fixtureGroups, flagged, reportLines, run, slowest, THRESHOLDS, versionOf } from "./test-class-times.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -225,7 +225,7 @@ test("a report with nothing flagged gives both totals", () => {
   const recent = { builds: [B(80, 9), B(70, 8)], result: compare(times({ A: 10, B: 20 }), [times({ A: 10, B: 19 })]) };
   const oldest = { builds: [B(70, 8)], result: compare(times({ A: 10, B: 20 }), [times({ A: 9, B: 19 })]) };
   deepStrictEqual(reportLines(T, recent, oldest), [
-    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), #70 (v1.1.8-rc.1), and of the oldest candidates Jenkins still lists, #70 (v1.1.8-rc.1).",
+    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), #70 (v1.1.8-rc.1), and of the oldest candidates among the last 20 builds, #70 (v1.1.8-rc.1).",
     "No class is slower by 1.5x and 5 s or more, and no new class takes 15 s or more.",
     "Against the recent median: the 2 classes both ran took 30.0 s against 29.0 s (+3.4%).",
     "Against the oldest median: the 2 classes both ran took 30.0 s against 28.0 s (+7.1%).",
@@ -238,7 +238,7 @@ test("a report lists each kind of flag and the classes to profile", () => {
   const recent = { builds: [B(80, 9)], result: compare(now, [times({ Jumped: 2, Lasting: 20, Steady: 100 })]) };
   const oldest = { builds: [B(70, 8)], result: compare(now, [times({ Jumped: 2, Lasting: 4, Steady: 50 })]) };
   deepStrictEqual(reportLines(T, recent, oldest), [
-    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), and of the oldest candidates Jenkins still lists, #70 (v1.1.8-rc.1).",
+    "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), and of the oldest candidates among the last 20 builds, #70 (v1.1.8-rc.1).",
     "Slower than the recent median by 1.5x and 5 s or more: 1",
     "  Jumped: 2.0 s -> 20.0 s (10.0x)",
     "Slower than the oldest median by 1.5x and 5 s or more, still unfixed: 2",
@@ -269,35 +269,6 @@ test("the slowest classes come first, ties by name", () => {
   deepStrictEqual(slowest(t, 9), ["C", "A", "B", "D"]);
 });
 
-const withJenkins = async (routes, body) => {
-  const seen = [];
-  const server = createServer((req, res) => {
-    seen.push(req.url);
-    const path = req.url.split("?")[0];
-    const answer = routes[path];
-    if (answer === undefined) {
-      res.writeHead(404).end();
-      return;
-    }
-    if (typeof answer === "number") {
-      res.writeHead(answer).end();
-      return;
-    }
-    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(answer));
-  });
-  await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
-  const dir = mkdtempSync(join(tmpdir(), "test-class-times-"));
-  try {
-    const config = join(dir, "claude.json");
-    const url = `http://127.0.0.1:${server.address().port}/mcp-server/mcp`;
-    writeFileSync(config, JSON.stringify({ mcpServers: { jenkins: { args: ["mcp-remote", url, "--header", "Authorization: Basic dGVzdA=="] } } }));
-    await body({ config, seen });
-  } finally {
-    await new Promise((closed) => server.close(closed));
-    rmSync(dir, { recursive: true, force: true });
-  }
-};
-
 const LIST = "/job/JClaw-candidate/api/json";
 const report = (n) => `/job/JClaw-candidate/${n}/testReport/api/json`;
 const suites = (entries) => ({ suites: Object.entries(entries).map(([name, duration]) => ({ name, duration })) });
@@ -311,11 +282,22 @@ test("compare reads the candidate and its baselines from Jenkins, skipping a bui
     const result = await run(["compare", SHA], config);
     strictEqual(result.code, 1);
     deepStrictEqual(result.lines.slice(0, 3), [
-      "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), #70 (v1.1.8-rc.1), #60 (v1.1.7-rc.1), #50 (v1.1.6-rc.1), and of the oldest candidates Jenkins still lists, #50 (v1.1.6-rc.1), #30 (v1.1.4-rc.1).",
+      "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #80 (v1.1.9-rc.1), #70 (v1.1.8-rc.1), #60 (v1.1.7-rc.1), #50 (v1.1.6-rc.1), and of the oldest candidates among the last 20 builds, #50 (v1.1.6-rc.1), #30 (v1.1.4-rc.1).",
       "Slower than the recent median by 1.5x and 5 s or more: 1",
       "  Slow: 3.0 s -> 30.0 s (10.0x)",
     ]);
     strictEqual(seen.some((url) => url.startsWith(`${report(40)}?`)), true);
+  });
+});
+
+test("compare sets a release against the 20 newest builds alone, however many more Jenkins keeps", async () => {
+  const listed = [T, ...Array.from({ length: 24 }, (_, i) => B(89 - i, 60 - i))];
+  const routes = { [LIST]: { builds: listed } };
+  for (const { number } of listed) routes[report(number)] = suites({ A: number === 90 ? 30 : number < 71 ? 1 : 28 });
+  await withJenkins(routes, async ({ config }) => {
+    const { code, lines } = await run(["compare", SHA], config);
+    strictEqual(lines[0], "Test class times: candidate #90 (v1.2.0-rc.2) against the median of #89 (v1.1.60-rc.1), #88 (v1.1.59-rc.1), #87 (v1.1.58-rc.1), #86 (v1.1.57-rc.1), #85 (v1.1.56-rc.1), and of the oldest candidates among the last 20 builds, #73 (v1.1.44-rc.1), #72 (v1.1.43-rc.1), #71 (v1.1.42-rc.1).");
+    strictEqual(code, 0);
   });
 });
 

@@ -25,6 +25,11 @@ trees. Nothing here ships in a `play dist` tarball.
 | `candidate-rc.test.mjs` | Its tests: `node --test bin/candidate-rc.test.mjs` |
 | `test-class-times.mjs` | How each backend test class's time in a release's candidate compares with earlier releases', for `/deploy`, and the slowest classes, for `/test-profile` — see below |
 | `test-class-times.test.mjs` | Its tests, against a stub Jenkins: `node --test bin/test-class-times.test.mjs` |
+| `flaky-report.mjs` | The tests that failed in one candidate build and passed in another with no change that reaches them, and a Bug summary for each that did so twice — see below |
+| `flaky-report.test.mjs`, `flaky-report.fixture.json` | Its tests, and the test results of six recorded candidates they read: `node --test bin/flaky-report.test.mjs` |
+| `jenkins-results.mjs` | The one reader of a Jenkins job's builds and test results, for the scripts that judge them — see below |
+| `jenkins-results.test.mjs` | Its tests: `node --test bin/jenkins-results.test.mjs` |
+| `jenkins-stub.mjs` | The local Jenkins those scripts' tests read instead of the real one |
 | `test-profile.mjs` | Where named or slow test classes spend their CPU, from async-profiler in one test JVM, for `/test-profile` — see below |
 | `test-profile.test.mjs` | Its tests, its refusals among them: `node --test bin/test-profile.test.mjs` |
 | `session-tokens.mjs` | Where a Claude Code session's tokens went, read from its transcript, for `/agent-setup-audit` and `/session-retro` — see below |
@@ -141,7 +146,8 @@ JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.
 ```
 
 It needs compiled classes (`./gradlew compileJava compileTestJava`): it reads the class graph with `jdeps`, which
-takes about a second. It prints one of three things:
+takes about a second. By default jdeps leaves out what a class uses of its own package, so a changed fixture does not
+select the tests that use it (JF-1503). It prints one of three things:
 
 - **`NONE`**: nothing in the change reaches a backend test, as with a frontend or docs file no test names, or an
   `application.conf` edit to the version line or comments only.
@@ -333,14 +339,16 @@ node bin/test-class-times.mjs slowest [count]      # prints the 9 slowest, comma
 
 `/deploy` runs `compare` on the release commit once it is tagged (JF-968). It reads the backend classes' times from
 the green `JClaw-candidate` build that tested the commit and from the green candidates of earlier versions among the
-last 100 builds, skipping one whose test report Jenkins has deleted, and sets each class against two medians: of the
+last 20 builds, skipping one whose test report Jenkins has deleted, and sets each class against two medians: of the
 five newest, which show a class that jumped, and of the three oldest, which show a slowdown the recent median has
 absorbed, as it does once three of its five builds carry it, and a creep across the suite that no one class shows. A
 candidate of the same version is left out: it tested an rc of this release, not an earlier one. A class is flagged
 at 1.5 times and 5 s or more over a median, a new class at 15 s, and the suite when the classes both sides ran grew
 15% or more over the oldest median. On the shared Jenkins host, 1.5 times and 2 s flagged 4 to 7 classes a release
 through noise alone, and 1.5 times and 5 s 0 to 2; the suite grew 3.7% to 10.5% over the oldest medians (2026-12-09).
-Frontend suites, named by file, are left out. It reads Jenkins' URL and header as `candidate-vouch.mjs` does.
+Those are the numbers for 20 builds, all Jenkins kept then; it keeps 60 now, and medians from further back would flag
+the suite's normal growth as a creep. Frontend suites, named by file, are left out. It reads Jenkins through
+`jenkins-results.mjs`.
 
 Classes that share a fixture each test JVM builds once are judged as one, by the sum of their times, under the same
 thresholds (JF-1000). `ArchitectureTest.APP_CLASSES`, ArchUnit's import of `app/`, costs 3 to 5 s a JVM and lands on
@@ -360,6 +368,61 @@ could not be asked, no green candidate that tested the commit, or one whose repo
 lines whatever it exits, and never stops on it.
 
 `slowest` names the slowest backend classes of the latest green candidate, for `/test-profile` to profile.
+
+## flaky-report.mjs
+
+```bash
+node bin/flaky-report.mjs        # the last 50 builds of JClaw-candidate
+node bin/flaky-report.mjs 20     # the last 20
+```
+
+A test that fails now and then gets a ticket from this report, not a rerun (JF-966). It is a report, not a check: no
+hook or build runs it, it files nothing, and it exits 0 whatever it lists. It takes each failed test, the backend's and
+vitest's alike, of the last builds of the `JClaw-candidate` job, which are the ones that run the whole suite, and sorts
+it into one of four lists:
+
+- **Certain flakes**: another build of the same git tree passed the test. Two candidates of one tree can be two commits,
+  since each check makes its own release commit. Few are expected, because most candidates test a tree of their own.
+- **Suspected flakes**: the next build that ran the test passed it, and nothing in the commit range it prints reaches
+  the test.
+- **Not counted**: the next build passed it, but something that changed reaches the test and may be the fix.
+- **Not judged**: no later build has run it, this clone lacks one of the commits, or it has no compiled classes for the
+  test.
+
+Each entry has the test, how many of the builds it failed in and which, the first line of its failure message and the
+builds that passed it. A test that flaked in two or more builds also gets the summary of a Bug to file, cut to Jira's
+255 characters. A build that passed a class counts as passing a failure the class no longer reports, since a class that
+fails before its tests start reports one case in their place.
+
+What reaches a backend test is what `select-tests.mjs` picks it for, at any number of hops and with the edges inside a
+package that it leaves out: a file it names, a route it calls, a class it depends on, or a build or `conf/` file, which
+reaches every test. A rule check, or a test that imports all of `app/`, is reached by any Java source. For a vitest
+file it is any file under `frontend/` but another spec, any page of the user guide, or a file it names, since Nuxt's
+auto-imports leave no imports to follow. Three limits follow:
+
+- The class graph is this checkout's, standing in for the older commits', and needs
+  `./gradlew compileJava compileTestJava` first. Without it, only certain flakes and vitest's are judged.
+- A range is compared end to end, so a change undone within it does not count.
+- A suspected flake can still be a test that depends on what another class in its JVM left behind, as
+  `ApiConversationsWaitingTest` did in #112. That is a defect to file, not a reason to rerun.
+
+It reads Jenkins through `jenkins-results.mjs`. The Jenkinsfile keeps 60 builds so that the default 50 are there to
+read, and a test holds the two numbers together. Exit 2 means there is no report: a malformed argument, a config
+without the jenkins server, a Jenkins that could not be asked, or no finished build.
+
+## jenkins-results.mjs
+
+The one place a script reads a Jenkins job's builds and test results from, so that all of them tie a build to the same
+commit (JF-966). It takes the job by name:
+
+- `jenkinsAt(configPath)`: Jenkins' URL and header, found as `candidate-vouch.mjs` finds them, or null.
+- `listBuilds(jenkins, job, count)`: the newest builds, newest first, each with the `commit` it ran on and
+  `failedTests`, null for a build with no test results. The commit is the one a green build recorded, or, for a failed
+  build, which records none, the revision it checked out.
+- `testReport(jenkins, job, number, { cases })`: a build's suites with their seconds, and with `cases` every test's
+  status and failure message, about 3.5 MB a build. Null when Jenkins holds none.
+
+`test-class-times.mjs` and `flaky-report.mjs` import it.
 
 ## test-profile.mjs
 
