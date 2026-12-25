@@ -761,8 +761,7 @@ class StreamedTurnRoundsTest extends UnitTest {
         assertEquals(List.of("text", "image_url", "input_audio"), mediaPartTypes(bodies.get(0)));
         assertEquals(List.of("text", "image_url"), mediaPartTypes(bodies.get(1)), "the next model takes no audio");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + "\n[The image above is in your workspace at \""
-                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\" — use that path with the printer, documents "
-                + "or filesystem tools]", mediaText(bodies.get(1)));
+                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\"]", mediaText(bodies.get(1)));
         assertEquals(List.of("text"), mediaPartTypes(bodies.get(2)), "the caption did not bring the audio back");
         assertEquals(PICTURE_QUESTION + transcriptBlock(both) + captionBlock(both), mediaText(bodies.get(2)));
     }

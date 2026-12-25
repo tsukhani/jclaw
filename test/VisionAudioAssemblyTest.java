@@ -203,8 +203,37 @@ class VisionAudioAssemblyTest extends TransactionalUnitTest {
         assertEquals(List.of("text", "image_url"), parts.stream().map(p -> ((Map<?, ?>) p).get("type")).toList());
         assertEquals("what's in these?\n" + "[Attached file: doc.pdf — you have no tool that can open files, so you cannot read it; tell the sender you"
                 + " cannot open files rather than asking for it again]\n[The image above is in your workspace at \""
-                + AttachmentService.workspaceRelativePath(shot) + "\" — use that path with the printer, documents or"
-                + " filesystem tools]", firstPartOfType(parts, "text").get("text"));
+                + AttachmentService.workspaceRelativePath(shot) + "\"]", firstPartOfType(parts, "text").get("text"));
+    }
+
+    @Test
+    void mediaOnATurnWithNoToolThatOpensFilesGetsItsPathAndNoWordOfThoseTools() throws Exception {
+        var shot = persistAttachment("shot.png", "image/png", MessageAttachment.KIND_IMAGE, new byte[]{1, 2, 3});
+        var note = persistAttachment("voice.mp3", "audio/mpeg", MessageAttachment.KIND_AUDIO, new byte[]{1, 2});
+        var clip = persistAttachment("clip.mp4", "video/mp4", MessageAttachment.KIND_VIDEO, new byte[]{1, 2, 3, 4});
+
+        assertEquals("what's in these?\n[The image above is in your workspace at \"" + workspacePath(shot)
+                + "\"]\n[The audio above is in your workspace at \"" + workspacePath(note)
+                + "\"]\n[The video sent here is in your workspace at \"" + workspacePath(clip) + "\"]",
+                fileTurnText(MediaAccess.forTurn(agent, tools("web_search"))));
+        assertEquals("what's in these?\n[The image above is in your workspace at \"" + workspacePath(shot)
+                + "\" — use that path with the printer, documents or filesystem tools]"
+                + "\n[The audio above is in your workspace at \"" + workspacePath(note)
+                + "\" — use that path with the documents, filesystem or diarize_audio tools]"
+                + "\n[The video sent here is in your workspace at \"" + workspacePath(clip)
+                + "\" — use that path with the documents or filesystem tools]",
+                fileTurnText(MediaAccess.forTurn(agent, tools("filesystem"))));
+    }
+
+    @Test
+    void aVideoDeletedFromTheWorkspaceIsNotSaidToBeThere() throws Exception {
+        var gone = persistAttachment("gone.mp4", "video/mp4", MessageAttachment.KIND_VIDEO, new byte[]{1, 2, 3, 4});
+        var kept = persistAttachment("kept.mp4", "video/mp4", MessageAttachment.KIND_VIDEO, new byte[]{1, 2, 3, 4});
+
+        assertTrue(AttachmentService.markDeleted(gone));
+
+        assertEquals("what's in these?\n[The video sent here is in your workspace at \"" + workspacePath(kept)
+                + "\" — use that path with the documents or filesystem tools]", fileTurnText(MediaAccess.ALL));
     }
 
     @Test

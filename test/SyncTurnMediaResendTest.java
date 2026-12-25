@@ -432,7 +432,8 @@ class SyncTurnMediaResendTest extends UnitTest {
 
         assertEquals("Seen.", runSync(convo).response());
         assertEquals(2, bodies.size());
-        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + imagePathNote(both), mediaText(bodies.get(0)));
+        assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + "\n[The image above is in your workspace at \""
+                + workspacePath(both, MessageAttachment.KIND_IMAGE) + "\"]", mediaText(bodies.get(0)));
         assertEquals(PICTURE_QUESTION + CANNOT_OPEN_DOCUMENT + captionBlock(both), mediaText(bodies.get(1)));
     }
 

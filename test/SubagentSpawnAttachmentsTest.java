@@ -641,6 +641,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
                 {"task":"Describe the picture.","attachments":null}""", spawnOf(TASK, List.of()))) {
             var result = completed(spawn(chat, FILE_TOOLS, args));
 
+            assertEquals(TASK, textSent(requests.getLast()), args);
             assertEquals(List.of(), parts(requests.getLast()).toList(), args);
             assertEquals(List.of(), namesOf(childConversation(result)), args);
         }
@@ -848,11 +849,30 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
 
     @Test
     void theToolOffersTheArgumentAsAListOfStrings() {
-        var properties = (Map<?, ?>) new SubagentSpawnTool().parameters().get("properties");
-        var attachments = (Map<?, ?>) properties.get("attachments");
+        assertListOfStrings(field(new SubagentSpawnTool().parameters(), "attachments"));
+    }
 
-        assertEquals("array", attachments.get("type"));
-        assertEquals(Map.of("type", "string"), attachments.get("items"));
+    @Test
+    void theToolOffersEachBatchEntryAsAnObjectWithItsOwnFiles() {
+        var tasks = field(new SubagentSpawnTool().parameters(), "tasks");
+        var entry = (Map<?, ?>) tasks.get("items");
+
+        assertEquals("array", tasks.get("type"));
+        assertEquals("object", entry.get("type"));
+        assertEquals(Set.of("task", "label", "attachments"), ((Map<?, ?>) entry.get("properties")).keySet());
+        assertEquals(List.of("task"), entry.get("required"));
+        assertEquals("string", field(entry, "task").get("type"));
+        assertEquals("string", field(entry, "label").get("type"));
+        assertListOfStrings(field(entry, "attachments"));
+    }
+
+    private static Map<?, ?> field(Map<?, ?> object, String name) {
+        return (Map<?, ?>) ((Map<?, ?>) object.get("properties")).get(name);
+    }
+
+    private static void assertListOfStrings(Map<?, ?> field) {
+        assertEquals("array", field.get("type"));
+        assertEquals(Map.of("type", "string"), field.get("items"));
     }
 
     // --- the spawn ---

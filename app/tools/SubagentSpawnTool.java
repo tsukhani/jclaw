@@ -345,11 +345,23 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         var props = new LinkedHashMap<String, Object>();
         props.put("task", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION, "Instruction for the child subagent (required unless you pass 'tasks' for a batch)"));
+        // executeBatch takes a plain string as a task too, but the schema offers the object alone: only an object can
+        // name files, and no tool here asks a provider to handle a union of types.
         props.put(ARG_TASKS, Map.of(SchemaKeys.TYPE, SchemaKeys.ARRAY,
-                SchemaKeys.ITEMS, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING),
+                SchemaKeys.ITEMS, Map.of(SchemaKeys.TYPE, SchemaKeys.OBJECT,
+                        SchemaKeys.PROPERTIES, Map.of(
+                                "task", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
+                                        SchemaKeys.DESCRIPTION, "Instruction for this child"),
+                                FIELD_LABEL, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
+                                        SchemaKeys.DESCRIPTION, "Optional short display name for this child"),
+                                SubagentAttachments.ARG_ATTACHMENTS, Map.of(SchemaKeys.TYPE, SchemaKeys.ARRAY,
+                                        SchemaKeys.ITEMS, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING),
+                                        SchemaKeys.DESCRIPTION, "Optional files for this child alone, in place of the "
+                                                + "shared 'attachments'")),
+                        SchemaKeys.REQUIRED, List.of("task")),
                 SchemaKeys.DESCRIPTION,
-                "BATCH FAN-OUT: an array of task strings (or {task, label, attachments} objects) to run as async "
-                        + "subagents IN PARALLEL from one call (provide this INSTEAD of 'task'). Returns {run_ids:[...]} "
+                "BATCH FAN-OUT: an array of {task, label, attachments} objects to run as async subagents "
+                        + "IN PARALLEL from one call (provide this INSTEAD of 'task'). Returns {run_ids:[...]} "
                         + "immediately; collect them all with ONE subagent_yield using runIds (or "
                         + "all=true). Session mode only."));
         props.put(FIELD_LABEL, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,

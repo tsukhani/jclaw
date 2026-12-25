@@ -1400,7 +1400,7 @@ class ToolImageTurnTest extends UnitTest {
     private void assertADeletedClipReachesTheNextModelAsANote(Engine engine, Conversation convo, String next, boolean alone)
             throws Exception {
         var picture = seedPicture(convo);
-        addClip(convo, CLIP, CLIP_SUMMARY);
+        var clipNote = clipNote(addClip(convo, CLIP, CLIP_SUMMARY));
         if (alone) {
             Tx.run(() -> {
                 MessageAttachment upload = MessageAttachment.find("storagePath like ?1", "%" + picture).first();
@@ -1422,9 +1422,9 @@ class ToolImageTurnTest extends UnitTest {
         var asked = new JsonObject();
         asked.addProperty("role", "user");
         if (alone) {
-            asked.addProperty("content", PICTURE_QUESTION + "\n\n" + CLIP_NOT_VIEWED);
+            asked.addProperty("content", PICTURE_QUESTION + clipNote + "\n\n" + CLIP_NOT_VIEWED);
         } else {
-            asked = withNote(pictureAsPixels(picture), PICTURE_NOT_VIEWED);
+            asked = withNote(endingWith(pictureAsPixels(picture), clipNote), PICTURE_NOT_VIEWED);
             var note = new JsonObject();
             note.addProperty("type", "text");
             note.addProperty("text", CLIP_NOT_VIEWED);
@@ -2133,21 +2133,24 @@ class ToolImageTurnTest extends UnitTest {
         inner.addProperty("data", Base64.getEncoder().encodeToString(RECORDING));
         inner.addProperty("format", "mp3");
         audio.add("input_audio", inner);
-        return userParts(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording.path()
-                + "\" — use that path with the documents, filesystem or diarize_audio tools]", audio);
+        return userParts(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording.path() + "\"]",
+                audio);
     }
 
     /** What ends the text of the message the clip {@code clipId} came with, whatever form the clip is sent in. */
     private static String clipNote(Long clipId) {
         String stored = Tx.run(() -> ((MessageAttachment) MessageAttachment.findById(clipId)).storagePath);
-        return "\n[The video sent here is in your workspace at \"" + stored.substring(stored.indexOf('/') + 1)
-                + "\" — use that path with the documents or filesystem tools]";
+        return "\n[The video sent here is in your workspace at \"" + stored.substring(stored.indexOf('/') + 1) + "\"]";
     }
 
     /** {@code question}, whose text is its first part, as it is sent when the clip {@code clipId} came with it. */
     private static JsonObject besideClip(JsonObject question, Long clipId) {
+        return endingWith(question, clipNote(clipId));
+    }
+
+    private static JsonObject endingWith(JsonObject question, String note) {
         var text = question.getAsJsonArray("content").get(0).getAsJsonObject();
-        text.addProperty("text", text.get("text").getAsString() + clipNote(clipId));
+        text.addProperty("text", text.get("text").getAsString() + note);
         return question;
     }
 
@@ -2216,8 +2219,7 @@ class ToolImageTurnTest extends UnitTest {
         var url = new JsonObject();
         url.addProperty("url", "data:image/png;base64,AAECAwQFBgc=");
         image.add("image_url", url);
-        return userParts(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
-                + "\" — use that path with the printer, documents or filesystem tools]", image);
+        return userParts(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture + "\"]", image);
     }
 
     private static JsonObject pictureAsCaption(String picture) {

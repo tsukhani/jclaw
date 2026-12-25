@@ -242,8 +242,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
             assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
             assertEquals("from per-token", harness.completed.get());
-            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
-                    + "\" — use that path with the printer, documents or filesystem tools]", "image_url"),
+            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture + "\"]",
+                    "image_url"),
                     questionParts(subscriptionBodies.getFirst(), PICTURE_QUESTION), "the model with vision got the pixels");
             assertEquals(List.of(PICTURE_QUESTION + "\n\n[Image description: " + PICTURE_CAPTION + " (auto-generated — "
                     + "you cannot read the image contents directly, so treat this description as your own observation of "
@@ -268,8 +268,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
 
             assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
             assertEquals("from per-token", harness.completed.get());
-            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording
-                    + "\" — use that path with the documents, filesystem or diarize_audio tools]", "input_audio"),
+            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording + "\"]",
+                    "input_audio"),
                     questionParts(subscriptionBodies.getFirst(), RECORDING_QUESTION), "the model with audio got the audio");
             assertEquals(List.of(RECORDING_QUESTION + "\n\n[Voice note transcription: " + TRANSCRIPT + " (the audio "
                     + "file \"note.mp3\" is in your workspace at \"" + recording + "\" — manage it with the "
@@ -286,14 +286,16 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         configure("", ",\"supportsVision\":true,\"supportsVideo\":true");
         var agent = persistAgent();
         var convo = ConversationService.create(agent, "web", "u-promoted-clip");
-        seedClip(agent, convo);
+        var clip = seedClip(agent, convo);
         commit();
         try {
             var harness = streamAndAwait(agent, convo, "hello there");
 
             assertNull(harness.error.get(), () -> "the fallback should have answered: " + harness.error.get());
             assertEquals("from per-token", harness.completed.get());
-            assertEquals(List.of(message("user", CLIP_QUESTION + "\n\n" + CLIP_SUMMARY), message("assistant", "Noted."),
+            assertEquals(List.of(message("user", CLIP_QUESTION + "\n[The video sent here is in your workspace at \"" + clip
+                            + "\"]\n\n" + CLIP_SUMMARY),
+                    message("assistant", "Noted."),
                     message("user", "hello there")), afterThePromptBeforeTheClock(subscriptionBodies.getFirst()));
             assertEquals(List.of("text", "video_url"), partTypes(perTokenBodies.getFirst(), CLIP_QUESTION));
             assertEquals(dataUrl("video/mp4", CLIP_BYTES),
@@ -318,8 +320,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertEquals("from per-token", harness.completed.get());
             assertEquals(List.of("text"), partTypes(subscriptionBodies.getFirst(), PICTURE_QUESTION),
                     "the model without vision got the caption");
-            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture
-                    + "\" — use that path with the printer, documents or filesystem tools]", "image_url"),
+            assertEquals(List.of(PICTURE_QUESTION + "\n[The image above is in your workspace at \"" + picture + "\"]",
+                    "image_url"),
                     questionParts(perTokenBodies.getFirst(), PICTURE_QUESTION));
             assertEquals(dataUrl("image/png", PICTURE_BYTES),
                     mediaPart(perTokenBodies.getFirst(), PICTURE_QUESTION).getAsJsonObject("image_url").get("url").getAsString());
@@ -343,8 +345,8 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertEquals("from per-token", harness.completed.get());
             assertEquals(List.of("text"), partTypes(subscriptionBodies.getFirst(), RECORDING_QUESTION),
                     "the model without audio got the transcript");
-            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording
-                    + "\" — use that path with the documents, filesystem or diarize_audio tools]", "input_audio"),
+            assertEquals(List.of(RECORDING_QUESTION + "\n[The audio above is in your workspace at \"" + recording + "\"]",
+                    "input_audio"),
                     questionParts(perTokenBodies.getFirst(), RECORDING_QUESTION));
             assertEquals(Base64.getEncoder().encodeToString(RECORDING_BYTES),
                     mediaPart(perTokenBodies.getFirst(), RECORDING_QUESTION).getAsJsonObject("input_audio").get("data").getAsString());
@@ -456,7 +458,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
             assertEquals("from the subscription", harness.completed.get());
             assertEquals(1, subscriptionBodies.size());
             assertEquals(List.of(message("user", CLIP_QUESTION + "\n[The video sent here is in your workspace at \"" + clip
-                            + "\" — use that path with the documents or filesystem tools]\n\n" + CLIP_SUMMARY),
+                            + "\"]\n\n" + CLIP_SUMMARY),
                     message("assistant", "Noted."),
                     message("user", "hello there")), afterThePromptBeforeTheClock(subscriptionBodies.getFirst()));
         } finally {

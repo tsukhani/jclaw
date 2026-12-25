@@ -396,7 +396,7 @@ public final class VisionAudioAssembler {
         // utterance's WAV dies with its voice session, so naming it would cite a path
         // that is about to vanish.
         var mediaPaths = collectMediaPathNotes(atts, supportsAudio && !(text.isBlank() && inVoiceSession(msg)),
-                supportsVision);
+                supportsVision, access);
         var combinedText = text + fileNotes + transcriptBlocks + captionBlocks + mediaPaths;
         STORED_TEXT.put(combinedText, text.length());
 
@@ -633,11 +633,15 @@ public final class VisionAudioAssembler {
      * Never the original filename — {@code mixedAttachmentsEmitOrderedContentParts} pins that a
      * natively-carried file's name stays out of the text part; the stored leaf is a
      * UUID, so the path itself is safe.
+     *
+     * <p>A turn with no tool that opens files gets the path alone, which the owner's can still hand to a subagent. A
+     * file deleted from the workspace keeps its row, and gets no note.
      */
-    private static String collectMediaPathNotes(List<MessageAttachment> atts,
-                                                boolean includeAudio, boolean includeImage) {
+    private static String collectMediaPathNotes(List<MessageAttachment> atts, boolean includeAudio,
+                                                boolean includeImage, MediaAccess access) {
         var notes = new StringBuilder();
         for (var a : atts) {
+            if (a.deleted) continue;
             String file;
             String tools;
             if (a.isImage() && includeImage) {
@@ -653,8 +657,9 @@ public final class VisionAudioAssembler {
                 continue;
             }
             notes.append("\n[The ").append(file).append(" is in your workspace at \"")
-                    .append(AttachmentService.workspaceRelativePath(a))
-                    .append("\" — use that path with the ").append(tools).append(" tools]");
+                    .append(AttachmentService.workspaceRelativePath(a)).append('"');
+            if (access.filesOpenable()) notes.append(" — use that path with the ").append(tools).append(" tools");
+            notes.append(']');
         }
         return notes.toString();
     }
