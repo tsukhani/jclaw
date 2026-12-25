@@ -212,9 +212,9 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         var agent = agent();
         var conversation = conversation(agent, "web");
         var workspace = Files.createDirectories(AgentService.workspacePath(agent.name));
-        var fifo = ToolImagesTest.fifo(workspace.resolve(ToolImages.FOLDER));
+        var fifo = FifoFixture.make(workspace.resolve(ToolImages.FOLDER));
 
-        var events = ToolImagesTest.withoutWaitingOn(fifo, () -> EventLogger.captureForTest(
+        var events = FifoFixture.withoutWaitingOn(fifo, () -> EventLogger.captureForTest(
                 () -> Tx.run(() -> ConversationService.deleteByIds(List.of(conversation)))));
 
         assertEquals(0L, (long) Tx.run(() -> Conversation.count("id = ?1", conversation)));
@@ -222,7 +222,7 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
                 + "/tool-images: tool-images is not a folder"), events.stream()
                 .filter(e -> "WARN".equals(e.level()) && e.message().startsWith("The images of the deleted"))
                 .map(EventLogger.Captured::message).toList());
-        assertTrue(ToolImagesTest.isFifo(fifo));
+        assertTrue(FifoFixture.isFifo(fifo));
     }
 
     @Test
