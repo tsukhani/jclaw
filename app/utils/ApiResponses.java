@@ -140,6 +140,7 @@ public final class ApiResponses {
     public static final String POOL_UNAVAILABLE = "pool_unavailable";
     public static final String IO_ERROR = "io_error";
     public static final String SEARCH_FAILED = "search_failed";
+    public static final String SEARCH_INDEX_REBUILDING = "search_index_rebuilding";
 
     private static final Gson GSON = GsonHolder.GSON;
     private static final String LOG_CATEGORY = "api";

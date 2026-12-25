@@ -1,7 +1,6 @@
 package services.search;
 
 import com.google.errorprone.annotations.MustBeClosed;
-import memory.MemoryReembedService;
 import models.TaskRunMessage;
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
@@ -20,23 +19,18 @@ import org.apache.lucene.util.BytesRef;
 import org.jspecify.annotations.Nullable;
 import play.db.jpa.JPA;
 import services.ConfigService;
-import services.ConversationService;
-import services.EventLogger;
 import services.Tx;
 
 import java.io.IOException;
-import java.lang.ScopedValue.CallableOp;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.function.Function;
-import java.util.function.ObjIntConsumer;
 
 /**
  * Lucene 10 backed implementation of {@link MessageSearchRepository}.
- * Owns the per-scope SearcherManager dispatch and backfill logic that
- * sits behind {@link MessageSearch}.
+ * Owns the per-scope SearcherManager dispatch that sits behind
+ * {@link MessageSearch}; {@link SearchIndexRebuild} fills the index.
  *
  * <h2>Why direct over H2.FullTextLucene</h2>
  * H2 2.3.232's {@code FullTextLucene} was compiled against Lucene 9.x
@@ -62,198 +56,10 @@ import java.util.function.ObjIntConsumer;
  */
 public final class DirectLuceneMessageSearchRepository implements MessageSearchRepository {
 
-    /**
-     * Per-scope backfill descriptor: {@code pageJpql} selects a row's id first, then the
-     * fields it indexes, for the ids after {@code :after} in id order; {@code content} and
-     * {@code agent} turn one such row into the indexed text and the owner key. One entry per
-     * {@link LuceneIndexer.Scope}; {@link #init()} drives them all through
-     * {@link #backfill(Backfiller)}.
-     */
-    private record Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
-                              Function<Object[], @Nullable String> content,
-                              @Nullable Function<Object[], String> agent) {
-        /** Most scopes carry no per-owner filter field. */
-        Backfiller(LuceneIndexer.Scope scope, String pageJpql, String countJpql,
-                   Function<Object[], @Nullable String> content) {
-            this(scope, pageJpql, countJpql, content, null);
-        }
-    }
-
-    private static final List<Backfiller> BACKFILLERS = List.of(
-            new Backfiller(LuceneIndexer.Scope.TASK_RUN_MESSAGE,
-                    "SELECT m.id, m.content FROM TaskRunMessage m WHERE m.id > :after ORDER BY m.id",
-                    "SELECT COUNT(m) FROM TaskRunMessage m",
-                    row -> (String) row[1]),
-            new Backfiller(LuceneIndexer.Scope.CONVERSATION_MESSAGE,
-                    "SELECT m.id, m.content, m.messageKind, m.metadata FROM Message m"
-                            + " WHERE m.id > :after ORDER BY m.id",
-                    "SELECT COUNT(m) FROM Message m",
-                    row -> ConversationService.searchText((String) row[1], (String) row[2], (String) row[3])),
-            new Backfiller(LuceneIndexer.Scope.TASK,
-                    "SELECT t.id, t.name, t.description FROM Task t WHERE t.id > :after ORDER BY t.id",
-                    "SELECT COUNT(t) FROM Task t",
-                    row -> taskContent((String) row[1], (String) row[2])),
-            new Backfiller(LuceneIndexer.Scope.SUBAGENT_RUN,
-                    "SELECT r.id, r.label, r.outcome FROM SubagentRun r WHERE r.id > :after ORDER BY r.id",
-                    "SELECT COUNT(r) FROM SubagentRun r",
-                    row -> subagentRunContent((String) row[1], (String) row[2])),
-            // JCLAW-966: superseded rows are deliberately absent from the index —
-            // Memory.onIndexUpsert removes their document — so re-adding them here would
-            // spend FTS/KNN top-k slots on facts a newer version has already replaced,
-            // crowding the live version out of the k window entirely.
-            new Backfiller(LuceneIndexer.Scope.MEMORY,
-                    "SELECT m.id, m.text, m.agent.id FROM Memory m"
-                            + " WHERE m.supersededAt IS NULL AND m.id > :after ORDER BY m.id",
-                    "SELECT COUNT(m) FROM Memory m WHERE m.supersededAt IS NULL",
-                    row -> (String) row[1], row -> String.valueOf(row[2])));
-
-    /** About 4 MB of text a page, and 200 pages, at the 2 KB a message averaged on a 400,000-message install (JF-899). */
-    private static final int BACKFILL_PAGE_SIZE = 2_000;
-
     /** {@inheritDoc} */
     @Override
     public void init() throws IOException {
-        LuceneIndexer.open();
-        // An empty or short index (first boot, or an operator wiped data/jclaw-lucene/) is
-        // backfilled from the JPA store, which is slow on a large transcript history.
-        // JCLAW-1052: an analyzer change re-tokenizes every document, and the count
-        // comparison below does not move. Without this the old index keeps answering
-        // with the previous tokenization, so the new query terms match nothing and search
-        // degrades silently instead of failing.
-        boolean analyzerChanged = !LuceneIndexer.ANALYZER_GENERATION
-                .equals(ConfigService.get(ANALYZER_GENERATION_KEY));
-        boolean messageTextChanged = !MESSAGE_TEXT_GENERATION.equals(ConfigService.get(MESSAGE_TEXT_GENERATION_KEY));
-        // JCLAW-961: a deficit rebuilds rather than gating on an empty index — a hard kill
-        // loses up to one commit interval of writes, and those rows would otherwise sit in
-        // the database and on the UI while being permanently invisible to search. Re-running
-        // over already-indexed rows is harmless: upsert keys on the id term.
-        for (var b : BACKFILLERS) {
-            long docs = LuceneIndexer.docCount(b.scope());
-            long rows = rowCount(b);
-            // JCLAW-1064: a surplus is rows deleted without their doc evicted, because a
-            // cascade delete never fires @PostRemove. upsert only adds, so those docs
-            // survive a backfill and go on answering queries — clear and rebuild instead.
-            // MEMORY is exempt from the trigger, not just the clear: its rebuild restores
-            // text but not KNN vectors, and an upsert-only pass can never settle a surplus,
-            // so including it would drop the vector leg and re-prompt on every boot.
-            boolean purgeSurplus = docs > rows && b.scope() != LuceneIndexer.Scope.MEMORY;
-            boolean textChanged = messageTextChanged && b.scope() == LuceneIndexer.Scope.CONVERSATION_MESSAGE;
-            if (!analyzerChanged && !textChanged && docs >= rows && !purgeSurplus) continue;
-            if (purgeSurplus) LuceneIndexer.clear(b.scope());
-            backfill(b);
-            if (b.scope() == LuceneIndexer.Scope.MEMORY) {
-                MemoryReembedService.invalidateBackfillMarker();
-            }
-        }
-        if (analyzerChanged) {
-            ConfigService.set(ANALYZER_GENERATION_KEY, LuceneIndexer.ANALYZER_GENERATION);
-            EventLogger.info("search", null, null,
-                    "Search index rebuilt for analyzer generation %s"
-                            .formatted(LuceneIndexer.ANALYZER_GENERATION));
-        }
-        if (messageTextChanged) ConfigService.set(MESSAGE_TEXT_GENERATION_KEY, MESSAGE_TEXT_GENERATION);
-    }
-
-    /** Records which analyzer the on-disk index was written with. */
-    private static final String ANALYZER_GENERATION_KEY = "search.lucene.analyzerGeneration";
-
-    /**
-     * Bumped whenever the text {@link LuceneIndexer.Scope#CONVERSATION_MESSAGE} indexes for a row changes. Stored in
-     * config; a mismatch at boot rebuilds that scope alone, which the row-count check cannot see the need for. An
-     * analyzer change rebuilds every scope, MEMORY's vectors lost with it, so a change to one scope's text does not
-     * borrow its generation. {@code operator-words-1}: a steered Ask is indexed by the request it framed, not the
-     * framing (JF-919).
-     */
-    private static final String MESSAGE_TEXT_GENERATION = "operator-words-1";
-
-    private static final String MESSAGE_TEXT_GENERATION_KEY = "search.lucene.messageTextGeneration";
-
-    private static long rowCount(Backfiller b) {
-        return Tx.run(() -> (Long) JPA.em().createQuery(b.countJpql()).getSingleResult());
-    }
-
-    /**
-     * Bulk indexing helper for one {@link Backfiller} descriptor. Reads the
-     * scope's rows a page at a time by id, one Tx per page, upserts each row,
-     * and logs the count when it's positive. Empty JPA tables produce zero log
-     * lines so fresh installs stay quiet.
-     *
-     * <p>Pages of columns, never entities (JF-899): the whole table read as
-     * entities ran a 2 GB heap out of memory at start, and each Tx here joins the
-     * start job's transaction, so a managed row would stay in the heap until the
-     * start ends.
-     *
-     * <p>The per-row {@link LuceneIndexer#upsert} no longer fsyncs, so the
-     * whole loop is committed ONCE per scope at the end via
-     * {@link LuceneIndexer#commit(LuceneIndexer.Scope)} — backfilling
-     * thousands of rows pays one fsync instead of one per row.
-     */
-    private static void backfill(Backfiller b) {
-        var probe = BACKFILL_PROBE.isBound() ? BACKFILL_PROBE.get() : null;
-        int pageSize = probe != null ? probe.pageSize() : BACKFILL_PAGE_SIZE;
-        long after = Long.MIN_VALUE;
-        long total = 0;
-        List<Object[]> page;
-        do {
-            page = readPage(b, after, pageSize);
-            if (probe != null) probe.onPage().accept(b.scope(), page.size());
-            for (var row : page) {
-                after = (Long) row[0];
-                LuceneIndexer.upsert(b.scope(), after, b.content().apply(row),
-                        b.agent() != null ? b.agent().apply(row) : null);
-            }
-            total += page.size();
-        } while (page.size() == pageSize);
-        if (total > 0) {
-            LuceneIndexer.commit(b.scope());
-            EventLogger.info("search", null, null,
-                    "Lucene index backfilled: scope=%s rows=%d"
-                            .formatted(b.scope().name(), total));
-        }
-    }
-
-    private static List<Object[]> readPage(Backfiller b, long after, int pageSize) {
-        return Tx.run(() -> JPA.em().createQuery(b.pageJpql(), Object[].class)
-                .setParameter("after", after)
-                .setMaxResults(pageSize)
-                .getResultList());
-    }
-
-    private record BackfillProbe(int pageSize, ObjIntConsumer<LuceneIndexer.Scope> onPage) {}
-
-    private static final ScopedValue<BackfillProbe> BACKFILL_PROBE = ScopedValue.newInstance();
-
-    /**
-     * Test seam: a rebuild on this thread inside {@code body} reads {@code pageSize} rows a query
-     * and hands {@code onPage} each query's scope and row count. {@code CapabilityRulesTest} fails
-     * the build if anything in {@code app/} calls it.
-     */
-    public static <T, X extends Throwable> T callWithBackfillPagesForTest(
-            int pageSize, ObjIntConsumer<LuceneIndexer.Scope> onPage, CallableOp<T, X> body) throws X {
-        if (pageSize <= 0) throw new IllegalArgumentException("pageSize must be positive: " + pageSize);
-        return ScopedValue.where(BACKFILL_PROBE, new BackfillProbe(pageSize, onPage)).call(body);
-    }
-
-    /**
-     * Virtual-document content for {@link models.Task} — concatenates
-     * the two operator-facing free-text fields into one indexed string.
-     * Null fields contribute the empty string; the join uses a single
-     * space so adjacent words from different fields don't accidentally
-     * fuse into one stemmed token.
-     */
-    static String taskContent(@Nullable String name, @Nullable String description) {
-        return (name != null ? name : "") + " " + (description != null ? description : "");
-    }
-
-    /**
-     * Virtual-document content for {@link models.SubagentRun} — same
-     * pattern as {@link #taskContent}: {@code label} + space +
-     * {@code outcome}. {@code outcome} is null while the run is RUNNING,
-     * which is fine — it gets indexed once when the announce-VT writes
-     * the terminal outcome and the entity's @PostUpdate hook fires.
-     */
-    static String subagentRunContent(@Nullable String label, @Nullable String outcome) {
-        return (label != null ? label : "") + " " + (outcome != null ? outcome : "");
+        SearchIndexRebuild.prepare();
     }
 
     /** {@inheritDoc} */

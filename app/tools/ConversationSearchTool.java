@@ -14,6 +14,7 @@ import services.TimezoneResolver;
 import services.Tx;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
+import services.search.SearchIndexRebuild;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -188,17 +189,23 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
         var ownerTurn = ConversationToolReach.ownerTurn();
         if (!ownerTurn && current == null) return NO_CONVERSATION_IN_PROGRESS;
 
+        // Before the search: a rebuild that ends between the two leaves a needless line, not a false "nothing matched".
+        var note = SearchIndexRebuild.state().agentNote(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
         List<Long> hitIds;
         try {
             hitIds = MessageSearch.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, query, LUCENE_WINDOW);
         } catch (IOException e) {
             return "Error: conversation search is unavailable (" + e.getMessage() + ").";
         }
-        if (hitIds.isEmpty()) return "No messages matched \"" + query + "\".";
-
         final var agentId = callingAgent.id;
         final int cap = limit;
-        return Tx.run(() -> render(query, readable(hitIds, agentId, current, includeCurrent, ownerTurn), hitIds, cap));
+        var answer = hitIds.isEmpty() ? noMatch(query)
+                : Tx.run(() -> render(query, readable(hitIds, agentId, current, includeCurrent, ownerTurn), hitIds, cap));
+        return note == null ? answer : answer + "\n\n" + note;
+    }
+
+    private static String noMatch(String query) {
+        return "No messages matched \"" + query + "\".";
     }
 
     /**
@@ -240,7 +247,7 @@ public class ConversationSearchTool implements ToolRegistry.Tool {
 
     /** Restore Lucene's relevance order, which the SQL round-trip does not preserve. */
     private static String render(String query, List<Message> rows, List<Long> order, int limit) {
-        if (rows.isEmpty()) return "No messages matched \"" + query + "\".";
+        if (rows.isEmpty()) return noMatch(query);
         var byId = new LinkedHashMap<Long, Message>();
         for (var m : rows) byId.put(m.id, m);
 

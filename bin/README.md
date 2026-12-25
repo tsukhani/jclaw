@@ -814,26 +814,32 @@ The proportions are one heavy operator's: 755,000 of that install's 761,000 comp
 8 for each of its messages, where a customer-service agent on it wrote 0.5. The seeded tables a release has not
 changed since the base add disk and seed time, but no schema work.
 
-The SQL writes past the search index, so the first boot also rebuilds every search scope from the database, as a
+The SQL writes past the search index, so the candidate also rebuilds every search scope from the database, as a
 real install does only after a hard kill left its index short, or once its index was deleted or its codec changed.
-The leg therefore tests the worst first boot after an upgrade, not the usual one.
+The leg therefore tests the worst first boot after an upgrade, not the usual one. Since JF-900 only the memories are
+indexed before JClaw answers; the real start rebuilds the rest after it, and the AOT training boot none of it. The leg
+waits up to 10 min for that rebuild to end, so that stopping the candidate does not cut it short.
 
 The seed must leave nothing a live install never holds. An early seed's rollup was 10,000 events short of its
 metrics, so the first boot rebuilt the rollup in 2.6 million groups beside the search rebuild's 400,000 messages,
 and ran out of its 2 GB heap (2026-12-08; the heap dump's histogram showed both). The leg now refuses a seed whose
 rollup does not count each metric once. The search rebuild's own share is JF-899.
 
-It fails at the upgrade step on two counts:
+It fails when the search index's rebuild fails or does not end in those 10 min, and at the upgrade step on two
+counts:
 - **A start that does not answer in 240 s**, naming the rollback.
 - **A failed AOT training boot**, quoting its last lines. `jclaw.sh` starts on without the cache when that boot
   dies, and the real start then redoes its one-time work inside its own limit: a run that ran out of heap there
   still passed, at 121 s.
 
-The last line prints each boot's time, with its schema and startup-job shares from Play's `Started in` line.
+The last line prints each boot's time, with its schema and startup-job shares from Play's `Started in` line. An
+earlier one prints the real start's time, how long the search index's rebuild took after it, and their sum, about what a
+start that waits for the rebuild takes, as every start did before JF-900.
 The leg needs about 10.4 GB of scratch at its peak (measured): the 3.5 GB database, H2's table copy within it, and
 the upgrade's backup of it.
 
-Measured on this Mac on 2026-12-09 in two runs, upgrading v1.0.37 to `main`, which opens H2 with a 64 MB page cache:
+Measured on this Mac on 2026-12-09, before JF-900, in two runs upgrading v1.0.37 to `main`, which opens H2 with a 64 MB
+page cache:
 - **The seed** took 59 s and 51 s, and left 3.5 GB on disk.
 - **The upgrade** took 65 s and 72 s.
   - The first boot after it, the AOT training boot, took 38.8 s and 47.7 s of the 120 s it is allowed: 22.9 s and

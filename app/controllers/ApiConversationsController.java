@@ -562,6 +562,7 @@ public class ApiConversationsController extends Controller {
     @SuppressWarnings("java:S1168") // null vs empty-list is a deliberate tri-state: null = "no q filter"; empty = "matched nothing, render zero rows"; non-empty = "narrow" (see listConversations)
     private static @Nullable List<Long> ftsConversationIds(String q) {
         if (q == null || q.isBlank()) return null;
+        ApiSearchController.noteShortIndex(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
         try {
             var convIds = searchConversationIds(q);
             return convIds.isEmpty() ? List.of() : convIds;
@@ -1368,6 +1369,7 @@ public class ApiConversationsController extends Controller {
             }
             List<Long> ftsIds = null;
             if (q != null) {
+                ApiSearchController.refuseDeleteWhileRebuilding(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
                 try {
                     ftsIds = searchConversationIds(q);
                 } catch (IOException e) {
@@ -1377,7 +1379,7 @@ public class ApiConversationsController extends Controller {
                     // operator counted before confirming.
                     ApiResponses.errorAndLog(e, 503, ApiResponses.SEARCH_FAILED,
                             "Search is unavailable, so the scope of this delete cannot be "
-                                    + "resolved. Retry, or drop the q: filter.");
+                                    + "resolved. Retry.");
                     return;
                 }
             }

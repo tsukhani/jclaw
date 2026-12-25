@@ -105,7 +105,7 @@ For channel webhooks, the prelude changes: `WebhookXController.webhook` → veri
 
 Play `@Every`/`@OnApplicationStart` jobs (task *execution* is owned by db-scheduler, not a custom poller):
 - **Scheduling bootstrap** — `DbSchedulerBootstrapJob` / `DbSchedulerSchemaInitJob` wire db-scheduler; `LostTaskScanJob` / `OrphanReArmJob` recover orphaned runs.
-- **Search** — `FullTextSearchInitJob` opens the Lucene indices at boot; `ShutdownJob` commits + closes them on stop.
+- **Search** — `FullTextSearchInitJob` opens the Lucene indices at boot and rebuilds a short memory index; `SearchIndexRebuildJob` rebuilds the other short ones once JClaw answers; `ShutdownJob` commits + closes them on stop.
 - **Cleanup** — `TaskCleanupJob`, `EventLogCleanupJob` (+`EventLogFlushJob`), `LatencyMetric*Job`, `ConversationQueueEvictionJob`, `BrowserCleanupJob`, `SubagentOrphanRecoveryJob`.
 - **Startup/probes** — `DefaultConfigJob` (seeds `Config` + main agent), `ToolRegistrationJob`, `McpStartupJob`, `TokenizerCalibrationJob`, plus reachability probes (`OllamaLocalProbeJob`, `LmStudioProbeJob`, `TesseractProbeJob`) and a price refresh job (`LiteLlmPriceRefreshJob`).
 
@@ -162,7 +162,7 @@ Agent-behaviour datasets in `evals/suites/<id>.json` with deterministic pass cri
 ## Known constraints & caveats
 
 - `jpa.ddl=update` is used in production (explicit tradeoff — H2 file storage). Column-type changes and renames still need manual intervention.
-- The Lucene index is derived from DB rows (re-backfilled on boot); a hard crash can lose at most one commit-interval (`jclaw.search.commitIntervalSeconds`, default 30s) of unsynced segments.
+- The Lucene index is derived from DB rows (a short one is rebuilt after a boot); a hard crash can lose at most one commit-interval (`jclaw.search.commitIntervalSeconds`, default 30s) of unsynced segments.
 - `ConversationQueue` state is in-process only — multi-instance deployment would need external coordination.
 - In-memory latency metrics reset on JVM restart — intentional; not a Prometheus backend.
 - Caffeine L2 cache is in-process — fine for the single-process install; multi-pod would need a distributed JCache provider.

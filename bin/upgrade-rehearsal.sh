@@ -286,6 +286,25 @@ boot_times() {
         | paste -s -d ';' - || true
 }
 
+# The seed writes past the search index, so the candidate rebuilds it once it answers (JF-900). Waits for the end, then
+# prints that start's time beside the time of one that waits for the rebuild, as every start did before.
+search_rebuild() {
+    local ended="" start_ms took
+    for _ in $(seq 1 600); do
+        ended=$(boot_log | grep -m 1 -E 'Search index rebuild (finished|failed in)' || true)
+        [[ -z "$ended" ]] || break
+        sleep 1
+    done
+    [[ -n "$ended" ]] || fail "the search index was not rebuilt within 10 min of the start"
+    took=$(sed -n -E 's/.*Search index rebuild finished: rows=[0-9]+ in ([0-9]+) s.*/\1/p' <<< "$ended")
+    [[ -n "$took" ]] || fail "the search index was not rebuilt: $ended"
+    # The last start's: the one before it is the AOT training run, which leaves the rebuild to the real start.
+    start_ms=$(boot_log | sed -n -E 's/.*Started in ([0-9]+) ms.*/\1/p' | tail -n 1)
+    [[ -n "$start_ms" ]] || fail "the upgraded boot logged no Started in line"
+    say "The start took $start_ms ms and the search index's rebuild $took s after it (${ended##*finished: }):" \
+        "a start that waits for the rebuild takes about $((start_ms + took * 1000)) ms."
+}
+
 if $large; then
     step="finding the oldest release"
     prev=${JCLAW_REHEARSAL_LARGE_BASE:-}
@@ -366,6 +385,11 @@ wait_ready "$candidate"
 # Hibernate logs a failed schema update and boots on regardless, so its log says what /api/status cannot.
 migration=$(ddl_failure)
 [[ -z "$migration" ]] || fail "the upgraded boot logged a failed schema change: $migration"
+
+if $large; then
+    step="waiting for the search index's rebuild"
+    search_rebuild
+fi
 
 step="reading back what $prev stored"
 if $large; then read_back_history; else read_back_api; fi

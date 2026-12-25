@@ -11,6 +11,7 @@ import models.TaskRunMessage;
 import org.jspecify.annotations.Nullable;
 import play.mvc.Controller;
 import play.mvc.With;
+import services.search.LuceneIndexer;
 import services.search.MessageSearch;
 import services.search.SearchSnippet;
 import utils.ApiResponses;
@@ -93,6 +94,7 @@ public class ApiTaskSearchController extends Controller {
         if (q == null || q.isBlank()) {
             renderJSON("[]");
         }
+        ApiSearchController.noteShortIndex(LuceneIndexer.Scope.TASK_RUN_MESSAGE);
         try {
             var hits = scoped == null
                     ? MessageSearch.search(q, effectiveLimit)

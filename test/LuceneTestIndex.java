@@ -1,5 +1,6 @@
 import com.google.errorprone.annotations.MustBeClosed;
 import services.search.LuceneIndexer;
+import services.search.SearchIndexRebuild;
 
 /**
  * Opens, wipes and closes the Lucene index around a test (JCLAW-428). The index is process-global, one
@@ -15,7 +16,8 @@ import services.search.LuceneIndexer;
  *       the Lucene path, where they find nothing (JCLAW-737).</li>
  * </ul>
  *
- * <p>{@link #release()} closes the index in {@code @AfterEach}, for both modes.
+ * <p>{@link #release()} closes the index in {@code @AfterEach}, for both modes, and forgets any rebuild, whose state is
+ * as global as the index.
  */
 public final class LuceneTestIndex {
 
@@ -45,6 +47,7 @@ public final class LuceneTestIndex {
      * {@code @BeforeEach} fails. Idempotent.
      */
     public static void release() {
+        SearchIndexRebuild.resetForTest();
         if (LuceneIndexer.isOpen()) {
             LuceneIndexer.close();
         }

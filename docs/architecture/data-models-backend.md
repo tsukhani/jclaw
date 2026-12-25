@@ -104,7 +104,7 @@ String-backed (stored as VARCHAR): `MessageRole` (user/assistant/tool/system), `
 
 ## Search-index integration (Lucene 10)
 
-`Message`, `Task`, `TaskRunMessage`, `Memory`, and `SubagentRun` sync to per-scope Lucene indexes via JPA `@PostPersist`/`@PostUpdate`/`@PostRemove` hooks (failures are logged, never abort the JPA transaction). The index lives under `data/jclaw-lucene/<scope>/` and is re-backfilled from DB rows on boot. Status/type filters use SQL `=`.
+`Message`, `Task`, `TaskRunMessage`, `Memory`, and `SubagentRun` sync to per-scope Lucene indexes via JPA `@PostPersist`/`@PostUpdate`/`@PostRemove` hooks (failures are logged, never abort the JPA transaction). The index lives under `data/jclaw-lucene/<scope>/` and, when short, is rebuilt from DB rows after a boot. Status/type filters use SQL `=`.
 
 ## Migration policy
 

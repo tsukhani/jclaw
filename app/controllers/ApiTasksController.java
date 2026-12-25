@@ -30,6 +30,7 @@ import services.TaskWriteService;
 import services.TimezoneResolver;
 import services.Tx;
 import services.WebDeliveryScope;
+import services.search.LuceneIndexer;
 import utils.ApiResponses;
 import utils.AppClock;
 import utils.ChannelOriginTrust;
@@ -218,6 +219,7 @@ public class ApiTasksController extends Controller {
     public static void list(String status, String type, Long agentId, String q,
                              String payloadType, String excludePayloadType,
                              Integer limit, Integer offset) {
+        if (q != null && !q.isBlank()) ApiSearchController.noteShortIndex(LuceneIndexer.Scope.TASK);
         var result = TaskListQueryService.query(status, type, RequestPrincipal.scopedAgentId(agentId), q,
                 payloadType, excludePayloadType, limit, offset);
 

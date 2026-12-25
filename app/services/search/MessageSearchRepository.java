@@ -40,8 +40,9 @@ public interface MessageSearchRepository {
      * One-time initialization. Idempotent — re-running on every boot
      * costs microseconds when the schema is already in place.
      *
-     * <p>For the Lucene backend this opens every scope's index and
-     * backfills any scope short of its table.
+     * <p>For the Lucene backend this opens every scope's index, rebuilds
+     * the memories' when it is short of its table, and marks any other
+     * short scope for {@link SearchIndexRebuild#start}.
      *
      * <p>For Postgres this is currently a no-op — the
      * {@code search_vector} column + GIN index + trigger DDL is

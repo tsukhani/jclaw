@@ -14,11 +14,12 @@ import services.search.MessageSearch;
  * <ul>
  *   <li><b>Direct Lucene 10 path (default)</b>: opens an FSDirectory
  *       under {@code data/jclaw-lucene/task_run_message/} via
- *       {@link services.search.LuceneIndexer#open}. On first boot —
- *       or any boot after the directory was wiped — backfills the
- *       index from every existing {@code TaskRunMessage} row. JPA
- *       lifecycle hooks on {@code TaskRunMessage} keep it in sync
- *       thereafter (no DB triggers involved).</li>
+ *       {@link services.search.LuceneIndexer#open}. When the index is
+ *       short of its rows, as after the directory was wiped, rebuilds
+ *       the memories' here and leaves every other part to
+ *       {@link SearchIndexRebuildJob}, once JClaw answers. JPA
+ *       lifecycle hooks keep it in sync thereafter (no DB triggers
+ *       involved).</li>
  *   <li><b>Postgres-native path</b>: opt-in via the
  *       {@code -Djclaw.search.postgres-native=true} system property
  *       when running against the Postgres dialect. Currently a

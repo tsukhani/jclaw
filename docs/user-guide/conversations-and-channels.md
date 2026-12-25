@@ -30,6 +30,8 @@ The filter bar at the top of the page accepts free-text keywords and typed keys:
 
 Tokens combine. `q:retro agent:scrum-bot channel:slack` shows Slack conversations from the scrum-bot agent whose messages mention "retro". Clear a filter chip with the **×** on it, or remove the token from the bar.
 
+JClaw keeps an index of your messages, tasks, and subagent runs, so a text search answers fast. When a start finds that index incomplete, for example after a power cut, JClaw rebuilds it from its database. You can use JClaw meanwhile. The more messages you have, the longer it takes. Until it ends, a text search on [Conversations](/conversations), [Tasks](/tasks), or [Subagents](/subagents) can miss matches, newer messages are found before older ones, and **Delete all matching** with a text search on Conversations or Subagents is refused, because it could delete more than the list shows. When you ask an agent about an earlier conversation, its search tells it that matches can be missing.
+
 ### What each row shows
 
 | Column                | Meaning                                                                              |

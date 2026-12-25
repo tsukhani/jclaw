@@ -7,6 +7,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
+import services.search.SearchIndexRebuild;
 import tools.MemoryTool;
 
 /**
@@ -125,6 +128,29 @@ class MemoryToolTest extends TransactionalUnitTest {
 
         var recalled = call("{\"action\":\"recall\",\"query\":\"NAS basement\"}");
         assertTrue(recalled.contains("basement"), recalled);
+    }
+
+    /** JF-900: nothing refills the memory index before the next start, so a miss is no proof that nothing was stored. */
+    @Test
+    void aRecallFromAnIndexThatCouldNotBeRebuiltSaysMatchesCanBeMissing() throws Exception {
+        LuceneTestIndex.openForTest();
+        seed("The user keeps the NAS in the basement");
+        JPA.em().flush();
+        LuceneIndexer.wipeForTest();
+        SearchIndexRebuild.callWithBackfillPagesForTest(10, (_, _) -> {
+            throw new IllegalStateException("no space left");
+        }, () -> {
+            new DirectLuceneMessageSearchRepository().init();
+            return null;
+        });
+        var incomplete = "\nThe search index is incomplete, so matches can be missing here. Do not take an empty result as proof "
+                + "that something does not exist.";
+
+        assertEquals("No memories matched \"zzznosuchtokenzzz\"." + incomplete,
+                call("{\"action\":\"recall\",\"query\":\"zzznosuchtokenzzz\"}"));
+        SearchIndexRebuild.resetForTest();
+        assertEquals("No memories matched \"zzznosuchtokenzzz\".",
+                call("{\"action\":\"recall\",\"query\":\"zzznosuchtokenzzz\"}"));
     }
 
     @Test

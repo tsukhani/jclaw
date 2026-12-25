@@ -19,6 +19,7 @@ import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearchTestHooks;
+import services.search.SearchIndexRebuild;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -64,6 +65,12 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     void teardown() {
         MessageSearchTestHooks.setRepository(null);
         LuceneTestIndex.release();
+    }
+
+    /** A start, then the rebuild it leaves for after JClaw answers, on this thread. */
+    private void startAndRebuild() throws IOException {
+        repo.init();
+        SearchIndexRebuild.rebuildHereForTest();
     }
 
     private Long seedMessage(String content) {
@@ -288,7 +295,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         assertTrue(repo.searchIds(LuceneIndexer.Scope.TASK_RUN_MESSAGE, "backfilltrmtoken", 10).isEmpty(),
                 "TASK_RUN_MESSAGE must be wiped before backfill");
 
-        repo.init(); // backfill fires for every now-empty scope
+        startAndRebuild(); // backfill fires for every now-empty scope
 
         var convHits = repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "backfillconvtoken", 10);
         assertEquals(1, convHits.size(), "conversation message must be backfilled");
@@ -321,7 +328,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         assertEquals(1, repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "orphandeadtoken", 10).size(),
                 "orphan doc must be searchable before init() — otherwise this proves nothing");
 
-        repo.init();
+        startAndRebuild();
 
         assertTrue(repo.searchIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "orphandeadtoken", 10).isEmpty(),
                 "init() must purge docs whose row no longer exists");
@@ -683,17 +690,17 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
 
     private static final int PAGE = 3;
 
-    /** What one {@code init()} did to a scope: the rows each of its page queries returned, and its backfill lines. */
+    /** What one start's rebuild did to a scope: the rows each of its page queries returned, and its backfill lines. */
     private record Rebuild(List<Integer> pages, List<String> logged) {}
 
-    private Rebuild initInPagesOf(int pageSize, LuceneIndexer.Scope scope) {
+    private Rebuild rebuildInPagesOf(int pageSize, LuceneIndexer.Scope scope) {
         var pages = new ArrayList<Integer>();
         var events = EventLogger.captureForTest(() -> {
             try {
-                DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest(pageSize, (s, rows) -> {
+                SearchIndexRebuild.callWithBackfillPagesForTest(pageSize, (s, rows) -> {
                     if (s == scope) pages.add(rows);
                 }, () -> {
-                    repo.init();
+                    startAndRebuild();
                     return null;
                 });
             } catch (IOException e) {
@@ -743,9 +750,9 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         LuceneIndexer.commit(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
         assertEquals(1, LuceneIndexer.docCount(LuceneIndexer.Scope.CONVERSATION_MESSAGE));
 
-        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        var rebuild = rebuildInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
-        assertEquals(List.of(0), rebuild.pages());
+        assertEquals(List.of(), rebuild.pages(), "an empty part is cleared, and is no part of the rebuild");
         assertEquals(List.of(), rebuild.logged());
         assertEquals(0, LuceneIndexer.docCount(LuceneIndexer.Scope.CONVERSATION_MESSAGE));
     }
@@ -755,7 +762,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var ids = seedConversationMessages(PAGE, "pagedonetoken");
         LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
-        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        var rebuild = rebuildInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
         assertEquals(List.of(3, 0), rebuild.pages());
         assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=3"), rebuild.logged());
@@ -767,7 +774,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var ids = seedConversationMessages(PAGE + 1, "pagedplusonetoken");
         LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
-        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        var rebuild = rebuildInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
         assertEquals(List.of(3, 1), rebuild.pages());
         assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=4"), rebuild.logged());
@@ -784,7 +791,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         var kept = seeded.stream().filter(id -> !deleted.contains(id)).toList();
         LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
-        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        var rebuild = rebuildInPagesOf(PAGE, LuceneIndexer.Scope.CONVERSATION_MESSAGE);
 
         assertEquals(List.of(3, 3, 1), rebuild.pages());
         assertEquals(List.of("Lucene index backfilled: scope=CONVERSATION_MESSAGE rows=7"), rebuild.logged());
@@ -811,7 +818,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         });
         LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
 
-        var rebuild = initInPagesOf(PAGE, LuceneIndexer.Scope.MEMORY);
+        var rebuild = rebuildInPagesOf(PAGE, LuceneIndexer.Scope.MEMORY);
 
         assertEquals(List.of(3, 2), rebuild.pages());
         assertEquals(List.of("Lucene index backfilled: scope=MEMORY rows=5"), rebuild.logged());
@@ -831,22 +838,25 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
     }
 
     @Test
-    void aRebuildInsideTheCallersTransactionLeavesNoRowManagedThere() throws Exception {
+    void aMemoryRebuildInsideTheCallersTransactionLeavesNoRowManagedThere() throws Exception {
         // The start job runs init() inside a transaction of its own, which each Tx.run in the
-        // rebuild joins: a row read as an entity would stay in its persistence context until the
+        // memories' rebuild joins: a row read as an entity would stay in its persistence context until the
         // start ends, so the whole table would sit in the heap however it was paged.
-        var ids = seedConversationMessages(PAGE + 1, "pagedmanagedtoken");
-        LuceneIndexer.clear(LuceneIndexer.Scope.CONVERSATION_MESSAGE);
+        var ids = Tx.run(() -> {
+            var agent = seedAgent("paged-managed-" + System.nanoTime());
+            return List.of(seedMemory(agent, "pagedmanagedtoken one"), seedMemory(agent, "pagedmanagedtoken two"));
+        });
+        LuceneIndexer.clear(LuceneIndexer.Scope.MEMORY);
 
         long managed = Tx.run(() -> {
             repo.init();
             return JPA.em().unwrap(Session.class).getStatistics().getEntityKeys().stream()
-                    .filter(k -> Message.class.getName().equals(((EntityKey) k).getEntityName()))
+                    .filter(k -> models.Memory.class.getName().equals(((EntityKey) k).getEntityName()))
                     .count();
         });
 
         assertEquals(0L, managed);
-        assertEquals(ids, indexedIds(LuceneIndexer.Scope.CONVERSATION_MESSAGE, "pagedmanagedtoken"));
+        assertEquals(ids, indexedIds(LuceneIndexer.Scope.MEMORY, "pagedmanagedtoken"));
     }
 
     @Test
@@ -857,7 +867,7 @@ class DirectLuceneMessageSearchRepositoryTest extends UnitTest {
         LuceneIndexer.clear(LuceneIndexer.Scope.TASK);
         LuceneIndexer.clear(LuceneIndexer.Scope.SUBAGENT_RUN);
 
-        repo.init();
+        startAndRebuild();
 
         assertEquals(List.of(taskId), indexedIds(LuceneIndexer.Scope.TASK, "nodesctasktoken"));
         assertEquals(List.of(noOutcome), repo.searchIds(LuceneIndexer.Scope.SUBAGENT_RUN, "nooutcomeruntoken", 10));

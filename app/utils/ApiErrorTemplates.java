@@ -334,7 +334,10 @@ public final class ApiErrorTemplates {
                     "Retry. If it repeats, check disk space and permissions."),
             e(ApiResponses.SEARCH_FAILED, "The search could not be completed.",
                     "Usually the full-text index rather than the query — check Logs for an index error.",
-                    "Retry the search. A persistent failure needs the index rebuilding."));
+                    "Retry the search. A persistent failure needs the index rebuilding."),
+            e(ApiResponses.SEARCH_INDEX_REBUILDING, "The delete was refused. Nothing was deleted.",
+                    "Settings > Database shows how far the rebuild has got.",
+                    "When the rebuild ends, the page runs your search again. Check the new count, then delete."));
 
     static Map<String, ErrorTemplate> templates() {
         return TEMPLATES;

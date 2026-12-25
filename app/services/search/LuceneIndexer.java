@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -58,8 +59,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@link #open()} — called once from {@code FullTextSearchInitJob}
  *       at {@code @OnApplicationStart}. Opens an FSDirectory + writer +
  *       SearcherManager per scope.</li>
- *   <li>{@link #close()} — called from {@code ShutdownJob} as one of its
- *       {@code @OnApplicationStop} fan-out components. Commits pending writes and
+ *   <li>{@link #close()} — called from {@code ShutdownJob}, through
+ *       {@link SearchIndexRebuild#closeIndex} so that no rebuild still writes, as one of
+ *       its {@code @OnApplicationStop} fan-out components. Commits pending writes and
  *       releases file locks for every scope so the next boot opens
  *       cleanly.</li>
  *   <li>{@link #upsert(Scope, long, String)} / {@link #remove(Scope, long)}
@@ -79,8 +81,8 @@ public final class LuceneIndexer {
     /**
      * The set of indexed entities JClaw maintains. Adding a new scope
      * requires (a) the corresponding entity's {@code @PostPersist} /
-     * {@code @PostUpdate} / {@code @PostRemove} hooks and (b) a backfill
-     * branch in {@code DirectLuceneMessageSearchRepository.init}.
+     * {@code @PostUpdate} / {@code @PostRemove} hooks and (b) an entry in
+     * {@code SearchIndexRebuild}'s list of parts.
      */
     public enum Scope {
         /** TaskRunMessage.content — per-fire transcript turns. */
@@ -102,13 +104,13 @@ public final class LuceneIndexer {
          * GitHub-scraped snapshot) backing the Skills page's "browse &amp;
          * import" search. UNLIKE every scope above, this one is NOT derived
          * from a JPA entity: it has no {@code @PostPersist}/{@code @PostUpdate}/
-         * {@code @PostRemove} hooks and NO backfiller in
-         * {@code DirectLuceneMessageSearchRepository}. It is (re)populated
+         * {@code @PostRemove} hooks and NO entry in
+         * {@code SearchIndexRebuild}. It is (re)populated
          * lazily by {@code StaticDumpCatalog} on the first query —
          * which downloads the upstream snapshot, {@link #clear(Scope)}s this
          * scope, and re-upserts every row keyed by its position in the loaded
          * list (so a Lucene hit's id is an index back into the in-memory
-         * snapshot). Do not add a startup backfiller for it. */
+         * snapshot). Do not rebuild it at a start. */
         SKILLS_CATALOG("skills_catalog");
 
         private final String dirName;
@@ -201,6 +203,13 @@ public final class LuceneIndexer {
     // keeps per-scope lookups O(1) array accesses without boxing or hash work.
     private static volatile Map<Scope, IndexWriter> writers = Map.of();
     private static volatile Map<Scope, SearcherManager> searchers = Map.of();
+
+    /**
+     * For each scope being rebuilt, the ids an entity hook or a delete has written or evicted since the start decided
+     * on the rebuild. Their documents are newer than any page the rebuild read, so it leaves them alone: a hook runs at
+     * flush, before its transaction commits, so a page can still hold a row whose document is already gone (JF-900).
+     */
+    private static final Map<Scope, ConcurrentHashMap<Long, Boolean>> writtenLive = new ConcurrentHashMap<>();
 
     /**
      * Seconds between periodic background commits. Search visibility comes
@@ -435,14 +444,7 @@ public final class LuceneIndexer {
         var writer = writers.get(scope);
         if (writer == null) return;
         try {
-            var doc = new Document();
-            doc.add(new StringField(ID_FIELD, String.valueOf(id), Field.Store.YES));
-            doc.add(new TextField(CONTENT_FIELD, content != null ? content : "", Field.Store.NO));
-            if (agentKey != null) doc.add(new StringField(AGENT_FIELD, agentKey, Field.Store.NO));
-            if (vector != null) {
-                doc.add(new KnnFloatVectorField(VECTOR_FIELD, vector, VectorSimilarityFunction.COSINE));
-            }
-            writer.updateDocument(new Term(ID_FIELD, String.valueOf(id)), doc);
+            writeLive(scope, id, () -> writer.updateDocument(idTerm(id), document(id, content, agentKey, vector)));
             // No per-write commit: the write is searchable via the writer-NRT
             // SearcherManager's maybeRefresh (called on every query). Durability
             // comes from the periodic commit cadence plus close(), not an fsync
@@ -451,6 +453,103 @@ public final class LuceneIndexer {
             EventLogger.warn(CATEGORY, null, null,
                     "Lucene upsert failed: scope=%s id=%d: %s"
                             .formatted(scope.name(), id, e.getMessage()));
+        }
+    }
+
+    private static Term idTerm(long id) {
+        return new Term(ID_FIELD, String.valueOf(id));
+    }
+
+    private static Document document(long id, @Nullable String content, @Nullable String agentKey,
+                                     float @Nullable [] vector) {
+        var doc = new Document();
+        doc.add(new StringField(ID_FIELD, String.valueOf(id), Field.Store.YES));
+        doc.add(new TextField(CONTENT_FIELD, content != null ? content : "", Field.Store.NO));
+        if (agentKey != null) doc.add(new StringField(AGENT_FIELD, agentKey, Field.Store.NO));
+        if (vector != null) {
+            doc.add(new KnnFloatVectorField(VECTOR_FIELD, vector, VectorSimilarityFunction.COSINE));
+        }
+        return doc;
+    }
+
+    // ─── The rebuild's own writes (SearchIndexRebuild), which throw where the live ones log ───
+
+    /** One write to a scope's {@link IndexWriter}. */
+    @FunctionalInterface
+    private interface IndexWrite {
+        void run() throws IOException;
+    }
+
+    /** From here until {@link #endRebuild}, {@link #upsertUnlessWrittenLive} skips every id written in between. */
+    static void beginRebuild(Scope scope) {
+        writtenLive.put(scope, new ConcurrentHashMap<>());
+    }
+
+    static void endRebuild(Scope scope) {
+        writtenLive.remove(scope);
+    }
+
+    /**
+     * {@code write}, remembered as {@code id}'s newest while {@code scope} is being rebuilt. {@code compute} keeps the
+     * rebuild's own write of that id out meanwhile. It locks the id's whole bin, though, so a turn saving a message also
+     * waits while the rebuild writes another id of the same bin, a flush included: 317 ms once, over 120,000 rows.
+     */
+    private static void writeLive(Scope scope, long id, IndexWrite write) throws IOException {
+        var written = writtenLive.get(scope);
+        if (written == null) {
+            write.run();
+            return;
+        }
+        unwrapping(() -> written.compute(id, (_, _) -> {
+            runUnchecked(write);
+            return Boolean.TRUE;
+        }));
+    }
+
+    /**
+     * Index a row the rebuild read, unless the id was written since {@link #beginRebuild}.
+     *
+     * @throws IOException when the write fails, or the index is closed
+     */
+    static void upsertUnlessWrittenLive(Scope scope, long id, @Nullable String content, @Nullable String agentKey)
+            throws IOException {
+        var writer = openWriter(scope);
+        IndexWrite write = () -> writer.updateDocument(idTerm(id), document(id, content, agentKey, null));
+        var written = writtenLive.get(scope);
+        if (written == null) {
+            write.run();
+            return;
+        }
+        unwrapping(() -> written.compute(id, (_, live) -> {
+            if (live == null) runUnchecked(write);
+            return live;
+        }));
+    }
+
+    /** {@link #commit(Scope)} for the rebuild: a full disk must fail it, not end it as if every row were kept. */
+    static void commitOrThrow(Scope scope) throws IOException {
+        openWriter(scope).commit();
+    }
+
+    private static IndexWriter openWriter(Scope scope) throws IOException {
+        var writer = writers.get(scope);
+        if (writer == null) throw new IOException("the search index is closed");
+        return writer;
+    }
+
+    private static void runUnchecked(IndexWrite write) {
+        try {
+            write.run();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void unwrapping(Runnable compute) throws IOException {
+        try {
+            compute.run();
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
         }
     }
 
@@ -467,7 +566,7 @@ public final class LuceneIndexer {
         var writer = writers.get(scope);
         if (writer == null) return;
         try {
-            writer.deleteDocuments(new Term(ID_FIELD, String.valueOf(id)));
+            writeLive(scope, id, () -> writer.deleteDocuments(idTerm(id)));
             // No per-write commit — same cadence-based durability as upsert.
         } catch (IOException | RuntimeException e) {
             EventLogger.warn(CATEGORY, null, null,
@@ -540,11 +639,8 @@ public final class LuceneIndexer {
     }
 
     /**
-     * Fsync one scope's writer. Used by the backfill path to commit the
-     * whole row loop ONCE at the end instead of one fsync per row (the
-     * per-write {@link #upsert} no longer commits). No-op if the scope
-     * isn't open. Failures are logged, never propagated — same no-throw
-     * contract as {@link #upsert}.
+     * Fsync one scope's writer. No-op if the scope isn't open. Failures are
+     * logged, never propagated — same no-throw contract as {@link #upsert}.
      */
     public static void commit(Scope scope) {
         var writer = writers.get(scope);

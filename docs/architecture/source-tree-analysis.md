@@ -52,6 +52,7 @@ jclaw/
 │   ├── jobs/                     # Play @Every / @OnApplicationStart jobs (~70).
 │   │   ├── DbSchedulerBootstrapJob, DbSchedulerSchemaInitJob  # db-scheduler wiring (task execution).
 │   │   ├── FullTextSearchInitJob # Opens Lucene indices at boot.
+│   │   ├── SearchIndexRebuildJob # Rebuilds the short ones once JClaw answers.
 │   │   ├── DefaultConfigJob, ToolRegistrationJob, McpStartupJob, TokenizerCalibrationJob
 │   │   ├── *CleanupJob, *FlushJob # event-log / latency / browser / queue cleanup.
 │   │   ├── OllamaLocalProbeJob, LmStudioProbeJob, TesseractProbeJob  # Reachability probes.

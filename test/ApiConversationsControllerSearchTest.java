@@ -15,11 +15,11 @@ import services.ConversationQueue;
 import services.ConversationQueue.SteerForm;
 import services.ConversationService;
 import services.Tx;
-import services.search.DirectLuceneMessageSearchRepository;
 import services.search.LuceneIndexer;
 import services.search.MessageSearch;
 import services.search.MessageSearchRepository;
 import services.search.MessageSearchTestHooks;
+import services.search.SearchIndexRebuild;
 
 import java.io.IOException;
 import java.net.URLEncoder;
@@ -212,6 +212,8 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
             var resp = deleteWithJsonBody("/api/conversations",
                     "{\"filter\": {\"q\": \"outagetoken\"}}");
             assertEquals(503, resp.status.intValue(), getContent(resp));
+            assertEquals("Search is unavailable, so the scope of this delete cannot be resolved. Retry.",
+                    JsonParser.parseString(getContent(resp)).getAsJsonObject().get("message").getAsString());
         } finally {
             // The repository reference is process-global: a throwing backend left
             // installed would break every later search test in the JVM.
@@ -244,7 +246,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         LuceneIndexer.clear(MESSAGES);
         assertEquals(List.of(), listedFor("runner"), "precondition: the index lost the Ask's document");
 
-        MessageSearch.init();
+        startAndRebuild();
 
         assertEquals(List.of(conv), listedFor("runner"));
         assertEquals(List.of(), listedFor("operator"));
@@ -256,7 +258,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         assertEquals(List.of(conv), listedFor("runner"), "live");
 
         LuceneIndexer.clear(MESSAGES);
-        MessageSearch.init();
+        startAndRebuild();
 
         assertEquals(List.of(conv), listedFor("runner"), "rebuilt");
     }
@@ -272,7 +274,7 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
         assertEquals(List.of(), listedFor("operator"), "live");
 
         LuceneIndexer.clear(MESSAGES);
-        MessageSearch.init();
+        startAndRebuild();
 
         assertEquals(List.of(conv), listedFor("side ferries october"), "rebuilt");
         assertEquals(List.of(), listedFor("operator"), "rebuilt");
@@ -304,12 +306,18 @@ class ApiConversationsControllerSearchTest extends FunctionalTest {
     /** The rows each scope's rebuild read a page at a time, in a start of the search index. */
     private static Map<LuceneIndexer.Scope, List<Integer>> startReadingPages() throws IOException {
         var pages = new LinkedHashMap<LuceneIndexer.Scope, List<Integer>>();
-        DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest(100,
+        SearchIndexRebuild.callWithBackfillPagesForTest(100,
                 (scope, rows) -> pages.computeIfAbsent(scope, _ -> new ArrayList<>()).add(rows), () -> {
-                    MessageSearch.init();
+                    startAndRebuild();
                     return null;
                 });
         return pages;
+    }
+
+    /** A start, then the rebuild it leaves for after JClaw answers, on this thread. */
+    private static void startAndRebuild() throws IOException {
+        MessageSearch.init();
+        SearchIndexRebuild.rebuildHereForTest();
     }
 
     /** The ids of the conversations {@code GET /api/conversations?q=} lists for {@code q}, in its order. */

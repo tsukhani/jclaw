@@ -464,6 +464,9 @@ POST    /api/system/database/repair             ApiDatabaseController.repair
 POST    /api/system/database/repair/clean       ApiDatabaseController.clean
 POST    /api/system/database/compact            ApiDatabaseController.compact
 
+# How far the search index's rebuild after a start has got (JF-900); the search.index event carries the same.
+GET     /api/search/index                       ApiSearchController.index
+
 # Stored credentials that do not decrypt under this installation's secret (JCLAW-1455).
 GET     /api/credentials/unreadable             ApiCredentialsController.unreadable
 

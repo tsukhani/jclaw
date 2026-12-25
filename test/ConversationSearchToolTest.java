@@ -16,7 +16,9 @@ import services.ConversationService;
 import services.TimezoneResolver;
 import services.Tx;
 import services.search.DirectLuceneMessageSearchRepository;
+import services.search.LuceneIndexer;
 import services.search.MessageSearchTestHooks;
+import services.search.SearchIndexRebuild;
 import tools.ConversationSearchTool;
 
 import java.time.Instant;
@@ -518,6 +520,36 @@ class ConversationSearchToolTest extends UnitTest {
 
         assertEquals("No messages matched \"" + token + "\".",
                 searchAs(false, seeded.get(0), seeded.get(1), "{\"query\":\"" + token + "\"}"));
+    }
+
+    /** JF-900: an agent that finds nothing in an index still filling must not tell its operator that it was never said. */
+    @Test
+    void aSearchWhileTheIndexIsRebuiltSaysMatchesCanBeMissing() throws Exception {
+        var token = "convsearchrebuildtoken";
+        var seeded = Tx.run(() -> {
+            var agent = newAgent("cs-rebuild", null);
+            var convo = ConversationService.create(agent, "web", "c-" + System.nanoTime());
+            var first = writtenAt(convo, 0, "the first " + token);
+            var second = writtenAt(convo, 1, "the second " + token);
+            return List.of(agent.id, matches(token, second), matches(token, first, second));
+        });
+        LuceneIndexer.wipeForTest();
+        var caller = Tx.run(() -> Agent.<Agent>findById((Long) seeded.getFirst()));
+        var rebuilding = "\n\nThe search index is still being rebuilt, so matches can be missing here. Search again later before "
+                + "you say that something does not exist.";
+        var during = new ArrayList<String>();
+
+        SearchIndexRebuild.callWithBackfillPagesForTest(1, (scope, _) -> {
+            if (scope == LuceneIndexer.Scope.CONVERSATION_MESSAGE) during.add(search(tool, caller, token));
+        }, () -> {
+            new DirectLuceneMessageSearchRepository().init();
+            return null;
+        });
+        SearchIndexRebuild.rebuildHereForTest();
+
+        assertEquals(List.of("No messages matched \"" + token + "\"." + rebuilding, seeded.get(1) + rebuilding),
+                during.subList(0, 2));
+        assertEquals(sortedLines((String) seeded.get(2)), sortedLines(search(tool, caller, token)), "in either order");
     }
 
     /** A helper's conversation as {@code SubagentChildBootstrap} makes it: the parent chat's channel and peer. */

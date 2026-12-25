@@ -115,8 +115,10 @@ since an async run is awaited on a thread of its own (JF-971).
 `lsof`, so a test has the listing of what agents' commands left running fail to start or outlast its timeout
 (JF-799), a timeout it may also shorten (JF-1386). `ShellExecTool.callWithSentinelGraceForTest` shortens the second a
 command's shell may take to let go of fd 3 before what it started counts as left running, for a test that starts a
-background process only as a fixture (JF-1386). `DirectLuceneMessageSearchRepository.callWithBackfillPagesForTest` sets how many rows a search index rebuild
-reads a query and reports each query's row count, so a test sees a rebuild page through a table of a few rows (JF-899).
+background process only as a fixture (JF-1386). `SearchIndexRebuild.callWithBackfillPagesForTest` sets how many rows a search index rebuild
+reads a query and reports each query's row count, so a test sees a rebuild page through a table of a few rows (JF-899),
+and holds or fails it at a page; its overload also gives the rebuild its clock. `prepare()` reads the binding on the
+start's thread and hands it to the rebuild's own, so one bound around the start reaches both (JF-900).
 `CompressionMetrics.callWithRebuildProbeForTest` reports each read of the compression rollup's reconcile, once its query
 has run and again once its groups are set right, so a test sees which kind and hours each read covered and can write
 beside it (JF-907).

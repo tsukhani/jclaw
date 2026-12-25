@@ -89,6 +89,9 @@ public class NotificationBus {
      *  {@code occurredAt}, {@code downAt}, {@code backAt} (ISO instants), {@code outcome} (succeeded, failed,
      *  unrecorded or pending), {@code result} and {@code notice}, the text the operator's direct messages carry. */
     public static final String BUS_SYSTEM_BACK = "system.back";
+    /** The search index's rebuild moved on (JF-900): at most one a second, and one as each part and the rebuild end.
+     *  Payload is the whole {@link services.search.SearchIndexState}, as {@code GET /api/search/index} answers it. */
+    public static final String BUS_SEARCH_INDEX = "search.index";
 
     private static final Gson gson = GSON;
     private static final CopyOnWriteArrayList<Consumer<String>> listeners = new CopyOnWriteArrayList<>();

@@ -202,6 +202,43 @@ test("the large leg stops, naming the repository, when gh cannot list its releas
     installDir: undefined });
 });
 
+// search_rebuild runs after a real boot, which no stub has, so it runs here on its own, over a boot's log.
+const searchRebuild = (log) => {
+  const dir = mkdtempSync(join(tmpdir(), "search-rebuild-"));
+  try {
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "application.log"), log.map((line) => `${line}\n`).join(""));
+    const source = readFileSync(SCRIPT, "utf8");
+    const functions = ["say", "fail", "boot_log", "search_rebuild"]
+      .map((name) => source.match(new RegExp(`^${name}\\(\\) \\{(?: .*\\}$|\\n[\\s\\S]*?^\\}$)`, "m"))[0]);
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\napp=$1 log_lines=1 step=waiting\nsleep() { :; }\n${functions.join("\n")}\nsearch_rebuild`,
+      "search-rebuild", dir], { encoding: "utf8" });
+    return { code: run.status, stdout: run.stdout, stderr: run.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const FINISHED = "14:02:41.120 [jclaw-search-rebuild] INFO  play - [search/INFO] Search index rebuild finished: rows=433500 in 13 s";
+
+test("the large leg says what the start took beside what one that waits for the search rebuild takes", () => {
+  deepStrictEqual(searchRebuild(["14:00:00.000 [main] INFO  play - Started in 9999 ms: the old release",
+    "14:01:50.000 [main] INFO  play - Started in 25100 ms: the training run",
+    "14:02:28.000 [main] INFO  play - Started in 2210 ms: the real start", FINISHED]), { code: 0, stderr: "",
+    stdout: "[rehearsal] The start took 2210 ms and the search index's rebuild 13 s after it (rows=433500 in 13 s): "
+      + "a start that waits for the rebuild takes about 15210 ms.\n" });
+});
+
+for (const [what, log, reason] of [
+  ["failed", ["old", "x INFO  play - Started in 2210 ms", "x Search index rebuild failed in TASK; searches can miss matches"],
+    "the search index was not rebuilt: x Search index rebuild failed in TASK; searches can miss matches"],
+  ["never ended", ["old", "x INFO  play - Started in 2210 ms"], "the search index was not rebuilt within 10 min of the start"],
+  ["finished only in the old release's log", [FINISHED], "the search index was not rebuilt within 10 min of the start"],
+]) {
+  test(`the large leg fails when the search rebuild ${what}`, () => {
+    deepStrictEqual(searchRebuild(log), { code: 1, stdout: "", stderr: `[rehearsal] FAILED while waiting: ${reason}\n` });
+  });
+}
+
 for (const [what, listing] of [["no release", []], ["only a draft and a prerelease", [
   { tagName: "v1.2.0", createdAt: "2026-12-12T00:00:00Z", isDraft: true, isPrerelease: false },
   { tagName: "v1.2.0-rc.1", createdAt: "2026-12-13T00:00:00Z", isDraft: false, isPrerelease: true }]]]) {

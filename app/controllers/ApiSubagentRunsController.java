@@ -62,6 +62,10 @@ public class ApiSubagentRunsController extends Controller {
     private static final String KEY_REASON = "reason";
     private static final String KEY_RUN_ID = "run_id";
     private static final String HDR_TOTAL_COUNT = "X-Total-Count";
+    /** The parts of the search index {@link #ftsSubagentRunIds} reads. */
+    private static final LuceneIndexer.Scope[] SEARCHED =
+            {LuceneIndexer.Scope.SUBAGENT_RUN, LuceneIndexer.Scope.CONVERSATION_MESSAGE};
+
     // Run "status" reused as a filter path, request-body field, and sort-whitelist key.
     private static final String STATUS = "status";
     private static final String COL_STARTED_AT = "r.startedAt";
@@ -145,6 +149,7 @@ public class ApiSubagentRunsController extends Controller {
 
         // JCLAW-304: q narrows by run id — see ftsSubagentRunIds for the two-scope
         // union and the null / empty / non-empty tri-state.
+        if (q != null && !q.isBlank()) ApiSearchController.noteShortIndex(SEARCHED);
         var ftsRunIds = ftsSubagentRunIds(q);
 
         var where = filter.toWhereClause();
@@ -378,10 +383,12 @@ public class ApiSubagentRunsController extends Controller {
             String sinceRaw = stringField(f, "since");
             Instant sinceInstant = parseSinceFilter(sinceRaw);
             if (sinceInstant == null && sinceRaw != null && !sinceRaw.isBlank()) return;
+            String q = stringField(f, "q");
+            if (q != null) ApiSearchController.refuseDeleteWhileRebuilding(SEARCHED);
             var matchingIds = findMatchingRunIds(
                     scopedParentAgentId(longField(f, "parentAgentId")),
                     longField(f, "parentConversationId"),
-                    statusEnum, sinceInstant, stringField(f, "q"));
+                    statusEnum, sinceInstant, q);
             deleted = deleteRunsByIdChunked(matchingIds);
         } else {
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Provide 'ids' or 'filter'.");

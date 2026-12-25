@@ -413,6 +413,7 @@ public final class ConfigKeyCatalog {
             playwright.nodejs.path
             reachability.webhook
             router.classifier
+            search.index
             slack.com
             slack.webhook
             telegram.webhook.max-body-bytes

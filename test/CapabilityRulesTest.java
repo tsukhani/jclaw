@@ -445,7 +445,7 @@ class CapabilityRulesTest extends UnitTest {
 
     // ===== Capability: mutate state as the agent principal =====
 
-    private static final int ADJUDICATED_API_ROUTES = 249;
+    private static final int ADJUDICATED_API_ROUTES = 250;
     /**
      * The two ways an {@code OWN_ONLY} action can honor its level. A row route refuses one it
      * does not own; a list route has no row to refuse, so it pins the query to the caller
@@ -737,7 +737,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("llm.LlmResilience", Set.of("setSweepPeriodForTest")),
             Map.entry("llm.LlmProvider$Fallback", Set.of("observeRequestBuildsForTest")),
             Map.entry("services.CompressionMetrics", Set.of("callWithRebuildProbeForTest")),
-            Map.entry("services.search.DirectLuceneMessageSearchRepository", Set.of("callWithBackfillPagesForTest")),
+            Map.entry("services.search.SearchIndexRebuild", Set.of("callWithBackfillPagesForTest")),
             Map.entry("services.transcription.FfmpegProcess", Set.of("callWithStandInsForTest")),
             Map.entry("services.LocalSidecarDaemon", Set.of("callWithLaunchCommandForTest")),
             Map.entry("services.secrets.SecretProxy", Set.of("portForTest", "caForTest")),

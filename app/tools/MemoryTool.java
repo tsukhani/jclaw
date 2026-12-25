@@ -24,6 +24,8 @@ import org.jspecify.annotations.Nullable;
 import services.ConfigService;
 import services.EventLogger;
 import services.Tx;
+import services.search.LuceneIndexer;
+import services.search.SearchIndexRebuild;
 import utils.JsonArgs;
 
 import java.util.ArrayList;
@@ -277,7 +279,9 @@ public class MemoryTool implements ToolRegistry.Tool {
         // that inherit no JPA context — so every DB touch here opens its own.
         var selected = Tx.run(() -> SystemPromptAssembler.recall(agentId, query, Set.of(), queryEmbedding, limit,
                 turnScope(agent)).selected());
-        if (selected.isEmpty()) return "No memories matched \"%s\".".formatted(query);
+        var note = SearchIndexRebuild.state().agentNote(LuceneIndexer.Scope.MEMORY);
+        var ending = note == null ? "" : "\n" + note;
+        if (selected.isEmpty()) return "No memories matched \"%s\".".formatted(query) + ending;
 
         // Mirrors prompt-assembly recall: an entry that reached the model has genuinely
         // been accessed, so its decay anchor moves. The introspection endpoint
@@ -295,7 +299,7 @@ public class MemoryTool implements ToolRegistry.Tool {
             sb.append(PromptFenceScrubber.scrubForInjection(e.text(), "memory " + e.id()))
                     .append('\n');
         }
-        return sb.toString();
+        return sb.append(ending).toString();
     }
 
     // ─── store ───────────────────────────────────────────────────────────────
