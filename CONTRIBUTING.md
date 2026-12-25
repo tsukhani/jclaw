@@ -104,12 +104,13 @@ must have its license recorded. `THIRD-PARTY-NOTICES.md` is generated from what 
 component cannot say for itself in `gradle/third-party-licenses.json`. The release build fails until it is recorded, and
 fails on any component the bundle ships whose only licenses are the GPL, the LGPL or the AGPL: replace it with one under
 a permissive license. A commercial license it offers beside them does not count, even one JClaw has bought: no record
-lets such a component in. The build also fails on a component usable only under a license that restricts its use,
-noncommercial or source-available. A commercial or proprietary component, paid or free, is fine when its license is
-permissive: record the evidence under `permissiveLicenses` in that file, since a commercial, proprietary or
-`LicenseRef-` license name cannot say so. What an install adds outside the bundle (a sidecar's Python packages, the
-Docker image's Ubuntu packages, what Playwright and sherpa-onnx download on first use) is listed apart from
-`gradle/third-party-outside-bundle.json`: after changing a sidecar's dependencies or its `[tool.uv]` settings, run `node
-bin/third-party-outside-bundle.mjs --only sidecars`, which the release build otherwise fails on, record in that tool the
-license of a component that states none, and record why JClaw needs each copyleft-only component it lists under
-`copyleftOutsideBundle` in `gradle/third-party-licenses.json`.
+lets such a component in. The build also fails on a component usable only under a license that limits who may use it,
+for what or where: a noncommercial or source-available one, or one that bars some purposes or users, as the JSON License
+does. A commercial or proprietary component, paid or free, is fine when its license is permissive: record the evidence
+under `permissiveLicenses` in that file, since no commercial, proprietary, end-user or `LicenseRef-` license name can
+say so. What an install adds outside the bundle (a sidecar's Python packages, the Docker image's Ubuntu packages, what
+Playwright and sherpa-onnx download on first use) is listed apart from `gradle/third-party-outside-bundle.json`: after
+changing a sidecar's dependencies or its `[tool.uv]` settings, run `node bin/third-party-outside-bundle.mjs --only
+sidecars`, which the release build otherwise fails on, record in that tool the license of a component that states none,
+and record why JClaw needs each copyleft-only component it lists under `copyleftOutsideBundle` in
+`gradle/third-party-licenses.json`.
