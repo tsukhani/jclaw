@@ -2,6 +2,10 @@
 # requires-python = ">=3.10,<3.13"
 # dependencies = [
 #   "faster-whisper>=1.0",
+#   # PyAV 19 removed the av.open() argument faster-whisper 1.2.1's decode_audio passes
+#   # (metadata_errors), so every decode raised a TypeError (JF-1506). Lift once
+#   # decode_audio no longer passes it.
+#   "av<19",
 #   "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
 # ]
 # ///
