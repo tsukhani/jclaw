@@ -31,7 +31,8 @@ function monoList(xs: string[], prefix = ''): Segment[] {
 
 const credentialFiles = computed(() => props.conversion.valueFiles.filter(f => f.path.startsWith('credentials/')))
 const keyFiles = computed(() => props.conversion.valueFiles.filter(f => !f.path.startsWith('credentials/')))
-const holdsValues = computed(() => props.conversion.valueFiles.length > 0)
+/** Whether JClaw found a value: a `removed-undeclared` file holds none, or JClaw cannot read it. */
+const holdsValues = computed(() => props.conversion.valueFiles.some(f => f.outcome !== 'removed-undeclared'))
 const removesFiles = computed(() => credentialFiles.value.length > 0
   || keyFiles.value.some(f => f.outcome.startsWith('removed')))
 
@@ -154,7 +155,7 @@ const layoutLead = computed<Segment[]>(() => {
       : []),
   ]
   return [
-    { t: holdsValues.value ? 'It also keeps ' : 'It keeps ' },
+    { t: valueParagraphs.value.length ? 'It also keeps ' : 'It keeps ' },
     ...groups.flatMap((g, i) => [...(i === 0 ? [] : [{ t: i === groups.length - 1 ? ', and ' : ', ' }]), ...g]),
     { t: '. Converting moves them and updates the paths SKILL.md gives for them:' },
   ]

@@ -185,7 +185,7 @@ describe('an upload\'s result banner', () => {
       '.vscode/ editor settings',
     ])
     expect([...dialog.querySelectorAll('h3')].map(text)).toEqual([
-      'Declared in SKILL.md\'s secrets section (3)', 'Files that held values (2)', 'Moved (3)', 'Left out (2)',
+      'Declared in SKILL.md\'s secrets section (3)', 'Files removed or cleared of values (2)', 'Moved (3)', 'Left out (2)',
     ])
   })
 
@@ -210,7 +210,7 @@ describe('an upload\'s result banner', () => {
       expect(text(toggle)).toBe('Hide details')
       expect(details.style.display).toBe('')
       expect([...details.querySelectorAll('h2')].map(text)).toEqual([
-        'Declared in SKILL.md\'s secrets section (3)', 'Files that held values (2)', 'Moved (3)', 'Left out (2)',
+        'Declared in SKILL.md\'s secrets section (3)', 'Files removed or cleared of values (2)', 'Moved (3)', 'Left out (2)',
       ])
       expect(document.querySelector('[data-testid="skill-result-details-dialog"]')).toBeNull()
     }
@@ -647,6 +647,24 @@ describe('an old-format library skill', () => {
     expect(await valueParagraphs(both))
       .toEqual(['SKILL.md already declares API_KEY. Converting declares NEW_KEY in SKILL.md and removes tools/.env.'])
     expect(await valueRows(both)).toEqual(['tools/.env removed; NEW_KEY is declared above; SKILL.md already declares API_KEY'])
+    expect(await valueRows({
+      declared: [secret('NEW_KEY', 'tools/.env (NEW_KEY)'), secret('NEW_TOKEN', 'tools/.env (NEW_TOKEN)')],
+      valueFiles: [valueFile('tools/.env', 'removed', ['API_KEY', 'NEW_KEY', 'NEW_TOKEN'])],
+    })).toEqual(['tools/.env removed; NEW_KEY and NEW_TOKEN are declared above; SKILL.md already declares API_KEY'])
+  })
+
+  it('a card for scripts whose checks name the declared values does not say the secrets section has no room for them', async () => {
+    expect(await valueParagraphs({
+      declared: [secret('API_KEY', 'tools/.env (API_KEY)'), secret('DB_PASSWORD', 'tools/db.py (line 2)')],
+      valueFiles: [valueFile('tools/.env', 'removed', ['API_KEY']), valueFile('tools/db.py', 'keys-replaced', ['DB_PASSWORD'])],
+      checks: [
+        check({ kind: 'script', script: 'tools/send.py', reads: 'tools/.env', names: ['API_KEY'] }),
+        check({ kind: 'keys-replaced', script: 'tools/db.py', names: ['DB_PASSWORD'] }),
+      ],
+    })).toEqual([
+      'Converting declares API_KEY in SKILL.md and removes tools/.env.',
+      'Converting declares DB_PASSWORD in SKILL.md and writes $DB_PASSWORD in tools/db.py in place of what looks like a key.',
+    ])
   })
 
   it('names a full secrets section has no room for are named as not declared, in the card and the details', async () => {
@@ -678,6 +696,16 @@ describe('an old-format library skill', () => {
       + 'declare. So an agent that adds it does not show Needs values for them: its scripts read their keys from that '
       + 'folder in the agent\'s copy. Converting removes the folder.',
       'Converting does not declare NEW_KEY: SKILL.md\'s secrets section has no room for it.',
+    ])
+    expect(await valueParagraphs({
+      declared: [secret('NEW_KEY', 'credentials/x.json (new_key)')],
+      valueFiles: [valueFile('credentials/x.json', 'removed', ['API_KEY', 'NEW_KEY', 'OTHER_KEY'])],
+      checks: [noRoomFor('OTHER_KEY')],
+    })).toEqual([
+      'It keeps a credentials/ folder of blank placeholders (credentials/x.json). Its SKILL.md declares API_KEY but not '
+      + 'NEW_KEY and OTHER_KEY. So an agent that adds it does not show Needs values for NEW_KEY and OTHER_KEY: its scripts '
+      + 'read their keys from that folder in the agent\'s copy. Converting declares NEW_KEY in SKILL.md and removes the folder.',
+      'Converting does not declare OTHER_KEY: SKILL.md\'s secrets section has no room for it.',
     ])
   })
 
@@ -763,6 +791,32 @@ describe('an old-format library skill', () => {
       + 'SKILL.md and removes the folder.'])
   })
 
+  it('a card says an agent keeps its values only when the skill has a file JClaw found a value in', async () => {
+    const copies = async (agentsWithCopies: string[], ...valueFiles: SkillValueFile[]) => {
+      const props = { conversion: { ...EMPTY, valueFiles }, skillMd: null, agentsWithCopies }
+      const card = await mountSuspended(SkillOldFormatCard, { props })
+      return text(card.findAll('p').at(-1)!.element)
+    }
+    const empty = valueFile('config.env', 'removed-undeclared', [], 'it holds no value')
+    const only = 'Converting changes only this library copy.'
+
+    expect(await copies(['finance'], empty)).toBe(`${only} finance keeps its own copy until you update it.`)
+    expect(await copies(['finance', 'research'], empty))
+      .toBe(`${only} finance and research keep their own copies until you update them.`)
+    expect(await copies(['finance'], empty, valueFile('tools/.env', 'removed', ['API_KEY'])))
+      .toBe(`${only} finance keeps its own copy, and its values, until you update it.`)
+    expect(await copies(['finance'], valueFile('SKILL.md', 'values-removed', [], IN_SECTION)))
+      .toBe(`${only} finance keeps its own copy, and its values, until you update it.`)
+  })
+
+  it('a result\'s details head a file with no value as removed, not as one that held a value', async () => {
+    const valueFiles = [valueFile('config.env', 'removed-undeclared', [], 'it holds no value')]
+    const details = await mountSuspended(SkillConversionDetails, { props: { conversion: { ...EMPTY, valueFiles } } })
+
+    expect(details.findAll('h2').map(h => text(h.element))).toEqual(['Files removed or cleared of values (1)'])
+    expect(details.findAll('li').map(li => row(li.element))).toEqual(['config.env removed with nothing declared: it holds no value'])
+  })
+
   const TEXT_ONLY = 'converted to Markdown: its text only, without its layout or images'
   const layoutText = async (conversion: SkillConversion) => {
     const card = await mountSuspended(SkillOldFormatCard, { props: { conversion, skillMd: null, agentsWithCopies: [] } })
@@ -785,6 +839,17 @@ describe('an old-format library skill', () => {
       `references/guide.pdf → to references/guide.md · ${TEXT_ONLY}`,
       'references/datasets/ → to tools/datasets/ (2 files)',
     ])
+  })
+
+  it('a card for a removed file with no value and files to move says the skill also keeps those', async () => {
+    const { paragraphs } = await layoutText({
+      ...EMPTY,
+      valueFiles: [valueFile('config.env', 'removed-undeclared', [], 'it holds no value')],
+      moved: [{ from: 'LICENSE', to: 'references/LICENSE.md', files: 1, linkUpdated: false, note: null }],
+    })
+
+    expect(paragraphs).toEqual(['It also keeps files outside tools/ and references/. Converting moves them and updates '
+      + 'the paths SKILL.md gives for them:'])
   })
 
   it('a card for files both outside the two folders and in references/ names both', async () => {

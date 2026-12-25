@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// What a conversion declared, did to each file that held a value, moved and left out (JF-410). The
+// What a conversion declared, did to each file it removed or cut values from, moved and left out (JF-410). The
 // caller sets the text color. Each section is named by its visible heading: h2 under the page's h1 "Skills", h3 under
 // the details dialog's h2 title.
 import { useId } from 'vue'
@@ -69,7 +69,7 @@ function removedText(f: SkillValueFile): Segment[] {
         :id="`${uid}-values`"
         class="font-medium"
       >
-        Files that held values ({{ conversion.valueFiles.length }})
+        Files removed or cleared of values ({{ conversion.valueFiles.length }})
       </component>
       <ul class="mt-1 space-y-0.5">
         <li
