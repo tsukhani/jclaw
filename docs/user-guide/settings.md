@@ -403,7 +403,18 @@ The most important section. Each row is a model provider JClaw can talk to:
 - **LM Studio, vLLM, llama.cpp**: other self-hosted, OpenAI-compatible servers running on your own hardware. Set the base URL (vLLM defaults to `http://localhost:8000/v1`, llama.cpp to `http://localhost:8080/v1`); no API key needed. With Ollama Local these make up the **Local** group of the provider list.
 - **OpenRouter, TogetherAI**: aggregators serving many vendors' models. Same shape: base URL + API key.
 
-Those are the rows a new install starts with. Any other provider gets a card of its own once it is created with `POST /api/providers`, by you or by the Main Agent, which sets its type, base URL, API key, billing and models in one call; a name already in use is refused. Writing its `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config` gives it a card too.
+Those are the rows a new install starts with. To add another provider, click **Add provider** at the top of the section and fill in the form:
+
+- **name**: lowercase letters, digits and hyphens, at most 64 characters. Settings and agents refer to the provider by it, so it cannot change later, and a name already in use is refused.
+- **displayName**: optional, the name to show instead.
+- **type**: **OpenAI-compatible**, which most providers are, **Anthropic-compatible** or **Ollama**.
+- **baseUrl**: the address of the provider's API.
+- **local**: tick it only for a server you host yourself. It puts the card in the **Local** group and lets memory features send text there.
+- **apiKey**: you can leave it empty and add it on the card later, but the provider stays inactive until it has one. If you tick **local** and leave the key empty, JClaw saves the provider's name as the key, so a server that needs none works at once.
+
+**Save** adds the card and scrolls to it, and **Cancel** adds nothing. Then add the provider's models on its card, with **Discover models** or one at a time.
+
+The Main Agent can add a provider for you too. It uses `POST /api/providers`, which takes the billing and the models in the same call. Writing a provider's `provider.<name>.baseUrl` and `provider.<name>.apiKey` with `POST /api/config` gives it a card too.
 
 For each provider you can:
 

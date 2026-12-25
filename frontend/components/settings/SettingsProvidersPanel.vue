@@ -23,6 +23,7 @@ import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverMode
 import OllamaCloudQuota from './OllamaCloudQuota.vue'
 import OllamaCloudUsage from './OllamaCloudUsage.vue'
 import SettingsConfigField from './SettingsConfigField.vue'
+import SettingsProviderAddForm from './SettingsProviderAddForm.vue'
 
 const { configData, saving, refresh, getProviderModels, editingKey, editValue, editError, startEdit, updateEntry, providersData, refreshProviders } = useSettingsConfig()
 
@@ -245,6 +246,27 @@ async function writeProviderConfig(provider: string, key: string, value: string)
 async function toggleProviderEnabled(name: string) {
   const newVal = isProviderEnabled(name) ? 'false' : 'true'
   await writeProviderConfig(name, `provider.${name}.enabled`, newVal)
+}
+
+const addingProvider = ref(false)
+const addProviderButton = useTemplateRef<HTMLButtonElement>('addProviderButton')
+
+function closeAddProvider() {
+  addingProvider.value = false
+  addProviderButton.value?.focus()
+}
+
+async function showCreatedProvider(name: string) {
+  await Promise.all([refresh(), refreshProviders()])
+  addingProvider.value = false
+  await nextTick()
+  const card = document.getElementById(providerCardId(name))
+  card?.focus({ preventScroll: true })
+  card?.scrollIntoView({ block: 'center' })
+}
+
+function providerCardId(name: string): string {
+  return `provider-card-${name}`
 }
 
 // JCLAW-113: count how many agents have this provider as their default.
@@ -820,9 +842,30 @@ const groupedProviders = computed(() => {
     class="mb-6 space-y-4"
     data-tour="llm-providers"
   >
-    <h2 class="text-sm font-medium text-fg-muted">
-      LLM Providers
-    </h2>
+    <div class="flex items-center justify-between gap-3">
+      <h2 class="text-sm font-medium text-fg-muted">
+        LLM Providers
+      </h2>
+      <button
+        ref="addProviderButton"
+        type="button"
+        class="px-3 py-1 inline-flex items-center gap-1.5 text-xs font-medium border border-input bg-muted hover:bg-surface-elevated text-fg-strong transition-colors"
+        :aria-expanded="addingProvider"
+        data-testid="provider-add-open"
+        @click="addingProvider ? closeAddProvider() : addingProvider = true"
+      >
+        <PlusIcon
+          class="w-3.5 h-3.5"
+          aria-hidden="true"
+        />
+        Add provider
+      </button>
+    </div>
+    <SettingsProviderAddForm
+      v-if="addingProvider"
+      @cancel="closeAddProvider"
+      @created="showCreatedProvider"
+    />
 
     <!--
         JCLAW-28 follow-up: opt-in nightly pricing refresh, its own "Pricing"
@@ -922,7 +965,11 @@ const groupedProviders = computed(() => {
       </div>
       <div
         v-for="[name, entries] in group.items"
+        :id="providerCardId(name)"
         :key="name"
+        role="group"
+        :aria-label="providerLabel(name)"
+        tabindex="-1"
         class="bg-surface-elevated border border-border"
       >
         <div class="px-4 py-2.5 border-b border-border">
