@@ -62,7 +62,7 @@ function focusFirstItem(e: Event) {
   first.focus({ preventScroll: true })
 }
 
-const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btnEl.value, () => {
+const { onMenuKeydown, onInteractOutside, onCloseAutoFocus } = useMenuTabOrder(() => btnEl.value, () => {
   open.value = false
 })
 </script>
@@ -116,6 +116,7 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btnEl.value, (
         data-testid="queue-move-menu"
         :data-menu-for="btnId"
         @open-auto-focus="focusFirstItem"
+        @interact-outside="onInteractOutside"
         @close-auto-focus="onCloseAutoFocus"
         @keydown.capture="onMenuKeydown"
       >

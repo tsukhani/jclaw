@@ -1126,6 +1126,18 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     expect(pressed.getAttribute('aria-label')).toBe('Pause: Then open a JF ticket for…')
   })
 
+  it.each(['include', 'handle'])('the last side deleted with focus on its %s hands focus to the Queued toggle', async (action) => {
+    const w = await mountQueue({ attach: true, sides: [
+      { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
+    ] })
+    ;(w.find(`[data-side-id="9306"] [data-action="${action}"]`).element as HTMLElement).focus()
+
+    await w.setProps({ sides: [] })
+    await settle()
+
+    expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
+  })
+
   it('a side dragged from its focused handle leaves focus off the Queued handles while the line is read, and gets it back on Escape', async () => {
     const sides: SideConversation[] = [
       { id: 9306, title: 'Find which certbot hook reloads nginx on this host', state: 'answered', at: '2026-12-05T07:34:12Z', reason: null },
@@ -1166,6 +1178,38 @@ describe('ChatQueueSection: where focus goes after a write (WCAG 2.4.3)', () => 
     await pressFocused(w, 'Cancel: Draft a short apology for the…', () => focusedOn('[data-item-id="44"] [data-testid="queue-item-handle"]'))
 
     expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('a request that leaves together with the next one hands focus to the nearest still in the line', async () => {
+    const w = await mountQueue({ attach: true })
+    ;(handle(w, 42) as HTMLElement).focus()
+
+    line = line.filter(q => q.id === 44)
+    renumber()
+    await rereadNow()
+    await settle()
+
+    expect(document.activeElement).toBe(handle(w, 44))
+  })
+
+  it('a request another tab moves keeps focus on its Retry', async () => {
+    override[`POST ${BASE}/44/pause`] = (event) => {
+      setResponseStatus(event, 500)
+      return { type: 'error', code: 'internal_error', message: 'boom' }
+    }
+    const w = await mountQueue({ attach: true })
+    await button(w, 'Pause: Then open a JF ticket for…').trigger('click')
+    await until(() => named(w, 'Retry: Then open a JF ticket for…'))
+    const retry = button(w, 'Retry: Then open a JF ticket for…').element as HTMLElement
+    retry.focus()
+
+    line = [find(44)!, find(42)!, find(43)!]
+    renumber()
+    await rereadNow()
+    await until(() => ids(w).join() === '44,42,43')
+    await settle()
+
+    expect(document.activeElement).toBe(retry)
   })
 
   it('the last request canceled hands focus to the one before it', async () => {
@@ -1307,6 +1351,23 @@ async function reread() {
   await rereadNow()
   await settle()
 }
+/**
+ * A mouse's press as a browser runs it with a menu open: the pointerdown closes the menu, which is gone from the page
+ * before the mousedown moves focus, to `on` or to no control.
+ */
+async function pressOutsideMenu(el: Element, on: HTMLElement | null) {
+  el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0, clientY: 274 }))
+  await until(() => document.querySelector('[data-menu-for]') === null)
+  if (on) on.focus()
+  else (document.activeElement as HTMLElement | null)?.blur()
+}
+const openMoveMenu = (w: Wrapper, row: string) => openMenu(w, `${row} ${HANDLE}`)
+async function openMenu(w: Wrapper, trigger: string) {
+  await w.find(trigger).trigger('click')
+  await until(() => document.activeElement?.getAttribute('role') === 'menuitem')
+  // reka listens for a press outside from the task after the menu opens.
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
 /** The request or side whose control has focus and that control, or the element focus is on outside both lists. */
 const focusAt = () => {
   const el = document.activeElement as HTMLElement
@@ -1418,6 +1479,39 @@ describe('ChatQueueSection: focus through a drag whose line is reread (JF-957)',
     expect([focusAt(), requests]).toEqual(['elsewhere', []])
   })
 
+  it('focus put on another request mid-drag, which then leaves the line, is on no control until the release', async () => {
+    const w = await mountRows()
+    await drag(w, 44, 290)
+    ;(w.find('[data-item-id="42"] [data-action="cancel"]').element as HTMLElement).focus()
+    drainFirst()
+
+    await reread()
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['43', '44']])
+    pointer('pointerup', 290)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it('a drag of a request that left the line before it began gives focus back to the control that had it', async () => {
+    const w = await mountRows()
+    const handle = w.find(`[data-item-id="42"] ${HANDLE}`)
+    ;(handle.element as HTMLElement).focus()
+    await handle.trigger('pointerdown', { button: 0, clientY: 134 })
+    drainFirst()
+    await reread()
+    expect([focusAt(), ids(w)]).toEqual(['43 handle', ['43', '44']])
+    pointer('pointermove', 154)
+    drainFirst()
+    await reread()
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['44']])
+
+    pointer('pointerup', 154)
+    await settle()
+
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
   it('a drag begun with focus on no control leaves focus where it was', async () => {
     const w = await mountRows()
     const handle = w.find(`[data-item-id="44"] ${HANDLE}`)
@@ -1524,9 +1618,9 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
   })
 
   it.each([
-    ['a side\'s', (w: Wrapper) => dragSide(w, 9306, 'finger'), 420],
+    ['a side\'s', (w: Wrapper) => dragSide(w, 9299, 'finger'), 420],
     ['a request\'s', (w: Wrapper) => drag(w, 44, 290, 'finger'), 290],
-  ] as const)('focus outside the section stays there through %s drag with a finger', async (_, start, at) => {
+  ] as const)('focus outside the section stays there through %s drag with a finger that moves nothing', async (_, start, at) => {
     const w = await mountRows(SIDES)
     const outside = document.createElement('textarea')
     outside.dataset.testid = 'composer'
@@ -1542,6 +1636,30 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
     expect([focusAt(), requests]).toEqual(['composer', []])
   })
 
+  it('a finger\'s drag brings focus along, and its drop that waits for another move puts it on the handle, without scrolling the rail', async () => {
+    let answer = () => {}
+    override[`POST ${BASE}/42/move`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'done' })
+    })
+    const w = await mountRows()
+    ;(w.find('[data-item-id="42"] [data-action="handle"]').element as HTMLElement).focus()
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+    await until(() => ids(w).join() === '43,42,44' && requests.length === 1)
+    await settle()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    onTestFinished(() => focus.mockRestore())
+
+    await drag(w, 44, 120, 'finger')
+    pointer('pointerup', 120)
+    await settle()
+
+    expect([focusAt(), ids(w)]).toEqual(['44 handle', ['43', '42', '44']])
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }], [{ preventScroll: true }]])
+    answer()
+    await until(() => requests.length === 2)
+    await settle()
+  })
+
   it('a finger\'s drag begun with focus on another control of the same request puts focus back on that control', async () => {
     const w = await mountRows()
     ;(w.find('[data-item-id="44"] [data-action="cancel"]').element as HTMLElement).focus()
@@ -1552,6 +1670,265 @@ describe('ChatQueueSection: focus through a drag while the other list changes (J
     await settle()
 
     expect([focusAt(), requests]).toEqual(['44 cancel', []])
+  })
+
+  it('a side\'s Move menu closed by the press that drags a request leaves focus on no control while another side changes, then on the request\'s handle', async () => {
+    const w = await mountRows(SIDES)
+    await openMoveMenu(w, '[data-side-id="9306"]')
+    const handle = w.find(`[data-item-id="44"] ${HANDLE}`).element as HTMLElement
+    await pressOutsideMenu(handle, handle)
+    pointer('pointermove', 290)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+
+    await w.setProps({ sides: [SIDES[0]!, { ...SIDES[1]!, state: 'answered' }, SIDES[2]!] })
+    await settle()
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it.each(['mouse', 'finger'] as const)('a side that left while it was dragged takes no focus during a request\'s drag with a %s that follows', async (by) => {
+    const w = await mountRows(SIDES)
+    await dragSide(w, 9306, 'mouse')
+    await w.setProps({ sides: SIDES.slice(1) })
+    await settle()
+    pointer('pointerup', 420)
+    await settle()
+    await drag(w, 44, 290, by)
+
+    await w.setProps({ sides: [{ ...SIDES[1]!, state: 'answered' }, SIDES[2]!] })
+    await settle()
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+
+  it('the last side deleted while it is dragged hands focus to the Queued toggle on the release, and the section keeps focus through changes after it', async () => {
+    const w = await mountRows([SIDES[0]!])
+    ;(w.find('[data-side-id="9306"] [data-action="handle"]').element as HTMLElement).focus()
+    await dragSide(w, 9306, 'mouse')
+    await w.setProps({ sides: [] })
+    await settle()
+    expect(focusAt()).toBe('BODY')
+    pointer('pointerup', 420)
+    await settle()
+    expect(focusAt()).toBe('queue-queued-toggle')
+    ;(w.find('[data-item-id="42"] [data-action="cancel"]').element as HTMLElement).focus()
+
+    drainFirst()
+    await reread()
+    await settle()
+
+    expect([focusAt(), ids(w)]).toEqual(['43 handle', ['43', '44']])
+  })
+
+  it.each(['mouse', 'finger'] as const)('a side dropped where its move still waits takes no focus during a request\'s drag with a %s', async (by) => {
+    const w = await mountRows(SIDES)
+    // The Host lists the sides as given, so the drop's move stays unshown, as one that waits behind an earlier move does.
+    await dragSide(w, 9306, 'mouse')
+    pointer('pointerup', 420)
+    await settle()
+    await drag(w, 44, 290, by)
+
+    await w.setProps({ sides: [SIDES[0]!, { ...SIDES[1]!, state: 'answered' }, SIDES[2]!] })
+    await settle()
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointerup', 290)
+    await settle()
+    expect([focusAt(), requests]).toEqual(['44 handle', []])
+  })
+})
+
+describe('ChatQueueSection: a menu closed by a press outside it (JF-1293)', () => {
+  it.each([
+    ['a request\'s Move menu', '[data-item-id="43"]'],
+    ['a side\'s Move menu', '[data-side-id="9306"]'],
+  ])('%s gives no control focus on the next read of either list', async (_, row) => {
+    const w = await mountRows(SIDES)
+    await openMoveMenu(w, row)
+    await pressOutsideMenu(document.body, null)
+
+    find(44)!.paused = true
+    await reread()
+    await w.setProps({ sides: [SIDES[0]!, { ...SIDES[1]!, state: 'answered' }, SIDES[2]!] })
+    await settle()
+
+    expect([focusAt(), textOf(w, '[data-item-id="44"] [data-testid="queue-item-meta"]')]).toEqual(['BODY', 'Paused'])
+  })
+
+  it('a request that leaves the line after its menu was closed so gives no control focus', async () => {
+    const w = await mountRows()
+    await openMoveMenu(w, '[data-item-id="43"]')
+    await pressOutsideMenu(document.body, null)
+
+    line = line.filter(q => q.id !== 43)
+    renumber()
+    await reread()
+
+    expect([focusAt(), ids(w)]).toEqual(['BODY', ['42', '44']])
+  })
+})
+
+describe('ChatQueueSection: a menu open or closing while the lists change (JF-1293)', () => {
+  const escape = () => document.activeElement!
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  const openMenus = () => document.querySelectorAll('[data-menu-for]').length
+  /** The menu has left the page and no task has run since. */
+  async function closing() {
+    for (let i = 0; i < 20 && openMenus() > 0; i++) await Promise.resolve()
+    expect(openMenus()).toBe(0)
+  }
+  /** A finger's press, which closes an open menu only at the click that a drag never makes. */
+  async function fingerDrag(w: Wrapper, row: string, from: number) {
+    w.find(`${row} ${HANDLE}`).element.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', button: 0, clientY: from }))
+    pointer('pointermove', from + 10)
+    await until(() => w.find('[data-testid="queue-drop-line"]').exists())
+  }
+
+  it.each([
+    ['a request', '[data-item-id="42"]', 134, '[data-item-id="43"]', '43 handle'],
+    ['a side', '[data-side-id="9299"]', 400, '[data-side-id="9306"]', 'side 9306 handle'],
+  ])('%s dragged with a finger and let go in place leaves focus in another row\'s open menu, which Escape then closes', async (_, row, from, other, handle) => {
+    const w = await mountRows(SIDES)
+    await openMoveMenu(w, other)
+    const inMenu = document.activeElement
+
+    await fingerDrag(w, row, from)
+    expect(document.activeElement).toBe(inMenu)
+    pointer('pointerup', from + 10)
+    await settle()
+    expect(document.activeElement).toBe(inMenu)
+
+    escape()
+    await until(() => openMenus() === 0)
+    await settle()
+    expect([focusAt(), requests]).toEqual([handle, []])
+  })
+
+  it.each([
+    ['Escape', escape],
+    ['a choice', () => (document.activeElement as HTMLElement).click()],
+  ])('a side that leaves the list as its menu closes by %s hands focus to the next side', async (_, close) => {
+    const w = await mountRows(SIDES)
+    await openMoveMenu(w, '[data-side-id="9306"]')
+
+    close()
+    await closing()
+    await w.setProps({ sides: SIDES.slice(1) })
+    await settle()
+
+    expect(focusAt()).toBe('side 9302 handle')
+  })
+
+  it('a menu closed by Escape leaves focus where the operator put it with a finger while the menu was open', async () => {
+    const w = await mountRows()
+    await openMoveMenu(w, '[data-item-id="43"]')
+    const cancel = w.find('[data-item-id="42"] [data-action="cancel"]').element as HTMLElement
+    cancel.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', button: 0 }))
+    cancel.focus()
+
+    escape()
+    await until(() => openMenus() === 0)
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(focusAt()).toBe('42 cancel')
+  })
+
+  it('a menu closed by a press and opened again gives its handle focus on Escape', async () => {
+    const w = await mountRows()
+    await openMoveMenu(w, '[data-item-id="43"]')
+    await pressOutsideMenu(document.body, null)
+    await openMoveMenu(w, '[data-item-id="43"]')
+
+    escape()
+    await closing()
+
+    expect(focusAt()).toBe('43 handle')
+  })
+
+  it.each([
+    ['a request\'s Move', '[data-item-id="43"] [data-action="handle"]'],
+    ['a request\'s Steer', '[data-item-id="43"] [data-action="steer"]'],
+    ['a side\'s Move', '[data-side-id="9306"] [data-action="handle"]'],
+  ])('%s menu closed by a finger\'s tap outside it leaves focus on no control', async (_, trigger) => {
+    const w = await mountRows(SIDES)
+    await openMenu(w, trigger)
+
+    // Focus leaves at the tap's mousedown, and the menu closes only at its click.
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch', button: 0 }))
+    ;(document.activeElement as HTMLElement).blur()
+    document.body.click()
+    await until(() => openMenus() === 0)
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(focusAt()).toBe('BODY')
+  })
+})
+
+describe('ChatQueueSection: the rail\'s scroll when a row with focus moves (JF-1293)', () => {
+  /** Whether the focused control shows in the rail, which jsdom lays out nowhere. */
+  function shows(inSight: boolean) {
+    document.elementFromPoint = () => (inSight ? document.activeElement : document.body)
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, 'elementFromPoint')
+    })
+  }
+
+  it.each([
+    ['scrolled out of view keeps focus and leaves the rail where it is', false, [{ preventScroll: true }]],
+    ['in view brings the rail along', true, [{ preventScroll: false }]],
+  ])('a request that another tab moves while it is %s', async (_, inSight, options) => {
+    const w = await mountRows()
+    const pause = w.find('[data-item-id="44"] [data-action="pause"]').element as HTMLElement
+    pause.focus()
+    shows(inSight)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    onTestFinished(() => focus.mockRestore())
+
+    line = [find(44)!, find(42)!, find(43)!]
+    renumber()
+    await reread()
+
+    expect([ids(w), document.activeElement]).toEqual([['44', '42', '43'], pause])
+    expect(focus.mock.calls).toEqual([options])
+  })
+
+  it('a request that leaves the line while it is scrolled out of view brings the rail to the next one', async () => {
+    const w = await mountRows()
+    ;(w.find('[data-item-id="42"] [data-action="pause"]').element as HTMLElement).focus()
+    shows(false)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    onTestFinished(() => focus.mockRestore())
+
+    drainFirst()
+    await reread()
+
+    expect(focusAt()).toBe('43 handle')
+    expect(focus.mock.calls).toEqual([[{ preventScroll: false }]])
+  })
+
+  it.each([
+    ['a request', '[data-item-id="43"] [data-action="cancel"]'],
+    ['a side', '[data-side-id="9302"] [data-action="handle"]'],
+  ])('Alt+arrow on %s scrolled out of view brings the rail to it', async (_, sel) => {
+    const w = await mountRows(SIDES)
+    const el = w.find(sel).element as HTMLElement
+    el.focus()
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView')
+    onTestFinished(() => scrolled.mockRestore())
+
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+    await settle()
+
+    expect(scrolled.mock.contexts).toEqual([el])
+    expect(scrolled.mock.calls).toEqual([[{ block: 'nearest' }]])
+    expect(document.activeElement).toBe(el)
   })
 })
 
@@ -1888,6 +2265,41 @@ describe('ChatQueueSection: focus after a move the server refuses (JF-1293)', ()
     await settle()
     expect(focusAt()).toBe('side 9306 handle')
   })
+
+  it.each(['mouse', 'finger'] as const)('a drop that waits behind a move the server refuses takes no focus while a side is dragged with a %s', async (by) => {
+    const w = await mountRows(SIDES)
+    focusOn(w, 44, 'handle')
+    alt('ArrowUp')
+    await shown(w, ['42', '44', '43'])
+    await drag(w, 42, 300, 'mouse')
+    pointer('pointerup', 300)
+    await settle()
+    await dragSide(w, 9306, by)
+
+    await refuse(w, 44)
+    expect(focusAt()).toBe('BODY')
+
+    pointer('pointercancel')
+    await settle()
+    expect(focusAt()).toBe('side 9306 handle')
+  })
+
+  it('a drop that waits behind another move leaves focus on its request\'s handle meanwhile, and once it is shown', async () => {
+    const w = await mountRows()
+    focusOn(w, 44, 'handle')
+    alt('ArrowUp')
+    await shown(w, ['42', '44', '43'])
+    await drag(w, 42, 300)
+    pointer('pointerup', 300)
+    await settle()
+    expect([focusAt(), ids(w)]).toEqual(['42 handle', ['42', '44', '43']])
+
+    await refuse(w, 44)
+    await shown(w, ['43', '44', '42'])
+    await settle()
+
+    expect(focusAt()).toBe('42 handle')
+  })
 })
 
 describe('ChatQueueSection: a header action that fails', () => {
@@ -1968,6 +2380,25 @@ describe('ChatQueueSection: while a Run now is being sent (M1-77, F24)', () => {
     await vi.waitFor(() => expect(requests).toHaveLength(1))
     return { w, answer: () => answer() }
   }
+
+  it('its sent time gives way to Sending with focus on it, which goes to its handle', async () => {
+    let answer!: () => void
+    override[`POST ${BASE}/44/run`] = () => new Promise((resolve) => {
+      answer = () => resolve({ result: 'stopped' })
+    })
+    const w = await mountQueue({ attach: true })
+    const row = '[data-item-id="44"]'
+    ;(w.find(`${row} [data-testid="queue-item-meta"]`).element as HTMLElement).focus()
+
+    // Pressed as assistive technology does, which moves no focus.
+    await button(w, 'Run now: Then open a JF ticket for…').trigger('click')
+    await until(() => w.find(`${row} [data-testid="queue-item-sending"]`).exists())
+
+    expect(document.activeElement).toBe(w.find(`${row} [data-testid="queue-item-handle"]`).element)
+    await until(() => requests.length === 1)
+    answer()
+    await until(() => !w.find(`${row} [data-testid="queue-item-sending"]`).exists())
+  })
 
   it('its handle says why it can\'t move and opens no Move menu', async () => {
     const { w, answer } = await sendingRunNow()

@@ -44,7 +44,7 @@ watch(() => props.disabledReason, (reason) => {
 onBeforeUnmount(() => {
   if (open.value) emit('update:open', false)
 })
-const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () => {
+const { onMenuKeydown, onInteractOutside, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () => {
   open.value = false
 })
 </script>
@@ -104,6 +104,7 @@ const { onMenuKeydown, onCloseAutoFocus } = useMenuTabOrder(() => btn.value, () 
       data-testid="queue-steer-menu"
       :data-menu-for="menuId"
       @open-auto-focus="focusFirstItem"
+      @interact-outside="onInteractOutside"
       @close-auto-focus="onCloseAutoFocus"
       @keydown.capture="onMenuKeydown"
     >

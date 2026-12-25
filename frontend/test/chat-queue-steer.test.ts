@@ -437,6 +437,16 @@ describe('Steer: focus when a read takes it away while its menu is open (WCAG 2.
     expect(steerButton(w, 44).attributes('aria-disabled')).toBe('true')
   })
 
+  it('goes back to its Steer once a form is picked and the reply takes it', async () => {
+    const w = await openMenu()
+
+    document.querySelector<HTMLElement>('[data-testid="queue-steer-redirect"]')!.click()
+    await until(() => noteText(w, 44) === 'Steered as a Redirect: it joins before the reply’s next model call.')
+    await settle()
+
+    expect(document.activeElement).toBe(steerButton(w, 44).element)
+  })
+
   it('goes to its handle when the reply ends and Steer is hidden', async () => {
     const w = await openMenu()
 

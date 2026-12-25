@@ -533,6 +533,55 @@ describe('Queue section — where focus goes after an Interrupted write (WCAG 2.
     expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
   })
 
+  it.each([
+    ['a Queue again', 'Queue again: Rewrite the note', `POST ${BASE}/interrupted/41/requeue`, 'Retry: Rewrite the note'],
+    ['Clear', 'Clear interrupted requests', `DELETE ${BASE}/interrupted`, 'Retry: Clear interrupted'],
+  ])('a Retry of %s hands focus to that button as it goes, before the server answers', async (_, pressed, route, retry) => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[route] = event => refuse(event, 503, 'unavailable', 'Down.')
+    const w = await mountQueue(true)
+    await button(w, pressed).trigger('click')
+    await until(() => w.findAll('button').some(b => b.attributes('aria-label') === retry))
+    let answer = () => {}
+    override[route] = event => new Promise((resolve) => {
+      answer = () => resolve(refuse(event, 503, 'unavailable', 'Down.'))
+    })
+    const sent = requests.length
+
+    await pressFocused(w, retry, () => requests.length > sent)
+
+    expect(document.activeElement).toBe(button(w, pressed).element)
+    answer()
+    await until(() => w.findAll('button').some(b => b.attributes('aria-label') === retry))
+    expect(document.activeElement).toBe(button(w, pressed).element)
+  })
+
+  it.each([
+    ['Clear', 'Clear interrupted requests'],
+    ['Remove answered', 'Remove answered'],
+  ])('%s hands focus to the Queued toggle, since it goes with the requests it removes', async (_, pressed) => {
+    interrupted = pressed === 'Remove answered' ? [] : [stopped(41, 'Rewrite the note')]
+    answered = [done(39, 'Count the retries')]
+    const w = await mountQueue(true)
+
+    await pressFocused(w, pressed, () => !w.findAll('button').some(b => b.attributes('aria-label') === pressed || b.text() === pressed))
+
+    expect(document.activeElement).toBe(w.find('[data-testid="queue-queued-toggle"]').element)
+  })
+
+  it('the only one dismissed as another is interrupted hands focus to the Interrupted toggle', async () => {
+    interrupted = [stopped(41, 'Rewrite the note')]
+    override[`DELETE ${BASE}/interrupted/41`] = () => {
+      interrupted = [stopped(45, 'Check the hook')]
+      return { result: 'done' }
+    }
+    const w = await mountQueue(true)
+
+    await pressFocused(w, 'Dismiss: Rewrite the note', () => listed(w)[0] === 'Check the hook | Stopped')
+
+    expect(document.activeElement).toBe(w.find('[data-testid="queue-interrupted-toggle"]').element)
+  })
+
   it('a refused Queue again keeps focus on the button pressed', async () => {
     interrupted = [stopped(41, 'Rewrite the note'), stopped(40, 'Check the hook')]
     override[`POST ${BASE}/interrupted/41/requeue`] = event => refuse(event, 409, 'queue_full', '20 messages are waiting.')

@@ -15,11 +15,15 @@ export function nextTabStop(from: HTMLElement): HTMLElement | null {
 /**
  * A queue item's menu is portalled to the end of the page and, being non-modal, lets Tab through, so the browser's Tab
  * would leave the rail for the page's start (WCAG 2.4.3). Tab goes on past the trigger instead, Shift+Tab back to it,
- * as from the trigger with the menu closed. Bind `onMenuKeydown` as the content's capturing keydown and
- * `onCloseAutoFocus` as its close-auto-focus.
+ * as from the trigger with the menu closed. Bind `onMenuKeydown` as the content's capturing keydown, `onInteractOutside`
+ * as its interact-outside and `onCloseAutoFocus` as its close-auto-focus.
  */
 export function useMenuTabOrder(trigger: () => HTMLElement | null | undefined, close: () => void) {
   let tabTo: HTMLElement | null = null
+  let letGo = false
+  function onInteractOutside() {
+    letGo = true
+  }
   function onMenuKeydown(e: KeyboardEvent) {
     const from = trigger()
     if (e.key !== 'Tab' || !from) return
@@ -28,11 +32,16 @@ export function useMenuTabOrder(trigger: () => HTMLElement | null | undefined, c
     close()
   }
   function onCloseAutoFocus(e: Event) {
-    const to = tabTo
+    const active = document.activeElement
+    const elsewhere = active !== document.body && !(e.target as Element).contains(active)
+    // reka focuses the trigger a task later, and a read in between that takes the row away would find focus on nothing.
+    const to = tabTo ?? (letGo || elsewhere ? null : trigger())
+    if (to) {
+      e.preventDefault()
+      to.focus()
+    }
     tabTo = null
-    if (!to) return
-    e.preventDefault()
-    to.focus()
+    letGo = false
   }
-  return { onMenuKeydown, onCloseAutoFocus }
+  return { onMenuKeydown, onInteractOutside, onCloseAutoFocus }
 }

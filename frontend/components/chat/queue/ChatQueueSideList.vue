@@ -14,8 +14,7 @@ import ChatShellTip from '~/components/chat/shell/ChatShellTip.vue'
 import type { SideConversation, SideNote } from '~/composables/useChatSides'
 import { firstWords, target, type MoveWhere } from '~/composables/useChatQueueActions'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
-import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
-import { useQueueMenuFocus } from '~/composables/useQueueMenuFocus'
+import { useQueueFocus } from '~/composables/useQueueFocus'
 import { compactTime } from '~/utils/compact-time'
 import { fullTime, isoWithOffset } from '~/utils/outline-time'
 import { itemRow, metaLine, metaTrigger, subBtn, subHead } from '~/utils/queue-classes'
@@ -72,19 +71,13 @@ const rows = computed(() => props.sides.map(side => ({
 })))
 
 // ── Moving (M1-25, M1-26) ──
-const { moving, takeAlong } = useFocusThroughMoves({
-  rows: () => props.sides, list: () => items.value, handleOf, dragging: () => drag.value?.active === true,
-})
-function moveSide(side: SideConversation, where: MoveWhere | number, keep: HTMLElement | null = null) {
+function moveSide(side: SideConversation, where: MoveWhere | number) {
   // Alt+arrows reach here without the handle's menu, which a reason already disables.
   if (props.readOnlyReason) return
   const order = props.sides.map(s => s.id)
   const from = order.indexOf(side.id)
   const to = target(order, from, where)
-  // A move that changes nothing is never sent, so its refocus would wait for the next unrelated read and take the focus
-  // from wherever it is then: the composer, mid-sentence.
   if (from < 0 || to < 0 || to >= order.length || to === from) return
-  moving(side.id, keep)
   emit('move', side, where)
 }
 function onItemKey(e: KeyboardEvent) {
@@ -96,7 +89,8 @@ function onItemKey(e: KeyboardEvent) {
   // modifiers.
   e.preventDefault()
   e.stopPropagation()
-  moveSide(side, e.key === 'ArrowUp' ? 'up' : 'down', e.target as HTMLElement)
+  ;(e.target as HTMLElement).scrollIntoView({ block: 'nearest' })
+  moveSide(side, e.key === 'ArrowUp' ? 'up' : 'down')
 }
 const items = ref<HTMLElement | null>(null)
 // Listened for on the list rather than bound on each item, which would make every item an interactive element.
@@ -105,11 +99,8 @@ watch(items, (el, was) => {
   el?.addEventListener('keydown', onItemKey, true)
 })
 
-/**
- * `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. `hadFocus`: focus was in its
- * row when the drag began, which takes the row's controls away, so a drag that moves nothing gives it back to the handle.
- */
-interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean, hadFocus?: boolean }
+/** `escaped`: Escape put it back, and the pointer is still down; its release moves nothing. */
+interface Drag { id: number, startY: number, active: boolean, before: number | null, height: number, escaped?: boolean }
 const drag = ref<Drag | null>(null)
 const DRAG_START_PX = 4
 function onDragStart(e: PointerEvent, side: SideConversation) {
@@ -135,25 +126,9 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
-  if (!d.active) {
-    takeAlong(d.id)
-    d.hadFocus = rowOf(d.id)?.contains(document.activeElement) === true
-  }
+  if (!d.active) dragStarted(items.value?.querySelector<HTMLElement>(`[data-side-id="${d.id}"]`) ?? null)
   d.active = true
   d.before = dropBefore(e.clientY, d.id)
-}
-function rowOf(id: number) {
-  return items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"]`) ?? null
-}
-function handleOf(id: number) {
-  return rowOf(id)?.querySelector<HTMLElement>('[data-testid="queue-item-handle"]') ?? null
-}
-function handleBack(d: Drag) {
-  if (!d.hadFocus) return
-  void nextTick(() => {
-    if (document.activeElement && document.activeElement !== document.body) return
-    handleOf(d.id)?.focus()
-  })
 }
 function stopListening() {
   window.removeEventListener('pointermove', onDragMove, true)
@@ -170,17 +145,18 @@ function onDragEnd() {
   const el = items.value
   el?.addEventListener('click', swallowClick, true)
   setTimeout(() => el?.removeEventListener('click', swallowClick, true), 0)
-  const side = d.active ? props.sides.find(s => s.id === d.id) : undefined
+  if (!d.active) return
+  const side = props.sides.find(s => s.id === d.id)
   const rest = props.sides.filter(s => s.id !== d.id)
   const at = d.before == null ? rest.length : rest.findIndex(s => s.id === d.before)
-  if (side && at >= 0 && at !== props.sides.indexOf(side)) moveSide(side, at, null)
-  else handleBack(d)
+  const moves = side != null && at >= 0 && at !== props.sides.indexOf(side)
+  dragEnded(moves)
+  if (moves) moveSide(side, at)
 }
 function onDragCancel() {
   stopListening()
-  const d = drag.value
   drag.value = null
-  if (d?.active) handleBack(d)
+  dragEnded(false)
 }
 // Escape puts the side back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
 function onDragKey(e: KeyboardEvent) {
@@ -189,7 +165,7 @@ function onDragKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   drag.value = { ...d, active: false, before: null, escaped: true }
-  handleBack(d)
+  dragEnded(false)
 }
 function swallowClick(e: MouseEvent) {
   e.preventDefault()
@@ -208,41 +184,8 @@ const draggedSide = computed(() => {
 const menuFor = ref<number | null>(null)
 
 // ── Keeping focus (WCAG 2.4.3) ──
-// A Retry leaves with its note, and Include with the answered state, so focus would fall to the page: it goes to the
-// same side's Include, else its handle, else the nearest side's handle.
-let focusedIn: { el: HTMLElement, id: number } | null = null
-function onFocusIn(e: FocusEvent) {
-  const el = e.target as HTMLElement
-  const row = el.closest<HTMLElement>('[data-side-id]')
-  focusedIn = row ? { el, id: Number(row.dataset.sideId) } : null
-}
-function onFocusOut(e: FocusEvent) {
-  const el = e.target as HTMLElement
-  // Focus that left a control still on the page is the operator's to place, or a Queued drag's to give back. A window
-  // that loses focus fires this too, with the control still the active element: its focus is followed as before.
-  queueMicrotask(() => {
-    if (focusedIn?.el === el && el.isConnected && document.activeElement !== el) focusedIn = null
-  })
-}
-useQueueMenuFocus(() => items.value, (el, trigger) => {
-  const row = trigger.closest<HTMLElement>('[data-side-id]')
-  focusedIn = row ? { el, id: Number(row.dataset.sideId) } : null
-}, onFocusOut)
-let shownIds = props.sides.map(s => s.id)
-watch([() => props.sides, () => props.notes], () => {
-  const was = focusedIn
-  const before = shownIds
-  shownIds = props.sides.map(s => s.id)
-  // A drag took the row's controls away, and its end gives focus back: a list read meanwhile would send it to another side.
-  if (!was || was.el.isConnected || drag.value?.active) return
-  if (document.activeElement && document.activeElement !== document.body) return
-  const control = (id: number | undefined, action: string) =>
-    id == null ? null : items.value?.querySelector<HTMLElement>(`[data-side-id="${id}"] [data-action="${action}"]`) ?? null
-  const at = before.indexOf(was.id)
-  const near = before.slice(at + 1).find(id => shownIds.includes(id))
-    ?? before.slice(0, Math.max(at, 0)).reverse().find(id => shownIds.includes(id))
-  ;(control(was.id, 'include') ?? control(was.id, 'handle') ?? control(near, 'handle'))?.focus()
-}, { flush: 'post' })
+const { keepThrough, dragStarted, dragEnded } = useQueueFocus(() => list.value)
+keepThrough([() => props.sides, () => props.notes, () => props.readOnlyReason])
 
 watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
   if (id == null || !props.sides.some(s => s.id === id)) return
@@ -306,8 +249,6 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
           ref="items"
           aria-label="Side conversations"
           class="px-2"
-          @focusin="onFocusIn"
-          @focusout="onFocusOut"
         >
           <template
             v-for="({ side, subject, elapsed, at, full }, index) in rows"
@@ -359,6 +300,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                     target="_blank"
                     rel="noopener"
                     data-testid="queue-side-link"
+                    data-action="open"
                     class="group/link flex items-end py-0.5 -my-0.5 text-sm leading-5 text-fg-primary hover:text-fg-strong hover:underline underline-offset-2 rounded-sm
                            focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fg-strong"
                   ><span class="min-w-0 line-clamp-2 break-words">{{ side.title }}</span><ArrowTopRightOnSquareIcon
@@ -377,6 +319,7 @@ watch(() => [props.revealId, props.sides.length] as const, async ([id]) => {
                       info
                     ><time
                       tabindex="0"
+                      data-action="time"
                       :datetime="isoWithOffset(side.at)"
                       :class="[metaTrigger, 'tabular-nums']"
                     >{{ at }}</time></ChatShellTip></span>

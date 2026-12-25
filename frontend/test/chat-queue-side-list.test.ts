@@ -426,6 +426,26 @@ describe('ChatQueueSideList', () => {
     expect(document.activeElement).toBe(include(w, 9306).element)
   })
 
+  it('puts focus on the side\'s Include once its Retry leaves with the list turned read-only', async () => {
+    const w = await mountList({ sides: [ANSWERED], notes: { 9306: { text: 'Couldn’t include it: JClaw didn’t answer. Nothing changed.', retry: () => {} } } })
+    ;(item(w, 9306).find('[data-testid="queue-side-retry"]').element as HTMLElement).focus()
+
+    await w.setProps({ readOnlyReason: 'this is a service agent, so its side conversations are read-only' })
+    await flushPromises()
+
+    expect(focusAt()).toBe('9306 include')
+  })
+
+  it('hands focus from an answered time that leaves as its side runs again to the side\'s Include', async () => {
+    const w = await mountList({ sides: [ANSWERED] })
+    ;(item(w, 9306).find('[data-action="time"]').element as HTMLElement).focus()
+
+    await w.setProps({ sides: [{ ...ANSWERED, state: 'running' }] })
+    await flushPromises()
+
+    expect(focusAt()).toBe('9306 include')
+  })
+
   it('hands focus from an Include that leaves with its side included to the side\'s handle', async () => {
     const w = await mountList({ sides: [ANSWERED, FAILED] })
     focusOn(w, 9306, 'include')
@@ -449,7 +469,7 @@ describe('ChatQueueSideList', () => {
     expect(focusAt()).toBe('9306 handle')
   })
 
-  it('hands focus to a side still listed, at the read after the release, when the dragged one left the list meanwhile', async () => {
+  it('hands focus to the nearest side still listed on the release, not before, when the dragged one left the list meanwhile', async () => {
     const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
     focusOn(w, 9299, 'handle')
     await item(w, 9299).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
@@ -457,14 +477,26 @@ describe('ChatQueueSideList', () => {
     await flushPromises()
     await w.setProps({ sides: [RUNNING, ANSWERED] })
     await flushPromises()
+    expect(focusAt()).toBe('BODY')
+
     window.dispatchEvent(new PointerEvent('pointerup', { clientY: 250 }))
+    await flushPromises()
+
+    expect(focusAt()).toBe('9306 handle')
+  })
+
+  it.each(['open', 'time', 'include'])('a finger\'s drag that moves nothing puts focus back on its side\'s %s control', async (action) => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED] })
+    focusOn(w, 9306, action)
+    await item(w, 9306).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 170 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: 200 }))
     await flushPromises()
     expect(focusAt()).toBe('BODY')
 
-    await w.setProps({ sides: [{ ...RUNNING }, { ...ANSWERED }] })
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: 200 }))
     await flushPromises()
 
-    expect(focusAt()).toBe('9311 handle')
+    expect([focusAt(), w.emitted('move')]).toEqual([`9306 ${action}`, undefined])
   })
 
   it('takes no focus for an Include that leaves once focus has left the list for no control', async () => {
@@ -498,6 +530,23 @@ describe('ChatQueueSideList', () => {
 
     expect([focusAt(), w.findAll('[data-side-id]').map(row => row.attributes('data-side-id'))])
       .toEqual(['9299 handle', ['9311', '9306', '9299']])
+  })
+
+  it('puts focus on the handle of a side dropped with a finger, though the press left it in the composer', async () => {
+    const w = await mountList({ sides: [RUNNING, ANSWERED, FAILED] })
+    const composer = document.body.appendChild(document.createElement('textarea'))
+    onTestFinished(() => composer.remove())
+    composer.focus()
+    await item(w, 9299).find('[data-action="handle"]').trigger('pointerdown', { button: 0, clientY: 230 })
+    window.dispatchEvent(new PointerEvent('pointermove', { clientY: -10 }))
+    await flushPromises()
+    expect(focusAt()).toBe('TEXTAREA')
+
+    window.dispatchEvent(new PointerEvent('pointerup', { clientY: -10 }))
+    await w.setProps({ sides: [FAILED, RUNNING, ANSWERED] })
+    await flushPromises()
+
+    expect([focusAt(), w.emitted('move')]).toEqual(['9299 handle', [[FAILED, 0]]])
   })
 
   it.each(['mouse', 'finger'] as const)('a refusal that arrives while the next side is dragged with a %s leaves focus on no control until that drag ends', async (by) => {

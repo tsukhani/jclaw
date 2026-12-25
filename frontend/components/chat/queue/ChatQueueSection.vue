@@ -41,8 +41,7 @@ import {
   type QueueVerb,
   type UseChatQueueActions,
 } from '~/composables/useChatQueueActions'
-import { useFocusThroughMoves } from '~/composables/useFocusThroughMoves'
-import { useQueueMenuFocus } from '~/composables/useQueueMenuFocus'
+import { useQueueFocus } from '~/composables/useQueueFocus'
 import type { QuotedReplyParts } from '~/utils/quoted-reply'
 import { formatElapsed } from '~/composables/useChatBackgroundWork'
 import { compactTime } from '~/utils/compact-time'
@@ -197,13 +196,8 @@ const queuedOpen = ref(true)
 
 // ── Moving ──
 const listEl = ref<HTMLElement | null>(null)
-const handleOf = (id: number) =>
-  listEl.value?.querySelector<HTMLElement>(`[data-item-id="${id}"] [data-testid="queue-item-handle"]`) ?? null
-const { moving, takeAlong } = useFocusThroughMoves({
-  rows: items, list: () => listEl.value, handleOf, dragging: () => drag.value?.active === true,
-})
-function moveItem(item: QueueLineItem, where: MoveWhere | number, keep: HTMLElement | null = null) {
-  void actions.move(item, where).finally(moving(item.id, keep))
+function moveItem(item: QueueLineItem, where: MoveWhere | number) {
+  void actions.move(item, where)
 }
 function onItemKey(e: KeyboardEvent) {
   if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
@@ -215,7 +209,8 @@ function onItemKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   if (busyReason(item)) return
-  moveItem(item, e.key === 'ArrowUp' ? 'up' : 'down', e.target as HTMLElement)
+  ;(e.target as HTMLElement).scrollIntoView({ block: 'nearest' })
+  moveItem(item, e.key === 'ArrowUp' ? 'up' : 'down')
 }
 // Listened for on the list rather than bound on each item, which would make every item an interactive element.
 watch(listEl, (el, was) => {
@@ -224,97 +219,11 @@ watch(listEl, (el, was) => {
 })
 
 // ── Keeping focus (WCAG 2.4.3) ──
-// The line re-renders from the server's answer, so the control focus was on can leave with its item, its note or its
-// Retry, and focus would fall to the page. It goes to the nearest control that still means the same thing instead: the
-// same action on the same item, that item's handle, its neighbor's handle, then the Queued toggle.
-// An interrupted request's controls go to the next request's Queue again, then the previous one's, then the Interrupted
-// toggle.
-interface Focused { el: HTMLElement, id: number | null, entry: number | null, action: string | null }
-let focused: Focused | null = null
-let sectionEl: HTMLElement | null = null
-let shownIds = items.value.map(i => i.id)
-let shownEntries = props.interrupted.map(e => e.id)
-function onFocusIn(e: FocusEvent) {
-  const el = e.target as HTMLElement
-  sectionEl = e.currentTarget as HTMLElement
-  // A side's controls are the Side list's to keep: named by no item here, a handle among them that a drag took away
-  // would send focus to the first Queued request's handle, and the rail would scroll there under the pointer.
-  if (el.closest('[data-side-id]')) {
-    focused = null
-    return
-  }
-  const row = el.closest<HTMLElement>('[data-item-id]')
-  const entry = el.closest<HTMLElement>('[data-entry-id]')
-  focused = {
-    el,
-    id: row ? Number(row.dataset.itemId) : null,
-    entry: entry ? Number(entry.dataset.entryId) : null,
-    action: el.dataset.then ?? el.dataset.action ?? null,
-  }
-}
-function onFocusOut(e: FocusEvent) {
-  const el = e.target as HTMLElement
-  // Focus the operator took elsewhere is theirs to place; only a control that left the page is followed.
-  queueMicrotask(() => {
-    if (focused?.el === el && el.isConnected) focused = null
-  })
-}
-useQueueMenuFocus(() => listEl.value, (el, trigger) => {
-  const row = trigger.closest<HTMLElement>('[data-item-id]')
-  sectionEl ??= (section.value?.$el as HTMLElement | undefined) ?? null
-  focused = { el, id: row ? Number(row.dataset.itemId) : null, entry: null, action: trigger.dataset.action ?? null }
-}, onFocusOut)
-function control(scope: ParentNode | null | undefined, action: string) {
-  return scope?.querySelector<HTMLElement>(`[data-action="${action}"]`) ?? null
-}
-/** The first of `order`'s ids after `id` still in `left`, else the nearest before it. */
-function nearestLeft(order: number[], id: number, left: Set<number>) {
-  const at = order.indexOf(id)
-  return order.slice(at + 1).find(n => left.has(n)) ?? order.slice(0, Math.max(at, 0)).reverse().find(n => left.has(n))
-}
-function entryTarget(entry: number, action: string | null, entriesBefore: number[]) {
-  const entryRow = (id: number) => sectionEl?.querySelector<HTMLElement>(`[data-entry-id="${id}"]`)
-  const own = action ? control(entryRow(entry), action) : null
-  if (own) return own
-  const near = nearestLeft(entriesBefore, entry, new Set(shownEntries))
-  return near != null ? control(entryRow(near), 'requeue') : control(sectionEl, 'interrupted')
-}
-function rowTarget(id: number, action: string | null, before: number[]) {
-  const row = (rowId: number) => listEl.value?.querySelector<HTMLElement>(`[data-item-id="${rowId}"]`)
-  const own = (action ? control(row(id), action) : null) ?? control(row(id), 'handle')
-  if (own) return own
-  const near = nearestLeft(before, id, new Set(shownIds))
-  return near != null ? control(row(near), 'handle') : null
-}
-function refocusNear(was: Focused, before: number[], entriesBefore: number[]) {
-  let target: HTMLElement | null = null
-  if (was.entry != null) {
-    target = entryTarget(was.entry, was.action, entriesBefore)
-  }
-  else if (was.id != null) {
-    target = rowTarget(was.id, was.action, before)
-  }
-  else if (was.action) {
-    target = control(sectionEl, was.action)
-  }
-  ;(target ?? control(sectionEl, 'queued'))?.focus()
-}
-function keepFocus() {
-  // A drag takes its row's controls away until it ends, so a reread meanwhile would focus another request's handle and
-  // scroll the rail to it under the pointer. shownIds waits too: a request that left mid-drag still has its neighbors.
-  if (drag.value?.active) return
-  const was = focused
-  const before = shownIds
-  const entriesBefore = shownEntries
-  shownIds = items.value.map(i => i.id)
-  shownEntries = props.interrupted.map(e => e.id)
-  if (!was || was.el.isConnected) return
-  if (document.activeElement && document.activeElement !== document.body) return
-  refocusNear(was, before, entriesBefore)
-}
-// The running reply is a source of its own: when it ends, Steer goes from every item though the line is unchanged.
-watch([items, notes, bulkNote, () => props.interrupted, () => props.answered, interruptedNotes, interruptedNote,
-  () => props.running], keepFocus, { flush: 'post' })
+const { keepThrough, dragStarted, dragEnded } = useQueueFocus(() => section.value?.$el as HTMLElement | undefined)
+// The running reply and a write being sent are sources of their own: Steer goes, or turns unavailable, with each, though
+// the line is unchanged.
+keepThrough([items, notes, bulkNote, sending, () => props.running, () => props.answered, () => props.interrupted,
+  interruptedNotes, interruptedNote])
 
 // ── Dragging (M1-26) ──
 /**
@@ -357,7 +266,7 @@ function onDragMove(e: PointerEvent) {
   const d = drag.value
   if (!d || d.escaped) return
   if (!d.active && Math.abs(e.clientY - d.startY) < DRAG_START_PX) return
-  if (!d.active) takeAlong(d.id)
+  if (!d.active) dragStarted(listEl.value?.querySelector<HTMLElement>(`[data-item-id="${d.id}"]`) ?? null)
   d.active = true
   const before = dropBefore(e.clientY, d.id)
   if (before == null) d.atEnd = new Set(items.value.map(i => i.id))
@@ -392,13 +301,14 @@ function onDragEnd() {
   const item = items.value.find(i => i.id === d.id)
   const rest = items.value.filter(i => i.id !== d.id)
   const at = d.before == null ? rest.length : rest.findIndex(i => i.id === d.before)
-  if (item && at >= 0 && at !== items.value.indexOf(item)) moveItem(item, at)
-  else void nextTick(keepFocus)
+  const moves = item != null && at >= 0 && at !== items.value.indexOf(item)
+  dragEnded(moves)
+  if (moves) moveItem(item, at)
 }
 function onDragCancel() {
   stopListening()
   drag.value = null
-  void nextTick(keepFocus)
+  dragEnded(false)
 }
 // Escape puts the item back, and is spent on that: where focus stayed inside the rail's drawer, it would close it too.
 function onDragKey(e: KeyboardEvent) {
@@ -407,7 +317,7 @@ function onDragKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   drag.value = { ...d, active: false, before: null, escaped: true }
-  void nextTick(keepFocus)
+  dragEnded(false)
 }
 onBeforeUnmount(() => {
   stopListening()
@@ -442,8 +352,6 @@ const draggedRank = computed(() => {
     :count="sectionCount"
     :count-short="sectionCountShort"
     :arrivals="arrivals"
-    @focusin="onFocusIn"
-    @focusout="onFocusOut"
   >
     <!-- M1-67 the folded Queue still says what runs and what is next, each on a line of its own (F25). -->
     <template
