@@ -276,6 +276,19 @@ ENV JAVA_HOME=/usr/lib/jvm/zulu25 \
 # server here starts from CMD, not through it. `-e MALLOC_ARENA_MAX=<n>` overrides.
 ENV MALLOC_ARENA_MAX=2
 
+# uv runs every Python sidecar: LocalSidecarDaemon launches `uv run serve.py` from PATH. Without it no
+# sidecar could start here: speech-to-text, text-to-speech, video, image, fetch (JF-1514). Its cache, and
+# the Pythons it downloads, live on the data volume, so a container upgrade reuses them instead of
+# fetching them again. A sidecar's .venv stays in the image's /app/sidecar, filled from that cache by copy,
+# since the volume is another filesystem and cannot be hard-linked from.
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /usr/local/bin/
+# The uv image carries no license file, so its two (MIT OR Apache-2.0, from its 0.14.0 tag) travel with it,
+# beside every Ubuntu package's copyright file.
+COPY docker/uv/LICENSE-MIT docker/uv/LICENSE-APACHE /usr/share/doc/uv/
+ENV UV_CACHE_DIR=/app/data/uv-cache \
+    UV_PYTHON_INSTALL_DIR=/app/data/uv-python \
+    UV_LINK_MODE=copy
+
 # Entrypoint script. Cache hits unless docker-entrypoint.sh changes.
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

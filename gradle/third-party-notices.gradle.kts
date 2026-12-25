@@ -909,9 +909,9 @@ fun renderOutsideSections(entries: List<OutsideEntry>, sources: Map<String, Any?
 
     appendLine("## Docker image packages (not in the release bundle)")
     appendLine()
-    appendLine("The Docker image, ${image["ref"]} (${image["os"]}), carries these Ubuntu packages: its Ubuntu base system, the packages")
-    appendLine("its build names to apt, and what apt installs with them. They are on a Docker install only, never on a bundle install,")
-    appendLine("and the image holds each one's copyright file under `/usr/share/doc`.")
+    appendLine("The Docker image, ${image["ref"]} (${image["os"]}), carries these packages: its Ubuntu base system, the packages")
+    appendLine("its build names to apt or copies in from another image, and what apt installs with them. They are on a Docker install")
+    appendLine("only, never on a bundle install, and the image holds each one's copyright or license files under `/usr/share/doc`.")
     appendLine()
     appendLine("| Package | Version | License | In the image as | Source |")
     appendLine("|---|---|---|---|---|")
@@ -1661,9 +1661,9 @@ fun licenseRuleFailures(): List<String> {
             "",
             "## Docker image packages (not in the release bundle)",
             "",
-            "The Docker image, ghcr.io/example/app:v1 (Ubuntu 26.04.1 LTS), carries these Ubuntu packages: its Ubuntu base system, the packages",
-            "its build names to apt, and what apt installs with them. They are on a Docker install only, never on a bundle install,",
-            "and the image holds each one's copyright file under `/usr/share/doc`.",
+            "The Docker image, ghcr.io/example/app:v1 (Ubuntu 26.04.1 LTS), carries these packages: its Ubuntu base system, the packages",
+            "its build names to apt or copies in from another image, and what apt installs with them. They are on a Docker install",
+            "only, never on a bundle install, and the image holds each one's copyright or license files under `/usr/share/doc`.",
             "",
             "| Package | Version | License | In the image as | Source |",
             "|---|---|---|---|---|",

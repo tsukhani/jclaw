@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 
 import {
-  INVENTORY, RemoteZip, alternatives, classifierLicenses, classifyBinary, debianCopyright, debianLicense,
+  IMAGE_COPIED_PROGRAMS, INVENTORY, RemoteZip, alternatives, classifierLicenses, classifyBinary, copiedProgramComponents, debianCopyright, debianLicense,
   declaredDependencies, declaredRequirements, dependencyGroups, dependencyRoots, explicitPackages, ffmpegLicense, identifyLicenseText,
   hasEspeakNg, imageSource, isCopyleftOnly, isExtensionModule, isNativeHeader, licenseFromMetadata, lockGraph, nativeFiles, normalizeLicenseName,
   parseArgs, parseDpkgStatus, pickWheels, render, replaceSection, requirementKey, resolutionSettings, resolveIn, scriptBlock, sherpaNativeVersion,
@@ -394,6 +394,37 @@ test("the committed inventory lists the sherpa-onnx release and voices the code 
     ["eSpeak NG data", voices.map((v) => `as bundled in the ${v} voice`), "GPL-3.0-or-later", true, ["JVM-native speech engine"]],
     ["sherpa-onnx native library, with ONNX Runtime", [version], "Apache-2.0 AND MIT", false, ["JVM-native speech engine", "voice detector"]],
   ]);
+});
+
+const UV = {
+  kind: "image-package", name: "uv", versions: ["0.14.0"], license: "MIT OR Apache-2.0",
+  licenseFrom: "/usr/share/doc/uv/LICENSE-MIT and LICENSE-APACHE, copied from its repository's release tag (read by hand)",
+  source: "https://github.com/astral-sh/uv", usedBy: ["Docker image"],
+  install: "Installed in the Docker image (copied in from the astral-sh/uv image; it runs the Python sidecars)",
+  installedAs: "named", copyleftOnly: false,
+};
+
+test("a program the image's build copies in is listed as an image package named by the build (JF-1514)", () => {
+  const both = new Map([["uv", { versions: new Set(["0.14.0"]), platforms: new Set(["linux/amd64", "linux/arm64"]) }]]);
+  deepStrictEqual(copiedProgramComponents(both), [UV]);
+  const one = new Map([["uv", { versions: new Set(["0.14.0"]), platforms: new Set(["linux/arm64"]) }]]);
+  const { copyleftOnly, ...rest } = UV;
+  deepStrictEqual(copiedProgramComponents(one), [{ ...rest, platforms: ["linux/arm64"], copyleftOnly }]);
+  deepStrictEqual(copiedProgramComponents(new Map()), []);
+});
+
+test("uv's version is read from what the program prints", () => {
+  const { version } = IMAGE_COPIED_PROGRAMS.find((p) => p.name === "uv");
+  deepStrictEqual([version("uv 0.14.0 (a1b2c3d4e 2026-12-17)\n"), version("uvx 0.14.0"), version("")], ["0.14.0", null, null]);
+});
+
+test("the committed inventory lists the uv the Dockerfile pins, and the image carries its license files", () => {
+  const dockerfile = readFileSync(join(ROOT, "Dockerfile"), "utf8");
+  const pinned = /^COPY --from=ghcr\.io\/astral-sh\/uv:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64} \/uv \/uvx \/usr\/local\/bin\/$/m.exec(dockerfile)?.[1];
+  deepStrictEqual(inventory().components.filter((c) => c.kind === "image-package" && c.name === "uv"), [{ ...UV, versions: [pinned] }]);
+  strictEqual(/^COPY docker\/uv\/LICENSE-MIT docker\/uv\/LICENSE-APACHE \/usr\/share\/doc\/uv\/$/m.test(dockerfile), true);
+  deepStrictEqual(["LICENSE-MIT", "LICENSE-APACHE"].map((f) => readFileSync(join(ROOT, "docker/uv", f), "utf8").split("\n")[0].trim()),
+    ["MIT License", "Apache License"]);
 });
 
 test("an image package says how the image came by it, and a Zulu one points at Azul rather than Launchpad", () => {

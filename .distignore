@@ -31,6 +31,8 @@ CONTRIBUTING.md
 DEVELOPMENT.md
 Dockerfile
 docker-entrypoint.sh
+# What the image's build copies in beside its own files, such as uv's license texts.
+docker/
 Jenkinsfile
 Jenkinsfile.renovate
 .distignore

@@ -15602,6 +15602,22 @@
     },
     {
       "kind": "image-package",
+      "name": "uv",
+      "versions": [
+        "0.14.0"
+      ],
+      "license": "MIT OR Apache-2.0",
+      "licenseFrom": "/usr/share/doc/uv/LICENSE-MIT and LICENSE-APACHE, copied from its repository's release tag (read by hand)",
+      "source": "https://github.com/astral-sh/uv",
+      "usedBy": [
+        "Docker image"
+      ],
+      "install": "Installed in the Docker image (copied in from the astral-sh/uv image; it runs the Python sidecars)",
+      "installedAs": "named",
+      "copyleftOnly": false
+    },
+    {
+      "kind": "image-package",
       "name": "x11-common",
       "versions": [
         "1:7.7+26ubuntu1"

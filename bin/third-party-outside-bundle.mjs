@@ -1107,7 +1107,14 @@ function readImage(ref, platform) {
       const [bytes] = untar(copy(path)).values();
       ffmpegBuild = { path, license: bytes ? ffmpegLicense(bytes.toString("latin1")) : null };
     }
-    return { copyright: (pkg) => resolveIn(docs, links, `doc/${pkg}/copyright`), status, states, osRelease, history, digest, ffmpegBuild };
+    const copied = [];
+    for (const program of IMAGE_COPIED_PROGRAMS) {
+      const r = run("docker", ["run", "--rm", "--platform", platform, "--entrypoint", program.path, ref, "--version"],
+        { encoding: "utf8", allowFailure: true });
+      const version = r.status === 0 ? program.version(r.stdout) : null;
+      if (version) copied.push({ name: program.name, version });
+    }
+    return { copyright: (pkg) => resolveIn(docs, links, `doc/${pkg}/copyright`), status, states, osRelease, history, digest, ffmpegBuild, copied };
   } finally {
     run("docker", ["rm", "-f", name], { allowFailure: true });
   }
@@ -1153,10 +1160,16 @@ function imageSection(ref, log) {
   const problems = [];
   const platforms = {};
   const ffmpegBuilds = [];
+  const copiedFound = new Map();
   let osName = null;
   for (const platform of IMAGE_PLATFORMS) {
-    const { copyright: copyrightOf, status, states, osRelease, history, digest, ffmpegBuild } = readImage(ref, platform);
+    const { copyright: copyrightOf, status, states, osRelease, history, digest, ffmpegBuild, copied } = readImage(ref, platform);
     platforms[platform] = digest;
+    for (const { name, version } of copied) {
+      if (!copiedFound.has(name)) copiedFound.set(name, { versions: new Set(), platforms: new Set() });
+      copiedFound.get(name).versions.add(version);
+      copiedFound.get(name).platforms.add(platform);
+    }
     if (ffmpegBuild) ffmpegBuilds.push(ffmpegBuild);
     osName = /^PRETTY_NAME="?([^"\n]*)"?$/m.exec(osRelease)?.[1] ?? osName;
     const packages = parseDpkgStatus(status);
@@ -1224,7 +1237,34 @@ function imageSection(ref, log) {
     component.copyleftOnly = isCopyleftOnly(license);
     components.push(component);
   }
+  components.push(...copiedProgramComponents(copiedFound));
   return { components, problems, source: { read: today(), ref, os: osName, platforms } };
+}
+
+// Programs the image's build copies in from another image, outside apt (JF-1514): the license their own license files
+// state, which the build copies to /usr/share/doc/<name>, and how to read the version from the program.
+export const IMAGE_COPIED_PROGRAMS = [
+  {
+    name: "uv", path: "/usr/local/bin/uv", license: "MIT OR Apache-2.0",
+    licenseFrom: "/usr/share/doc/uv/LICENSE-MIT and LICENSE-APACHE, copied from its repository's release tag (read by hand)",
+    source: "https://github.com/astral-sh/uv",
+    install: "Installed in the Docker image (copied in from the astral-sh/uv image; it runs the Python sidecars)",
+    version: (out) => /^uv (\d+\.\d+\.\d+)\b/.exec(out.trim())?.[1] ?? null,
+  },
+];
+
+/** One component per copied-in program readImage found, with the versions and platforms it was found on. */
+export function copiedProgramComponents(found) {
+  return IMAGE_COPIED_PROGRAMS.filter((p) => found.has(p.name)).map((p) => {
+    const { versions, platforms } = found.get(p.name);
+    const component = {
+      kind: "image-package", name: p.name, versions: [...versions].sort(), license: p.license, licenseFrom: p.licenseFrom,
+      source: p.source, usedBy: ["Docker image"], install: p.install, installedAs: "named",
+    };
+    if (platforms.size < IMAGE_PLATFORMS.length) component.platforms = [...platforms].sort();
+    component.copyleftOnly = isCopyleftOnly(p.license);
+    return component;
+  });
 }
 
 // Free-form copyright files, read by hand 2026-12-03 in v1.0.36's linux/arm64 and linux/amd64 images: what each states

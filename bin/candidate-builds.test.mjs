@@ -215,6 +215,16 @@ test("a candidate transcribes a speech clip, as a branch beside the others (JF-1
     "git tracks the clip");
 });
 
+test("the candidate image transcribes the clip with the uv it ships, after it boots (JF-1514)", () => {
+  const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
+  const at = jenkinsfile.indexOf("stage('Candidate Image')");
+  const stage = jenkinsfile.slice(at, jenkinsfile.indexOf("archiveArtifacts artifacts: 'dist/CANDIDATE_IMAGE'", at));
+  const smoke = stage.indexOf("node bin/transcription-smoke.mjs bin/fixtures/speech-smoke.wav --audio-as /tmp/clip.wav -- \\\\");
+  strictEqual(smoke > stage.indexOf("The candidate image boots and reports"), true, "after the boot check");
+  strictEqual(stage.includes("-c 'cd /app/sidecar/asr && exec uv run -q --script transcribe.py --worker'"), true,
+    "the worker runs inside the image, from its own sidecar/asr");
+});
+
 // The Cleanup stage's block, run as Jenkins runs it (sh -xe), against a stub gh that lists the release's assets.
 const zipCleanup = (assets, ghExit = 0) => {
   const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");

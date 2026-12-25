@@ -743,9 +743,9 @@ They were read from the packages' macOS arm64 and Linux x86_64 wheels.
 
 ## Docker image packages (not in the release bundle)
 
-The Docker image, ghcr.io/tsukhani/jclaw:v1.0.36 (Ubuntu 26.04.1 LTS), carries these Ubuntu packages: its Ubuntu base system, the packages
-its build names to apt, and what apt installs with them. They are on a Docker install only, never on a bundle install,
-and the image holds each one's copyright file under `/usr/share/doc`.
+The Docker image, ghcr.io/tsukhani/jclaw:v1.0.36 (Ubuntu 26.04.1 LTS), carries these packages: its Ubuntu base system, the packages
+its build names to apt or copies in from another image, and what apt installs with them. They are on a Docker install
+only, never on a bundle install, and the image holds each one's copyright or license files under `/usr/share/doc`.
 
 | Package | Version | License | In the image as | Source |
 |---|---|---|---|---|
@@ -1083,6 +1083,7 @@ and the image holds each one's copyright file under `/usr/share/doc`.
 | tini | 0.19.0-6 | MIT | named by the image's build | https://launchpad.net/ubuntu/+source/tini |
 | ubuntu-keyring | 2023.11.28.1build1 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/ubuntu-keyring |
 | util-linux | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | Ubuntu base system | https://launchpad.net/ubuntu/+source/util-linux |
+| uv | 0.14.0 | MIT OR Apache-2.0 | named by the image's build | https://github.com/astral-sh/uv |
 | x11-common | 1:7.7+26ubuntu1 | MIT AND GPL-2.0-or-later | dependency of ffmpeg | https://launchpad.net/ubuntu/+source/xorg |
 | xkb-data | 2.46-2 | MIT | dependency of ffmpeg, libxkbcommon0 | https://launchpad.net/ubuntu/+source/xkeyboard-config |
 | zlib1g | 1:1.3.dfsg+really1.3.1-1ubuntu3.2 | Zlib | Ubuntu base system | https://launchpad.net/ubuntu/+source/zlib |

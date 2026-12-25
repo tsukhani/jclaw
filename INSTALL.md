@@ -601,6 +601,10 @@ packages that each sidecar needs. So you do not need Python on your system.
 JClaw checks for `uv` again 10 seconds after a failed check. So after you install uv, you do not
 need to restart JClaw.
 
+The Docker image includes uv, so there is nothing to install there. uv keeps the packages it
+downloads and the Pythons it sets up in `./data/uv-cache` and `./data/uv-python`, so an image
+upgrade reuses them. Speech recognition alone takes about 600 MB there, before its model.
+
 ### ffmpeg (audio and video)
 
 JClaw uses ffmpeg for these jobs:

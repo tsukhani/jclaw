@@ -722,6 +722,16 @@ pipeline {
                             fi
                             echo "The candidate image boots and reports $APP_VERSION: $image"
                         '''
+                        // The image's sidecars need the uv it ships (JF-1514): the worker, provisioned inside the image as
+                        // its speech sidecar provisions it, must transcribe the clip the agent's checkout does (JF-1510).
+                        // The volume keeps uv's cache, its Pythons and the model between builds.
+                        sh '''
+                            image=$(cat dist/CANDIDATE_IMAGE)
+                            node bin/transcription-smoke.mjs bin/fixtures/speech-smoke.wav --audio-as /tmp/clip.wav -- \\
+                                docker run --rm -i --platform linux/amd64 -v "$PWD/bin/fixtures/speech-smoke.wav:/tmp/clip.wav:ro" \\
+                                -v jclaw-candidate-smoke-data:/app/data -e HF_HOME=/app/data/hf --entrypoint sh "$image" \\
+                                -c 'cd /app/sidecar/asr && exec uv run -q --script transcribe.py --worker'
+                        '''
                         // Each release's Java, read off its build log. The arm64 half runs under the QEMU the build set up.
                         // Each platform runs by its own manifest's digest: the image's index digest names both, and once pulled
                         // for one platform it cannot be pulled for the other ("cannot overwrite digest", v1.0.26-rc.3).
