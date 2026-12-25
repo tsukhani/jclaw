@@ -1182,6 +1182,10 @@ class LoosenedServerProgramsTest extends UnitTest {
         var setting = Map.of("PATH", bin.toString(), "UV_PYTHON", py);
         executable(script, "#!" + bin + "/uv run\n");
         assertEquals(py, toldOf(new Start(script.toString(), given, setting, false)), "UV_PYTHON names it for the line's uv");
+        for (var words : List.of(List.of("LANG=C"), List.of("-u", "UV_PYTHON"))) {
+            assertEquals(REFUSED, toldOf(new Start("env", Stream.of(words, List.of(script.toString()), given)
+                    .flatMap(List::stream).toList(), setting, false)), "nor in a server's env " + words);
+        }
         executable(script, "#!" + bin + "/env -S uv run\n");
         assertEquals(REFUSED, toldOf(new Start(script.toString(), given, setting, false)), "but not past env");
         var shim = executable(root.resolve("shims/uv"), "#!" + bin + "/env -S uvx tool\n");
@@ -1234,6 +1238,8 @@ class LoosenedServerProgramsTest extends UnitTest {
         var lines = new LinkedHashMap<String, ProgramLock>();
         lines.put("-S node --require " + module, commandLock(atRoot, path, "node", "--require", module.toString()));
         lines.put("-S -C " + app + " node --require=near.js", commandLock(inApp, path, "node", "--require=near.js"));
+        lines.put("-S -C " + app + " npx --userconfig=near.npmrc -y pkg", commandLock(inApp, path, "npx",
+                "--userconfig=near.npmrc", "-y", "pkg"));
         lines.put("-S npm_config_cache=" + cache + " npx -y pkg", commandLock(atRoot,
                 Map.of("PATH", path.get("PATH"), "npm_config_cache", cache), "npx", "-y", "pkg"));
         lines.put("-S UV_CACHE_DIR=" + cache + " uv run --python " + root.resolve("venv") + " --script", commandLock(atRoot,
