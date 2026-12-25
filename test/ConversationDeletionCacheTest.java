@@ -152,7 +152,7 @@ class ConversationDeletionCacheTest extends UnitTest {
     }
 
     @Test
-    void aDeleteThatRollsBackKeepsTheAttachment() {
+    void aDeleteThatRollsBackKeepsTheAttachmentAndItsCacheEntry() {
         var kept = conversation(null);
         var attachment = cachedAttachment(kept);
 
@@ -162,8 +162,8 @@ class ConversationDeletionCacheTest extends UnitTest {
         }));
 
         assertEquals("after the delete", failure.getMessage());
-        assertEquals("notes.txt", filename(attachment));
         assertTrue(cached(attachment));
+        assertEquals("notes.txt", filename(attachment));
     }
 
     /** A second cached type the cascade reaches needs its rows evicted as the attachments' are. */
