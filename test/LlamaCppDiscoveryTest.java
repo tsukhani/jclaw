@@ -310,6 +310,20 @@ class LlamaCppDiscoveryTest extends UnitTest {
     }
 
     @Test
+    void aModelTheRouterListsTwiceIsAskedOnceAndBothEntriesGetItsLevels() throws Exception {
+        var log = new RouterLog();
+        var qwen = new Routed("qwen4-35b-a3b", "loaded", List.of("low", "high"));
+        try (var server = router(log, qwen, qwen)) {
+            var models = discoveredModels("llama-cpp", v1BaseUrl(server));
+
+            assertEquals(List.of("qwen4-35b-a3b", "qwen4-35b-a3b"), models.stream().map(m -> m.get("id")).toList());
+            assertEquals(List.of(List.of("low", "high"), List.of("low", "high")),
+                    models.stream().map(m -> m.get("thinkingLevels")).toList());
+            assertEquals(new RouterLog(List.of("qwen4-35b-a3b"), List.of()), log);
+        }
+    }
+
+    @Test
     void aRouterListingOneModelIsAskedForThatModelByName() throws Exception {
         var log = new RouterLog();
         try (var server = router(log, new Routed("qwen4-35b-a3b", "loaded", List.of("low", "high")))) {

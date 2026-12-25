@@ -12,6 +12,7 @@ import utils.HttpKeys;
 import utils.TaskScope;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,9 +39,6 @@ public final class LlamaCppDiscoveryStrategy implements DiscoveryStrategy {
 
     /** The statuses in which a router answers for a model; one asleep answers {@code /props} without waking. */
     private static final Set<String> ANSWERING = Set.of("loaded", "sleeping");
-
-    /** A discovered model and the read of its levels. */
-    private record Asked(Map<String, Object> model, Future<List<String>> levels) {}
 
     @Override
     public DiscoveryResult discover(String providerName, String baseUrl, String apiKey) {
@@ -82,19 +80,20 @@ public final class LlamaCppDiscoveryStrategy implements DiscoveryStrategy {
     private static void addReasoningLevels(String providerName, String apiKey, List<Map<String, Object>> models,
                                            Map<String, HttpUrl> propsUrls) {
         try (var scope = new TaskScope<List<String>>()) {
-            var asked = new ArrayList<Asked>();
+            var reads = new HashMap<String, Future<List<String>>>();
             for (var model : models) {
-                var url = propsUrls.get((String) model.get(ModelCatalogParser.KEY_ID));
+                var id = (String) model.get(ModelCatalogParser.KEY_ID);
+                var url = propsUrls.get(id);
                 if (url == null) continue;
-                asked.add(new Asked(model, scope.fork(() -> fetchReasoningLevels(providerName, url, apiKey))));
+                reads.computeIfAbsent(id, _ -> scope.fork(() -> fetchReasoningLevels(providerName, url, apiKey)));
             }
             scope.join();
-            for (var ask : asked) {
-                var levels = ask.levels().resultNow();
-                if (levels.isEmpty()) continue;
-                ask.model().put(KEY_SUPPORTS_THINKING, true);
-                ask.model().put(KEY_THINKING_DETECTED_FROM_PROVIDER, true);
-                ask.model().put(KEY_THINKING_LEVELS, levels);
+            for (var model : models) {
+                var read = reads.get((String) model.get(ModelCatalogParser.KEY_ID));
+                if (read == null || read.resultNow().isEmpty()) continue;
+                model.put(KEY_SUPPORTS_THINKING, true);
+                model.put(KEY_THINKING_DETECTED_FROM_PROVIDER, true);
+                model.put(KEY_THINKING_LEVELS, read.resultNow());
             }
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
