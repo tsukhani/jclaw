@@ -75,8 +75,8 @@ class TaskFireCallFailureTest extends FunctionalTest {
     private static final String REJECTION = "{\"error\":{\"message\":\"bad request\"}}";
     private static final Clock FIXED_NOW = Clock.fixed(Instant.parse("2026-12-22T03:00:00Z"), ZoneOffset.UTC);
 
-    /** How the primary answers: a 503 to every call, a tool call and then 503s, or a 400 to every call. */
-    private enum Primary { REFUSES, CALLS_A_TOOL_THEN_REFUSES, REJECTS }
+    /** How the primary answers: a 503 to every call, a tool call and then 503s, a 400 to every call, or no text. */
+    private enum Primary { REFUSES, CALLS_A_TOOL_THEN_REFUSES, REJECTS, SAYS_NOTHING }
 
     private volatile Primary primaryMode = Primary.REFUSES;
     private volatile boolean fallbackAnswers;
@@ -107,6 +107,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
                     else refuse(exchange);
                 }
                 case REFUSES -> refuse(exchange);
+                case SAYS_NOTHING -> LlmReplyFixture.send(exchange, answer("").replace("\"stop\"", "\"length\""));
             }
         });
         fallbackServer = server((exchange, _) -> {
@@ -130,6 +131,7 @@ class TaskFireCallFailureTest extends FunctionalTest {
             }
             CircuitBreakers.remove(LlmResilience.breakerName(name));
         }
+        for (var taskClass : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(taskClass));
         ProviderRegistry.refresh();
     }
 
@@ -184,31 +186,43 @@ class TaskFireCallFailureTest extends FunctionalTest {
     @Test
     void aRoutedFireRetriesWhenItsFirstModelFailedInPassingThoughTheNextRejectedTheRequest() {
         fallbackRejects = true;
-        for (var taskClass : TaskClass.values()) {
-            ConfigService.set(RouterPolicy.modelsKey(taskClass),
-                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
-                            .formatted(primary, MODEL, fallback, MODEL));
-        }
+        var seeded = seedRouted();
+
+        var fired = fire(seeded);
+
+        assertEquals("HTTP 400: " + REJECTION, fired.thrown().getMessage());
+        assertEquals(1, fallbackCalls.get());
+        assertEquals(List.of("All retries exhausted for " + primary),
+                Arrays.stream(fired.thrown().getSuppressed()).map(Throwable::getMessage).toList());
+        assertEquals(new JClawFailureHandler.Decision.Reschedule(FIXED_NOW.instant().plusSeconds(30), 1),
+                decide(seeded, fired.thrown(), new ArrayList<>(fired.events())));
+    }
+
+    @Test
+    void aRoutedFireCancelledWhileItsNextModelsRequestIsBuiltEndsCancelledWithoutAskingIt() {
+        primaryMode = Primary.SAYS_NOTHING;
+        fallbackAnswers = true;
+        var seeded = seedRouted();
+        var removal = LlmProvider.Fallback.observeRequestBuildsForTest(next -> {
+            if (next.provider().config().name().equals(fallback)) {
+                cancelReachedAFire.set(cancelRunningFire(seeded.taskId()));
+            }
+        });
+
+        Fired fired;
         try {
-            var seeded = seed(false, 0, Task.Type.IMMEDIATE);
-            Tx.run(() -> {
-                var agent = Objects.requireNonNull(AgentService.findById(seeded.agentId()));
-                agent.modelProvider = ModelRouter.PROVIDER;
-                agent.modelId = ModelRouter.MODEL_ID;
-                agent.save();
-            });
-
-            var fired = fire(seeded);
-
-            assertEquals("HTTP 400: " + REJECTION, fired.thrown().getMessage());
-            assertEquals(1, fallbackCalls.get());
-            assertEquals(List.of("All retries exhausted for " + primary),
-                    Arrays.stream(fired.thrown().getSuppressed()).map(Throwable::getMessage).toList());
-            assertEquals(new JClawFailureHandler.Decision.Reschedule(FIXED_NOW.instant().plusSeconds(30), 1),
-                    decide(seeded, fired.thrown(), new ArrayList<>(fired.events())));
+            fired = fire(seeded);
         } finally {
-            for (var taskClass : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(taskClass));
+            removal.run();
         }
+
+        assertTrue(cancelReachedAFire.get(), "test precondition: the cancel reached the running fire");
+        assertNull(fired.thrown(), () -> "a cancelled fire must not reach the failure handler: " + fired.thrown());
+        assertEquals(List.of(2, 0), List.of(primaryCalls.get(), fallbackCalls.get()));
+        login();
+        var run = onlyRun(seeded);
+        assertEquals("CANCELLED", run.get("status").getAsString(), run::toString);
+        assertNeitherCompletedNorDelivered(seeded, fired.events());
     }
 
     @Test
@@ -520,6 +534,23 @@ class TaskFireCallFailureTest extends FunctionalTest {
             task.save();
             return new Seeded(agent.id, agent.name, convo.id, task.id, task.name);
         });
+    }
+
+    /** {@link #seed}'s one-shot for a router agent, whose router lists the primary, then the fallback. */
+    private Seeded seedRouted() {
+        for (var taskClass : TaskClass.values()) {
+            ConfigService.set(RouterPolicy.modelsKey(taskClass),
+                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
+                            .formatted(primary, MODEL, fallback, MODEL));
+        }
+        var seeded = seed(false, 0, Task.Type.IMMEDIATE);
+        Tx.run(() -> {
+            var agent = Objects.requireNonNull(AgentService.findById(seeded.agentId()));
+            agent.modelProvider = ModelRouter.PROVIDER;
+            agent.modelId = ModelRouter.MODEL_ID;
+            agent.save();
+        });
+        return seeded;
     }
 
     /** The production fire body, as db-scheduler runs it, on a thread of its own; returns what it threw. */

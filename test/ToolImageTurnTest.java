@@ -2,6 +2,7 @@ import agents.AgentRunner;
 import agents.CompactionGate;
 import agents.ContextWindowManager;
 import agents.CurrentTimeInjector;
+import agents.RunCancelledException;
 import agents.ToolImages;
 import agents.ToolRegistry;
 import agents.TurnOutcome;
@@ -36,12 +37,15 @@ import models.McpServer;
 import models.Message;
 import models.MessageAttachment;
 import models.MessageRole;
+import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.AttachmentService;
@@ -49,6 +53,7 @@ import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
@@ -73,11 +78,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -85,9 +92,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -1190,11 +1199,21 @@ class ToolImageTurnTest extends UnitTest {
             String reply(ToolImageTurnTest test, Conversation convo) {
                 return test.streamed(convo).reply();
             }
+
+            @Override
+            boolean endsStopped(ToolImageTurnTest test, Conversation convo) {
+                return test.streamed(convo).status() == TurnOutcome.Status.STOPPED;
+            }
         },
         UNREAD {
             @Override
             String reply(ToolImageTurnTest test, Conversation convo) {
                 return test.unread(convo).reply();
+            }
+
+            @Override
+            boolean endsStopped(ToolImageTurnTest test, Conversation convo) {
+                return test.unread(convo).status() == TurnOutcome.Status.STOPPED;
             }
         },
         SYNC {
@@ -1202,9 +1221,17 @@ class ToolImageTurnTest extends UnitTest {
             String reply(ToolImageTurnTest test, Conversation convo) {
                 return AgentRunner.run(convo.agent, convo, ASK).response();
             }
+
+            @Override
+            boolean endsStopped(ToolImageTurnTest test, Conversation convo) {
+                return AgentRunner.run(convo.agent, convo, ASK).stopped();
+            }
         };
 
         abstract String reply(ToolImageTurnTest test, Conversation convo);
+
+        /** Whether an operator's stop ended the turn. */
+        abstract boolean endsStopped(ToolImageTurnTest test, Conversation convo);
     }
 
     @ParameterizedTest
@@ -1317,6 +1344,55 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(messages(bodies.get(0)), messages(bodies.get(3)));
     }
 
+    @ParameterizedTest
+    @MethodSource("enginesInTheFirstRoundAndAfterAToolRound")
+    void aRecordingWithNoTranscriptItsModelRefusedGoesToTheRoutersNextModelAsAudio(Engine engine, int toolRounds) {
+        script.addAll(IntStream.range(0, toolRounds).mapToObj(_ -> json(toolCall(TEXT_TOOL, "{}"))).toList());
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), json(reply("At noon."))));
+        var convo = seedRoutedConversation(hearing("-first", 4096), hearing("-next", 3000), null);
+        var recording = seedRecording(convo, null);
+
+        assertEquals("At noon.", engine.reply(this, convo));
+
+        assertEquals(toolRounds == 0 ? List.of(4096, 3000) : List.of(4096, 4096, 3000), outputLimits());
+        var sent = messages(bodies.getLast());
+        assertEquals(recordingAsAudio(recording), sent.get(questionIndex(sent, RECORDING_QUESTION)));
+        assertEquals(messages(bodies.get(toolRounds)), sent);
+    }
+
+    private static Stream<Arguments> enginesInTheFirstRoundAndAfterAToolRound() {
+        return Arrays.stream(Engine.values()).flatMap(e -> Stream.of(Arguments.of(e, 0), Arguments.of(e, 1)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRecordingWithNoTranscriptBothOfTheRoutersModelsRefusedGoesToTheAgentsOwnFallbackAsAudio(Engine engine) {
+        script.addAll(List.of(status(400, AUDIO_REFUSAL), status(400, AUDIO_REFUSAL), json(reply("At noon."))));
+        var convo = seedRoutedConversation(hearing("-first", 4096), hearing("-next", 3000), hearing("-own", 2000));
+        var recording = seedRecording(convo, null);
+
+        assertEquals("At noon.", engine.reply(this, convo));
+
+        assertEquals(List.of(4096, 3000, 2000), outputLimits());
+        var sent = messages(bodies.getLast());
+        assertEquals(recordingAsAudio(recording), sent.get(questionIndex(sent, RECORDING_QUESTION)));
+    }
+
+    @Test
+    void aSyncTurnWhoseEveryModelRefusesARecordingWithNoTranscriptSaysItCouldNotBeTranscribed() {
+        script.add(status(400, AUDIO_REFUSAL));
+        var convo = seedRoutedConversation(hearing("-first", 4096), hearing("-next", 3000), null);
+        seedRecording(convo, null);
+
+        var events = EventLogger.captureForTest(() -> assertEquals("I'm sorry — the audio attachment couldn't be "
+                + "transcribed and the model rejected the audio format directly. Please try again.",
+                Engine.SYNC.reply(this, convo)));
+
+        assertEquals(List.of(4096, 3000), outputLimits());
+        assertEquals(List.of("Audio format rejected and no transcript available — failing turn"),
+                messagesStartingWith(events, "Audio format rejected"), "logged once, as the last model refuses it");
+    }
+
     /**
      * After the fallback refused the request for its length, it is sent the turn's 3,136-token picture as text. That says
      * nothing of the turn's own model, whose request had room for it.
@@ -1392,6 +1468,81 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(List.of("4096 high", "4096 high", "4096 none", "2000 none"),
                 bodies.stream().map(ToolImageTurnTest::limitAndEffort).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStopWhileTheFallbacksSynthesisRequestIsBuiltSendsItNothing(Engine engine) {
+        var fallback = registered("-unasked", VISION);
+        var convo = seedConversation(provider, fallback);
+        var stopped = new AtomicBoolean();
+
+        assertNotAskedAfter(fallback, () -> stopped.set(ConversationQueue.stop(convo.id)),
+                () -> assertTrue(engine.endsStopped(this, convo)));
+
+        assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRunKilledWhileTheFallbacksSynthesisRequestIsBuiltSendsItNothing(Engine engine) {
+        var fallback = registered("-unasked", VISION);
+        var convo = seedConversation(provider, fallback);
+        var runId = seedRunningRunIn(convo);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        try {
+            assertNotAskedAfter(fallback, () -> SubagentRegistry.requestStop(runId),
+                    () -> SubagentRegistry.callAsRun(runId, () -> replyOrKill(engine, convo)));
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    /** The turn's reply, or the message of the kill the sync engine ends in by throwing. */
+    private String replyOrKill(Engine engine, Conversation convo) {
+        try {
+            return engine.reply(this, convo);
+        } catch (RunCancelledException kill) {
+            return kill.getMessage();
+        }
+    }
+
+    /** {@code turn}, whose model writes no text, never calls {@code fallback} once {@code event} ran as its request is built. */
+    private void assertNotAskedAfter(String fallback, Runnable event, Runnable turn) {
+        script.addAll(List.of(json(snapCall()), json(reply("")), json(reply("")), json(reply("Never sent."))));
+        var builds = new AtomicInteger();
+        var removal = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
+            if (!built.provider().config().name().equals(fallback)) return;
+            builds.incrementAndGet();
+            event.run();
+        });
+        try {
+            turn.run();
+        } finally {
+            removal.run();
+        }
+
+        assertEquals(1, builds.get(), "test precondition: the fallback's request was built");
+        assertEquals(3, bodies.size(), "the round, its empty continuation and the model's own retry");
+        // The breaker is made as the first call begins, while the server may miss a call a stop ends at once.
+        assertEquals(Optional.empty(), CircuitBreakers.find(LlmResilience.breakerName(fallback)));
+    }
+
+    private Long seedRunningRunIn(Conversation child) {
+        return Tx.run(() -> {
+            var parent = AgentService.create("jf828-parent-" + UUID.randomUUID().toString().substring(0, 8), provider,
+                    MODEL, null, null, false);
+            agentNames.add(parent.name);
+            agentIds.add(parent.id);
+            var run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = Agent.findById(child.agent.id);
+            run.parentConversation = ConversationService.create(parent, "web", parent.name);
+            run.childConversation = Conversation.findById(child.id);
+            run.status = SubagentRun.Status.RUNNING;
+            run.save();
+            return run.id;
+        });
     }
 
     @ParameterizedTest
@@ -1485,6 +1636,18 @@ class ToolImageTurnTest extends UnitTest {
         var name = provider + suffix;
         register(name, contextWindow, maxTokens, ",\"supportsThinking\":true,\"thinkingLevels\":[\"" + level + "\"]");
         return name;
+    }
+
+    /** A provider whose model takes audio and writes at most {@code maxTokens}. */
+    private String hearing(String suffix, int maxTokens) {
+        var name = provider + suffix;
+        register(name, 100_000, maxTokens, AUDIO);
+        return name;
+    }
+
+    /** The output limit each call asked for, which tells the models of these tests apart. */
+    private List<Integer> outputLimits() {
+        return bodies.stream().map(b -> JsonParser.parseString(b).getAsJsonObject().get("max_tokens").getAsInt()).toList();
     }
 
     /** {@code body}'s output limit and reasoning effort. */
@@ -2069,12 +2232,17 @@ class ToolImageTurnTest extends UnitTest {
 
     /** A conversation of a router agent whose router lists {@code first}, then {@code next}, for every class of task. */
     private Conversation seedRoutedConversation(String first, String next) {
+        return seedRoutedConversation(first, next, null);
+    }
+
+    /** {@link #seedRoutedConversation(String, String)} of an agent whose own fallback is on {@code own}, or none. */
+    private Conversation seedRoutedConversation(String first, String next, @Nullable String own) {
         for (var taskClass : TaskClass.values()) {
             ConfigService.set(RouterPolicy.modelsKey(taskClass),
                     "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
                             .formatted(first, MODEL, next, MODEL));
         }
-        return seedConversation(ModelRouter.PROVIDER);
+        return seedConversation(ModelRouter.PROVIDER, own);
     }
 
     private Conversation seedConversation(String agentProvider, String fallbackProvider, @Nullable String thinkingMode) {

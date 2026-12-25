@@ -225,6 +225,11 @@ public final class ToolCallLoopRunner {
                 new StreamedMediaRetry(audioBearers, imageBearers, modelInfo != null && modelInfo.supportsAudio(),
                         modelInfo != null && modelInfo.supportsVision(), MediaAccess.forTurn(agent, tools)),
                 source, messages.size(), LlmProvider.countedRounds());
+        Runnable checkpoint = () -> {
+            AgentRunner.checkSubagentCancel(conversation);
+            AgentRunner.checkTaskRunCancel(taskRunId);  // JCLAW-414: task-fire cancel
+            AgentRunner.checkTurnCancel(turnCancel);
+        };
         boolean cutOffResent = false;
         String note = null;
 
@@ -233,9 +238,7 @@ public final class ToolCallLoopRunner {
             // LLM round. Between-rounds is the natural safe point — we
             // never check inside a streaming chunk handler (too chatty)
             // or mid-tool-call (would orphan partial side effects).
-            AgentRunner.checkSubagentCancel(conversation);
-            AgentRunner.checkTaskRunCancel(taskRunId);  // JCLAW-414: task-fire cancel
-            AgentRunner.checkTurnCancel(turnCancel);
+            checkpoint.run();
             var attempt = invokeOneRound(agent, conversation, model, currentMessages, tools,
                     note != null ? note : CheckListTool.staleNote(currentMessages));
             if (attempt.retry()) {
@@ -257,12 +260,12 @@ public final class ToolCallLoopRunner {
             logRoundZeroPassthroughOutcomes(round, agent, conversation, model);
 
             var roundOutcome = handleSyncRoundResponse(attempt.okResponse(), agent, conversation, conversationId, model,
-                    currentMessages, tools, sink, round, taskRunId, frames, turnCancel);
+                    currentMessages, tools, sink, round, checkpoint, frames, turnCancel);
             if (roundOutcome != null) return roundOutcome;
             SteerJoin.join(steerInto, turnCancel, sink, currentMessages, frames == null ? null : frames.onStatus());
         }
 
-        return closeAtRoundCap(agent, conversation, model, currentMessages, maxRounds);
+        return closeAtRoundCap(agent, conversation, model, currentMessages, maxRounds, checkpoint);
     }
 
     /**
@@ -270,10 +273,11 @@ public final class ToolCallLoopRunner {
      * call offered no tools, else {@link #ROUND_CAP_REPLY}.
      */
     private static LoopOutcome closeAtRoundCap(Agent agent, Conversation conversation, TurnModel model,
-                                               List<ChatMessage> currentMessages, int maxRounds) {
+                                               List<ChatMessage> currentMessages, int maxRounds,
+                                               Runnable checkpoint) {
         logRoundCap(agent, conversation.channelType, maxRounds);
         var closing = retrySyncSynthesis(agent, conversation, model, currentMessages,
-                messages -> closingView(messages, agent, conversation, model), null, CLOSING_NUDGE);
+                messages -> closingView(messages, agent, conversation, model), null, CLOSING_NUDGE, checkpoint);
         return closing != null
                 ? new LoopOutcome(closing.content() + ROUND_CAP_NOTE, closing.truncated())
                 : new LoopOutcome(ROUND_CAP_REPLY);
@@ -551,41 +555,12 @@ public final class ToolCallLoopRunner {
                                                                    ArrayList<ChatMessage> currentMessages) {
         var primary = model.provider();
         var media = model.media();
-        var access = media.access();
         // JCLAW-165: provider-side audio-format rejection — fall back
         // to transcript-as-text and retry once. Only kicks in when the
         // request actually carried audio (audioBearers non-empty) and
         // we haven't already retried this turn.
         if (!media.audioDowngraded() && !media.audioBearers().isEmpty() && AudioRetryStrategy.isAudioFormatRejection(e)) {
-            media.audioRefused();
-            // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
-            // refusal usually comes back ahead of.
-            var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(currentMessages, media.audioBearers(),
-                    false, access);
-            // With transcription off the agent's audio goes as a note, which nothing is missing for.
-            if (!media.onlyFallbackHeard() && access.switches().transcription()
-                    && !AudioRetryStrategy.anyTranscriptAvailable(media.audioBearers())) {
-                // No usable transcript means we'd just send fallback
-                // notes — better to fail with a clear error than
-                // ship a degraded prompt the user can't tell came
-                // from a transcription failure.
-                AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
-                        "no_transcript_after_rejection", true, true);
-                EventLogger.warn("llm", agent.name, null,
-                        "Audio format rejected and no transcript available — failing turn");
-                return LlmCallExceptionOutcome.terminal(new LoopOutcome(
-                        "I'm sorry — the audio attachment couldn't be transcribed and the model rejected the audio format directly. Please try again."));
-            }
-            EventLogger.warn("llm", agent.name, null,
-                    "Provider %s rejected audio format; retrying with transcript-as-text"
-                            .formatted(primary.config().name()));
-            // The transcript rebuild puts each image part back, so a picture the turn sends as its caption goes back
-            // to its caption.
-            if (media.sendsCaptions()) {
-                rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, media.imageBearers(), false, false,
-                        access);
-            }
-            return LlmCallExceptionOutcome.retry(new ArrayList<>(rewritten));
+            return afterAudioRefusal(e, agent, conversation, model, currentMessages);
         }
         // JCLAW-216: provider-side image-format rejection on a vision-capable
         // model — downgrade the image to a caption and retry once. The caption
@@ -602,14 +577,11 @@ public final class ToolCallLoopRunner {
             // Preserve the current audio state so a co-attached voice note that was
             // already downgraded isn't re-inflated to native input_audio by the rebuild.
             var rewritten = new ArrayList<>(VisionAudioAssembler.applyCaptionsForCapability(
-                    currentMessages, media.imageBearers(), false, !media.sendsTranscripts(), access));
+                    currentMessages, media.imageBearers(), false, !media.sendsTranscripts(), media.access()));
             return LlmCallExceptionOutcome.retry(rewritten);
         }
-        // sendRound has offered a refusal for length to the next model already.
-        if (e instanceof LlmProvider.LlmException && !overflowed(primary, e)) {
-            var rebuilt = model.promote(currentMessages, e, null);
-            if (rebuilt != null) return LlmCallExceptionOutcome.retry(new ArrayList<>(rebuilt));
-        }
+        var handedOn = onNextModel(e, model, currentMessages);
+        if (handedOn != null) return handedOn;
         EventLogger.error("llm", agent.name, null, "LLM call failed: %s".formatted(e.getMessage()));
         if (!media.audioBearers().isEmpty()) {
             AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, primary, OUTCOME_ERROR,
@@ -624,6 +596,59 @@ public final class ToolCallLoopRunner {
     }
 
     /**
+     * {@link #handleLlmCallException} for a refused audio format: a retry with the transcripts or, with none to send, on a
+     * routed turn's next model, which may take the audio itself, as a streamed turn's refusal goes to it.
+     */
+    private static LlmCallExceptionOutcome afterAudioRefusal(Exception e, Agent agent, Conversation conversation,
+                                                             TurnModel model, ArrayList<ChatMessage> currentMessages) {
+        var provider = model.provider();
+        var media = model.media();
+        var access = media.access();
+        media.audioRefused();
+        // Rewritten before the check: the rewrite waits for the Whisper job the upload started, which a quick
+        // refusal usually comes back ahead of.
+        var rewritten = VisionAudioAssembler.applyTranscriptsForCapability(currentMessages, media.audioBearers(),
+                false, access);
+        // With transcription off the agent's audio goes as a note, which nothing is missing for.
+        if (!media.onlyFallbackHeard() && access.switches().transcription()
+                && !AudioRetryStrategy.anyTranscriptAvailable(media.audioBearers())) {
+            AudioRetryStrategy.logAudioPassthroughOutcome(agent, conversation, provider, OUTCOME_ERROR,
+                    "no_transcript_after_rejection", true, true);
+            var handedOn = onNextModel(e, model, currentMessages);
+            if (handedOn != null) return handedOn;
+            // No usable transcript means we'd just send fallback
+            // notes — better to fail with a clear error than
+            // ship a degraded prompt the user can't tell came
+            // from a transcription failure.
+            EventLogger.warn("llm", agent.name, null,
+                    "Audio format rejected and no transcript available — failing turn");
+            return LlmCallExceptionOutcome.terminal(new LoopOutcome(
+                    "I'm sorry — the audio attachment couldn't be transcribed and the model rejected the audio format directly. Please try again."));
+        }
+        EventLogger.warn("llm", agent.name, null,
+                "Provider %s rejected audio format; retrying with transcript-as-text"
+                        .formatted(provider.config().name()));
+        // The transcript rebuild puts each image part back, so a picture the turn sends as its caption goes back
+        // to its caption.
+        if (media.sendsCaptions()) {
+            rewritten = VisionAudioAssembler.applyCaptionsForCapability(rewritten, media.imageBearers(), false, false,
+                    access);
+        }
+        return LlmCallExceptionOutcome.retry(new ArrayList<>(rewritten));
+    }
+
+    /**
+     * The retry of a call that failed by {@code e} on a routed turn's next model, or null when none takes it.
+     * {@link #sendRound} has offered a refusal for length to that model already.
+     */
+    private static @Nullable LlmCallExceptionOutcome onNextModel(Exception e, TurnModel model,
+                                                                 List<ChatMessage> messages) {
+        if (!(e instanceof LlmProvider.LlmException) || overflowed(model.provider(), e)) return null;
+        var rebuilt = model.promote(messages, e, null);
+        return rebuilt == null ? null : LlmCallExceptionOutcome.retry(new ArrayList<>(rebuilt));
+    }
+
+    /**
      * Sync twin of {@link #recoverEmptyReply} (JCLAW-1203): a first reply that hit the output
      * cap with no content spent the budget reasoning, so retry with reasoning off, then on
      * the fallback model, before reporting the cut. A failing retry call is logged and
@@ -631,12 +656,13 @@ public final class ToolCallLoopRunner {
      */
     private static LoopOutcome recoverEmptySyncReply(Agent agent, Conversation conversation, TurnModel model,
                                                      List<ChatMessage> messages,
-                                                     @Nullable List<ToolDef> tools, @Nullable String finishReason) {
+                                                     @Nullable List<ToolDef> tools, @Nullable String finishReason,
+                                                     Runnable checkpoint) {
         EventLogger.warn("llm", agent.name, conversation.channelType,
                 "Reply stopped with no content on the first call (finish_reason=%s) — retrying with reasoning off"
                         .formatted(finishReason));
         var answered = retrySyncSynthesis(agent, conversation, model, messages,
-                sent -> withinBudget(sent, agent, conversation, model, tools), tools, ANSWER_NUDGE);
+                sent -> withinBudget(sent, agent, conversation, model, tools), tools, ANSWER_NUDGE, checkpoint);
         return answered != null ? answered : new LoopOutcome("*[The model stopped before writing an answer. "
                 + "Try again with thinking off or a larger output budget.]*", true);
     }
@@ -645,15 +671,16 @@ public final class ToolCallLoopRunner {
      * Sync twin of {@link #retryEmptyContinuation} (JCLAW-1199): a subagent runs on this path, and an
      * empty reply after tool calls would otherwise end its run COMPLETED with no answer.
      */
+    @SuppressWarnings("java:S107") // the retry's request, what the log says of the empty reply, and the checkpoint
     private static LoopOutcome recoverEmptySyncContinuation(Agent agent, Conversation conversation, TurnModel model,
                                                             List<ChatMessage> messages,
                                                             @Nullable List<ToolDef> tools, int round,
-                                                            @Nullable String finishReason) {
+                                                            @Nullable String finishReason, Runnable checkpoint) {
         EventLogger.warn("llm", agent.name, conversation.channelType,
                 "Empty continuation after tool calls in round %d (finish_reason=%s) — retrying with synthesis nudge, reasoning off"
                         .formatted(round + 1, finishReason));
         var answered = retrySyncSynthesis(agent, conversation, model, messages,
-                sent -> withinBudget(sent, agent, conversation, model, tools), tools, SYNTHESIS_NUDGE);
+                sent -> withinBudget(sent, agent, conversation, model, tools), tools, SYNTHESIS_NUDGE, checkpoint);
         return answered != null ? answered : new LoopOutcome("*[The model returned no synthesis after tool calls. "
                 + "Tool results are in the conversation history above — try rephrasing your request or switching to a larger model.]*");
     }
@@ -661,11 +688,16 @@ public final class ToolCallLoopRunner {
     /**
      * The nudge with reasoning off on the turn's model, then on the fallback, or on a routed turn's next model; null when
      * every retry came back empty. {@code base} is what the retry sends of {@code messages} ahead of the nudge.
+     * {@code checkpoint}, which throws once the turn was stopped, runs before each model's request is built and again once
+     * the second model's is, as that build can wait a minute on a transcript.
      */
+    @SuppressWarnings("java:S107") // the retry's request plus the checkpoint
     private static @Nullable LoopOutcome retrySyncSynthesis(Agent agent, Conversation conversation, TurnModel model,
                                                             List<ChatMessage> messages,
                                                             UnaryOperator<List<ChatMessage>> base,
-                                                            @Nullable List<ToolDef> tools, String nudge) {
+                                                            @Nullable List<ToolDef> tools, String nudge,
+                                                            Runnable checkpoint) {
+        checkpoint.run();
         var primary = model.provider();
         var fallback = model.fallbackFor(messages, nudge, tools, false);
         // A timeout ends the primary's call at once when the model asked below can take it.
@@ -673,18 +705,21 @@ public final class ToolCallLoopRunner {
         var retry = syncRetry(agent, primary, model.modelId(), asked, tools, conversation.channelType,
                 fallback != null && fallback.coversFor(primary) || model.canPromote());
         if (retry != null) return retry;
+        checkpoint.run();
         LoopOutcome second = null;
         if (fallback != null) {
             EventLogger.warn("llm", agent.name, conversation.channelType,
                     "Synthesis retry also empty — retrying on fallback %s / %s"
                             .formatted(fallback.provider().config().name(), fallback.modelId()));
             var request = fallback.requestInPlaceOf(asked);
+            checkpoint.run();
             if (request != null) {
                 second = syncRetry(agent, fallback.provider(), fallback.modelId(), request, tools,
                         conversation.channelType, false);
             }
         } else {
             var rebuilt = model.promote(messages, NO_SYNTHESIS, null);
+            checkpoint.run();
             if (rebuilt != null) {
                 second = syncRetry(agent, model.provider(), model.modelId(),
                         synthesisRequest(agent, conversation, model, base.apply(rebuilt), tools, nudge), tools,
@@ -734,7 +769,7 @@ public final class ToolCallLoopRunner {
      * yield) or execute the tool calls and return {@code null} so the
      * caller continues to the next round.
      */
-    @SuppressWarnings("java:S107") // round-response dispatcher mirrors the loop's per-round state, the JCLAW-414 task-run id, the round frames and the turn flag
+    @SuppressWarnings("java:S107") // round-response dispatcher mirrors the loop's per-round state, its cancel checkpoint, the round frames and the turn flag
     private static @Nullable LoopOutcome handleSyncRoundResponse(
                                                        ChatResponse response, Agent agent,
                                                        Conversation conversation,
@@ -742,7 +777,7 @@ public final class ToolCallLoopRunner {
                                                        ArrayList<ChatMessage> currentMessages,
                                                        @Nullable List<ToolDef> tools,
                                                        AgentExecutionSink sink, int round,
-                                                       @Nullable Long taskRunId,
+                                                       Runnable checkpoint,
                                                        @Nullable RoundFrames frames,
                                                        @Nullable AtomicBoolean turnCancel) {
         var choice = response.choices().getFirst();
@@ -759,14 +794,15 @@ public final class ToolCallLoopRunner {
                         conversation.channelType, choice.finishReason(), currentMessages, tools);
                 var text = MessageHydrator.contentAsString(assistantMsg.content());
                 if (text == null || text.isBlank()) {
-                    return recoverEmptySyncReply(agent, conversation, model, currentMessages, tools, choice.finishReason());
+                    return recoverEmptySyncReply(agent, conversation, model, currentMessages, tools,
+                            choice.finishReason(), checkpoint);
                 }
                 return new LoopOutcome(text, true);
             }
             var text = MessageHydrator.contentAsString(assistantMsg.content());
             if (round > 0 && text.isBlank()) {
                 return recoverEmptySyncContinuation(agent, conversation, model, currentMessages, tools, round,
-                        choice.finishReason());
+                        choice.finishReason(), checkpoint);
             }
             return new LoopOutcome(text);
         }
@@ -794,9 +830,7 @@ public final class ToolCallLoopRunner {
             // and the next LLM round. If /subagent kill landed during the
             // tool-call batch, abort here rather than spending another
             // round on the now-stale plan.
-            AgentRunner.checkSubagentCancel(conversation);
-            AgentRunner.checkTaskRunCancel(taskRunId);  // JCLAW-414: task-fire cancel
-            AgentRunner.checkTurnCancel(turnCancel);
+            checkpoint.run();
 
             // JCLAW-273: detect a successful subagent_yield call and bail out of the
             // tool-call loop without continuing to the next LLM round. The runner
@@ -1514,6 +1548,9 @@ public final class ToolCallLoopRunner {
                 .formatted(fallback.provider().config().name(), fallback.modelId()));
         ctx.cb().onStatus().accept(FALLBACK_SYNTHESIS_STATUS);
         var request = fallback.requestInPlaceOf(asked);
+        AgentRunner.checkSubagentCancel(ctx.conversation());
+        var stopped = stoppedDuringTheBuild(ctx, priorContent, round);
+        if (stopped != null) return stopped;
         return request == null ? null : settleSynthesis(ctx, streamOnFallback(ctx, fallback, request, tools),
                 fallback.provider(), priorContent, round);
     }
@@ -1529,14 +1566,20 @@ public final class ToolCallLoopRunner {
                                                                          @Nullable List<ToolDef> tools, String nudge,
                                                                          String priorContent, int round) {
         var rebuilt = ctx.model().promote(messages, NO_SYNTHESIS, ctx.cb().onStatus());
-        if (CancellationManager.checkCancelled(ctx.isCancelled(), ctx.agent(), null, ctx.cb())) {
-            return SynthesisRecovery.cancelledWith(CancellationManager.cancelledReturn(priorContent,
-                    ctx.collectedImages(), ctx.channelType(), ctx.cb(), ctx.agent(), round));
-        }
+        var stopped = stoppedDuringTheBuild(ctx, priorContent, round);
+        if (stopped != null) return stopped;
         if (rebuilt == null) return null;
         ctx.cb().onStatus().accept(FALLBACK_SYNTHESIS_STATUS);
         var request = synthesisRequest(ctx.agent(), ctx.conversation(), ctx.model(), base.apply(rebuilt), tools, nudge);
         return settleSynthesis(ctx, streamSynthesis(ctx, request, tools, false), ctx.provider(), priorContent, round);
+    }
+
+    /** How the turn ends when the operator stopped it while the second model's request was built; null when not. */
+    private static @Nullable SynthesisRecovery stoppedDuringTheBuild(StreamingTurnContext ctx, String priorContent,
+                                                                     int round) {
+        if (!CancellationManager.checkCancelled(ctx.isCancelled(), ctx.agent(), null, ctx.cb())) return null;
+        return SynthesisRecovery.cancelledWith(CancellationManager.cancelledReturn(priorContent, ctx.collectedImages(),
+                ctx.channelType(), ctx.cb(), ctx.agent(), round));
     }
 
     /** What {@code call}, the second model's synthesis, came to, its usage counted; null when it did not answer. */

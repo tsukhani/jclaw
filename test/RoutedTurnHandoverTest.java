@@ -1,7 +1,6 @@
 import agents.AgentRunner;
 import agents.RunCancelledException;
 import agents.ToolRegistry;
-import agents.TurnCancellation;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import com.google.gson.JsonElement;
@@ -35,6 +34,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationQueue;
 import services.ConversationService;
 import services.EventLogger;
 import services.SubagentRegistry;
@@ -67,6 +67,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -111,11 +112,21 @@ class RoutedTurnHandoverTest extends UnitTest {
             String ask(Conversation convo) {
                 return streamed(convo, true);
             }
+
+            @Override
+            boolean endsStopped(Conversation convo) {
+                return outcome(convo, true).status() == TurnOutcome.Status.STOPPED;
+            }
         },
         UNREAD {
             @Override
             String ask(Conversation convo) {
                 return streamed(convo, false);
+            }
+
+            @Override
+            boolean endsStopped(Conversation convo) {
+                return outcome(convo, false).status() == TurnOutcome.Status.STOPPED;
             }
         },
         SYNC {
@@ -123,10 +134,18 @@ class RoutedTurnHandoverTest extends UnitTest {
             String ask(Conversation convo) {
                 return AgentRunner.run(convo.agent, convo, ASK).response();
             }
+
+            @Override
+            boolean endsStopped(Conversation convo) {
+                return AgentRunner.run(convo.agent, convo, ASK).stopped();
+            }
         };
 
         /** The turn's reply, or the failure it ended in. */
         abstract String ask(Conversation convo);
+
+        /** Whether an operator's stop ended the turn. */
+        abstract boolean endsStopped(Conversation convo);
 
         private static String streamed(Conversation convo, boolean reader) {
             var outcome = outcome(convo, reader);
@@ -135,14 +154,14 @@ class RoutedTurnHandoverTest extends UnitTest {
         }
 
         static TurnOutcome outcome(Conversation convo, boolean reader) {
-            return outcome(convo, reader, new AtomicBoolean(), _ -> { });
+            return outcome(convo, reader, _ -> { });
         }
 
-        static TurnOutcome outcome(Conversation convo, boolean reader, AtomicBoolean stop, Consumer<String> onStatus) {
+        static TurnOutcome outcome(Conversation convo, boolean reader, Consumer<String> onStatus) {
             var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, onStatus, _ -> { }, _ -> { },
                     _ -> { }, () -> { });
             return AgentRunner.runStreamingOnCallerThread(convo.agent, convo, ASK, null,
-                    new TurnOwnership.Acquire(stop, false), callbacks, reader, null);
+                    new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks, reader, null);
         }
 
         /** What {@link #ask} returns for a turn that ended in a provider's {@link #REFUSAL}. */
@@ -400,7 +419,7 @@ class RoutedTurnHandoverTest extends UnitTest {
         var convo = seedConversation(Who.OWN, MODEL);
         var frames = new CopyOnWriteArrayList<JsonObject>();
 
-        Engine.outcome(convo, reader, new AtomicBoolean(), frame -> {
+        Engine.outcome(convo, reader, frame -> {
             if (frame.startsWith("{")) frames.add(json(frame).getAsJsonObject());
         });
 
@@ -540,25 +559,71 @@ class RoutedTurnHandoverTest extends UnitTest {
     // --- a stop or a kill while the next model's request is built ---
 
     @ParameterizedTest
-    @MethodSource("whereAStreamedTurnIsHandedOn")
-    void aStopWhileTheNextModelsRequestIsBuiltSendsItNothing(boolean reader, List<Responder> first) {
+    @MethodSource("whereATurnIsHandedOn")
+    void aStopWhileTheNextModelsRequestIsBuiltSendsItNothing(Engine engine, List<Responder> first) {
+        assertAStopDuringTheBuildSendsTheNextModelNothing(engine, first);
+    }
+
+    private static Stream<Arguments> whereATurnIsHandedOn() {
+        return Stream.of(Named.of("in the first round", List.of(refused())),
+                        Named.of("after a tool round", List.of(toolCall(), refused())),
+                        Named.of("for an empty first reply", List.of(emptyAtTheOutputLimit(), reply(""))),
+                        Named.of("for an empty reply after a tool round", List.of(toolCall(), reply(""), reply(""))))
+                .flatMap(place -> Arrays.stream(Engine.values()).map(engine -> Arguments.of(engine, place)));
+    }
+
+    /** The sync loop closes on the calls of the round that reached the cap, and a stream on the round after it. */
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStopWhileTheNextModelsClosingRequestIsBuiltSendsItNothing(Engine engine) {
+        var prior = ConfigService.get("chat.maxToolRounds");
+        ConfigService.set("chat.maxToolRounds", "1");
+        try {
+            assertAStopDuringTheBuildSendsTheNextModelNothing(engine, engine == Engine.SYNC
+                    ? List.of(toolCall(), reply("")) : List.of(toolCall(), toolCall(), reply("")));
+        } finally {
+            if (prior == null) ConfigService.delete("chat.maxToolRounds");
+            else ConfigService.set("chat.maxToolRounds", prior);
+        }
+    }
+
+    private void assertAStopDuringTheBuildSendsTheNextModelNothing(Engine engine, List<Responder> first) {
         scripts.get(Who.FIRST).addAll(first);
         var convo = seedConversation(null, null);
-        var stop = new AtomicBoolean();
+        var stopped = new AtomicBoolean();
 
-        var outcome = duringTheBuildFor(Who.NEXT, () -> TurnCancellation.cancel(stop),
-                () -> Engine.outcome(convo, reader, stop, _ -> { }));
+        assertTrue(duringTheBuildFor(Who.NEXT, () -> stopped.set(ConversationQueue.stop(convo.id)),
+                () -> engine.endsStopped(convo)));
 
-        assertEquals(TurnOutcome.Status.STOPPED, outcome.status());
+        assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
         assertEquals(first.size(), bodies.get(Who.FIRST).size());
         assertNeverAsked(Who.NEXT);
     }
 
-    private static Stream<Arguments> whereAStreamedTurnIsHandedOn() {
-        return Stream.of(Named.of("in the first round", List.of(refused())),
-                        Named.of("after a tool round", List.of(toolCall(), refused())),
-                        Named.of("for an empty reply after a tool round", List.of(toolCall(), reply(""), reply(""))))
-                .flatMap(place -> Stream.of(Arguments.of(true, place), Arguments.of(false, place)));
+    /** The stop lands as the model writes its reply after the tool round, or its answer to the retry of that reply. */
+    @ParameterizedTest
+    @MethodSource("enginesOnAnEmptyReplyAndOnItsRetry")
+    void aStopWhileAnEmptyReplyIsWrittenAsksForNoOther(Engine engine, int emptyBefore) {
+        var convo = seedConversation(null, null);
+        var stopped = new AtomicBoolean();
+        scripts.get(Who.FIRST).add(toolCall());
+        IntStream.range(0, emptyBefore).forEach(_ -> scripts.get(Who.FIRST).add(reply("")));
+        scripts.get(Who.FIRST).add(exchange -> {
+            stopped.set(ConversationQueue.stop(convo.id));
+            reply("").respond(exchange);
+        });
+        var builds = new AtomicInteger();
+
+        assertTrue(duringTheBuildFor(Who.NEXT, builds::incrementAndGet, () -> engine.endsStopped(convo)));
+
+        assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
+        assertEquals(emptyBefore + 2, bodies.get(Who.FIRST).size());
+        assertEquals(0, builds.get(), "nor is a request built for the next model");
+        assertNeverAsked(Who.NEXT);
+    }
+
+    private static Stream<Arguments> enginesOnAnEmptyReplyAndOnItsRetry() {
+        return Arrays.stream(Engine.values()).flatMap(e -> Stream.of(Arguments.of(e, 0), Arguments.of(e, 1)));
     }
 
     @ParameterizedTest
@@ -827,6 +892,10 @@ class RoutedTurnHandoverTest extends UnitTest {
 
     private static Responder reply(String text) {
         return completion("{\"role\":\"assistant\",\"content\":\"" + text + "\"}", "stop");
+    }
+
+    private static Responder emptyAtTheOutputLimit() {
+        return completion("{\"role\":\"assistant\",\"content\":\"\"}", "length");
     }
 
     private static Responder toolCall() {
