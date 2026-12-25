@@ -309,6 +309,7 @@ class RestartNarratorTest extends UnitTest {
         var pem = pemPair("EC");
         var narrator = start(options(writeStatus("{\"state\":\"running\",\"phases\":[]}"), 0, Optional.of(pem[0]), Optional.of(pem[1])));
         assertEquals(new InetSocketAddress(LOOPBACK, narrator.httpPort()), narrator.httpAddress());
+        assertTrue(narrator.httpsPort() > 0, "no HTTPS port bound");
         assertEquals(Optional.of(new InetSocketAddress(LOOPBACK, narrator.httpsPort())), narrator.httpsAddress());
         for (int port : List.of(narrator.httpPort(), narrator.httpsPort())) {
             try (var other = new ServerSocket()) {

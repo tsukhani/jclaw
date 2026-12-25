@@ -12,9 +12,10 @@ import java.lang.ScopedValue.CallableOp;
  * A turn whose provider is not configured runs on the agent's own fallback, provider and model,
  * and never on whichever provider happens to be configured first: that one is a company the
  * operator never chose for this agent, and the prompt would reach it before its model id failed.
- * {@code services.ModelOverrideResolver} consults the binding, so every helper of the turn sizes,
- * prompts and records for the fallback model. The binding has {@link llm.routing.RoutedTurn}'s
- * boundary and matches the conversation the same way.
+ * A side question sizes its request inside the same binding, for the model it is sent to, a
+ * router's pick included ({@link #callOn}). {@code services.ModelOverrideResolver} consults the
+ * binding, so a helper run inside it sizes, prompts and records for the model bound. The binding
+ * has {@link llm.routing.RoutedTurn}'s boundary and matches the conversation the same way.
  */
 public final class FallbackTurn {
 
@@ -54,8 +55,8 @@ public final class FallbackTurn {
      * fallback is; otherwise run it as it is, and a missing provider fails the turn where the
      * provider is resolved.
      */
-    public static <R, X extends Throwable> R run(Agent agent, Conversation conversation, CallableOp<R, X> body)
-            throws X {
+    public static <R extends @Nullable Object, X extends Throwable> R run(Agent agent, Conversation conversation,
+                                                                          CallableOp<R, X> body) throws X {
         var name = ModelOverrideResolver.provider(conversation, agent);
         if (name != null && ProviderRegistry.get(name) != null) return body.call();
         var fallback = LlmProvider.Fallback.forAgent(agent);
@@ -71,8 +72,9 @@ public final class FallbackTurn {
      * turn that picked its own model, a router's pick or the agent's fallback, as a side question does: the helpers
      * then size it for that model rather than look the configured one up on {@code provider} and find none (JF-886).
      */
-    public static <R, X extends Throwable> R callOn(Conversation conversation, LlmProvider provider, String modelId,
-                                                    CallableOp<R, X> body) throws X {
+    public static <R extends @Nullable Object, X extends Throwable> R callOn(Conversation conversation,
+                                                                             LlmProvider provider, String modelId,
+                                                                             CallableOp<R, X> body) throws X {
         return ScopedValue.where(BOUND, new Binding(conversation, provider, modelId)).call(body);
     }
 

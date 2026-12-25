@@ -134,8 +134,9 @@ public final class BackgroundCompletion {
     /**
      * The woken turn's first step, which owns the conversation: notice {@code noticeId} moves after every row saved
      * so far. False when it was withdrawn, and the turn has nothing to read. The notice stays held until the move's
-     * transaction ends, the caller's when there is one: a compaction that found it unheld before the move committed
-     * would summarize it where it was saved, and the turn would read it there and again at the end (JF-821).
+     * transaction ends: a compaction that found it unheld before the move committed would summarize it where it was
+     * saved, and the turn would read it there and again at the end (JF-821). Call outside a transaction: inside one the
+     * notice is held until the caller's ends, and a history the turn loads before that leaves its own notice out.
      */
     static boolean take(Long conversationId, Long noticeId) {
         if (!claim(conversationId, noticeId)) return false;

@@ -40,6 +40,7 @@ import services.EventLogger;
 import services.NotificationBus;
 import services.SideThreads;
 import services.Tx;
+import services.transcription.PendingTranscripts;
 import slash.Commands;
 import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
@@ -56,12 +57,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * JF-213: {@code /btw} answers a side question in one call that offers no tools, on the conversation's model and over
@@ -974,6 +977,40 @@ class SideQuestionTest extends UnitTest {
     }
 
     @Test
+    void anUploadTheTrimForTheRoutersPickLeavesOutIsNeitherCaptionedNorItsTranscriptAwaited() throws IOException {
+        model.listing(30_000);
+        routeChatTo(model.provider, HeldModel.MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web");
+        var note = Tx.run(() -> {
+            Conversation conversation = ConversationService.findById(convo.id);
+            var message = ConversationService.appendUserMessage(conversation, PICTURE_AND_NOTE);
+            attach(message, MessageAttachment.KIND_IMAGE, "image/png", "photo.png", PHOTO);
+            var voice = attach(message, MessageAttachment.KIND_AUDIO, "audio/mpeg", "note.mp3", NOTE);
+            ConversationService.appendAssistantMessage(conversation, TOO_LONG_FOR_30K, null);
+            ConversationService.appendUserMessage(conversation, "And after the backup?");
+            ConversationService.appendAssistantMessage(conversation, "The data moves.", null);
+            return voice.id;
+        });
+        var nextTurnPrompt = wire(nextTurnMessages(convo)).getFirst();
+        // Ready at once, and dropped from the map by whoever waits for it.
+        PendingTranscripts.register(note, CompletableFuture.completedFuture(NOTE_TRANSCRIPT));
+
+        try (var captioner = HeldModel.replying(_ -> completion(PHOTO_CAPTION))) {
+            var result = captioningThrough(captioner, () -> btw(convo, ASK));
+
+            assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
+            assertEquals(0, captioner.calls.get(), "captions asked for");
+            assertTrue(PendingTranscripts.lookup(note).isPresent(), "the voice note's transcript was awaited");
+        } finally {
+            PendingTranscripts.consume(note);
+        }
+        assertEquals(List.of(HeldModel.MODEL), models(requests));
+        assertEquals(List.of(nextTurnPrompt + TWO_LEFT_OUT, "user And after the backup?", "assistant The data moves.",
+                "user " + SideQuestion.QUESTION_PREFIX + ASK),
+                wire(requests.getFirst().getAsJsonArray("messages")));
+    }
+
+    @Test
     void aModelWithVisionAndAudioGetsThePictureAndVoiceNoteAndItsFallbackWithNeitherGetsTheirDescriptions()
             throws IOException {
         var reachedTheFallback = new CopyOnWriteArrayList<JsonObject>();
@@ -1405,19 +1442,9 @@ class SideQuestionTest extends UnitTest {
         var convo = seed("web");
         var note = seedNote(convo);
         answer = request -> sendsMedia(request) ? null : completion(SIDE);
-        var engine = ConfigService.get("transcription.provider");
-        // An engine is set, so the missing transcript is one it made no words of, not a voice note the agent cannot hear.
-        Tx.run(() -> ConfigService.set("transcription.provider", "openrouter"));
 
-        Commands.Result result;
-        try {
-            result = btw(convo, ASK);
-        } finally {
-            Tx.run(() -> {
-                if (engine == null) ConfigService.delete("transcription.provider");
-                else ConfigService.set("transcription.provider", engine);
-            });
-        }
+        // An engine is set, so the missing transcript is one it made no words of, not a voice note the agent cannot hear.
+        var result = withSetting("transcription.provider", "openrouter", () -> btw(convo, ASK));
 
         assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, result.responseText());
         assertEquals(List.of(userParts(NOTE_QUESTION + "\n\n[Voice note note.mp3: transcription unavailable"
@@ -1544,6 +1571,27 @@ class SideQuestionTest extends UnitTest {
     private static void routeChatTo(String provider, String modelId) {
         Tx.run(() -> ConfigService.set(RouterPolicy.modelsKey(TaskClass.CHAT),
                 "[{\"provider\":\"%s\",\"model\":\"%s\"}]".formatted(provider, modelId)));
+    }
+
+    /** {@code body} with {@code captioner} the model that describes a picture with no caption stored. */
+    private static <T> T captioningThrough(HeldModel captioner, Supplier<T> body) {
+        var baseUrl = ConfigService.get("provider." + captioner.provider + ".baseUrl");
+        return withSetting("caption.provider", "openrouter", () -> withSetting("provider.openrouter.baseUrl", baseUrl,
+                () -> withSetting("provider.openrouter.apiKey", "sk-test", body)));
+    }
+
+    /** {@code body} with the setting {@code key} at {@code value}, put back as it was afterwards. */
+    private static <T> T withSetting(String key, String value, Supplier<T> body) {
+        var prior = ConfigService.get(key);
+        Tx.run(() -> ConfigService.set(key, value));
+        try {
+            return body.get();
+        } finally {
+            Tx.run(() -> {
+                if (prior == null) ConfigService.delete(key);
+                else ConfigService.set(key, prior);
+            });
+        }
     }
 
     /** Ask {@link #ASK} into {@code asked}, running {@code meanwhile} while the model holds its answer. */

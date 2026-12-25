@@ -67,8 +67,9 @@ public final class RoutedTurn {
         }
     }
 
-    public static <R, X extends Throwable> R callWith(RouteDecision decision, Conversation conversation,
-                                                      CallableOp<R, X> body) throws X {
+    public static <R extends @Nullable Object, X extends Throwable> R callWith(RouteDecision decision,
+                                                                               Conversation conversation,
+                                                                               CallableOp<R, X> body) throws X {
         return ScopedValue.where(BOUND, new Binding(decision, conversation)).call(body);
     }
 

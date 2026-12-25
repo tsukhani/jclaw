@@ -87,7 +87,7 @@ public final class SideQuestion {
     private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {
 
         /** {@code measure} sized for this model, not the configured one, as a router agent or a gone provider needs. */
-        <R> R sized(Conversation conversation, Supplier<R> measure) {
+        <R extends @Nullable Object> R sized(Conversation conversation, Supplier<R> measure) {
             return FallbackTurn.callOn(conversation, provider, modelId, measure::get);
         }
     }

@@ -28,10 +28,10 @@ public class AgentService {
 
     /**
      * Does the agent's registered model (default, not conversation override)
-     * declare {@code supportsVision}? The video-understanding dispatcher uses
-     * this to choose an image-based strategy. Returns {@code false}
-     * when the provider or model can't be resolved — better to reject an
-     * attachment than accept it against an unknown model.
+     * declare {@code supportsVision}? Read by
+     * {@link services.video.VideoUnderstandingDispatcher#strategyFor}, which
+     * only tests call: a turn's dispatch reads the model its request goes to.
+     * Returns {@code false} when the provider or model can't be resolved.
      *
      * @param agent the agent whose default model is being inspected
      * @return true when the agent's default model declares image-input support
@@ -44,10 +44,9 @@ public class AgentService {
     }
 
     /**
-     * JCLAW-217: does the agent's default model accept native video input? The
-     * video-understanding dispatcher uses this to pick Tier-1 (native video) over
-     * the frame-based Tier-2/Tier-3 fallbacks. False when the model can't be
-     * resolved — better to fall back to frame sampling than assume native video.
+     * JCLAW-217: does the agent's default model accept native video input? Read by
+     * {@link services.video.VideoUnderstandingDispatcher#strategyFor} alone, as
+     * {@link #supportsVision} is. False when the model can't be resolved.
      */
     public static boolean supportsVideo(Agent agent) {
         if (agent == null) return false;

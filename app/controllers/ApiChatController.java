@@ -176,8 +176,8 @@ public class ApiChatController extends Controller {
             if (agent.serviceAgent) refuseReadOnlySide(conversationId);
         }
 
-        var attachments = parseAttachments(body);
         var overrides = conversationId == null ? parseOverrides(body) : null;
+        var attachments = parseAttachments(body);
 
         return new ChatContext(agent, turn.text(), conversationId, session.get("username"), attachments, overrides,
                 JsonArgs.optLong(body, "stopTurn"), turn.carriesOutsideText());

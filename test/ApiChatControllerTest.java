@@ -1072,6 +1072,30 @@ class ApiChatControllerTest extends FunctionalTest {
         assertEquals(0L, created, "a rejected pick must not leave a conversation behind");
     }
 
+    @ParameterizedTest(name = "{0} {1}")
+    @CsvSource(delimiter = '|', value = {
+            "/api/chat/send   | \"modelProvider\": \"openrouter\"",
+            "/api/chat/stream | \"modelProvider\": \"openrouter\"",
+            "/api/chat/turn   | \"modelProvider\": \"openrouter\"",
+            "/api/chat/send   | \"modelId\": \"gpt-4.1\"",
+            "/api/chat/stream | \"modelId\": \"gpt-4.1\"",
+            "/api/chat/turn   | \"modelId\": \"gpt-4.1\""
+    })
+    void aFreshChatWithHalfAModelPickIsRefusedBeforeItsAttachmentsAreRead(String endpoint, String half) {
+        login();
+        var agentId = createAgent("half-pick-" + UUID.randomUUID().toString().substring(0, 8));
+        // An attachment with no id is refused as soon as it is read, with a message of its own.
+        var body = """
+                {"agentId": %s, "message": "hello", %s, "attachments": [{"originalFilename": "a.txt", "kind": "FILE"}]}
+                """.formatted(agentId, half);
+
+        var response = POST(endpoint, "application/json", body);
+
+        assertEquals(400, response.status.intValue(), getContent(response));
+        assertEquals(errorBody(utils.ApiResponses.INVALID_REQUEST,
+                "'modelProvider' and 'modelId' go together: send both or neither"), json(response));
+    }
+
     // =====================
     // JF-215: a body naming one agent and another agent's conversation
     // =====================
