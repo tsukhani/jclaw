@@ -882,8 +882,14 @@ workspaces or a hidden folder, one in a hidden folder, and one already read-only
 own folder. `lockFor` applies that filter (`mayLock`) before it leaves a path in a locked folder to that folder's
 lock, so a program whose installation folder holds JClaw's own keeps its own file locked. Each folder above a locked
 path that the process could rename or make is pinned, and each above a link a lookup passes through in a folder the
-process cannot write: nothing replaces that link in place, but it moves with its folder, and a fenced command renamed
-such a folder and made another holding a link of its own on macOS and Linux alike until JF-797 pinned it. On macOS a locked path is
+process could not write: nothing replaces that link in place, but it moves with its folder, and a fenced command renamed
+such a folder and made another holding a link of its own on macOS and Linux alike until JF-797 pinned it. A folder's mode
+bits protect nothing in it from the user who owns it (JF-829): on macOS 27.3 and in the dev image (bubblewrap 0.11.1,
+uid 1000) a command behind the Main Agent's fence, one under `shell.sandbox` and a custom agent's each ran `chmod u+w` on
+an owned folder at mode 0555, then repointed a link in it, put a program ahead of a server's, made a missing settings
+folder and moved a script's folder. So every such question goes through `HarnessSandbox.couldWrite`, true for an owned
+folder at any mode unless its file system is mounted read-only, which `renamableFolders` asks for the cookies too; never
+ask `Files.isWritable` alone there. On macOS a locked path is
 `(deny file-write* file-link (subpath …))` after the workspaces' write grant and a pinned folder
 `(deny file-write-create file-write-unlink (literal …))`: append, create, a case variant (of a missing path too),
 renaming the folder, a hard link out, a write through a link, a `cp -c` clone, `chmod` and `/System/Volumes/Data` were
@@ -901,7 +907,12 @@ and any other folder fails with `EXDEV`, as across file systems (rename(2); not 
 and delete, while a tool that only renames fails. On macOS a missing `PATH` folder ahead is pinned, so the process
 cannot make it: `mkdir` and a rename into place both check `file-write-create` on the folder (measured), so no rule
 allows one and refuses the other. The operator kept the lock as built with these costs (JF-799, 2026-12-08): it fails
-closed. Two kinds get no mount on Linux: a link, which a mount never pins, such as the one
+closed. On Linux an owned folder that only its mode protects and that directly holds a locked link, or a name nothing
+holds yet, is sealed (`SealedFolder`, JF-829): bound onto itself read-only, where `chmod` fails with `EROFS`, and each
+folder in it bound back writable. The missing name, or its first missing folder where it is deeper, is then `ABSENT`,
+since bwrap, which makes a mount's destination with a capability of its own user namespace, left an empty entry even in
+a 0555 folder (measured in the dev image). It costs a command the files directly in a sealed folder, which it cannot
+write whatever their own mode; JF-829 took that cost, not the operator. Two other kinds get no mount on Linux: a link, which a mount never pins, such as the one
 `uv tool install` leaves in `~/.local/bin`; and a missing `package.json`, `node_modules`, `uv.toml`, `pyproject.toml`,
 `uv.lock`, `.python-version` or `.venv`, or npm's global program for the package, whose empty stand-in would itself
 change what npm or uv does (an empty `package.json` is no JSON, and uv reads an empty `uv.toml` instead of the
@@ -909,12 +920,13 @@ change what npm or uv does (an empty `package.json` is no JSON, and uv reads an 
 both the operator ruled (JF-797, 2026-12-08) that on Linux the loosened server's own start is refused instead
 (`LoosenedServerPrograms.startRefusal`, from `McpServerFence.start`, so the connection and the Test probe alike), the
 message reaching the operator as the server's connection error. A start through a link the lock keeps (`mayLock`) in a
-folder JClaw's user can write is refused, naming the link and where it leads, until the server's command, arguments or
-environment name the real path or the link is replaced by what it leads to: the operator accepted that a
+folder JClaw's user could write, one it owns at any mode among them, since a command could have repointed the link and
+then made the folder read-only (JF-829), is refused, naming the link and where it leads, until the server's command,
+arguments or environment name the real path or the link is replaced by what it leads to: the operator accepted that a
 `uv tool install` or Linuxbrew setup stops there until then, and a runner's settings linked by a dotfile manager, such
 as `~/.npmrc`, stop the same way. A link the check lets through cannot move before the start runs it: it sits in a
-folder no process of JClaw's user writes, or one the fence keeps read-only or hidden, or inside a folder the lock binds
-read-only, and each folder above it a process could rename is pinned; so the start runs the path as configured rather
+folder no process of JClaw's user could write, or one the fence keeps read-only or hidden, or inside a folder the lock
+binds read-only, and each folder above it a process could rename is pinned; so the start runs the path as configured rather
 than the real one, which a program reading its own name, such as a venv's `python`, depends on. On Linux the
 operator's save (`ApiMcpServersController`) records in `saved_project_files`, for a loosened STDIO server, which
 `ABSENT`-kind paths the lock keeps are there, each with its inode and birth time, and a start finding one the record
@@ -1048,7 +1060,8 @@ they write on the host, so `HarnessSandbox.confinedLinuxLock` keeps what lies in
 leaves out of the pinned folders the workspace, a mount point already, and out of both a path at, in or holding a hidden
 folder there, which a bind from the host would show, and a path in a read-only allowance, such as a custom agent's
 built-in skills; each pinned folder is bound onto itself right after the workspace's bind, made first where missing,
-and each path bound read-only after the hidden folders, by its shape as on the fence. A locked path that is the
+and each path bound read-only after the hidden folders, by its shape as on the fence. A sealed folder is bound read-only
+in its pin's place, the workspace itself too when it is one. A locked path that is the
 workspace, the installation of a server whose command is `<workspace>/bin/x`, stays locked on both hosts, so the
 agent's commands cannot open their own output file in `.exec` and each fails (JF-1332). A custom agent's `skills/` pin
 goes ahead of a program pin inside it (`pinSkillsFolder`), which a later bind of `skills/` would hide. On macOS 27.3,
@@ -1057,8 +1070,8 @@ then neither append to, replace, remove nor hard-link a loosened server's script
 script's folder, and it wrote a file beside it; a missing folder above a locked path there left it starting, and it
 could neither move that folder nor make it, which on Linux the wrap had made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
-`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, or for a confined run
-before JF-791.
+`LoosenedServerProgramLockTest` probes real runs on the host, each of which failed before JF-731, for a confined run
+before JF-791, or for an owned folder at mode 0555 before JF-829.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save, each of which failed before it, a tmux server's on a
 host with tmux, and the refusal naming a custom agent's process, which failed before JF-791.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.

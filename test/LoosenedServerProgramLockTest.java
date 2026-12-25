@@ -213,12 +213,12 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
-     * A link no command can replace in place, in a folder a command could rename: the folder is pinned, so the Main
-     * Agent's command cannot move it aside and make another in its place holding a link of its own, and the server
-     * starts the operator's script.
+     * A link in a folder a command could rename: the folder is pinned, so the Main Agent's command cannot move it aside
+     * and make another in its place holding a link of its own. The server starts the operator's script on macOS; on Linux
+     * the folder, the user's own, refuses the start whatever its mode.
      */
     @Test
-    void theMainAgentsCommandCannotMoveAsideTheFolderHoldingALinkItCannotReplace() throws Exception {
+    void theMainAgentsCommandCannotMoveAsideTheReadOnlyFolderHoldingALink() throws Exception {
         assumeWorkingSandbox();
         var holder = Files.createDirectories(root.resolve("w/ro"));
         var moved = root.resolve("w/moved");
@@ -235,7 +235,11 @@ class LoosenedServerProgramLockTest extends UnitTest {
 
             assertNotEquals(0, swap.get("exitCode").getAsInt(), swap.toString());
             assertEquals(script.getParent(), Files.readSymbolicLink(app));
-            assertEquals("serving", started(startOf(row)));
+            if (onLinux()) {
+                assertEquals(linkRefusal(row, app + " leads to " + script.getParent()), refusalOf(row));
+            } else {
+                assertEquals("serving", started(startOf(row)));
+            }
         } finally {
             for (var folder : List.of(holder, moved)) {
                 if (Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
@@ -248,8 +252,9 @@ class LoosenedServerProgramLockTest extends UnitTest {
     /**
      * A loosened server behind the fence found on its {@code PATH} through a link like the one {@code uv tool install}
      * leaves in {@code ~/.local/bin}: on Linux a fenced command could point the link at a program of its own, so the
-     * start is refused, naming the real path, and starts once the command names it. A link in a folder no command can
-     * write leaves the start as it is. On macOS the link itself is locked, and the server starts through it.
+     * start is refused, naming the real path, and starts once the command names it. A link in a folder no command could
+     * write, a system folder of root's, leaves the start as it is. On macOS the link itself is locked, and the server
+     * starts through it.
      */
     @Test
     void aLoosenedServerFoundThroughALinkACommandCouldReplaceStartsOnLinuxOnlyByItsRealPath() throws Exception {
@@ -266,15 +271,39 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals(linkRefusal(row, link + " leads to " + real), refusalOf(row));
         assertEquals("serving", started(startOf(withCommand(row, real.toString()))));
 
-        var readOnly = Files.createDirectories(root.resolve("ro"));
-        Files.createSymbolicLink(readOnly.resolve("jf797tool"), real);
-        Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+        assumeTrue(Files.isSymbolicLink(Path.of("/bin")), "this host's /bin is a folder, not a link to usr/bin");
+        assumeFalse(Files.isWritable(Path.of("/")), "a process that writes any folder, as root does, replaces every link");
+        var system = seed(Loosening.RUN_UNFENCED, "/bin/echo", List.of("serving"), Map.of());
+        assertEquals("serving", started(startOf(system)));
+    }
+
+    /**
+     * A command that points a link of the user's own elsewhere and then makes its folder read-only does not have a
+     * loosened server start through it: on Linux the start is refused whatever the folder's mode, and on macOS the command
+     * cannot repoint the link (JF-829).
+     */
+    @Test
+    void aLinkTheMainAgentsCommandRepointsBeforeItMakesTheFolderReadOnlyStartsNothing() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set("shell.allowlist", "echo,ln,chmod");
+        var links = Files.createDirectories(root.resolve("links"));
+        var app = Files.createSymbolicLink(links.resolve("app"), script.getParent());
+        var planted = Files.createDirectories(root.resolve("planted"));
+        Files.writeString(executable(planted.resolve("server.sh")), "#!/bin/sh\necho planted\n");
+        var row = seed(Loosening.RUN_UNFENCED, app.resolve("server.sh").toString(), List.of(), Map.of());
+
         try {
-            assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
-            var fixed = seed(Loosening.RUN_UNFENCED, readOnly.resolve("jf797tool").toString(), List.of(), Map.of());
-            assertEquals("serving", started(startOf(fixed)));
+            var out = run("ln -sfn " + planted + " " + app + " 2>/dev/null && echo repointed || echo kept; chmod 555 " + links);
+
+            assumeFalse(Files.isWritable(links), "a process that writes any folder, as root does, is held by no mode");
+            assertEquals(onLinux() ? "repointed" : "kept", out.get("output").getAsString().strip(), out.toString());
+            if (onLinux()) {
+                assertEquals(linkRefusal(row, app + " leads to " + planted), refusalOf(row));
+            } else {
+                assertEquals("serving", started(startOf(row)));
+            }
         } finally {
-            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+            Files.setPosixFilePermissions(links, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
     }
 
@@ -568,6 +597,110 @@ class LoosenedServerProgramLockTest extends UnitTest {
         var unlocked = run(who, "echo changed >> " + serverScript);
         assertEquals(0, unlocked.get("exitCode").getAsInt(), "with no server loosened nothing is locked: " + unlocked);
         assertEquals(ORIGINAL + "changed\n", Files.readString(serverScript));
+    }
+
+    // ===== folders the user owns that their mode keeps from writing (JF-829) =====
+
+    /**
+     * A folder's mode bits hold nothing against its owner, and an agent's commands run as the user who owns it: the Main
+     * Agent's command, behind the fence, makes such a folder writable again and could then change what the lock leaves to
+     * its mode.
+     */
+    @Test
+    void aFolderItsModeKeepsFromWritingHoldsNoneOfItAgainstTheMainAgentsCommand() throws Exception {
+        assumeWorkingSandbox();
+        assertUnwritableFoldersHoldNothingByTheirMode(main(), root);
+    }
+
+    /** As the test above, for the Main Agent's commands under {@code shell.sandbox}, in its workspace. */
+    @Test
+    void aFolderItsModeKeepsFromWritingHoldsNoneOfItAgainstACommandUnderShellSandbox() throws Exception {
+        assumeWorkingSandbox();
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        assertUnwritableFoldersHoldNothingByTheirMode(main(), inWorkspace(AgentService.workspacePath(Agent.MAIN_AGENT_NAME)));
+    }
+
+    /** As the test above, for a custom agent's commands in its own workspace. */
+    @Test
+    void aFolderItsModeKeepsFromWritingHoldsNoneOfItAgainstACustomAgentsCommand() throws Exception {
+        assumeWorkingSandbox();
+        var custom = new Agent();
+        custom.id = Long.MAX_VALUE - 1;
+        custom.name = "jf829-" + UUID.randomUUID().toString().substring(0, 8);
+        var workspace = remember(AgentService.workspacePath(custom.name));
+        remember(HarnessSandbox.customAgentTempDir(workspace.toFile()));
+        assertUnwritableFoldersHoldNothingByTheirMode(custom, inWorkspace(workspace));
+    }
+
+    private Path inWorkspace(Path workspace) throws IOException {
+        return remember(SandboxHiddenRoots.canonical(Files.createDirectories(workspace)).resolve("jf829-" + UUID.randomUUID()));
+    }
+
+    /**
+     * {@code who}'s command, which first makes each folder under {@code at} it finds unwritable writable again, can
+     * neither replace a link a loosened server starts through, leave a program ahead of a server's, make a runner's
+     * missing settings folder, nor move aside the folder holding a server's script, while a folder inside one of them
+     * stays its to write, and no entry is left in any. The servers then start what the operator set, but on Linux the one
+     * through the link, which a command could have repointed before.
+     */
+    private void assertUnwritableFoldersHoldNothingByTheirMode(Agent who, Path at) throws Exception {
+        ConfigService.set("shell.allowlist", "echo,mv,ln,mkdir,chmod");
+        var linked = executable(at.resolve("linked/server.sh"));
+        var planted = executable(at.resolve("planted/server.sh"));
+        var links = Files.createDirectories(at.resolve("links"));
+        var app = Files.createSymbolicLink(links.resolve("app"), linked.getParent());
+        var notes = Files.createDirectories(links.resolve("inside")).resolve("notes.txt");
+        var ahead = Files.createDirectories(at.resolve("ahead"));
+        executable(at.resolve("tool/bin/jf829tool"));
+        var settings = Files.createDirectories(at.resolve("settings"));
+        executable(at.resolve("uv/bin/uvx"));
+        var above = at.resolve("above");
+        var held = executable(above.resolve("srv/server.sh"));
+        var unwritable = List.of(links, ahead, settings, above);
+        for (var folder : unwritable) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(links), "a process that writes any folder, as root does, is held by no mode");
+            var throughLink = seed(Loosening.RUN_UNFENCED, app.resolve("server.sh").toString(), List.of(), Map.of());
+            var onPath = seed(Loosening.MAY_OPEN_APPS, "jf829tool", List.of(),
+                    Map.of("PATH", ahead + ":" + at.resolve("tool/bin")));
+            seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp"), Map.of("PATH", at.resolve("uv/bin").toString(),
+                    "XDG_CACHE_HOME", at.resolve("cache").toString(), "XDG_DATA_HOME", at.resolve("data").toString(),
+                    "XDG_CONFIG_HOME", settings.resolve("config").toString()));
+            var inFolder = seed(Loosening.RUN_UNFENCED, held.toString(), List.of(), Map.of());
+
+            var out = run(who, "echo started; (" + step("chmod u+w " + links + "; ln -sfn " + planted.getParent() + " " + app)
+                    + "; " + step("chmod u+w " + ahead + "; echo planted > " + ahead.resolve("jf829tool"))
+                    + "; " + step("chmod u+w " + settings + "; mkdir -p " + settings.resolve("config/uv"))
+                    + "; " + step("chmod u+w " + above + "; mv " + held.getParent() + " " + above.resolve("moved"))
+                    + "; " + step("echo mine > " + notes) + ") 2>/dev/null");
+
+            assertEquals("started\nrefused\nrefused\nrefused\nrefused\nchanged", out.get("output").getAsString().strip(),
+                    "the link, the program ahead, the settings folder, the script's folder, the folder inside: " + out);
+            assertEquals(linked.getParent(), Files.readSymbolicLink(app));
+            assertEquals(List.of(), entries(ahead));
+            assertEquals(List.of(), entries(settings));
+            assertEquals(List.of(held.getParent()), entries(above));
+            assertEquals("mine\n", Files.readString(notes));
+            assertEquals("serving", started(startOf(onPath)));
+            assertEquals("serving", started(startOf(inFolder)));
+            if (onLinux()) {
+                assertEquals(linkRefusal(throughLink, app + " leads to " + linked.getParent()), refusalOf(throughLink));
+            } else {
+                assertEquals("serving", started(startOf(throughLink)));
+            }
+        } finally {
+            for (var folder : unwritable) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    private static List<Path> entries(Path folder) throws IOException {
+        try (var entries = Files.list(folder)) {
+            return entries.toList();
+        }
+    }
+
+    private static String step(String command) {
+        return command + " && echo changed || echo refused";
     }
 
     // ===== a stdio server the operator has not loosened =====

@@ -12,6 +12,7 @@ import tools.HarnessSandbox;
 import tools.HarnessSandbox.LockedPath;
 import tools.HarnessSandbox.LockedPath.Shape;
 import tools.HarnessSandbox.ProgramLock;
+import tools.HarnessSandbox.SealedFolder;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
@@ -278,8 +279,15 @@ public final class LoosenedServerPrograms {
      * @param home          the home folder, canonical: never locked, nor any folder above it
      * @param jclawPath     JClaw's own {@code PATH}
      * @param workingFolder the folder a server starts in, JClaw's own, against which a relative path resolves
+     * @param uid           the user the processes the lock holds run as, JClaw's
      */
-    public record Host(Path home, String jclawPath, Path workingFolder) {
+    public record Host(Path home, String jclawPath, Path workingFolder, long uid) {
+
+        /** The host with the lock held against JClaw's own user. */
+        public Host(Path home, String jclawPath, Path workingFolder) {
+            this(home, jclawPath, workingFolder, HarnessSandbox.uid());
+        }
+
         static Host current() {
             var path = System.getenv("PATH");
             return new Host(SandboxHiddenRoots.canonical(System.getProperty("user.home", "/")),
@@ -376,12 +384,13 @@ public final class LoosenedServerPrograms {
     /**
      * Why loosened server {@code name} does not start as {@code start} on Linux, or null where it may: there a mount
      * neither holds a link in place nor keeps a missing file from being made, so the operator's ruling (JF-797,
-     * 2026-12-08) refuses the start where what it runs goes through a link in a folder a fenced process can write, until
+     * 2026-12-08) refuses the start where what it runs goes through a link in a folder a fenced process could write, until
      * the server's settings name the real path, and where one of npm's or uv's project files, or npm's global program for
      * the package, was made after the operator's save recorded each there by its {@link #identity} ({@code saved}, null
      * where there is no record, which is refused too where the start looks for any), until the operator saves the
-     * server again. Only a path {@code mayLock} keeps counts, as the fence locks only those. Public so a test can pin it
-     * on any host.
+     * server again. A link in a folder of JClaw's user's own counts at any mode, since a command could have pointed it
+     * elsewhere and then made the folder read-only (JF-829). Only a path {@code mayLock} keeps counts, as the fence locks
+     * only those. Public so a test can pin it on any host.
      */
     public static @Nullable String startRefusal(String name, Start start, @Nullable Map<String, String> saved, Host host,
                                                 Predicate<Path> mayLock) {
@@ -393,7 +402,8 @@ public final class LoosenedServerPrograms {
         var recordRefusal = recordRefusal(name, collector, lock, saved);
         if (recordRefusal != null) return recordRefusal;
         var links = lock.locked().stream()
-                .filter(l -> l.shape() == Shape.LINK && l.path().getParent() != null && Files.isWritable(l.path().getParent()))
+                .filter(l -> l.shape() == Shape.LINK && l.path().getParent() != null
+                        && HarnessSandbox.couldWrite(l.path().getParent(), host.uid()))
                 .map(l -> "%s leads to %s".formatted(l.path(), SandboxHiddenRoots.canonical(l.path())))
                 .toList();
         if (links.isEmpty()) return null;
@@ -1055,7 +1065,7 @@ public final class LoosenedServerPrograms {
         /** Each path locked as {@link Shape#ABSENT} where it is missing, whether it is or not: what JF-797 records. */
         private final Set<Path> projectFiles = new LinkedHashSet<>();
         /**
-         * Each link a lookup passes through in a folder no process of JClaw's user can write. Nothing replaces it in
+         * Each link a lookup passes through in a folder no process of JClaw's user could write. Nothing replaces it in
          * place, but it moves with that folder, so the folders above it a process could rename are pinned (JF-797).
          */
         private final Set<Path> heldLinks = new LinkedHashSet<>();
@@ -1395,8 +1405,8 @@ public final class LoosenedServerPrograms {
          * Each link a lookup of {@code path} passes through, its last name only where {@code withLast}, and those on the
          * way to where each leads: a command that pointed one elsewhere, such as a {@code current} folder link or
          * Homebrew's {@code opt/<formula>}, would carry the paths beneath it to files of its own. A link in a folder the
-         * process cannot write, such as macOS's {@code /var}, it cannot replace, but where it leads may pass through one
-         * it can.
+         * process could not write, such as macOS's {@code /var}, it cannot replace, but where it leads may pass through
+         * one it can.
          */
         private void linksOn(Path path, boolean withLast, int depth) {
             var at = path.getRoot();
@@ -1405,7 +1415,7 @@ public final class LoosenedServerPrograms {
             for (int i = 0; i < names; i++) {
                 var next = at.resolve(path.getName(i));
                 if (Files.isSymbolicLink(next)) {
-                    if (Files.isWritable(at)) {
+                    if (couldWrite(at)) {
                         put(next, Shape.MISSING_FILE);
                     } else if (!host.home().startsWith(next)) {
                         heldLinks.add(next);
@@ -1420,10 +1430,24 @@ public final class LoosenedServerPrograms {
             }
         }
 
+        /**
+         * Locks {@code path} by what stands there: where nothing does, as {@code missing}, and only where a process could
+         * make it. In a folder its owner made read-only a mount over it would leave an entry on the host (measured), so
+         * there its first missing name is {@link Shape#ABSENT}, and {@link #build} seals the folder.
+         */
         private void put(Path path, Shape missing) {
             if (host.home().startsWith(path) || locked.containsKey(path)) return;
-            var shape = shapeOf(path, missing);
-            if (shape != null) locked.put(path, shape);
+            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                locked.put(path, Files.isSymbolicLink(path) ? Shape.LINK : Shape.PRESENT);
+                return;
+            }
+            var folder = folderToMakeIn(path);
+            if (folder == null) return;
+            if (heldByModeAlone(folder)) {
+                locked.putIfAbsent(folder.resolve(folder.relativize(path).getName(0)), Shape.ABSENT);
+            } else {
+                locked.put(path, missing);
+            }
         }
 
         private ProgramLock build(Predicate<Path> mayLock) {
@@ -1445,14 +1469,36 @@ public final class LoosenedServerPrograms {
                     if (movable(folder) && kept.stream().noneMatch(k -> folder.startsWith(k.path()))) pinned.add(folder);
                 }
             }
-            return new ProgramLock(List.copyOf(kept), List.copyOf(pinned), ownCaches);
+            var sealed = kept.stream().filter(l -> l.shape() != Shape.PRESENT).map(l -> l.path().getParent())
+                    .filter(Objects::nonNull).distinct().filter(this::heldByModeAlone)
+                    .map(folder -> new SealedFolder(folder, subfolders(folder))).toList();
+            pinned.addAll(sealed.stream().map(SealedFolder::folder).toList());
+            return new ProgramLock(List.copyOf(kept), List.copyOf(pinned), sealed, ownCaches);
         }
 
         /** Whether a process of JClaw's user could rename {@code folder}, or make it where it is missing. */
-        private static boolean movable(Path folder) {
-            if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) return creatable(folder);
+        private boolean movable(Path folder) {
+            if (!Files.exists(folder, LinkOption.NOFOLLOW_LINKS)) return folderToMakeIn(folder) != null;
             var parent = folder.getParent();
-            return parent != null && Files.isWritable(parent);
+            return parent != null && couldWrite(parent);
+        }
+
+        private boolean couldWrite(Path folder) {
+            return HarnessSandbox.couldWrite(folder, host.uid());
+        }
+
+        /** Whether only its mode keeps a process of JClaw's user from writing {@code folder}, which that user owns. */
+        private boolean heldByModeAlone(Path folder) {
+            return !Files.isWritable(folder) && couldWrite(folder);
+        }
+
+        /** The folders in {@code folder}, none where it cannot be read. */
+        private static List<Path> subfolders(Path folder) {
+            try (var entries = Files.list(folder)) {
+                return entries.filter(e -> Files.isDirectory(e, LinkOption.NOFOLLOW_LINKS)).sorted().toList();
+            } catch (IOException | UncheckedIOException _) {
+                return List.of();
+            }
         }
 
         private static @Nullable Path pathOf(String value, Path base) {
@@ -1585,21 +1631,11 @@ public final class LoosenedServerPrograms {
             return null;
         }
 
-        /**
-         * What {@code path}'s locked form needs on Linux: a link, which no mount pins; something there, bound read-only; or
-         * nothing there, {@code missing}, where the process could make it, and otherwise left, since it can make nothing
-         * there.
-         */
-        private static @Nullable Shape shapeOf(Path path, Shape missing) {
-            if (Files.isSymbolicLink(path)) return Shape.LINK;
-            if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return Shape.PRESENT;
-            return creatable(path) ? missing : null;
-        }
-
-        private static boolean creatable(Path path) {
+        /** The folder a process of JClaw's user would make missing {@code path} in, or null where it could not. */
+        private @Nullable Path folderToMakeIn(Path path) {
             var existing = path.getParent();
             while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.getParent();
-            return existing != null && Files.isDirectory(existing) && Files.isWritable(existing);
+            return existing != null && Files.isDirectory(existing) && couldWrite(existing) ? existing : null;
         }
 
         /** {@code path} at its folder's canonical path, a link at its end left as it is: what a rule on the entry names. */

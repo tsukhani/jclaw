@@ -61,6 +61,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -421,6 +422,11 @@ public final class HarnessSandbox {
         return RUNS_AS_ROOT;
     }
 
+    /** The user this JVM runs as, and so every process it starts; -1 where the host has no such number. */
+    public static long uid() {
+        return UID;
+    }
+
     private static final int PROBE_LINE_LIMIT = 200;
 
     /** Only a success is kept: a host whose namespaces are fixed later is re-probed rather than refused for the JVM's life. */
@@ -477,12 +483,10 @@ public final class HarnessSandbox {
     }
 
     /**
-     * JClaw's uid, or -1 off Linux or where {@code UnixSystem} fails: bwrap is Linux-only, so no other OS asks;
-     * {@code UnixSystem} reads it without touching a path. The fence refuses to start on -1
-     * ({@link #existingServiceFolders}).
+     * JClaw's uid, or -1 where {@code UnixSystem}, which reads it without touching a path, fails, as off Unix. The Linux
+     * fence refuses to start on -1 ({@link #existingServiceFolders}).
      */
     private static long detectUid() {
-        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) return -1;
         try {
             return new UnixSystem().getUid();
         } catch (LinkageError | RuntimeException _) {
@@ -855,15 +859,17 @@ public final class HarnessSandbox {
         /**
          * This fence with {@code lock}'s paths locked, but for those the fence keeps as they are: a path that is or holds
          * one of its own, which a lock would make read-only or, bound on Linux from the host, show again; a path in a
-         * hidden folder, which a Linux bind would show; and one already read-only, outside the workspaces.
+         * hidden folder, which a Linux bind would show; and one already read-only, outside the workspaces. The
+         * workspaces' own folder takes no pin, a mount point already, unless it is sealed.
          */
         public MainFence withPrograms(ProgramLock lock) {
             var kept = lock.locked().stream().filter(l -> mayLock(l.path())).toList();
             var own = ownPaths();
             var pinned = lock.pinned().stream()
-                    .filter(p -> !own.contains(p) && !beneathOrAt(p, hidden) && !alreadyReadOnly(p)).toList();
+                    .filter(p -> (!own.contains(p) || p.equals(writable) && lock.seals(p)) && !beneathOrAt(p, hidden)
+                            && !alreadyReadOnly(p)).toList();
             return new MainFence(readOnly, writable, hidden, readable, jvmPid, launchServices,
-                    new ProgramLock(kept, pinned, lock.ownCaches()), ownFolders);
+                    new ProgramLock(kept, pinned, lock.sealed(), lock.ownCaches()), ownFolders);
         }
 
         /** Whether {@link #withPrograms} keeps {@code path} locked. */
@@ -900,12 +906,22 @@ public final class HarnessSandbox {
      * @param pinned    the folders above a locked path a process could rename or make, which would carry the path away
      *                  or put a link of its own at its name: the process makes, renames or removes none, and on
      *                  Linux JClaw makes a missing one first ({@link #makeMissingPinnedFolders}). Shallowest first.
+     * @param sealed    the pinned folders Linux binds read-only ({@link SealedFolder})
      * @param ownCaches whether the process gets package caches of its own, as a confined run does, since the
      *                  operator's npm or uv caches are locked
      */
-    public record ProgramLock(List<LockedPath> locked, List<Path> pinned, boolean ownCaches) {
+    public record ProgramLock(List<LockedPath> locked, List<Path> pinned, List<SealedFolder> sealed, boolean ownCaches) {
 
         public static final ProgramLock NONE = new ProgramLock(List.of(), List.of(), false);
+
+        /** A lock that seals no folder. */
+        public ProgramLock(List<LockedPath> locked, List<Path> pinned, boolean ownCaches) {
+            this(locked, pinned, List.of(), ownCaches);
+        }
+
+        private boolean seals(Path folder) {
+            return sealed.stream().anyMatch(s -> s.folder().equals(folder));
+        }
 
         /** Whether {@code canonical} is a locked path or lies in one. */
         public boolean covers(Path canonical) {
@@ -943,12 +959,23 @@ public final class HarnessSandbox {
     }
 
     /**
+     * A pinned folder that a locked link, or a locked name nothing holds yet, sits in, and that only its mode keeps
+     * JClaw's user, who owns it, from writing (JF-829). The process could make it writable, and on Linux no mount holds
+     * either kind of entry, so there the folder is bound read-only, where {@code chmod} fails (EROFS). macOS needs no
+     * more than the rule on each entry.
+     *
+     * @param subfolders the folders in it, bound back writable: the process wrote in them before
+     */
+    public record SealedFolder(Path folder, List<Path> subfolders) {}
+
+    /**
      * A {@link ProgramLock} path and what stood there when the lock was made. On Linux bwrap makes a mount's missing
      * destination on the host, so a missing path is made, empty and read-only to the process, only where the process
      * could make it; a mount lands where a link leads, never on the link, so a {@link Shape#LINK} is locked on macOS
      * alone (its target is a path of the lock's own); and an {@link Shape#ABSENT} path, one whose empty stand-in would
-     * itself change what a runner does, as an empty {@code package.json} would, is refused on macOS and made nowhere on
-     * Linux. On Linux the loosened server's own start is refused instead, where one of these could have moved
+     * itself change what a runner does, as an empty {@code package.json} would, or would be left in a folder its owner
+     * made read-only ({@link SealedFolder}), is refused on macOS and made nowhere on Linux. On Linux the loosened
+     * server's own start is refused instead, where a link or a project file could have moved
      * ({@code mcp.LoosenedServerPrograms#startRefusal}, JF-797).
      */
     public record LockedPath(Path path, Shape shape) {
@@ -1989,10 +2016,11 @@ public final class HarnessSandbox {
      * <p>A {@link ProgramLock}'s pinned folders are bound onto themselves, since the kernel renames and removes no mount
      * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders
      * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it; each must
-     * be there already ({@link #makeMissingPinnedFolders}). Its locked paths are
-     * bound read-only after the readable paths, before the cookies and the attach socket: a missing file as
-     * {@code /dev/null}, and a missing folder as an empty read-only tmpfs, since bwrap resolves every bind's source
-     * before it makes anything (measured on bubblewrap 0.11.1).
+     * be there already ({@link #makeMissingPinnedFolders}). A sealed one is bound read-only there, with each folder in it
+     * bound back writable right after ({@link SealedFolder}). Its locked paths are bound read-only after the readable
+     * paths, before the cookies and the attach socket: a missing file as {@code /dev/null}, and a missing folder as an
+     * empty read-only tmpfs, since bwrap resolves every bind's source before it makes anything (measured on bubblewrap
+     * 0.11.1).
      *
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
@@ -2008,15 +2036,15 @@ public final class HarnessSandbox {
         var out = new ArrayList<String>(List.of(BWRAP));
         if (asRoot) out.addAll(ROOT_FLAGS);
         out.addAll(List.of("--dev-bind", "/", "/"));
-        var programPins = fence.programs().pinned();
-        pinOutermostFirst(out, cookieFolders, programPins.stream().filter(p -> !p.startsWith(fence.writable())).toList());
+        var programs = fence.programs();
+        pinOutermostFirst(out, cookieFolders, programs, p -> !p.startsWith(fence.writable()));
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
         // That bind comes from the host, where no folder is pinned. A read-only one needs no pin: no rename works there.
         pinOutermostFirst(out,
                 cookieFolders.stream().filter(f -> f.startsWith(fence.writable()) && !f.equals(fence.writable())).toList(),
-                programPins.stream().filter(p -> p.startsWith(fence.writable())).toList());
+                programs, p -> p.startsWith(fence.writable()));
         for (var p : fence.hidden()) out.addAll(List.of("--tmpfs", p.toString()));
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
@@ -2026,7 +2054,7 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--bind", reopened.toString(), reopened.toString()));
         }
-        for (var l : fence.programs().locked()) out.addAll(lockedMount(l));
+        for (var l : programs.locked()) out.addAll(lockedMount(l));
         for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(argv);
@@ -2034,24 +2062,33 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Each folder above a cookie bound over itself ({@link #pinned}) in the order given, and each folder a
-     * {@link ProgramLock} pins bound onto itself, so the process can neither rename nor remove it, ahead of the first
-     * cookie folder deeper than it: a bind from the host over a folder would undo the bind of one below it. Both lists
-     * come outermost first.
+     * Each folder above a cookie bound over itself ({@link #pinned}) in the order given, and each folder {@code programs}
+     * pins that is {@code among} those wanted here bound onto itself, so the process can neither rename nor remove it,
+     * ahead of the first cookie folder deeper than it: a bind from the host over a folder would undo the bind of one
+     * below it. Both come outermost first.
      */
-    private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, List<Path> programFolders) {
+    private static void pinOutermostFirst(List<String> out, List<Path> cookieFolders, ProgramLock programs,
+                                          Predicate<Path> among) {
+        var programFolders = programs.pinned().stream().filter(among).toList();
         var next = 0;
         for (var folder : cookieFolders) {
             while (next < programFolders.size() && programFolders.get(next).getNameCount() < folder.getNameCount()) {
-                out.addAll(programPin(programFolders.get(next++)));
+                out.addAll(programPin(programFolders.get(next++), programs));
             }
             out.addAll(pinned(folder));
         }
-        while (next < programFolders.size()) out.addAll(programPin(programFolders.get(next++)));
+        while (next < programFolders.size()) out.addAll(programPin(programFolders.get(next++), programs));
     }
 
-    private static List<String> programPin(Path folder) {
-        return List.of("--bind", folder.toString(), folder.toString());
+    /** {@code folder}, which {@code lock} pins, bound onto itself: read-only where the lock seals it ({@link SealedFolder}). */
+    private static List<String> programPin(Path folder, ProgramLock lock) {
+        var path = folder.toString();
+        var sealed = lock.sealed().stream().filter(s -> s.folder().equals(folder)).findFirst();
+        if (sealed.isEmpty()) return List.of("--bind", path, path);
+        var out = new ArrayList<>(List.of("--ro-bind", path, path));
+        // -try: the folder's owner may remove one of these between the scan and the mount.
+        for (var inside : sealed.get().subfolders()) out.addAll(List.of("--bind-try", inside.toString(), inside.toString()));
+        return out;
     }
 
     /**
@@ -2098,10 +2135,28 @@ public final class HarnessSandbox {
         for (var cookie : cookies) {
             for (var folder = cookie.getParent(); folder != null; folder = folder.getParent()) {
                 var parent = folder.getParent();
-                if (parent != null && (Files.isWritable(parent) || ownedBy(parent.toString(), uid))) out.add(folder);
+                if (parent != null && couldWrite(parent, uid)) out.add(folder);
             }
         }
         return out.stream().sorted(Comparator.comparingInt(Path::getNameCount)).toList();
+    }
+
+    /**
+     * Whether a process running as {@code uid} writes {@code folder}, or could once it made it writable: a folder's mode
+     * holds nothing against its owner, and a command behind the Main Agent's fence, or confined to a workspace the folder
+     * is in, ran {@code chmod u+w} on one at mode 0555 and then wrote in it (JF-829, measured on macOS 27.3 and in the
+     * dev image). On a file system mounted read-only no {@code chmod} works.
+     */
+    public static boolean couldWrite(Path folder, long uid) {
+        return Files.isWritable(folder) || ownedBy(folder.toString(), uid) && !onReadOnlyFileSystem(folder);
+    }
+
+    private static boolean onReadOnlyFileSystem(Path folder) {
+        try {
+            return Files.getFileStore(folder).isReadOnly();
+        } catch (IOException _) {
+            return false;
+        }
     }
 
     /**
@@ -3496,7 +3551,8 @@ public final class HarnessSandbox {
             var flag = bwrapArgv.get(i);
             var path = bwrapArgv.get(i + 1);
             if (("--ro-bind-try".equals(flag) && first.equals(path))
-                    || ("--bind".equals(flag) && (path.equals(skills) || path.startsWith(skills + "/")))) {
+                    || (("--bind".equals(flag) || "--ro-bind".equals(flag))
+                            && (path.equals(skills) || path.startsWith(skills + "/")))) {
                 var out = new ArrayList<>(bwrapArgv);
                 out.addAll(i, List.of("--bind-try", skills, skills));
                 return List.copyOf(out);
@@ -3753,7 +3809,7 @@ public final class HarnessSandbox {
         // rebind the write root read-write over the read-only root
         addBind(out, reopened, "--bind", writeRoot.getAbsolutePath(), hidden);
         var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden) != null ? reopened : out;
-        for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin));
+        for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin, lock));
         for (var a : allowances) {
             addBind(out, reopened, "--ro-bind-try", absHome(home, a), hidden);
         }
@@ -3771,11 +3827,11 @@ public final class HarnessSandbox {
     /**
      * The part of {@code lock} a run {@link #linuxArgv} confines to {@code writeRoot} could change, and so binds (JF-791):
      * the paths at or inside the write root, the one folder it writes on the host, and each folder there it pins but the
-     * write root itself, already a mount point. A locked write root stays locked, and the run then cannot write its own
-     * output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a path at, in or
-     * holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path in a read-only
-     * allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder it is not
-     * bound back beneath. Public so a test can pin it on any host.
+     * write root itself, already a mount point, unless it is sealed. A locked write root stays locked, and the run then
+     * cannot write its own output file (JF-1332). Left out, as {@link MainFence#withPrograms} leaves out a fence's own: a
+     * path at, in or holding a hidden folder inside the write root, whose tmpfs a bind from the host would undo; a path
+     * in a read-only allowance, already read-only; and all of it where the write root is hidden, held by a hidden folder
+     * it is not bound back beneath. Public so a test can pin it on any host.
      */
     public static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, List<String> allowances, String home,
                                                 List<Path> hidden) {
@@ -3789,9 +3845,9 @@ public final class HarnessSandbox {
         var locked = lock.locked().stream().filter(l -> l.path().startsWith(root)
                 && hiddenInside.stream().noneMatch(h -> l.path().startsWith(h) || h.startsWith(l.path()))
                 && readOnly.stream().noneMatch(l.path()::startsWith)).toList();
-        var pinned = lock.pinned().stream().filter(p -> p.startsWith(root) && !p.equals(root)
+        var pinned = lock.pinned().stream().filter(p -> p.startsWith(root) && (!p.equals(root) || lock.seals(p))
                 && hiddenInside.stream().noneMatch(p::startsWith) && readOnly.stream().noneMatch(p::startsWith)).toList();
-        return new ProgramLock(locked, pinned, lock.ownCaches());
+        return new ProgramLock(locked, pinned, lock.sealed(), lock.ownCaches());
     }
 
     /** The mount that makes {@code locked} read-only on Linux ({@link LockedPath}): none for a link or an absent path. */

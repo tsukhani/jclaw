@@ -9,11 +9,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.function.Executable;
 import play.test.UnitTest;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.LockedPath;
 import tools.HarnessSandbox.LockedPath.Shape;
 import tools.HarnessSandbox.ProgramLock;
+import tools.HarnessSandbox.SealedFolder;
 import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
@@ -33,6 +35,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-731: what a loosened stdio MCP server's start runs, as {@link LoosenedServerPrograms#lockFor} finds it in a tree of
@@ -65,6 +68,14 @@ class LoosenedServerProgramsTest extends UnitTest {
         return new Host(home, "/nonexistent-jf731", root);
     }
 
+    /**
+     * {@link #host()} with the lock held against a user who owns no folder here, so one whose mode denies writing is one
+     * that user could not write, as a system folder is to JClaw's.
+     */
+    private Host othersHost() {
+        return new Host(home, "/nonexistent-jf731", root, HarnessSandbox.uid() + 1);
+    }
+
     private static Path executable(Path file, String text) throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, text);
@@ -94,7 +105,11 @@ class LoosenedServerProgramsTest extends UnitTest {
             true);
 
     private ProgramLock lock(String command, List<String> args, Map<String, String> env) {
-        return LoosenedServerPrograms.lockFor(List.of(new Start(command, args, env, false)), host());
+        return lock(command, args, env, host());
+    }
+
+    private static ProgramLock lock(String command, List<String> args, Map<String, String> env, Host host) {
+        return LoosenedServerPrograms.lockFor(List.of(new Start(command, args, env, false)), host);
     }
 
     /** The pinned folders inside this test's tree: those above it depend on the host's temp folder. */
@@ -917,8 +932,8 @@ class LoosenedServerProgramsTest extends UnitTest {
 
     /**
      * Each link on the way from a server's program to its file is locked where a command could point it elsewhere: one
-     * a link in a folder no command writes leads to, and one a link at the program's own name leads to. A link in such
-     * a folder is followed though nothing could change it there.
+     * a link in a folder no command could write leads to, and one a link at the program's own name leads to. A link in
+     * such a folder is followed though nothing could change it there.
      */
     @Test
     void everyLinkALinkLeadsThroughIsLockedWhereACommandCouldRepointIt() throws IOException {
@@ -936,9 +951,9 @@ class LoosenedServerProgramsTest extends UnitTest {
             assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, changes every link");
 
             assertEquals(List.of(new LockedPath(named, Shape.LINK), new LockedPath(entry, Shape.LINK), present(real)),
-                    lock(entry.toString(), List.of(), Map.of()).locked());
+                    lock(entry.toString(), List.of(), Map.of(), othersHost()).locked());
             assertEquals(List.of(new LockedPath(current, Shape.LINK), present(release)),
-                    lock(app.resolve("server").toString(), List.of(), Map.of()).locked());
+                    lock(app.resolve("server").toString(), List.of(), Map.of(), othersHost()).locked());
         } finally {
             Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
@@ -1012,14 +1027,158 @@ class LoosenedServerProgramsTest extends UnitTest {
         Files.setPosixFilePermissions(holder, PosixFilePermissions.fromString("r-xr-xr-x"));
         try {
             assumeFalse(Files.isWritable(holder), "a process that writes any folder, as root does, changes every link");
-            var lock = lock(app.resolve("server").toString(), List.of(), Map.of());
+            var lock = lock(app.resolve("server").toString(), List.of(), Map.of(), othersHost());
 
             assertEquals(List.of(present(release)), lock.locked());
             assertEquals(List.of(root, root.resolve("releases"), root.resolve("w"), root.resolve("releases/v1"), holder),
-                    lock.pinned().stream().filter(p -> p.startsWith(root)).toList());
+                    pinnedHere(lock));
+            assertEquals(List.of(), lock.sealed(), "no chmod of a command's makes another user's folder writable");
         } finally {
             Files.setPosixFilePermissions(holder, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+    }
+
+    // ===== a folder the user owns at mode 0555, which a command could make writable (JF-829) =====
+
+    /** Runs {@code check} with {@code folders} at mode 0555, unless this process writes any folder, as root does. */
+    private static void whileUnwritable(List<Path> folders, Executable check) throws Throwable {
+        for (var folder : folders) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            assumeFalse(Files.isWritable(folders.getFirst()), "a process that writes any folder, as root does, is held by no mode");
+            check.execute();
+        } finally {
+            for (var folder : folders) Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    /**
+     * A link in a folder of the user's own is locked whatever the folder's mode, and where the mode denies writing the
+     * folder is sealed too, with the folders in it, not its files or links, left to write in.
+     */
+    @Test
+    void aLinkInAFolderTheUserOwnsIsLockedWhateverItsMode() throws Throwable {
+        var release = executable(root.resolve("releases/v1/server"), ELF);
+        var links = Files.createDirectories(root.resolve("links"));
+        var app = Files.createSymbolicLink(links.resolve("app"), Path.of("../releases/v1"));
+        Files.createDirectories(links.resolve("b"));
+        Files.createDirectories(links.resolve("a/inner"));
+        Files.writeString(links.resolve("notes.txt"), "");
+        var locked = List.of(new LockedPath(app, Shape.LINK), present(release));
+        var pinned = List.of(root, links, root.resolve("releases"), root.resolve("releases/v1"));
+        var command = app.resolve("server").toString();
+
+        var writable = lock(command, List.of(), Map.of());
+        assertEquals(locked, writable.locked());
+        assertEquals(pinned, pinnedHere(writable));
+        assertEquals(List.of(), writable.sealed(), "a folder a command writes anyway stays its to write");
+
+        whileUnwritable(List.of(links), () -> {
+            var lock = lock(command, List.of(), Map.of());
+            assertEquals(locked, lock.locked());
+            assertEquals(pinned, pinnedHere(lock));
+            assertEquals(List.of(new SealedFolder(links, List.of(links.resolve("a"), links.resolve("b")))), lock.sealed());
+        });
+    }
+
+    /**
+     * A name nothing holds yet, in a folder the user owns at mode 0555: a program ahead of the server's, and a runner's
+     * settings folder two levels down. Its first missing name is refused whole, and made nowhere on Linux, where the
+     * folder is sealed, so no entry is left in a folder its owner made read-only. One in another user's folder, which no
+     * command could make, is left out.
+     */
+    @Test
+    void aMissingNameInAFolderTheUserOwnsIsLockedWhateverItsMode() throws Throwable {
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var settings = Files.createDirectories(root.resolve("settings"));
+        executable(root.resolve("uv/bin/uvx"), ELF);
+        var env = Map.of("PATH", ahead + ":" + root.resolve("uv/bin"), "XDG_CONFIG_HOME", settings.resolve("a/b").toString(),
+                "XDG_CACHE_HOME", root.resolve("cache").toString(), "XDG_DATA_HOME", root.resolve("data").toString());
+
+        var writable = lock("uvx", List.of("a-mcp"), env);
+        assertEquals(List.of(missingFile(ahead.resolve("uvx")), missingFile(ahead.resolve("python3")),
+                missingFile(ahead.resolve("python"))), lockedIn(writable, ahead));
+        assertEquals(List.of(new LockedPath(settings.resolve("a/b/uv"), Shape.MISSING_FOLDER)), lockedUnder(writable, settings));
+        assertEquals(List.of(settings, settings.resolve("a"), settings.resolve("a/b")), pinnedUnder(writable, settings));
+        assertEquals(List.of(), writable.sealed());
+
+        whileUnwritable(List.of(ahead, settings), () -> {
+            var lock = lock("uvx", List.of("a-mcp"), env);
+            assertEquals(List.of(absent(ahead.resolve("uvx")), absent(ahead.resolve("python3")),
+                    absent(ahead.resolve("python"))), lockedIn(lock, ahead));
+            assertEquals(List.of(absent(settings.resolve("a"))), lockedUnder(lock, settings));
+            assertEquals(List.of(settings), pinnedUnder(lock, settings), "JClaw makes no folder in it either");
+            assertEquals(List.of(new SealedFolder(ahead, List.of()), new SealedFolder(settings, List.of())), lock.sealed());
+
+            var others = lock("uvx", List.of("a-mcp"), env, othersHost());
+            assertEquals(List.of(), lockedUnder(others, ahead));
+            assertEquals(List.of(), lockedUnder(others, settings));
+            assertEquals(List.of(), others.sealed());
+        });
+    }
+
+    private static List<LockedPath> lockedUnder(ProgramLock lock, Path folder) {
+        return lock.locked().stream().filter(l -> l.path().startsWith(folder)).toList();
+    }
+
+    private static List<Path> pinnedUnder(ProgramLock lock, Path folder) {
+        return lock.pinned().stream().filter(p -> p.startsWith(folder)).toList();
+    }
+
+    /**
+     * The folder holding a server's script is pinned whatever the mode of the user's own folder it is in, which is not
+     * sealed: a pin holds a folder on both hosts.
+     */
+    @Test
+    void aFolderInAFolderTheUserOwnsIsPinnedWhateverItsMode() throws Throwable {
+        var above = Files.createDirectories(root.resolve("above"));
+        var script = executable(above.resolve("srv/server"), ELF);
+        whileUnwritable(List.of(above), () -> {
+            var lock = lock(script.toString(), List.of(), Map.of());
+            assertEquals(List.of(present(script)), lock.locked());
+            assertEquals(List.of(root, above, script.getParent()), pinnedHere(lock));
+            assertEquals(List.of(), lock.sealed());
+            assertEquals(List.of(root, above), pinnedHere(lock(script.toString(), List.of(), Map.of(), othersHost())));
+        });
+    }
+
+    /** A folder whose entries the fence keeps read-only itself is not sealed for them. */
+    @Test
+    void aFolderHoldingNothingTheLockKeepsIsNotSealed() throws Throwable {
+        var real = executable(root.resolve("real/server"), ELF);
+        var links = Files.createDirectories(root.resolve("links"));
+        var link = Files.createSymbolicLink(links.resolve("server"), real);
+        whileUnwritable(List.of(links), () -> {
+            var lock = LoosenedServerPrograms.lockFor(List.of(new Start(link.toString(), List.of(), Map.of(), false)), host(),
+                    p -> !p.startsWith(links));
+            assertEquals(List.of(present(real)), lock.locked());
+            assertEquals(List.of(), lock.sealed());
+        });
+    }
+
+    /**
+     * A folder could be written by the user who owns it, whatever its mode, and by any its mode lets; never where it is
+     * missing, or another user's at a mode that denies it.
+     */
+    @Test
+    void aFolderCouldBeWrittenByItsOwnerWhateverItsMode() throws Throwable {
+        var folder = Files.createDirectories(root.resolve("folder"));
+        var uid = HarnessSandbox.uid();
+        assertEquals(((Number) Files.getAttribute(folder, "unix:uid")).longValue(), uid);
+        assertTrue(HarnessSandbox.couldWrite(folder, uid));
+        assertTrue(HarnessSandbox.couldWrite(folder, uid + 1), "its mode lets this process write it");
+        assertFalse(HarnessSandbox.couldWrite(root.resolve("missing"), uid));
+        whileUnwritable(List.of(folder), () -> {
+            assertTrue(HarnessSandbox.couldWrite(folder, uid));
+            assertFalse(HarnessSandbox.couldWrite(folder, uid + 1));
+        });
+    }
+
+    /** macOS mounts its system volume read-only, so not even root, which owns its folders, could write there. */
+    @Test
+    void noOwnerCouldWriteAFolderOnAReadOnlyFileSystem() throws IOException {
+        var system = Path.of("/usr/bin");
+        assumeTrue(Files.getFileStore(system).isReadOnly(), "this host mounts /usr/bin writable");
+        assertFalse(HarnessSandbox.couldWrite(system, ((Number) Files.getAttribute(system, "unix:uid")).longValue()));
     }
 
     /**
@@ -1313,8 +1472,8 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
-     * The last of the 40 links Linux starts a program through, and the only one in a folder a command can write: a
-     * command could point it at a program of its own, so the start is refused, naming it.
+     * The last of the 40 links Linux starts a program through, and the only one in a folder a command could write, the
+     * others another user's: a command could point it at a program of its own, so the start is refused, naming it.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -1328,15 +1487,17 @@ class LoosenedServerProgramsTest extends UnitTest {
             assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
             var start = new Start(first.toString(), List.of(), Map.of(), true);
 
-            assertEquals(linkRefusal(last + " leads to " + real), refusal(start, saved(start)));
+            assertEquals(linkRefusal(last + " leads to " + real),
+                    LoosenedServerPrograms.startRefusal("jf797", start, saved(start), othersHost(), _ -> true));
         } finally {
             Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
     }
 
     /**
-     * A link no fenced command can replace refuses nothing: one in a folder it cannot write, and one the fence keeps
-     * read-only itself; the same link in a folder it can write does.
+     * A link no fenced command could replace refuses nothing: one in a folder it could not write, and one the fence keeps
+     * read-only itself. The same link in a folder it can write does, and so does one in a folder of the user's own at
+     * mode 0555, since a command could have pointed the link elsewhere and then made the folder read-only (JF-829).
      */
     @Test
     void aLinkNoFencedCommandCanReplaceRefusesNothing() throws IOException {
@@ -1347,7 +1508,9 @@ class LoosenedServerProgramsTest extends UnitTest {
         try {
             assumeFalse(Files.isWritable(readOnly), "a process that writes any folder, as root does, replaces every link");
             var start = new Start(fixed.toString(), List.of(), Map.of(), true);
-            assertNull(refusal(start, saved(start)), "in a folder no command writes");
+            assertNull(LoosenedServerPrograms.startRefusal("jf797", start, saved(start), othersHost(), _ -> true),
+                    "in a folder no command could write");
+            assertEquals(linkRefusal(fixed + " leads to " + real), refusal(start, saved(start)), "in the user's own");
         } finally {
             Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
@@ -1650,6 +1813,46 @@ class LoosenedServerProgramsTest extends UnitTest {
                 List.of()));
     }
 
+    /**
+     * On Linux a sealed folder is bound onto itself read-only in the pins' order, outside the workspaces, inside them and
+     * at their own folder alike, and each folder in it is bound back writable right after, ahead of any deeper bind. On
+     * macOS, where a rule holds each entry, the seal changes nothing.
+     */
+    @Test
+    void theLinuxArgvBindsASealedFolderReadOnlyAndTheFoldersInItWritable() {
+        var workspaces = Path.of("/srv/jclaw/workspace");
+        var fence = new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), workspaces,
+                List.of(Path.of("/srv/jclaw/data")), List.of(), 4242L);
+        var links = Path.of("/home/op/links");
+        var ahead = workspaces.resolve("main/ahead");
+        var entries = List.of(new LockedPath(links.resolve("app"), Shape.LINK), absent(workspaces.resolve("later")),
+                absent(ahead.resolve("npx")));
+        var pinned = List.of(workspaces, links, workspaces.resolve("main"), ahead);
+        var sealed = new ProgramLock(entries, pinned, List.of(
+                new SealedFolder(links, List.of(links.resolve("a"), links.resolve("b"))),
+                new SealedFolder(workspaces, List.of(workspaces.resolve("main"))), new SealedFolder(ahead, List.of())), false);
+
+        assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
+                        "--ro-bind", "/home/op/links", "/home/op/links",
+                        "--bind-try", "/home/op/links/a", "/home/op/links/a",
+                        "--bind-try", "/home/op/links/b", "/home/op/links/b",
+                        "--dev-bind-try", "/home/op/links/a/x", "/home/op/links/a/x",
+                        "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
+                        "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+                        "--ro-bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+                        "--bind-try", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
+                        "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
+                        "--ro-bind", "/srv/jclaw/workspace/main/ahead", "/srv/jclaw/workspace/main/ahead",
+                        "--tmpfs", "/srv/jclaw/data", "true"),
+                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence.withPrograms(sealed), null, false, List.of(),
+                        List.of(), List.of(links.resolve("a/x"))));
+
+        var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
+        var workspacesPin = "(deny file-write-create file-write-unlink (literal \"/srv/jclaw/workspace\"))\n";
+        assertEquals(HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(new ProgramLock(entries, pinned, false)), tmux),
+                HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(sealed), tmux).replace(workspacesPin, ""));
+    }
+
     // ===== the Main Agent's commands under shell.sandbox, and a custom agent's (JF-791) =====
 
     /** An agent's workspace, a confined run's write root. */
@@ -1756,6 +1959,41 @@ class LoosenedServerProgramsTest extends UnitTest {
         for (var folder : builtIn) expected.addAll(List.of("--ro-bind-try", folder, folder));
         expected.addAll(List.of("--ro-bind", skills + "/mine/server.js", skills + "/mine/server.js", "true"));
         assertEquals(expected, argv);
+    }
+
+    /**
+     * A confined run's sealed folders are bound read-only right after its workspace's bind, the workspace itself among
+     * them, each with the folders in it bound back writable; and a custom agent's {@code skills/}, sealed, is bound onto
+     * itself ahead of the seal, which that bind would otherwise undo.
+     */
+    @Test
+    void aConfinedRunsSealedFoldersAreBoundReadOnlyAfterItsWorkspacesBind() {
+        var agent = Path.of("/srv/jclaw/workspace/a");
+        var skills = agent.resolve("skills");
+        var builtIn = HarnessSandbox.builtInSkillFolders(agent.toFile());
+        var hidden = List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/workspace"));
+        var sealedSkills = new SealedFolder(skills, List.of(skills.resolve("mine")));
+        var lock = new ProgramLock(List.of(new LockedPath(agent.resolve("run"), Shape.LINK), absent(skills.resolve("x"))),
+                List.of(agent.getParent(), agent, skills),
+                List.of(new SealedFolder(agent, List.of(agent.resolve(".exec"), skills)), sealedSkills), true);
+
+        var a = agent.toString();
+        var expected = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
+                "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/workspace",
+                "--bind", a, a,
+                "--ro-bind", a, a, "--bind-try", a + "/.exec", a + "/.exec", "--bind-try", a + "/skills", a + "/skills",
+                "--ro-bind", a + "/skills", a + "/skills", "--bind-try", a + "/skills/mine", a + "/skills/mine"));
+        for (var folder : builtIn) expected.addAll(List.of("--ro-bind-try", folder, folder));
+        expected.add("true");
+        assertEquals(expected, HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn, "/h/op", hidden, false,
+                false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock));
+
+        var onlySkills = new ProgramLock(lock.locked(), lock.pinned(), List.of(sealedSkills), true);
+        var argv = HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn,
+                "/h/op", hidden, false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, onlySkills), agent.toFile());
+        assertEquals(List.of("--bind", a, a, "--bind-try", a + "/skills", a + "/skills",
+                        "--ro-bind", a + "/skills", a + "/skills", "--bind-try", a + "/skills/mine", a + "/skills/mine"),
+                argv.subList(argv.indexOf(a) - 1, argv.indexOf("--ro-bind-try")));
     }
 
     /**
