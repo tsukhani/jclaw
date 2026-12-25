@@ -11,6 +11,7 @@ import play.Play;
 import play.mvc.Http;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
+import services.LatencyRowsCache;
 import services.Tx;
 import utils.LatencyStats;
 import utils.LatencyTrace;
@@ -31,6 +32,7 @@ class ApiMetricsControllerTest extends FunctionalTest {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
         LatencyStats.reset();
+        LatencyRowsCache.clear();
     }
 
     private void login() {
@@ -416,6 +418,27 @@ class ApiMetricsControllerTest extends FunctionalTest {
         long actual = seg.get(key).getAsLong();
         assertTrue(Math.abs(actual - expected) <= tol,
                 key + " expected ~" + expected + " (±" + tol + "), was " + actual);
+    }
+
+    /**
+     * The dashboard reads this every 5 s and on every page load, and on a live install each read scanned 205,000 rows
+     * and allocated 110-270 MB (JF-1512). A window's answer is reused for a minute, so rows recorded since then show at
+     * a later read, and a clear empties it at once.
+     */
+    @Test
+    void aSecondReadWithinTheMinuteReusesTheFirstAnswerAndAClearDropsIt() {
+        login();
+        var now = Instant.now();
+        seedLatency("7", "verifycache", "verifycached", now, range(1, 10));
+        var path = "/api/metrics/latency/rows?channel=verifycache&since=" + now.minus(1, ChronoUnit.DAYS);
+        assertEquals(10L, segments(getContent(GET(path))).getAsJsonObject("verifycached").get("count").getAsLong());
+
+        seedLatency("7", "verifycache", "verifycached", now, range(11, 20));
+        assertEquals(10L, segments(getContent(GET(path))).getAsJsonObject("verifycached").get("count").getAsLong(),
+                "read again within the minute, the window's answer is reused");
+
+        assertIsOk(DELETE("/api/metrics/latency/rows"));
+        assertEquals(0, segments(getContent(GET(path))).size(), "a clear deletes the rows and the answer");
     }
 
     @Test

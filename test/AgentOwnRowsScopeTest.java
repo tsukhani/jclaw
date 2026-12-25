@@ -23,6 +23,7 @@ import services.AgentService;
 import services.AttachmentService;
 import services.CompressionMetrics;
 import services.ConversationService;
+import services.LatencyRowsCache;
 import services.Tx;
 import utils.AppClock;
 
@@ -65,6 +66,7 @@ class AgentOwnRowsScopeTest extends FunctionalTest {
     @BeforeEach
     void seed() {
         AuthFixture.seedAdminPassword("changeme");
+        LatencyRowsCache.clear();
         // The other agent's rows are the newer ones, so a limit applied before the pin would return them.
         own = seedAgent("jf292-rows-own-", 120);
         alien = seedAgent("jf292-rows-alien-", 60);

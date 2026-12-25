@@ -19,6 +19,7 @@ import play.mvc.results.Result;
 import services.CompressionMetrics;
 import services.ConfigService;
 import services.EventLogger;
+import services.LatencyRowsCache;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
 import services.OutOfTurnCalls;
@@ -250,10 +251,15 @@ public class ApiMetricsController extends Controller {
             + "other than main reads only its own turns")
     @AgentAccess(OWN_ONLY)
     public static void latencyRows() {
-        Instant since = parseSinceParam(params.get(KEY_SINCE));
+        // Rounded down to the minute, so the page loads of one minute share the window's cached answer.
+        Instant since = parseSinceParam(params.get(KEY_SINCE)).truncatedTo(ChronoUnit.MINUTES);
         var agentId = pinnedAgent(optionalParam("agentId"));
         var channelParam = params.get("channel");
         var channel = (channelParam != null && !channelParam.isBlank()) ? channelParam : null;
+        renderJSON(LatencyRowsCache.answer(since, agentId, channel, () -> latencyRowsBody(since, agentId, channel)));
+    }
+
+    private static String latencyRowsBody(Instant since, @Nullable String agentId, @Nullable String channel) {
 
         // One query: window + agent filter (NOT channel). Derive the channel list from
         // all fetched rows so the dropdown populates; aggregate only the channel-matching
@@ -289,7 +295,7 @@ public class ApiMetricsController extends Controller {
         resp.addProperty(KEY_SINCE, since.toString());
         resp.add("channels", GSON.toJsonTree(channels));
         resp.add("segments", LatencyStats.aggregate(bySegment));
-        renderJSON(resp.toString());
+        return resp.toString();
     }
 
     /**
@@ -371,6 +377,7 @@ public class ApiMetricsController extends Controller {
     @AgentAccess(value = OPERATOR_ONLY, reason = "discards the operator's persisted latency rows")
     public static void clearLatencyRows() {
         LatencyMetric.deleteAll();
+        LatencyRowsCache.clear();
         renderJSON(GSON.toJson(new StatusResponse(STATUS_RESET)));
     }
 

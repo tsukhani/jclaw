@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.CompressionMetrics;
+import services.LatencyRowsCache;
 import services.Tx;
 import tools.JClawApiTool;
 
@@ -39,6 +40,7 @@ class ApiMetricsControllerCompressionRowsTest extends FunctionalTest {
     void setup() {
         Fixtures.deleteDatabase();
         AuthFixture.seedAdminPassword("changeme");
+        LatencyRowsCache.clear();
     }
 
     private void login() {

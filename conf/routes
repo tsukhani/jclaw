@@ -8,6 +8,14 @@ GET     /                                       Application.index
 # Map static resources from the /public folder to the /public path
 GET     /public/                                staticDir:public
 
+# SPA static assets (production build: nuxi generate output copied to public/spa/).
+# Routed through Application.nuxtAsset (not staticDir) so content-hashed chunks get
+# a 1-year immutable cache while the stable-named build manifest still revalidates.
+# This high up because a request tries each route above its own, allocating a matcher for
+# every patterned one: a page load asks for dozens of chunks, and at route 388 each cost
+# 130-150 kB against 60-90 kB here (JF-1512).
+GET     /_nuxt/{<.+>path}                       Application.nuxtAsset
+
 # API endpoints for Nuxt frontend
 GET     /api/status                             ApiController.status
 # Workspace disk footprint for the dashboard's runaway-growth line (session-gated)
@@ -577,11 +585,6 @@ GET     /api/apps/{slug}/files/{uuid}           ApiAppInvokeController.file
 # routes and before the SPA + {controller}/{action} catch-alls, so scanners hitting
 # e.g. /api/graphql get a 404 instead of an ActionNotFound ERROR + stack trace.
 *       /api/{<.*>path}                         ApiNotFoundController.handle
-
-# SPA static assets (production build: nuxi generate output copied to public/spa/).
-# Routed through Application.nuxtAsset (not staticDir) so content-hashed chunks get
-# a 1-year immutable cache while the stable-named build manifest still revalidates.
-GET     /_nuxt/{<.+>path}                       Application.nuxtAsset
 
 # Hosted apps (SPEC-apps): /apps/<slug>/... serves the static site under
 # public/apps/<slug>/. Routed through Application.appAsset (not staticDir) so
