@@ -10,11 +10,13 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageAttachment;
+import models.MessageRole;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.Play;
 import play.db.jpa.JPA;
@@ -60,12 +62,13 @@ import java.util.concurrent.atomic.AtomicReference;
  * JF-891: a Chat message that never reaches the queue, because it is a slash command, its conversation is gone, its
  * picks are refused or its request could not be saved, takes the files the page staged for it out of the agent's
  * {@code attachments/staging} folder; the files of the requests still waiting or running stay where their turn finds
- * them, and a message that runs moves its files as before. A request stopped before its turn saves it keeps its files
- * only when the stop listed it as interrupted, whatever channel it came on (JF-950); a stop that lands once its turn has
- * deleted them, before that turn releases the conversation, lists nothing, and the request a stop handed the
- * conversation to stays the one running (JF-951). A drained request whose read of its conversation fails before its turn
- * starts follows the same rule (JF-1017). A message whose conversation is deleted once its turn found it is answered as
- * one naming a conversation already gone, and an app's invoke answers 404 (JF-1012).
+ * them, and a message that runs, at once or once the turn ahead of it ends, moves its files. A request stopped before
+ * its turn saves it keeps its files only when the stop listed it as interrupted, whatever channel it came on (JF-950),
+ * those a failed save had already moved included (JF-962); a stop that lands once its turn has deleted them, before that
+ * turn releases the conversation, lists nothing, and the request a stop handed the conversation to stays the one running
+ * (JF-951). A drained request whose read of its conversation fails before its turn starts follows the same rule
+ * (JF-1017). A message whose conversation is deleted once its turn found it is answered as one naming a conversation
+ * already gone, and an app's invoke answers 404 (JF-1012).
  */
 class UnqueuedChatUploadsTest extends FunctionalTest {
 
@@ -361,17 +364,19 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     // ── A request its turn could not save ──
 
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"/api/chat/turn", "/api/chat/send", "/api/chat/stream"})
-    void aRequestWhoseSaveFailsDeletesItsOtherUploads(String route) {
+    /** The save moves the files one by one, so it fails on the missing one before it moves the other, or after. */
+    @ParameterizedTest(name = "{0}, the other moved first: {1}")
+    @CsvSource({"/api/chat/turn, false", "/api/chat/turn, true", "/api/chat/send, false", "/api/chat/send, true",
+            "/api/chat/stream, false", "/api/chat/stream, true"})
+    void aRequestWhoseSaveFailsDeletesItsOtherUploads(String route, boolean movedFirst) {
         var agent = agent();
         var busy = busy(agent);
         var free = conversation(agent);
-        // Ahead of the file after it, which the failed save leaves staged.
         var missing = UUID.randomUUID().toString();
         var present = upload(free, "present.txt");
 
-        var body = send(free, "hello", unstaged(missing), present);
+        var body = movedFirst ? send(free, "hello", present, unstaged(missing))
+                : send(free, "hello", unstaged(missing), present);
 
         switch (route) {
             case "/api/chat/turn" -> assertStatus(500, POST(route, "application/json", body));
@@ -384,6 +389,7 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
                             .getMessage());
         }
         assertEquals(busy.leaves(), staged(busy.convo()));
+        assertEquals(List.of(), moved(free));
         awaitIdle(free);
     }
 
@@ -693,39 +699,43 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
      * The save holds the lock a stop takes, so a stop sent meanwhile lands once the save has failed at the earliest: before
      * the turn drops the request, as here, or after it, as in the tests above.
      */
-    @Test
-    void aStopThatLandsBetweenTheRequestsFailedSaveAndItsDropListsItAndKeepsItsUploads() {
-        var agent = agent();
-        var convo = conversation(agent);
+    @ParameterizedTest(name = "the good file moved first: {0}")
+    @ValueSource(booleans = {false, true})
+    void aStopThatLandsBetweenTheRequestsFailedSaveAndItsDropListsItAndKeepsItsUploads(boolean movedFirst) {
+        var convo = conversation(agent());
         var missing = unstaged(UUID.randomUUID().toString());
         var present = upload(convo, "present.txt");
-        var hold = new Hold();
-        observers.add(AgentRunner.observeRequestCommitsForTest(id -> {
-            if (id.equals(convo.id)) hold.hold();
-        }));
-        var ended = new CountDownLatch(1);
-        var stop = new AtomicReference<Http.Response>();
 
-        var errors = EventLogger.captureMatchingForTest(
-                e -> "ERROR".equals(e.level()) && agent.name.equals(e.agentId()), _ -> {
-                    AgentRunner.runStreaming(agent, convo.id, "web", "admin", "A", new AtomicBoolean(), endingOn(ended),
-                            null, List.of(missing.input(), present.input()));
-                    hold.awaitReached();
-                    stop.set(POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
-                    hold.release();
-                    awaitQuietly(ended);
-                    awaitIdle(convo);
-                });
+        var errors = stopOnceTheSaveHasFailed(convo, movedFirst ? List.of(present, missing) : List.of(missing, present));
 
-        assertBody(stopped(), stop.get());
-        assertEquals(0, ended.getCount(), "the stopped turn ends");
-        assertEquals(List.of(new EventLogger.Captured("ERROR", "llm", agent.name, "web",
-                "Streaming error: No staged attachment found for id " + missing.input().attachmentId() + " under "
-                        + AgentService.acquireWorkspacePath(agent.name, "attachments/staging"), null)), errors,
+        assertEquals(List.of("Streaming error: No staged attachment found for id " + missing.input().attachmentId()
+                + " under " + AgentService.acquireWorkspacePath(convo.agent.name, "attachments/staging")), errors,
                 "test precondition: the save failed, and no stop refused it first");
         assertEquals(leaves(present), staged(convo));
-        assertEquals(List.of(List.of("A", "file.txt", "present.txt")), Tx.run(() -> InterruptedRequests.list(convo.id))
-                .stream().map(v -> concat(v.text(), v.attachmentNames())).toList());
+        assertEquals(List.of(), moved(convo));
+        var listed = movedFirst ? List.of("A", "present.txt", "file.txt") : List.of("A", "file.txt", "present.txt");
+        assertEquals(List.of(listed), interrupted(convo));
+    }
+
+    @Test
+    void aStopAfterTheDatabaseRefusedTheRequestsRowsListsItAndKeepsEveryUploadTheSaveHadMoved() {
+        var convo = conversation(agent());
+        var first = upload(convo, "first.txt");
+        var last = upload(convo, "last.txt");
+        // Past original_filename's 255 characters, so its row is refused once both files have moved.
+        var name = "x".repeat(256);
+        var refused = new Staged(new AttachmentService.Input(last.input().attachmentId(), name, "text/plain",
+                last.input().sizeBytes(), MessageAttachment.KIND_FILE), last.sent());
+
+        var errors = stopOnceTheSaveHasFailed(convo, List.of(first, refused));
+
+        assertEquals(1, errors.size(), errors::toString);
+        assertTrue(errors.getFirst().startsWith("Streaming error: could not execute statement [Value too long for column"
+                + " \"ORIGINAL_FILENAME CHARACTER VARYING(255)\""), errors::toString);
+        assertEquals(leaves(first, last), staged(convo));
+        assertEquals(List.of(), moved(convo));
+        assertEquals(0L, (long) Tx.run(() -> MessageAttachment.count("message.conversation.id = ?1", convo.id)));
+        assertEquals(List.of(List.of("A", "first.txt", name)), interrupted(convo));
     }
 
     // ── A drained request whose read of its conversation fails ──
@@ -877,9 +887,37 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertBody(expected, response);
         awaitIdle(free);
         assertEquals(busy.leaves(), staged(busy.convo()));
-        assertEquals(List.of(sent.leaf()), files(AgentService.acquireWorkspacePath(agent.name,
-                "attachments/" + free.id)));
+        assertEquals(List.of(sent.leaf()), moved(free));
         assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
+    }
+
+    /** JF-680: the send answers its caller at once, and its files wait in staging for the turn that runs it. */
+    @Test
+    void aChatSendQueuedBehindARunningTurnMovesItsUploadOnceItsOwnTurnRuns() {
+        var agent = agent();
+        var convo = conversation(agent);
+        var generation = ConversationQueue.tryAcquireOwnership(convo.id, message(convo, "running"), new AtomicBoolean());
+        var sent = upload(convo, "sent.txt");
+
+        var response = POST("/api/chat/send", "application/json", send(convo, "read this", sent));
+
+        var expected = new JsonObject();
+        expected.addProperty("conversationId", convo.id);
+        expected.addProperty("response", "Your message has been queued and will be processed shortly.");
+        expected.addProperty("agentId", agent.id);
+        expected.addProperty("agentName", agent.name);
+        assertBody(expected, response);
+        assertEquals(List.of("read this"), waitingTexts(convo));
+        assertEquals(leaves(sent), staged(convo));
+        assertEquals(List.of(), moved(convo));
+
+        var handed = ConversationQueue.drain(convo.id, generation);
+        QueueDrainOrchestrator.runOwned(convo.id, ConversationQueue.currentGeneration(convo.id), handed);
+        awaitIdle(convo);
+
+        assertEquals(List.of(), staged(convo));
+        assertEquals(List.of(sent.leaf()), moved(convo));
+        assertEquals(List.of(List.of("read this", sent.input().attachmentId())), requestRows(convo));
     }
 
     // ── helpers ──
@@ -977,6 +1015,50 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         row.add(running.getAsJsonObject().get("text").getAsString());
         running.getAsJsonObject().getAsJsonArray("attachmentNames").forEach(name -> row.add(name.getAsString()));
         return row;
+    }
+
+    /**
+     * Sends "A" with {@code files}, whose save fails, and has the operator's Stop land once it has, before the turn drops
+     * the request; the messages of the errors logged for its agent by the time that turn has ended.
+     */
+    private List<String> stopOnceTheSaveHasFailed(Conversation convo, List<Staged> files) {
+        var hold = new Hold();
+        observers.add(AgentRunner.observeRequestCommitsForTest(id -> {
+            if (id.equals(convo.id)) hold.hold();
+        }));
+        var ended = new CountDownLatch(1);
+        var stop = new AtomicReference<Http.Response>();
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "ERROR".equals(e.level()) && convo.agent.name.equals(e.agentId()), _ -> {
+                    AgentRunner.runStreaming(convo.agent, convo.id, "web", "admin", "A", new AtomicBoolean(),
+                            endingOn(ended), null, files.stream().map(Staged::input).toList());
+                    hold.awaitReached();
+                    stop.set(POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
+                    hold.release();
+                    awaitQuietly(ended);
+                    awaitIdle(convo);
+                });
+        assertBody(stopped(), stop.get());
+        assertEquals(0, ended.getCount(), "the stopped turn ends");
+        return errors.stream().map(EventLogger.Captured::message).toList();
+    }
+
+    /** The text, then the file names, of each request the Queue panel lists as interrupted. */
+    private static List<List<String>> interrupted(Conversation convo) {
+        return Tx.run(() -> InterruptedRequests.list(convo.id)).stream()
+                .map(v -> concat(v.text(), v.attachmentNames())).toList();
+    }
+
+    /** The text, then the attachments' ids, of each request saved in {@code convo}, oldest first. */
+    private static List<List<String>> requestRows(Conversation convo) {
+        return Tx.run(() -> {
+            List<Message> rows = Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id", convo.id,
+                    MessageRole.USER.value).fetch();
+            return rows.stream().map(row -> {
+                List<MessageAttachment> files = MessageAttachment.find("message = ?1 ORDER BY id", row).fetch();
+                return concat(row.content, files.stream().map(a -> a.uuid).toList());
+            }).toList();
+        });
     }
 
     private static JsonObject stopped() {
@@ -1313,6 +1395,11 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
     /** What the agent's staging folder holds, by name. */
     private static List<String> staged(Agent agent) {
         return files(AgentService.acquireWorkspacePath(agent.name, "attachments/staging"));
+    }
+
+    /** What {@code convo}'s own folder holds, by name: the files of the requests saved in it. */
+    private static List<String> moved(Conversation convo) {
+        return files(AgentService.acquireWorkspacePath(convo.agent.name, "attachments/" + convo.id));
     }
 
     private static List<String> files(Path dir) {

@@ -1,3 +1,4 @@
+import jakarta.persistence.RollbackException;
 import models.Agent;
 import models.Conversation;
 import models.Message;
@@ -6,11 +7,14 @@ import models.MessageRole;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.AttachmentService;
+import services.EventLogger;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -204,6 +208,62 @@ class AttachmentServiceTest extends TransactionalUnitTest {
         assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(b64));
     }
 
+    // ── when the transaction that holds the row ends (JF-962) ───────
+
+    @Test
+    void aFinalizedFileStaysInItsConversationsFolderOnceItsRowCommits() throws Exception {
+        var uuid = finalizedText("kept");
+
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+
+        assertEquals(List.of(), staged());
+        assertEquals("kept", Files.readString(conversationFile(uuid)));
+    }
+
+    @Test
+    void aFinalizedFileGoesBackToStagingWhenItsRowIsRolledBack() throws Exception {
+        var uuid = finalizedText("taken back");
+
+        JPA.em().getTransaction().rollback();
+        JPA.em().getTransaction().begin();
+
+        assertEquals(List.of(uuid + ".txt"), staged());
+        assertEquals("taken back", Files.readString(stagingDir.resolve(uuid + ".txt")));
+        assertFalse(Files.exists(conversationFile(uuid)));
+    }
+
+    @Test
+    void aFinalizedFileGoesBackToStagingWhenTheCommitItselfFails() throws Exception {
+        var uuid = finalizedText("taken back");
+        // Past the column's 255 characters, which the database learns only as the commit flushes it.
+        conversation.peerId = "x".repeat(256);
+        // As save() marks it, or the fork writes no change of it; save() itself would flush at once.
+        conversation.willBeSaved = true;
+
+        assertThrows(RollbackException.class, () -> JPA.em().getTransaction().commit());
+        JPA.em().clear();
+        JPA.em().getTransaction().begin();
+
+        assertEquals(List.of(uuid + ".txt"), staged());
+        assertFalse(Files.exists(conversationFile(uuid)));
+    }
+
+    @Test
+    void aFinalizedFileThatCannotGoBackStaysWhereItIsAndOneWarningNamesIt() throws Exception {
+        var uuid = finalizedText("cannot go back");
+        Files.writeString(stagingDir.resolve(uuid + ".txt"), "in the way");
+
+        var events = EventLogger.captureForTest(() -> JPA.em().getTransaction().rollback());
+        JPA.em().getTransaction().begin();
+
+        assertEquals("in the way", Files.readString(stagingDir.resolve(uuid + ".txt")));
+        assertEquals("cannot go back", Files.readString(conversationFile(uuid)));
+        assertEquals(List.of(new EventLogger.Captured("WARN", "queue", agent.name, null,
+                "Could not stage " + uuid + ".txt again after its message was not saved: FileAlreadyExistsException",
+                null)), events);
+    }
+
     // ── discarding a dropped request's files (JF-792) ───────────────
 
     @Test
@@ -262,6 +322,19 @@ class AttachmentServiceTest extends TransactionalUnitTest {
     }
 
     // ── helpers ────────────────────────────────────────────────────
+
+    /** The id of a text file holding {@code content}, finalized in the test's open transaction. */
+    private String finalizedText(String content) throws Exception {
+        var uuid = stageFile("f.txt", content.getBytes(StandardCharsets.UTF_8));
+        AttachmentService.finalizeAttachment(agent, message, file(uuid));
+        assertEquals(List.of(), staged(), "test precondition: the file left staging");
+        assertEquals(content, Files.readString(conversationFile(uuid)), "test precondition: it moved");
+        return uuid;
+    }
+
+    private Path conversationFile(String uuid) {
+        return AgentService.workspacePath(agent.name).resolve("attachments/" + conversation.id + "/" + uuid + ".txt");
+    }
 
     private static AttachmentService.Input file(String attachmentId) {
         return new AttachmentService.Input(attachmentId, "f.txt", "text/plain", 1L, MessageAttachment.KIND_FILE);

@@ -85,8 +85,9 @@ public final class AttachmentService {
      * Move a staged upload to its conversation-keyed final path and persist
      * the {@link MessageAttachment} row. Re-sniffs MIME on finalize so
      * client-declared metadata never outranks filesystem truth. Caller must
-     * be inside a JPA transaction — this method only calls {@code save()}
-     * on the attachment entity.
+     * be inside a JPA transaction, which commits the row; when it rolls back
+     * instead, the file goes back to staging (JF-962), where the end of an
+     * unsaved request deletes it, or keeps it for Queue again.
      */
     public static MessageAttachment finalizeAttachment(Agent agent, Message message, Input input) {
         if (input.attachmentId() == null || input.attachmentId().isBlank()) {
@@ -129,6 +130,7 @@ public final class AttachmentService {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to finalize staged attachment: " + e.getMessage(), e);
         }
+        moveBackOnRollback(agent.name, finalPath, stagedFile);
 
         var att = new MessageAttachment();
         att.message = message;
@@ -143,6 +145,19 @@ public final class AttachmentService {
         att.kind = kind;
         att.save();
         return att;
+    }
+
+    /** Takes both paths resolved: finding a workspace reads its agent's row, which a transaction's completion cannot. */
+    private static void moveBackOnRollback(String agentName, Path finalPath, Path stagedFile) {
+        Tx.afterCompletion(committed -> {
+            if (Boolean.TRUE.equals(committed)) return;
+            try {
+                Files.move(finalPath, stagedFile);
+            } catch (IOException e) {
+                EventLogger.warn("queue", agentName, null, "Could not stage %s again after its message was not saved: %s"
+                        .formatted(stagedFile.getFileName(), e.getClass().getSimpleName()));
+            }
+        });
     }
 
     private static final DateTimeFormatter GENERATED_TS =

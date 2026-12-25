@@ -173,7 +173,10 @@ without a run (JF-945; a process-global setter, listed for the same reason).
 step fail it in the database, `doomChildSetupForTest` dooms the next n children's setup transactions with a database
 error caught outside every step, and `failChildDiscardForTest` fails the next n deletes of what a spawn whose run row
 failed to record had made, so a test sees each child refused and a batch go on (JF-1215; process-global setters, listed
-for the same reason).
+for the same reason). `ToolImages.failGoneChecksForTest` fails each tool image write's look for the conversation or task
+run the image is for, and `failNameChecksForTest` each refused write's look for an agent that has the workspace's name,
+so a test sees the image kept, or which folders the refusal takes back (JF-962; process-global setters, listed for the
+same reason).
 A binding reaches everything that runs inside it, which is why production never takes
 one: every URL screened, every request sent, every time read. The rule also asserts
 each named seam still exists, so a rename fails it rather than leaving it guarding

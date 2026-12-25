@@ -942,7 +942,6 @@ class ApiSideConversationsTest extends FunctionalTest {
             }
             var answeredAt = AppClock.now();
             var sideId = sideOf(chat.conversationId());
-            sides.add(sideId);
             var listed = jsonArray(GET(sidesUrl));
 
             var expected = commandAnswer(chat.conversationId(), SideConversations.NOT_STARTED);
