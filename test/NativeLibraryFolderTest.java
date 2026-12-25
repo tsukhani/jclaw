@@ -5,13 +5,15 @@ import play.test.UnitTest;
 import play.vfs.VirtualFile;
 import utils.SandboxHiddenRoots;
 
+import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
- * Netty extracts the native libraries JClaw's JVM loads (TLS, HTTP/3) into {@code data/native}, a folder the fence hides
- * from every fenced command, not into {@code java.io.tmpdir}, which the macOS fence leaves writable to them (JF-1474).
+ * Netty (TLS, HTTP/3, JF-1474) and brotli4j (JF-1475) extract the native libraries JClaw's JVM loads into
+ * {@code data/native}, a folder the fence hides from every fenced command, not into {@code java.io.tmpdir}, which the
+ * macOS fence leaves writable to them.
  * Every {@code jvm.memory} key in {@code conf/application.conf}, which the server and the test JVMs launch with, names
  * it; jclaw.sh's server starts pass it too, which {@code DatabaseServerLoopbackTest} (dev) and
  * {@code RestartProgressScriptTest} (prod) check.
@@ -19,17 +21,18 @@ import java.util.regex.Pattern;
 class NativeLibraryFolderTest extends UnitTest {
 
     static final String FLAG = "-Dio.netty.native.workdir=data/native";
-
-    private static final String PROPERTY = "-Dio.netty.native.workdir";
+    /** brotli4j's own setting, which Netty's does not reach (JF-1475). */
+    static final String BROTLI_FLAG = "-Dcom.aayushatharva.brotli4j.native.workdir=data/native";
     private static final Pattern PROFILE_KEY = Pattern.compile("%[^.]+\\.jvm\\.memory");
 
     @Test
-    void theTestJvmExtractsNettysLibrariesIntoData() {
+    void theTestJvmExtractsNettysAndBrotlisLibrariesIntoData() {
         assertEquals("data/native", System.getProperty("io.netty.native.workdir"));
+        assertEquals("data/native", System.getProperty("com.aayushatharva.brotli4j.native.workdir"));
     }
 
     @Test
-    void everyJvmMemoryKeyNamesTheFolder() {
+    void everyJvmMemoryKeyNamesTheFolderForNettyAndBrotli() {
         var conf = IO.readUtf8Properties(
                 VirtualFile.open(Play.applicationPath).child("conf/application.conf").inputstream());
         // The base key counts even when absent: a profile without its own key launches with it.
@@ -42,14 +45,17 @@ class NativeLibraryFolderTest extends UnitTest {
         var expected = new TreeMap<String, String>();
         var last = new TreeMap<String, String>();
         for (var key : keys) {
-            var flag = "no io.netty.native.workdir flag";
-            for (var token : conf.getProperty(key, "").strip().split("\\s+")) {
-                if (token.equals(PROPERTY) || token.startsWith(PROPERTY + "=")) flag = token;
+            for (var flag : List.of(FLAG, BROTLI_FLAG)) {
+                var property = flag.substring(0, flag.indexOf('='));
+                var found = "no " + property + " flag";
+                for (var token : conf.getProperty(key, "").strip().split("\\s+")) {
+                    if (token.equals(property) || token.startsWith(property + "=")) found = token;
+                }
+                expected.put(key + " " + property, flag);
+                last.put(key + " " + property, found);
             }
-            expected.put(key, FLAG);
-            last.put(key, flag);
         }
-        assertEquals(expected, last, "the last io.netty.native.workdir flag of each jvm.memory key");
+        assertEquals(expected, last, "the last native-folder flag of each kind in each jvm.memory key");
     }
 
     @Test

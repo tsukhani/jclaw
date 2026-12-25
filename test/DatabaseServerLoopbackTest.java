@@ -103,10 +103,10 @@ class DatabaseServerLoopbackTest extends UnitTest {
      */
     @Test
     void theDevStartGivesTheJvmTheLoopbackHeadlessAndNativeFolderFlagsWithHttpsAndWithout() throws Exception {
-        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG),
-                devStart(false));
         assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
-                "-Dhttps.port=9443"), devStart(true));
+                NativeLibraryFolderTest.BROTLI_FLAG), devStart(false));
+        assertEquals(List.of("run", "--http.port=" + BACKEND_PORT, FLAG, HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
+                NativeLibraryFolderTest.BROTLI_FLAG, "-Dhttps.port=9443"), devStart(true));
     }
 
     @Test
@@ -236,7 +236,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=0\nBACKEND_PORT="
                 + BACKEND_PORT + "\nBACKEND_ONLY=true\nINVOKE=./jclaw.sh\n");
         // Not asserted: a script without one must fail on the JVM's arguments, which name what is missing.
-        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS", "NETTY_NATIVE_DIR")) {
+        for (var setting : List.of("H2_BIND_LOOPBACK", "AWT_HEADLESS", "NETTY_NATIVE_DIR", "BROTLI_NATIVE_DIR")) {
             var flag = Pattern.compile("(?m)^" + setting + "=.*$").matcher(source);
             if (flag.find()) harness.append(flag.group()).append('\n');
         }
