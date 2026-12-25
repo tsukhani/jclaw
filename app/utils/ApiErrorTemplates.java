@@ -236,6 +236,9 @@ public final class ApiErrorTemplates {
             e(ApiResponses.MODEL_IN_USE, "The model is still in use, so it was not deleted.",
                     "The list with this error names each agent, task or setting that still uses the model.",
                     "Switch each one to another model, then delete the model again."),
+            e(ApiResponses.PROVIDER_IN_USE, "The provider is still in use, so it was not deleted.",
+                    "The list with this error names each agent, task or setting that still uses the provider.",
+                    "Switch each one to another provider, then delete the provider again."),
 
             // --- channel bindings ---
             e(ApiResponses.AGENT_ALREADY_BOUND, "That agent already backs another binding on this channel.",

@@ -11,6 +11,7 @@ import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
 
@@ -91,6 +92,27 @@ class ModelChoiceLogTest extends FunctionalTest {
 
         assertLogged(null, "Provider '%s' added by the operator: openai-compatible with no address, no models".formatted(name),
                 () -> POST("/api/providers", "application/json", "{\"name\": \"%s\"}".formatted(name)));
+    }
+
+    @Test
+    void aDeletedProviderIsLoggedInTheDeletersName() {
+        var name = mint("mcl-gone");
+        assertEquals(201, POST("/api/providers", "application/json", "{\"name\": \"%s\"}".formatted(name)).status.intValue());
+        var main = mainAgentId();
+
+        assertLogged("main", "Provider '%s' deleted by agent 'main'".formatted(name),
+                () -> asAgent(() -> DELETE(agentRequest(main), "/api/providers/" + name)));
+    }
+
+    @Test
+    void aDeletedProviderSaysHowManyChatsItsDeletionMoved() {
+        var name = mint("mcl-gone");
+        assertEquals(201, POST("/api/providers", "application/json", "{\"name\": \"%s\"}".formatted(name)).status.intValue());
+        Tx.run(() -> ConversationService.setModelOverride(
+                ConversationService.create(Agent.findById(agentId), "web", null), name, "m"));
+
+        assertLogged(null, ("Provider '%s' deleted by the operator; chats that had picked it and are now on their agent's "
+                + "model: 1").formatted(name), () -> DELETE("/api/providers/" + name));
     }
 
     @Test

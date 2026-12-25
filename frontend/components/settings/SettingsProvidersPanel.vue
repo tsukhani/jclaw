@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from '@heroicons/vue/24/outline'
-import { configuredDisplayName, isDeclaredToolIncapable, isLocalProvider, isOllamaProvider, providerChoiceLabel as choiceFor, providerLabel as labelFor } from '~/composables/useProviders'
+import { configuredDisplayName, isBuiltInProvider, isDeclaredToolIncapable, isLocalProvider, isOllamaProvider, providerChoiceLabel as choiceFor, providerLabel as labelFor } from '~/composables/useProviders'
 import { isSensitiveKey } from '~/utils/secrets'
 import type { Agent, ApiErrorDetails, ConfigEntry, DiscoveredModel, DiscoverModelsResponse, ProviderInfo, ProviderModelDef, ProviderModelReference } from '~/types/api'
 import OllamaCloudQuota from './OllamaCloudQuota.vue'
@@ -412,7 +412,8 @@ function getModelRank(providerName: string, modelId: string): number | null {
   return configuredModelRanks.value.get(providerName)?.get(modelId) ?? null
 }
 
-// A delete refused while the model is in use: what still uses it, shown under the refusal on its provider's card.
+// A delete refused while the model or provider is in use: what still uses it, shown under the refusal on the
+// provider's card.
 const modelRefusal = ref<{ provider: string, references: ProviderModelReference[] } | null>(null)
 
 function clearModelError() {
@@ -559,19 +560,38 @@ async function saveNewModel(providerName: string) {
 }
 
 async function deleteModel(providerName: string, modelId: string) {
+  if (await deleteUnlessUsed(providerName, modelUrl(providerName, modelId))) editingModelId.value = null
+}
+
+const { confirm } = useConfirm()
+
+async function deleteProvider(name: string) {
+  const ok = await confirm({
+    title: `Delete ${providerLabel(name)}?`,
+    message: 'This removes the provider with its API key and models, and cannot be undone. A chat that picked one of '
+      + 'its models goes back to its agent\'s model.',
+    confirmText: 'Delete',
+    variant: 'danger',
+  })
+  if (!ok || !await deleteUnlessUsed(name, `/api/providers/${encodeURIComponent(name)}`)) return
+  await refreshProviders()
+  addProviderButton.value?.focus()
+}
+
+async function deleteUnlessUsed(providerName: string, url: string): Promise<boolean> {
   clearModelError()
   let references: ProviderModelReference[] = []
   const saved = await providerSave.attempt(async () => {
-    await $fetch(modelUrl(providerName, modelId), {
+    await $fetch(url, {
       method: 'DELETE',
-      // ApiErrorDetails has no place for the 409's list of what still uses the model.
+      // ApiErrorDetails has no place for the 409's list of what is still in use.
       onResponseError({ response }) {
         references = (response._data as { references?: ProviderModelReference[] } | undefined)?.references ?? []
       },
     })
   })
   if (references.length > 0) modelRefusal.value = { provider: providerName, references }
-  if (await settleModelWrite(providerName, saved)) editingModelId.value = null
+  return settleModelWrite(providerName, saved)
 }
 
 // --- Model discovery ---
@@ -997,6 +1017,20 @@ const groupedProviders = computed(() => {
               class="text-xs text-amber-700 dark:text-amber-400 border border-amber-400/40 px-1"
               :title="`${agentsRoutingToProvider(name)} agent(s) still route LLM calls to this provider`"
             >{{ agentsRoutingToProvider(name) }} agent{{ agentsRoutingToProvider(name) === 1 ? '' : 's' }} still routing</span>
+            <button
+              v-if="!isBuiltInProvider(name)"
+              type="button"
+              class="ml-auto p-1 text-fg-muted hover:text-danger transition-colors"
+              title="Delete this provider"
+              :aria-label="`Delete ${providerLabel(name)}`"
+              :data-testid="`provider-delete-${name}`"
+              @click="deleteProvider(name)"
+            >
+              <TrashIcon
+                class="w-3.5 h-3.5"
+                aria-hidden="true"
+              />
+            </button>
             <!-- JCLAW-110: per-provider enable/disable toggle. Hidden from
                    the /model selector and chat dropdown when off. -->
             <button
@@ -1006,8 +1040,11 @@ const groupedProviders = computed(() => {
               :title="isProviderEnabled(name)
                 ? 'Hide this provider from the model selector'
                 : 'Show this provider in the model selector'"
-              :class="isProviderEnabled(name) ? 'bg-emerald-600 hover:bg-emerald-700 dark:hover:bg-emerald-600' : 'bg-muted hover:bg-muted ring-1 ring-inset ring-input dark:ring-0'"
-              class="ml-auto relative w-9 h-5 shrink-0 rounded-full transition-colors"
+              :class="[
+                isProviderEnabled(name) ? 'bg-emerald-600 hover:bg-emerald-700 dark:hover:bg-emerald-600' : 'bg-muted hover:bg-muted ring-1 ring-inset ring-input dark:ring-0',
+                { 'ml-auto': isBuiltInProvider(name) },
+              ]"
+              class="relative w-9 h-5 shrink-0 rounded-full transition-colors"
               @click="toggleProviderEnabled(name)"
             >
               <span
@@ -1024,7 +1061,7 @@ const groupedProviders = computed(() => {
             class="mt-1.5 text-xs text-fg-muted leading-snug"
           >
             Hidden from the model selector. Agents and conversations already using this provider will
-            continue to route here — delete the provider row below to fully disconnect it.
+            continue to route here until you switch them to another model.
           </p>
         </div>
         <div class="divide-y divide-border">

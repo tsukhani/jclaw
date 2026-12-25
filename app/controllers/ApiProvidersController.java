@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import llm.PaymentModality;
+import llm.ProviderLabels;
 import llm.ProviderLocality;
 import llm.ProviderRegistry;
 import llm.ProviderType;
@@ -27,6 +28,7 @@ import services.ModelDiscoveryService;
 import services.PricingRefreshService;
 import services.ProviderModelLists;
 import services.ProviderModelReferences;
+import services.ProviderRemoval;
 import services.discovery.DiscoveryResult;
 import services.video.VideoInterpretationClient;
 import services.video.VideoInterpretationRouter;
@@ -64,7 +66,7 @@ public class ApiProvidersController extends Controller {
     private static final String BASE_URL_SUFFIX = ".baseUrl";
     private static final String API_KEY_SUFFIX = ".apiKey";
     private static final String SUPPORTS_VISION = "supportsVision";
-    /** The extra key on a {@code model_in_use} 409 that lists what still names the model. */
+    /** The extra key on a {@code model_in_use} or {@code provider_in_use} 409 that lists what still names it. */
     private static final String KEY_REFERENCES = "references";
 
     public record DiscoverModelsResponse(List<Map<String, Object>> models, int count) {}
@@ -307,6 +309,42 @@ public class ApiProvidersController extends Controller {
         var rejection = ConfigService.setWithSideEffects(key, displayName);
         if (rejection != null) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, rejection);
         renderJSON(gson.toJson(new DisplayNameResponse(name, displayName)));
+    }
+
+    /** {@code clearedChats}: the conversations that had picked one of its models, now on their agent's. */
+    public record DeleteProviderResponse(String removed, List<Long> clearedChats) {}
+
+    /**
+     * DELETE /api/providers/{name} — remove a provider the operator or main added, its key and models with it
+     * (JF-1521). One JClaw ships with is a 403, since the next start would seed its rows again. A 409 lists what still
+     * names the provider, as {@link #deleteModel}'s does.
+     */
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DeleteProviderResponse.class)))
+    @Operation(summary = "Delete an added LLM provider with its key and models; a built-in one is a 403, and a 409 lists "
+            + "the agents, live tasks and settings still on it; chats that picked it go back to their agent's model")
+    @AgentAccess(value = OPEN,
+            reason = "removes a provider every model picker shows: the operator and main only "
+                    + "(RequestPrincipal.requireOperatorOrMain), refused for a built-in one and while an agent, a live "
+                    + "task or a setting names it")
+    public static void delete(String name) {
+        RequestPrincipal.requireOperatorOrMain("delete a provider");
+        refuseReservedName(name);
+        if (ProviderLabels.BUILT_IN.containsKey(name)) {
+            ApiResponses.error(403, ApiResponses.FORBIDDEN,
+                    "'%s' is built into JClaw and cannot be deleted; switch it off in Settings > LLM Providers instead"
+                            .formatted(name));
+        }
+        switch (ProviderRemoval.remove(name)) {
+            case ProviderRemoval.Outcome.NotConfigured() ->
+                    ApiResponses.error(404, ApiResponses.NOT_FOUND, "Provider '%s' is not configured".formatted(name));
+            case ProviderRemoval.Outcome.InUse(var references) ->
+                    ApiResponses.error(409, ApiResponses.PROVIDER_IN_USE, ("Provider '%s' is still in use: point each "
+                            + "reference at another provider, then delete it").formatted(name), KEY_REFERENCES, references);
+            case ProviderRemoval.Outcome.Removed(var clearedChats) -> {
+                ModelChoiceLog.providerDeleted(name, clearedChats.size());
+                renderJSON(gson.toJson(new DeleteProviderResponse(name, clearedChats)));
+            }
+        }
     }
 
     private static ProviderType newProviderType(JsonObject body) {
@@ -609,6 +647,8 @@ public class ApiProvidersController extends Controller {
 
         var entry = buildModelObject(body, id);
         var written = ProviderModelLists.update(name, models -> {
+            // Again under the lock: a delete of the provider may have run since, and a model row alone is a card.
+            requireConfiguredProvider(name);
             for (var el : models) {
                 if (el.isJsonObject() && id.equals(JsonArgs.optString(el.getAsJsonObject(), KEY_ID, ""))) {
                     ApiResponses.error(409, ApiResponses.CONFLICT,

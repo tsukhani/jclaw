@@ -49,6 +49,7 @@ class MainOnlyRoutesTest extends FunctionalTest {
             // JF-1463: the operator's empty body is refused for its missing name, so nothing is created.
             new Route("POST", "/api/providers", "create a provider", 400),
             new Route("PUT", "/api/providers/" + NO_PROVIDER + "/display-name", "rename a provider", 404),
+            new Route("DELETE", "/api/providers/" + NO_PROVIDER, "delete a provider", 404),
             new Route("GET", "/api/providers/" + NO_PROVIDER + "/models", "read the providers or their models", 404),
             new Route("GET", "/api/router/status", "read the model router's status and usage", null),
             new Route("GET", "/api/router/usage/ollama-cloud?range=1y", "read the model router's status and usage", 400),

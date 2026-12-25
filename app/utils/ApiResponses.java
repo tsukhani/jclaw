@@ -90,6 +90,8 @@ public final class ApiResponses {
     // Providers.
     /** 409 — a provider's model an agent, a live task or a setting still names; the body lists them. */
     public static final String MODEL_IN_USE = "model_in_use";
+    /** 409 — a provider an agent, a live task or a setting still names; the body lists them. */
+    public static final String PROVIDER_IN_USE = "provider_in_use";
 
     // Channel bindings.
     /** 409 — the agent already backs another binding on the same channel (Telegram, Slack or WhatsApp). */

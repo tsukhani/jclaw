@@ -272,6 +272,7 @@ GET     /api/providers/{name}/video-models      ApiProvidersController.videoMode
 GET     /api/providers/{name}/models            ApiProvidersController.models
 POST    /api/providers/{name}/models            ApiProvidersController.addModel
 PUT     /api/providers/{name}/display-name      ApiProvidersController.updateDisplayName
+DELETE  /api/providers/{name}                   ApiProvidersController.delete
 PUT     /api/providers/{name}/models/{<.+>modelId}  ApiProvidersController.updateModel
 DELETE  /api/providers/{name}/models/{<.+>modelId}  ApiProvidersController.deleteModel
 POST    /api/providers/refresh-prices           ApiProvidersController.refreshPrices

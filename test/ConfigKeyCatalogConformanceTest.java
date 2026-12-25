@@ -55,6 +55,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
             "jobs/DefaultConfigJob.java: set(localModelKey",
             // A helper's parameter: its callers pass literals or constants the scan reads.
             "agents/ContextWindowManager.java: get(key",
+            "services/ProviderModelReferences.java: get(key",
             "jobs/ProbeJobs.java: get(baseUrlConfigKey",
             "jobs/RetentionDays.java: get(keyName",
             "services/SessionCompactor.java: getInt(key",

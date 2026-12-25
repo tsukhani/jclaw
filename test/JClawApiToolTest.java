@@ -918,6 +918,7 @@ class JClawApiToolTest extends TransactionalUnitTest {
             DELETE /api/conversations/{id}/thinking-override
             DELETE /api/mcp-servers/{id}
             DELETE /api/prompts/{id}
+            DELETE /api/providers/{name}
             DELETE /api/providers/{name}/models/{<.+>modelId}
             DELETE /api/scrape-jobs/{id}
             DELETE /api/subagent-runs

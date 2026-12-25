@@ -85,7 +85,7 @@ class JclawApiPermissionMatrixTest extends FunctionalTest {
         pin("Add a skill to **Global Skills** (from a catalog, a zip or an agent's workspace), rename or delete one, "
                 + "or install one on an agent", "Yes", "No", "No", "DELETE", "/api/skills/jf315-no-such-skill", null);
         pin("MCP servers: read, add, change, remove or test", "Yes", "Yes", "No", "GET", "/api/mcp-servers", null);
-        pin("Read the configuration, providers and model router; create or rename a provider; add, change or remove a "
+        pin("Read the configuration, providers and model router; create, rename or delete a provider; add, change or remove a "
                 + "provider's model, set the router's lists, refresh prices", "Yes", "Yes", "No", "GET", "/api/config", null);
         pin("Set the model that captions images, labels speakers, finds page elements in Chrome, cleans a skill you "
                 + "promote, or runs subagents and coding agents, and the multipliers of JClaw's token estimates",

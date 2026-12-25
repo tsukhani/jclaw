@@ -1,7 +1,10 @@
 package services;
 
+import llm.ProviderRegistry;
 import llm.routing.RouterPolicy;
 import llm.routing.TaskClass;
+import memory.MemoryReranker;
+import memory.MemoryVectorSettings;
 import models.Agent;
 import models.Task;
 import org.jspecify.annotations.Nullable;
@@ -54,6 +57,30 @@ public final class ProviderModelReferences {
 
     /** Every agent slot, live task and setting naming {@code provider}'s {@code modelId}, in that order. */
     public static List<Reference> find(String provider, String modelId) {
+        return named(provider, modelId);
+    }
+
+    /**
+     * Every agent slot, live task and setting naming {@code provider}, whichever its model, for a provider that is to
+     * go (JF-1521). Beyond {@link #find}'s, that is the primary pin, and memory embeddings and reranking while on:
+     * without their provider they stop.
+     */
+    public static List<Reference> findAny(String provider) {
+        var out = named(provider, null);
+        addProviderSetting(ProviderRegistry.PRIMARY_PROVIDER_KEY, provider, out);
+        if (MemoryVectorSettings.enabled()) addProviderSetting(MemoryVectorSettings.KEY_PROVIDER, provider, out);
+        if (ConfigService.getBoolean(MemoryReranker.KEY_ENABLED, false)) {
+            addProviderSetting(MemoryReranker.KEY_PROVIDER, provider, out);
+        }
+        return out;
+    }
+
+    private static void addProviderSetting(String key, String provider, List<Reference> out) {
+        if (names(ConfigService.get(key), null, provider, null)) out.add(setting(key));
+    }
+
+    /** {@code modelId} null takes any model of the provider, here and in {@link #names}. */
+    private static List<Reference> named(String provider, @Nullable String modelId) {
         var out = new ArrayList<Reference>();
         addAgents(provider, modelId, out);
         addTasks(provider, modelId, out);
@@ -61,12 +88,11 @@ public final class ProviderModelReferences {
         return out;
     }
 
-    private static void addAgents(String provider, String modelId, List<Reference> out) {
+    private static void addAgents(String provider, @Nullable String modelId, List<Reference> out) {
         var agents = JPA.em().createQuery("SELECT a FROM Agent a WHERE "
-                        + "(a.modelProvider = :p AND a.modelId = :m) OR (a.fallbackProvider = :p AND a.fallbackModelId = :m) "
-                        + "OR (a.compactionProvider = :p AND a.compactionModel = :m) "
-                        + "OR (a.memoryAutocaptureProvider = :p AND a.memoryAutocaptureModel = :m) ORDER BY a.id", Agent.class)
-                .setParameter("p", provider).setParameter("m", modelId).getResultList();
+                        + "a.modelProvider = :p OR a.fallbackProvider = :p OR a.compactionProvider = :p "
+                        + "OR a.memoryAutocaptureProvider = :p ORDER BY a.id", Agent.class)
+                .setParameter("p", provider).getResultList();
         for (var agent : agents) {
             var id = String.valueOf(agent.id);
             if (names(agent.modelProvider, agent.modelId, provider, modelId)) {
@@ -84,16 +110,17 @@ public final class ProviderModelReferences {
         }
     }
 
-    private static void addTasks(String provider, String modelId, List<Reference> out) {
-        var tasks = JPA.em().createQuery("SELECT t FROM Task t WHERE t.modelProvider = :p AND t.modelId = :m "
+    private static void addTasks(String provider, @Nullable String modelId, List<Reference> out) {
+        var tasks = JPA.em().createQuery("SELECT t FROM Task t WHERE t.modelProvider = :p "
                         + "AND t.status IN :live ORDER BY t.id", Task.class)
-                .setParameter("p", provider).setParameter("m", modelId).setParameter("live", LIVE).getResultList();
+                .setParameter("p", provider).setParameter("live", LIVE).getResultList();
         for (var task : tasks) {
+            if (!names(task.modelProvider, task.modelId, provider, modelId)) continue;
             out.add(new Reference("task", String.valueOf(task.id), task.name, "modelId"));
         }
     }
 
-    private static void addSettings(String provider, String modelId, List<Reference> out) {
+    private static void addSettings(String provider, @Nullable String modelId, List<Reference> out) {
         for (var pair : SETTINGS) {
             if (names(ConfigService.get(pair.getKey()), ConfigService.get(pair.getValue()), provider, modelId)) {
                 out.add(setting(pair.getValue()));
@@ -104,9 +131,9 @@ public final class ProviderModelReferences {
         if (classifier != null && names(classifier.provider(), classifier.model(), provider, modelId)) {
             out.add(setting(RouterPolicy.CLASSIFIER_MODEL));
         }
-        var named = new RouterPolicy.Candidate(provider, modelId);
         for (var taskClass : TaskClass.values()) {
-            if (policy.classes().getOrDefault(taskClass, List.of()).contains(named)) {
+            if (policy.classes().getOrDefault(taskClass, List.of()).stream()
+                    .anyMatch(candidate -> names(candidate.provider(), candidate.model(), provider, modelId))) {
                 out.add(setting(RouterPolicy.modelsKey(taskClass)));
             }
         }
@@ -117,8 +144,8 @@ public final class ProviderModelReferences {
     }
 
     private static boolean names(@Nullable String slotProvider, @Nullable String slotModelId, String provider,
-                                 String modelId) {
+                                 @Nullable String modelId) {
         return provider.equals(slotProvider == null ? null : slotProvider.strip())
-                && modelId.equals(slotModelId == null ? null : slotModelId.strip());
+                && (modelId == null || modelId.equals(slotModelId == null ? null : slotModelId.strip()));
     }
 }

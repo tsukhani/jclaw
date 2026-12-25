@@ -41,6 +41,11 @@ final class ModelChoiceLog {
                 modelIds.isEmpty() ? "no models" : "models " + listed(modelIds)));
     }
 
+    static void providerDeleted(String name, int clearedChats) {
+        log("Provider '%s' deleted by %s%s".formatted(name, who(), clearedChats == 0 ? ""
+                : "; chats that had picked it and are now on their agent's model: " + clearedChats));
+    }
+
     static void modelAdded(String provider, String modelId) {
         log("Model '%s' added to provider '%s' by %s".formatted(modelId, provider, who()));
     }

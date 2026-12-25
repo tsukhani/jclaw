@@ -141,6 +141,11 @@ const BUILT_IN_PROVIDER_LABELS: Record<string, string> = {
   'llama-cpp': 'llama.cpp',
 }
 
+/** Whether JClaw ships with the provider, which the server then refuses to delete (JF-1521). */
+export function isBuiltInProvider(name: string): boolean {
+  return Object.hasOwn(BUILT_IN_PROVIDER_LABELS, name)
+}
+
 /**
  * The name the web UI shows a provider by (JF-1471): the display name the operator or main gave it, else the label a
  * built-in provider ships with, else its own name. Routes, config keys and every stored value keep its own name.

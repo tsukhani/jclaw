@@ -117,6 +117,11 @@ public final class ToolCapabilityMemo {
         return provider + "::" + modelId;
     }
 
+    /** Drop what {@code provider}'s models taught this run, for a provider that is gone. */
+    public static void forget(String provider) {
+        LEARNED.removeIf(learned -> learned.startsWith(key(provider, "")));
+    }
+
     /** Test seam: drop everything learned this run. */
     public static void clearForTest() {
         LEARNED.clear();
