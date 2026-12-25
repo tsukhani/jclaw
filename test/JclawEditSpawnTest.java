@@ -300,12 +300,27 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /** What git ignores in {@code root} and that exists, as git names it, asked apart from the code under test. */
-    private static List<String> gitIgnoredIn(Path root) throws Exception {
+    static List<String> gitIgnoredIn(Path root) throws Exception {
         var git = new ProcessBuilder("git", "-C", root.toString(), "ls-files", "-z", "--others", "--ignored",
                 "--exclude-standard", "--directory").redirectError(ProcessBuilder.Redirect.DISCARD).start();
         var out = new String(git.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, git.waitFor());
         return Arrays.stream(out.split("\0")).filter(n -> !n.isEmpty()).toList();
+    }
+
+    /** Makes {@code folder} a repository, or completes the one a lone {@code .git/HEAD} pretends to be. */
+    private static void gitInit(Path folder) throws Exception {
+        var git = new ProcessBuilder("git", "init", "-q", folder.toString()).redirectErrorStream(true).start();
+        var out = new String(git.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, git.waitFor(), out);
+    }
+
+    /** The real sandbox with coding runs confined, whose fence asks git what the checkout ignores. */
+    private static void confineCodingRuns() {
+        ShellSandboxDefaults.reset();
+        var ready = HarnessSandbox.availability();
+        assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
     }
 
     /** The scratch the run gets its own copies of (2026-12-06). */
@@ -584,6 +599,47 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     /**
+     * What git ignored when the operator was asked stays unchanged though it went while the request waited (JF-877): the
+     * run may not make it again, beside a name git never listed, which it may.
+     */
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void anIgnoredPathRemovedWhileTheRequestWaitedIsStillNotTheRunsToMake() throws Exception {
+        confineCodingRuns();
+        var root = checkout();
+        var stem = "jf877-" + UUID.randomUUID() + "-" + TestJvm.number();
+        var removed = stem + "-removed.bak";
+        var left = stem + "-left.bak";
+        var unlisted = stem + "-unlisted.bak";
+        Files.writeString(harness, String.join("\n", "#!/bin/sh", "cat >/dev/null 2>&1", "touch " + sentinel,
+                "(echo planted > " + removed + ") 2>/dev/null; echo \"removed=$?\"",
+                "(echo planted > " + left + ") 2>/dev/null; echo \"left=$?\"",
+                "(echo planted > " + unlisted + ") 2>/dev/null; echo \"unlisted=$?\"", ""));
+        try {
+            for (var name : List.of(removed, left)) Files.writeString(root.resolve(name), "original\n");
+            assertTrue(gitIgnoredIn(root).containsAll(List.of(removed, left)), "git ignores both");
+            var chat = chat("web");
+            var reply = spawnOnTurn(chat, new AtomicBoolean(), EDIT);
+            var request = awaitRequest(chat.conversationId());
+            Files.delete(root.resolve(removed));
+            assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
+
+            var result = JsonParser.parseString(reply.get(60, TimeUnit.SECONDS)).getAsJsonObject();
+            assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+            assertEquals("removed=1\nleft=1\nunlisted=0", result.get("reply").getAsString().strip());
+            assertFalse(Files.exists(root.resolve(removed)));
+            assertEquals("original\n", Files.readString(root.resolve(left)));
+            Files.delete(root.resolve(unlisted));
+            var runId = Long.parseLong(result.get("run_id").getAsString());
+            assertEquals(strictStep(root), stepsOf(runId).getFirst(), "the rest is read-only as it was");
+            assertEquals(List.of(with(pendingRecord(chat, request), "state", "approved", "answeredAt", T1.toString(),
+                    "runId", runId)), records(chat.conversationId()));
+        } finally {
+            for (var name : List.of(removed, left, unlisted)) Files.deleteIfExists(root.resolve(name));
+        }
+    }
+
+    /**
      * AC4 through the spawn, and JF-1248: an approved run starts in the checkout inside the fence
      * {@code subagent.acp.sandbox} picks, in batch mode and streaming its output (json), where the same script run
      * unconfined reads the secrets and the persona file and touches git's files. With it on, the strict fence refuses
@@ -813,6 +869,54 @@ class JclawEditSpawnTest extends UnitTest {
         var record = records(chat.conversationId()).getFirst();
         assertEquals(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
                 "reason", "sandbox", "detail", "no sandbox on this host (test)"), record);
+    }
+
+    private static String gitCannotList(Path checkout) {
+        return "sandbox: git could not list what " + checkout + " ignores, which the run may not change";
+    }
+
+    /** A {@code .git} holding only {@code HEAD} passes for a checkout, while git takes it for no repository (JF-877). */
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void aCheckoutGitCannotListIsRefusedBeforeAskingAndTheRecordNamesTheSandbox() throws Exception {
+        confineCodingRuns();
+        var checkout = Files.createDirectories(dir.resolve("checkout/.git")).getParent();
+        Files.writeString(checkout.resolve(".git/HEAD"), "ref: refs/heads/main\n");
+        var chat = chat("web");
+        assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start on"
+                        + " this computer: " + gitCannotList(checkout) + ". The operator was not asked, and no coding run"
+                        + " started.",
+                spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean()))).get(30, TimeUnit.SECONDS));
+        assertNothingStarted(chat);
+        var record = records(chat.conversationId()).getFirst();
+        assertEquals(List.of(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
+                "reason", "sandbox", "detail", gitCannotList(checkout))), records(chat.conversationId()));
+
+        gitInit(checkout);
+        var asked = chat("web");
+        var reply = spawn(asked, EDIT, inFolder(checkout, turn(asked, new AtomicBoolean())));
+        answer(awaitRequest(asked.conversationId()).id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+    }
+
+    /** The one line that states what git ignores counts as git does, where an ignored link leads to an ignored path too. */
+    @Test
+    void theRequestCountsAnIgnoredLinkAndTheIgnoredPathItLeadsToAsGitListsThem() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var checkout = Files.createDirectories(dir.resolve("checkout"));
+        gitInit(checkout);
+        Files.writeString(checkout.resolve(".gitignore"), "/jars/\n/jars-link\n");
+        Files.writeString(Files.createDirectories(checkout.resolve("jars")).resolve("a.jar"), "a\n");
+        Files.createSymbolicLink(checkout.resolve("jars-link"), checkout.resolve("jars"));
+        assertEquals(List.of("jars-link", "jars/"), gitIgnoredIn(checkout));
+
+        var chat = chat("web");
+        var reply = spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean())));
+        var request = awaitRequest(chat.conversationId());
+        answer(request.id(), "decline");
+        reply.get(10, TimeUnit.SECONDS);
+        assertEquals(checkout.toString(), request.checkout());
+        assertEquals(2, request.ignoredReadOnly());
     }
 
     // ==================== JF-832: where JClaw never asks ====================
@@ -1066,6 +1170,24 @@ class JclawEditSpawnTest extends UnitTest {
                     }
                 }, "JClaw's folder is no longer a git checkout, so git cannot show the operator what the run changed.",
                 "JClaw's folder is no longer a Git checkout");
+        assertEquals(0L, runsStartedBy(chat));
+    }
+
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void aCheckoutGitCanNoLongerListOnceTheRequestIsApprovedStartsNothing() throws Exception {
+        confineCodingRuns();
+        var checkout = Files.createDirectories(dir.resolve("checkout"));
+        gitInit(checkout);
+        var chat = chat("web");
+        assertApprovedButNotStarted(chat, inFolder(checkout, turn(chat, new AtomicBoolean())), () -> {
+                    try {
+                        Files.move(checkout.resolve(".git/objects"), checkout.resolve(".git/objects-gone"));
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                }, "its sandbox cannot start here: " + gitCannotList(checkout) + ".",
+                "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
         assertEquals(0L, runsStartedBy(chat));
     }
 

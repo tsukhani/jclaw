@@ -36,7 +36,8 @@ returns, as Cobalt's own instance outlives the session that built it, JF-1265), 
 `telegram.approval.timeout-seconds`, JF-339), `JclawEditApprovals.callWithPlayModeForTest` (the Play mode a
 request to edit JClaw's own files is judged in, in place of `Play.mode`, which the test runner starts in DEV, where
 every request is refused, JF-832), `JclawEditApprovals.callWithApplicationFolderForTest` (the folder such a request
-checks is a git checkout, in place of `Play.applicationPath`, the test runner's checkout, JF-1102),
+checks is a git checkout and builds the run's fence around, in place of `Play.applicationPath`, the test runner's
+checkout, JF-1102, JF-877),
 `HttpFactories.runWith` /
 `callWith` (a canned transport), `AppClock.runWith` / `callWith` (a fixed clock),
 `PlaywrightBrowserTool.callWithFailingScreenForTest` (every `BrowserScreenProxy` it opens fails to

@@ -570,8 +570,12 @@ public final class JclawEditApprovals {
      * ({@link HarnessSandbox.JclawEditFence#around}), and there is no source to fix, only what JClaw runs.
      */
     private static boolean inGitCheckout() {
-        var folder = FOLDER_OVERRIDE.isBound() ? FOLDER_OVERRIDE.get() : Play.applicationPath.toPath();
-        return HarnessSandbox.JclawEditFence.isSourceCheckout(folder);
+        return HarnessSandbox.JclawEditFence.isSourceCheckout(applicationFolder());
+    }
+
+    /** JClaw's application folder, which a request is about: its git check reads it, and the fence is built around it. */
+    static Path applicationFolder() {
+        return FOLDER_OVERRIDE.isBound() ? FOLDER_OVERRIDE.get() : Play.applicationPath.toPath();
     }
 
     /**
@@ -684,8 +688,9 @@ public final class JclawEditApprovals {
 
     /**
      * Test seam: JClaw's folder is taken to be {@code folder} where a request to edit JClaw's own files checks that it
-     * is a git checkout, while {@code body} runs on this thread, in place of {@code Play.applicationPath}, which is the
-     * test runner's checkout. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
+     * is a git checkout and builds the run's fence, while {@code body} runs on this thread, in place of
+     * {@code Play.applicationPath}, which is the test runner's checkout. What the fence hides stays where JClaw keeps
+     * it. {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <T> T callWithApplicationFolderForTest(Path folder, Supplier<T> body) {
         return ScopedValue.where(FOLDER_OVERRIDE, folder).call(body::get);

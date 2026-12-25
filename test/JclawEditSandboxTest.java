@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -355,6 +356,44 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(named, fence.namedUnchanged(), ".sandcastle/, which the operator's exclude ignores, holds its node_modules");
         assertEquals(List.of(repo.resolve("notes"), repo.resolve("server.pid"), repo.resolve("sidecar/asr/.venv"),
                 repo.resolve("vendor-link")), fence.ignoredUnchanged(), "the link once, and not the folder it leads to");
+    }
+
+    /**
+     * The fence keeps where a link leads as well, so what git ignores there folds into the link's target or is it: the
+     * prompt's count is still git's own, less the hidden folders, the run's scratch and its test results. A folder that
+     * only its own {@code .gitignore} ignores, as a Ruff cache, git lists with each entry in it: it counts once.
+     */
+    @Test
+    void thePromptCountsEveryPathGitIgnoresWhereverAnIgnoredLinkAmongThemLeads() throws Exception {
+        var repo = repositoryWithIgnoredPaths();
+        for (var file : List.of("vendor/x/a.txt", "app/gen/B.java", "app/secret/key", "sidecar/.ruff_cache/CACHEDIR.TAG")) {
+            Files.createDirectories(repo.resolve(file).getParent());
+            Files.writeString(repo.resolve(file), "original\n");
+        }
+        Files.writeString(repo.resolve("sidecar/.ruff_cache/.gitignore"), "*\n");
+        var links = Map.of("to-ignored", "vendor", "to-inside-ignored", "vendor/x", "to-link", "to-ignored",
+                "to-tracked", "app", "to-hidden", "logs", "to-named", "public/spa");
+        for (var link : links.entrySet()) Files.createSymbolicLink(repo.resolve(link.getKey()), repo.resolve(link.getValue()));
+        Files.writeString(repo.resolve(".git/info/exclude"), "/vendor/\n/app/gen/\n/app/secret/\n/to-*\n",
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        var hidden = List.of(repo.resolve("data"), repo.resolve("logs"), repo.resolve("app/secret"));
+
+        var fence = HarnessSandbox.JclawEditFence.around(repo, hidden);
+
+        var uncounted = new ArrayList<>(hidden);
+        for (var name : List.of("tmp", "build", ".gradle", "frontend/.nuxt", "test-result", "frontend/test-results",
+                "public/spa")) uncounted.add(repo.resolve(name));
+        var listed = JclawEditSpawnTest.gitIgnoredIn(repo).stream().map(repo::resolve).toList();
+        var counted = new ArrayList<>(listed);
+        assertTrue(counted.removeAll(uncounted));
+        assertTrue(counted.removeIf(p -> listed.stream().anyMatch(q -> !q.equals(p) && p.startsWith(q))),
+                "git lists what the cache holds beside it");
+        assertEquals(List.of("app/gen", "notes", "server.pid", "sidecar/.ruff_cache", "sidecar/asr/.venv", "to-hidden",
+                "to-ignored", "to-inside-ignored", "to-link", "to-named", "to-tracked", "vendor"),
+                counted.stream().map(p -> repo.relativize(p).toString()).toList(), "git lists each link and where it leads");
+        assertEquals(counted, fence.ignoredUnchanged());
+        assertTrue(fence.readOnly().containsAll(List.of(repo.resolve("app"), repo.resolve("vendor"))),
+                "a write through a link is refused where it leads: " + fence.readOnly());
     }
 
     @Test

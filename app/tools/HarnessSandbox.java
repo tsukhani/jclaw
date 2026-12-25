@@ -1229,13 +1229,15 @@ public final class HarnessSandbox {
      *                  Linux, and on macOS, where Seatbelt cannot put another folder at a path, its Gradle's in its
      *                  temp folder ({@link #newJclawEditGradleHome}), while there {@code tmp/} and {@code .nuxt} stay
      *                  as they are, unwritable
+     * @param ignored   what git ignores in {@code checkout} that the run never changes, {@link #ownCopies} left out, each
+     *                  at its own path, a folder standing for all it holds: {@code readOnly} holds it or a folder around it
      * @param developer whether the run starts behind {@link #wrapCodingRunFence} rather than {@link #wrapJclawEdit}, as
      *                  {@link #developersFenceApplies} decides: it works on JClaw as a developer's session does, with
      *                  only JClaw's secret folders hidden and nothing read-only in the checkout (the operator's rulings
      *                  of 2026-12-18, JF-1248)
      */
     public record JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies,
-                                 boolean developer) {
+                                 List<Path> ignored, boolean developer) {
 
         /**
          * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
@@ -1260,7 +1262,7 @@ public final class HarnessSandbox {
         }
 
         public JclawEditFence(Path checkout, List<Path> readOnly, List<Path> hidden, List<Path> ownCopies) {
-            this(checkout, readOnly, hidden, ownCopies, false);
+            this(checkout, readOnly, hidden, ownCopies, List.of(), false);
         }
 
         /**
@@ -1269,7 +1271,7 @@ public final class HarnessSandbox {
          * @throws SandboxUnavailableException when the checkout is a git repository whose ignored paths git cannot list
          */
         public static JclawEditFence current() {
-            return developersFenceApplies(Play.applicationPath.toPath()) ? forDeveloper() : strict();
+            return developersFenceApplies(JclawEditApprovals.applicationFolder()) ? forDeveloper() : strict();
         }
 
         /**
@@ -1321,13 +1323,13 @@ public final class HarnessSandbox {
             var hidden = new LinkedHashSet<>(SandboxHiddenRoots.secrets());
             hidden.add(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot()));
             hidden.addAll(SandboxHiddenRoots.repository());
-            return around(Play.applicationPath.toPath(), List.copyOf(hidden));
+            return around(JclawEditApprovals.applicationFolder(), List.copyOf(hidden));
         }
 
         /** The fence of {@link #wrapCodingRunFence} around the checkout, as the approval prompt states it. */
         public static JclawEditFence forDeveloper() {
-            return new JclawEditFence(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()), List.of(),
-                    SandboxHiddenRoots.secrets(), List.of(), true);
+            return new JclawEditFence(SandboxHiddenRoots.canonical(JclawEditApprovals.applicationFolder()), List.of(),
+                    SandboxHiddenRoots.secrets(), List.of(), List.of(), true);
         }
 
         /**
@@ -1379,8 +1381,13 @@ public final class HarnessSandbox {
             for (var name : TEST_RESULTS) open.add(entry(root, name));
             var readOnly = new LinkedHashSet<Path>();
             for (var name : READ_ONLY) keepEntry(readOnly, root, open, entry(root, name));
-            for (var name : ignored) keepEntry(readOnly, root, open, entry(root, name));
-            return new JclawEditFence(root, List.copyOf(readOnly), hidden, ownCopies);
+            var closed = new LinkedHashSet<Path>();
+            for (var name : ignored) {
+                var path = entry(root, name);
+                keepEntry(readOnly, root, open, path);
+                if (open.stream().noneMatch(path::startsWith)) keep(closed, path);
+            }
+            return new JclawEditFence(root, List.copyOf(readOnly), hidden, ownCopies, List.copyOf(closed), false);
         }
 
         /**
@@ -1392,7 +1399,7 @@ public final class HarnessSandbox {
             for (var path : approved.readOnly()) {
                 if (path.startsWith(checkout) && ownCopies.stream().noneMatch(path::startsWith)) keep(kept, path);
             }
-            return new JclawEditFence(checkout, List.copyOf(kept), hidden, ownCopies);
+            return new JclawEditFence(checkout, List.copyOf(kept), hidden, ownCopies, ignored, false);
         }
 
         /**
@@ -1432,16 +1439,13 @@ public final class HarnessSandbox {
         }
 
         /**
-         * The entries of {@link #unchanged()} that git ignores and the fence does not name, which the prompt counts: an
-         * ignored link once, at its own path, though {@link #keepEntry} keeps where it leads too.
+         * The {@link #ignored} paths no entry of {@link #namedUnchanged()} covers, which the prompt counts as git lists
+         * them: a link at its own path, and where it leads only as far as git ignores that too, though
+         * {@link #keepEntry} keeps the whole of it.
          */
         public List<Path> ignoredUnchanged() {
-            var named = named();
-            var targets = new HashSet<Path>();
-            for (var p : readOnly) {
-                if (Files.isSymbolicLink(p)) targets.add(SandboxHiddenRoots.canonical(p));
-            }
-            return unchanged().stream().filter(p -> !holdsNamed(named, p) && !targets.contains(p)).toList();
+            var named = namedUnchanged();
+            return ignored.stream().filter(p -> named.stream().noneMatch(p::startsWith)).toList();
         }
 
         private static boolean holdsNamed(Set<Path> named, Path entry) {

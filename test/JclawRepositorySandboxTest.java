@@ -220,8 +220,8 @@ class JclawRepositorySandboxTest extends UnitTest {
         // The operator's own approved run is trusted, so untrusted confines it no more than off does.
         for (var value : List.of("untrusted", "", "false")) {
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, value);
-            assertEquals(new HarnessSandbox.JclawEditFence(app, List.of(), SandboxHiddenRoots.secrets(), List.of(), true),
-                    HarnessSandbox.JclawEditFence.current(), "'" + value + "': only the secret folders hidden");
+            assertEquals(new HarnessSandbox.JclawEditFence(app, List.of(), SandboxHiddenRoots.secrets(), List.of(),
+                    List.of(), true), HarnessSandbox.JclawEditFence.current(), "'" + value + "': only the secret folders hidden");
         }
     }
 
