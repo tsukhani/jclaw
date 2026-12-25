@@ -1980,8 +1980,8 @@ public class ConversationQueue {
     }
 
     /**
-     * Run {@code body} with {@code beforeLock} run by each {@link #holds} it makes, each time that has the
-     * conversation's state from the map and before it locks it, so a test can land an idle sweep in between.
+     * Run {@code body} with {@code beforeLock} run in each {@link #holds} it makes, every time the read has taken the
+     * conversation's state from the map and not yet locked it, so a test can land an idle sweep in between.
      */
     public static <T> T callWithReadHookForTest(Runnable beforeLock, Supplier<T> body) {
         return ScopedValue.where(BEFORE_READ_LOCK_FOR_TEST, beforeLock).call(body::get);
