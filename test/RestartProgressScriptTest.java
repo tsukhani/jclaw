@@ -106,6 +106,7 @@ class RestartProgressScriptTest extends UnitTest {
             #!/bin/bash
             echo "play $1" >> "$STUB_CALLS"
             printf '%s\\n' "$@" > "$STUB_CALLS.$1"
+            printf '%s\\n' "${MALLOC_ARENA_MAX-unset}" > "$STUB_CALLS.$1.malloc"
             case "$1" in
                 stop)
                     # A real stop takes seconds: time for the narrator's JVM to load its classes and write its pid
@@ -421,6 +422,38 @@ class RestartProgressScriptTest extends UnitTest {
                         + " libraries into data/native");
     }
 
+    /** glibc keeps freed native memory in an arena per core; macOS's allocator has no arenas (JF-1505). */
+    @Test
+    void onLinuxTheProductionStartCapsMallocArenasForTheCacheTrainingRunAndTheServer() throws Exception {
+        assertEquals(Map.of("aot-gen", "2", "start", "2"), arenasSeenByEachJvm(Map.of("IS_LINUX", "1")));
+    }
+
+    @Test
+    void onLinuxAnArenaCountAlreadySetIsKept() throws Exception {
+        assertEquals(Map.of("aot-gen", "8", "start", "8"),
+                arenasSeenByEachJvm(Map.of("IS_LINUX", "1", "MALLOC_ARENA_MAX", "8")));
+    }
+
+    @Test
+    void offLinuxTheProductionStartLeavesMallocAlone() throws Exception {
+        assertEquals(Map.of("aot-gen", "unset", "start", "unset"), arenasSeenByEachJvm(Map.of("IS_LINUX", "0")));
+    }
+
+    /** What each JVM do_start_prod launches finds in MALLOC_ARENA_MAX, or "unset". */
+    private Map<String, String> arenasSeenByEachJvm(Map<String, String> env) throws Exception {
+        distInstall();
+        Files.delete(home.resolve("server.pid"));
+        var withNarrator = new LinkedHashMap<>(env);
+        withNarrator.put("STUB_FAKE_NARRATOR", "1");
+        var run = harness(withNarrator, false, "do_start_prod");
+        assertEquals(0, run.exit(), run.out());
+        var seen = new LinkedHashMap<String, String>();
+        for (var command : List.of("aot-gen", "start")) {
+            seen.put(command, Files.readString(tmp.resolve("calls.log." + command + ".malloc")).strip());
+        }
+        return seen;
+    }
+
     /** One start, with no calls left over from an earlier one. */
     private Run start() throws Exception {
         Files.deleteIfExists(tmp.resolve("calls.log"));
@@ -631,6 +664,7 @@ class RestartProgressScriptTest extends UnitTest {
     private Run harness(Map<String, String> env, boolean realReadyWait, String command) throws Exception {
         var script = Files.readString(repo().resolve("jclaw.sh"));
         var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0")
+                + "\nIS_LINUX=" + env.getOrDefault("IS_LINUX", "0")
                 + "\nBACKEND_PORT=" + port + "\nINVOKE=./jclaw.sh\n");
         var globals = Pattern.compile("(?m)^RESTART_STATUS_FILE=\"\"\\n(?:[A-Z_]+=.*\\n)+").matcher(script);
         assertTrue(globals.find(), "jclaw.sh no longer declares the restart progress globals");
@@ -653,7 +687,8 @@ class RestartProgressScriptTest extends UnitTest {
                 .redirectOutput(tmp.resolve("harness.out").toFile());
         var penv = pb.environment();
         for (var name : List.of("JCLAW_AOT", "JCLAW_AOT_DIR", "JAVA_TOOL_OPTIONS", "JCLAW_JVM_OPTS", "JCLAW_JVM_HEAP",
-                "JCLAW_JVM_XMS", "JCLAW_JVM_XMX", "JCLAW_JVM_SOFTMAX", "JCLAW_FORCE_SPA_BUILD", "JCLAW_JRE_SKIP", "PLAY_SECRET")) {
+                "JCLAW_JVM_XMS", "JCLAW_JVM_XMX", "JCLAW_JVM_SOFTMAX", "JCLAW_FORCE_SPA_BUILD", "JCLAW_JRE_SKIP", "PLAY_SECRET",
+                "MALLOC_ARENA_MAX")) {
             penv.remove(name);
         }
         penv.put("PATH", stubs() + File.pathSeparator + System.getenv("PATH"));
@@ -665,7 +700,7 @@ class RestartProgressScriptTest extends UnitTest {
         penv.put("STUB_CACHE", home.resolve("build/play/aot/app.aot").toString());
         penv.put("STUB_COOKIE", cookie());
         for (var e : env.entrySet()) {
-            if (!e.getKey().equals("IS_WINDOWS")) penv.put(e.getKey(), e.getValue());
+            if (!e.getKey().equals("IS_WINDOWS") && !e.getKey().equals("IS_LINUX")) penv.put(e.getKey(), e.getValue());
         }
         var p = pb.start();
         assertTrue(p.waitFor(120, TimeUnit.SECONDS), "the harness hung");

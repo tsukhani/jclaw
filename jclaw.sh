@@ -14,8 +14,9 @@ FRONTEND_PID_FILE="frontend.pid"
 # path and split classpaths on ';', so anything handed to them needs translating
 # — and where a relative path will do, it is the portable answer (JCLAW-1104).
 case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1; CP_SEP=';' ;;
-    *)                    IS_WINDOWS=0; CP_SEP=':' ;;
+    MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1; IS_LINUX=0; CP_SEP=';' ;;
+    Linux)                IS_WINDOWS=0; IS_LINUX=1; CP_SEP=':' ;;
+    *)                    IS_WINDOWS=0; IS_LINUX=0; CP_SEP=':' ;;
 esac
 
 # Absolute POSIX path -> native form. No-op off Windows.
@@ -260,6 +261,8 @@ Environment:
                           Last-wins for value flags (e.g. MaxDirectMemorySize),
                           so this lets you override most hardcoded settings.
                           Example: JCLAW_JVM_OPTS='-XX:MaxDirectMemorySize=512m'
+  MALLOC_ARENA_MAX        glibc malloc arenas on Linux (default: 2; macOS has
+                          none). More arenas keep more freed native memory.
   JCLAW_FORCE_SPA_BUILD   Rebuild the SPA even when public/spa looks up to
                           date. The build is normally skipped unless a
                           frontend source changed since the last build;
@@ -414,6 +417,8 @@ Environment:
                           Last-wins for value flags (e.g. MaxDirectMemorySize),
                           so this lets you override most hardcoded settings.
                           Example: JCLAW_JVM_OPTS='-XX:MaxDirectMemorySize=512m'
+  MALLOC_ARENA_MAX        glibc malloc arenas on Linux (default: 2; macOS has
+                          none). More arenas keep more freed native memory.
 
 Examples:
   ${INVOKE} start                              # Start on default port 9000
@@ -4214,6 +4219,14 @@ do_start_prod() {
         # shellcheck disable=SC2206
         local extra_opts=( ${JCLAW_JVM_OPTS} )
         jvm_opts+=( "${extra_opts[@]}" )
+    fi
+
+    # glibc keeps freed native memory in an arena per core: on a 48-core host
+    # the JVM held 1,109 MB of it five minutes after a load burst, 566 MB with
+    # two arenas, at the same throughput (JF-1505). macOS's allocator has no
+    # arenas. A value already set wins. The JVM's children inherit it.
+    if [[ "${IS_LINUX:-0}" == 1 ]]; then
+        export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
     fi
 
     # HTTPS toggle: enable the 9443 listener (HTTPS + h2 + h3) only when

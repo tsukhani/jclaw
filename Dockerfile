@@ -270,6 +270,12 @@ ENV JAVA_HOME=/usr/lib/jvm/zulu25 \
     JCLAW_AOT_DIR=/app/data/aot \
     JCLAW_CONTAINER=1
 
+# glibc keeps freed native memory in an arena per core: on a 48-core host the JVM
+# held 1,109 MB of it five minutes after a load burst, 566 MB with two arenas, at
+# the same throughput (JF-1505). jclaw.sh's Linux start sets the same, but the
+# server here starts from CMD, not through it. `-e MALLOC_ARENA_MAX=<n>` overrides.
+ENV MALLOC_ARENA_MAX=2
+
 # Entrypoint script. Cache hits unless docker-entrypoint.sh changes.
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
