@@ -5,13 +5,14 @@
 import { deepStrictEqual, match, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
-  writeFileSync } from "node:fs";
+  utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { after, suite, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { criteriaIn, run, testCases, testOf } from "./land.mjs";
+import { LANDING_SCRIPTS, criteriaIn, run, testCases, testOf } from "./land.mjs";
 
 const REPORT = `report() { # <file> <name> <text that says how it ends>
   more='<testcase name="[1] x = 1"/>'
@@ -734,6 +735,60 @@ test("audit names a rule loosened past the script, by a ticket or not, and by a 
     `${one} loosened a rule, without an approval: bin/policy-guard.mjs: the policy guard`,
     `${two} loosened a rule, without an approval: Jenkinsfile: the release pipeline`] });
 }));
+
+test("neither a landing nor an approval runs on a landing script that differs from main in the main checkout",
+  () => inRepo(async ({ main, tree, git, write, commit, land, calls, head, landed, records }) => {
+    commit(main, "chore: the scripts", Object.fromEntries(LANDING_SCRIPTS.map((path) => [path, "as main has it\n"])));
+    git(tree, "rebase", "-q", "main");
+    commit(tree, "feat: x (JF-7)", GUARD);
+    const base = head();
+    const attempts = { land: () => land("land", BRANCH, "--unreviewed", "a test"),
+      approve: () => land.with({ ask: async () => "JF-7" }, "approve", BRANCH) };
+    const refusals = async (paths) => {
+      for (const [command, attempt] of Object.entries(attempts)) {
+        strictEqual(refusal(await attempt()), `${command} runs on the main checkout's copies of these scripts, which differ from `
+          + `main there, perhaps by another session's edit: stop and ask the operator.\n${paths.join("\n")}`);
+      }
+    };
+    for (const path of LANDING_SCRIPTS) {
+      write(main, path, "edited\n");
+      await refusals([path]);
+      git(main, "add", path);
+      await refusals([path]);
+      git(main, "rm", "-q", "--cached", path);
+      rmSync(join(main, path));
+      await refusals([path]);
+      git(main, "reset", "-q", "--hard");
+    }
+    for (const path of ["bin/land.mjs", "bin/control-plane.mjs"]) write(main, path, "edited\n");
+    await refusals(["bin/control-plane.mjs", "bin/land.mjs"]);
+    deepStrictEqual({ calls: calls(), landed: landed(), head: head(), approved: existsSync(join(records, "approvals")) },
+      { calls: [], landed: [], head: base, approved: false });
+
+    git(main, "checkout", "-q", "--", "bin");
+    // A copy only touched since git last looked is no edit, whatever this setting says of git's index.
+    git(main, "config", "diff.autoRefreshIndex", "false");
+    utimesSync(join(main, "bin/land.mjs"), 1, 1);
+    write(main, "app.txt", "another session's edit\n");
+    write(main, "bin/another-script.mjs", "untracked\n");
+    strictEqual((await attempts.approve()).code, 0);
+    strictEqual((await attempts.land()).code, 0);
+  }));
+
+test("every script of ours that a landing loads is compared with main, and read-only for a sandboxed coding run", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const loaded = ["bin/land.mjs"];
+  for (const path of loaded) {
+    for (const [, target] of readFileSync(join(root, path), "utf8").matchAll(/\b(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)) {
+      const script = posix.join(posix.dirname(path), target);
+      if (!loaded.includes(script)) loaded.push(script);
+    }
+  }
+  deepStrictEqual(loaded.sort(), LANDING_SCRIPTS.toSorted());
+  const sandbox = readFileSync(join(root, "app/tools/HarnessSandbox.java"), "utf8");
+  const readOnly = [.../ READ_ONLY = List\.of\(([^;]*)\);/.exec(sandbox)[1].matchAll(/"([^"]+)"/g)].map(([, path]) => path);
+  deepStrictEqual(loaded.filter((path) => !readOnly.includes(path)), []);
+});
 
 test("a branch is judged by the main checkout's copy of the script, not by its own", () => inRepo(async ({ main, tree, commit, land, calls }) => {
   commit(tree, "feat: x (JF-7)", { "note.md": "x" });

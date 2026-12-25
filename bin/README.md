@@ -559,8 +559,11 @@ dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the bra
 `approve` shows the diff of those files and records the approval once the operator types the ticket's key. It needs a
 terminal, and the guard refuses an agent's call of it. Like a review, an approval survives a clean rebase and no other
 change. `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by
-the rules it changes. `audit` lists every such change on `main`, landed by this script or not, with its approval or
-without one, and the factory refuses to merge one. Over the month to 2026-12-25, 35 of 518 tickets made such a change.
+the rules it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads
+(`LANDING_SCRIPTS`) differs from `main`, since that copy is what runs (JF-1498); with `subagent.acp.sandbox` on, a
+coding run that edits JClaw cannot write those files at all. `audit` lists every such change on `main`, landed by this
+script or not, with its approval or without one, and the factory refuses to merge one. Over the month to 2026-12-25, 28
+of 527 tickets made such a change.
 
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no

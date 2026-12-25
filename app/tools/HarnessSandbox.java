@@ -1249,11 +1249,13 @@ public final class HarnessSandbox {
      *                  (the operator's ruling D6a); Claude Code runs the hooks {@code .claude/}'s settings name, the
      *                  gitignored {@code settings.local.json} included, on every tool call in the checkout or a worktree
      *                  in {@code .claude/worktrees/}, and the one in the tracked settings is
-     *                  {@code bin/policy-guard.mjs} (the operator's ruling of 2026-12-05 on JF-339). Every other path
-     *                  git ignores is here too but the hidden folders, the run's scratch and its test results (the
-     *                  operator's rulings of 2026-12-06): the jars in {@code lib/} and the classes in
-     *                  {@code precompiled/} JClaw loads at its next start, the web interface in {@code public/spa/}, the
-     *                  sidecars' Python environments, and the lint-staged in {@code frontend/node_modules} the pre-commit
+     *                  {@code bin/policy-guard.mjs} (the operator's ruling of 2026-12-05 on JF-339). Every session
+     *                  lands a ticket with the checkout's own {@code bin/land.mjs} and the scripts it loads (JF-1498),
+     *                  which {@code land.test.mjs} compares with this list. Every other path git ignores is here too
+     *                  but the hidden folders, the run's scratch and its test results (the operator's rulings of
+     *                  2026-12-06): the jars in {@code lib/} and the classes in {@code precompiled/} JClaw loads at its
+     *                  next start, the web interface in {@code public/spa/}, the sidecars' Python environments, and the
+     *                  lint-staged in {@code frontend/node_modules} the pre-commit
      *                  hook runs. The run leaves its changes uncommitted.
      * @param hidden    neither readable nor writable, inside {@code checkout} as well: JClaw's secret folders
      *                  ({@link SandboxHiddenRoots#secrets()}), {@code logs/} among them, since logs written before
@@ -1280,12 +1282,13 @@ public final class HarnessSandbox {
 
         /**
          * What inside the checkout an approved run reads but never writes whether or not git ignores it: folders and
-         * one file a bundle install, which has no repository to ask, keeps too, and the ignored ones whose absence the
-         * listing would miss but macOS still keeps unmade, among them what a tool the operator runs in the checkout
+         * a few files a bundle install, which has no repository to ask, keeps too, and the ignored ones whose absence
+         * the listing would miss but macOS still keeps unmade, among them what a tool the operator runs in the checkout
          * loads on its own once it exists: Claude Code's {@code .mcp.json}, Codex's {@code .agents/}, the editors'
          * folders and the {@code .env} Nuxt reads.
          */
         public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
+                "bin/land.mjs", "bin/control-plane.mjs", "bin/jira-release.mjs", "bin/select-tests.mjs",
                 "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules",
                 ".mcp.json", ".agents", ".vscode", ".idea", "frontend/.env");
 
@@ -1793,10 +1796,11 @@ public final class HarnessSandbox {
      * ({@link JclawEditFence#aboveUnchanged}) bound onto itself right after it. The kernel renames and removes no mount
      * point, so neither an entry nor a folder holding one can be moved aside. bwrap binds only a path that exists, so one
      * missing stays writable here, where the macOS rule covers it either way; a source checkout tracks
-     * {@code .githooks/}, {@code .claude/} and {@code bin/policy-guard.mjs}, and a bundle has none of them. Each of
-     * {@code fence.ownCopies()} gets an empty tmpfs of the run's own, as a hidden folder does, so the run writes its
-     * Gradle state, {@code tmp/} and {@code frontend/.nuxt} there and the checkout's stay as they were; Gradle's user
-     * home is in the run's own home tmpfs already. No rule here keeps a {@code .git} from being made below the
+     * {@code .githooks/}, {@code .claude/}, {@code bin/policy-guard.mjs} and the landing scripts, and a bundle has none
+     * of them. Each of {@code fence.ownCopies()} gets an empty tmpfs of the run's own, as a hidden folder does, so the
+     * run writes its Gradle state, {@code tmp/} and {@code frontend/.nuxt} there and the checkout's stay as they were;
+     * Gradle's user home is in the run's own home tmpfs already. No rule here keeps a {@code .git} from being made
+     * below the
      * checkout: a mount covers a path that exists, never a name.
      *
      * @param fence      with only the hidden folders that exist and its own copies made: a tmpfs needs its mount

@@ -37,6 +37,10 @@ const USAGE = `usage: node bin/land.mjs criteria <KEY>
 const MAIN = "refs/heads/main";
 const BUFFER = 256 * 1024 * 1024;
 
+/** This script and those of ours it loads, which HarnessSandbox.READ_ONLY keeps from a sandboxed coding run. */
+export const LANDING_SCRIPTS = ["bin/control-plane.mjs", "bin/jira-release.mjs", "bin/land.mjs", "bin/policy-guard.mjs",
+  "bin/select-tests.mjs"];
+
 class Stop extends Error {
   constructor(code, message) {
     super(message);
@@ -581,6 +585,16 @@ function requireFreeMainCheckout(repo, changed, added) {
   }
 }
 
+// The copies in the main checkout are what runs, and an edit there needs no commit or review.
+function requireMainsScripts(repo, command) {
+  const changed = git(repo.main, "-c", "diff.autoRefreshIndex=true", "diff", "--name-only", "--no-renames", MAIN, "--",
+    ...LANDING_SCRIPTS);
+  if (changed) {
+    refuse(`${command} runs on the main checkout's copies of these scripts, which differ from main there, perhaps by another `
+      + `session's edit: stop and ask the operator.\n${changed}`);
+  }
+}
+
 async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const ticket = ticketBranch(repo, branch);
   requireClean(ticket);
@@ -751,6 +765,7 @@ export async function run(args, { cwd, env = process.env, say = () => {}, ask, s
       refuse(`${command} runs from the main checkout's copy, since a branch's own copy would judge the branch by the rules it changes:\n`
         + `node ${mains} ${command} ${name}`);
     }
+    if (["land", "approve"].includes(command)) requireMainsScripts(repo, command);
     switch (command) {
       case "evidence": return recordEvidence(repo, name, file, cwd);
       case "red": return await red(ctx, repo, name, tests);
