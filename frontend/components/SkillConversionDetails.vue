@@ -87,7 +87,7 @@ const heading = `h${props.level ?? 2}`
           <span
             v-else
             class="min-w-0 break-words"
-          >{{ f.names.length === 1 ? 'a value' : 'values' }} cut from <span class="font-mono">{{ nameList(f.names) }}</span>: {{ f.why }}</span>
+          >{{ f.names.length === 1 ? 'a value' : 'values' }} cut<template v-if="f.names.length"> from <span class="font-mono">{{ nameList(f.names) }}</span></template>: {{ f.why }}</span>
         </li>
       </ul>
     </section>

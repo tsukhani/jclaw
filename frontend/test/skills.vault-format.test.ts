@@ -7,7 +7,7 @@ import Skills from '~/pages/skills/[[name]].vue'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import SkillOldFormatCard from '~/components/SkillOldFormatCard.vue'
 import SkillConversionDetails from '~/components/SkillConversionDetails.vue'
-import type { SkillConversion, SkillImportResult } from '~/types/api'
+import type { SkillConversion, SkillImportResult, SkillValueFile } from '~/types/api'
 
 /**
  * JF-410: what the Skills page shows once import, upload and promotion convert a skill to the vault
@@ -586,6 +586,98 @@ describe('an old-format library skill', () => {
     const rows = ['examples/ → to references/examples/ (1 file)', 'templates/ → to references/templates/ (2 files)']
     expect(card.findAll('li').map(li => row(li.element))).toEqual(rows)
     expect(details.findAll('li').map(li => row(li.element)).filter(r => r.includes(' → '))).toEqual(rows)
+  })
+
+  const valueParagraphs = async (over: Partial<SkillConversion>) => {
+    const props = { conversion: { ...EMPTY, ...over }, skillMd: null, agentsWithCopies: [] }
+    const card = await mountSuspended(SkillOldFormatCard, { props })
+    return card.findAll('[data-cause="key-files"], [data-cause="credentials"]').map(p => text(p.element))
+  }
+  const secret = (name: string, origin: string) => ({ name, kind: 'secret' as const, origin })
+  const valueFile = (path: string, outcome: SkillValueFile['outcome'], names: string[], why: string | null = null) =>
+    ({ path, outcome, names, why })
+
+  it('a card for a values file whose names SKILL.md declares says so, and not that converting declares them', async () => {
+    expect(await valueParagraphs({ valueFiles: [
+      valueFile('tools/.env', 'removed-already-declared', ['API_KEY']),
+      valueFile('config.env', 'removed-already-declared', ['DB_USER', 'DB_PASSWORD']),
+    ] })).toEqual([
+      'SKILL.md already declares API_KEY. Converting removes tools/.env, which holds nothing but values.',
+      'SKILL.md already declares DB_USER and DB_PASSWORD. Converting removes config.env, which holds nothing but values.',
+    ])
+  })
+
+  it.each([
+    ['it holds no value'],
+    ['a binary file, which JClaw cannot read names from'],
+    ['text in an encoding JClaw cannot read'],
+    ['too large to read'],
+  ])('a card for a file removed with nothing declared gives the reason and claims no key in it: %s', async (why) => {
+    expect(await valueParagraphs({ valueFiles: [valueFile('config.env', 'removed-undeclared', [], why)] }))
+      .toEqual([`Converting removes config.env with nothing declared: ${why}.`])
+  })
+
+  it('a card for a file of settings alone names what converting declares and claims no key in it', async () => {
+    expect(await valueParagraphs({
+      declared: [{ name: 'API_URL', kind: 'setting', origin: 'tools/.env (API_URL)' }],
+      valueFiles: [valueFile('tools/.env', 'removed', ['API_URL'])],
+    })).toEqual(['Converting declares API_URL in SKILL.md and removes tools/.env, which holds nothing but values.'])
+  })
+
+  it('a card for a file holding a new name and one SKILL.md declares says converting declares only the new one', async () => {
+    expect(await valueParagraphs({
+      declared: [secret('NEW_KEY', 'tools/.env (NEW_KEY)')],
+      valueFiles: [valueFile('tools/.env', 'removed', ['API_KEY', 'NEW_KEY'])],
+    })).toEqual(['Converting declares NEW_KEY in SKILL.md and removes tools/.env, which holds nothing but values.'])
+  })
+
+  it('a card for keys replaced in a script or a document names the file as converted', async () => {
+    expect(await valueParagraphs({
+      declared: [secret('API_KEY', 'tools/send.py (line 2)'), secret('DB_USER', 'references/setup.md (line 4)'),
+        secret('DB_PASSWORD', 'references/setup.md (line 5)')],
+      valueFiles: [
+        valueFile('tools/send.py', 'keys-replaced', ['API_KEY']),
+        valueFile('references/setup.md', 'keys-replaced', ['DB_USER', 'DB_PASSWORD']),
+      ],
+      moved: [{ from: 'scripts/send.py', to: 'tools/send.py', files: 1, linkUpdated: false, note: null }],
+    })).toEqual([
+      'Converting declares API_KEY in SKILL.md and writes $API_KEY in tools/send.py in place of what looks like a key.',
+      'Converting declares DB_USER and DB_PASSWORD in SKILL.md and writes $DB_USER and $DB_PASSWORD in '
+      + 'references/setup.md in place of what look like keys.',
+    ])
+  })
+
+  it('a card for a key replaced under a name SKILL.md declares does not say converting declares it', async () => {
+    expect(await valueParagraphs({ valueFiles: [valueFile('tools/send.py', 'keys-replaced', ['API_KEY'])] }))
+      .toEqual(['Converting writes $API_KEY in tools/send.py in place of what looks like a key.'])
+  })
+
+  const IN_SECTION = 'its secrets section held them, where every agent reads them'
+
+  it('a card for a key in the secrets section names its declaration, or the line of a key that has none', async () => {
+    expect(await valueParagraphs({ valueFiles: [valueFile('SKILL.md', 'values-removed', ['API_KEY'], IN_SECTION)] }))
+      .toEqual(['SKILL.md\'s secrets section holds what looks like a key for API_KEY, where every agent reads it. '
+        + 'Converting cuts the key from the declaration.'])
+    expect(await valueParagraphs({ valueFiles: [valueFile('SKILL.md', 'values-removed', [], IN_SECTION)] }))
+      .toEqual(['SKILL.md\'s secrets section holds what looks like a key, where every agent reads it. '
+        + 'Converting cuts the line it is on.'])
+  })
+
+  it('a result\'s details for a key cut from the secrets section name its declaration only when it has one', async () => {
+    const details = async (names: string[]) => {
+      const conversion = { ...EMPTY, valueFiles: [valueFile('SKILL.md', 'values-removed', names, IN_SECTION)] }
+      const mounted = await mountSuspended(SkillConversionDetails, { props: { conversion } })
+      return mounted.findAll('li').map(li => row(li.element))
+    }
+
+    expect(await details(['API_KEY'])).toEqual([`SKILL.md a value cut from API_KEY: ${IN_SECTION}`])
+    expect(await details([])).toEqual([`SKILL.md values cut: ${IN_SECTION}`])
+  })
+
+  it('a card for a credentials/ folder of an empty file does not say JClaw cannot read it', async () => {
+    expect(await valueParagraphs({ valueFiles: [valueFile('credentials/config.json', 'removed-undeclared', [], 'it holds no value')] }))
+      .toEqual(['It keeps a credentials/ folder (credentials/config.json) that holds no value JClaw can declare. '
+        + 'Converting removes the folder with nothing declared.'])
   })
 
   const TEXT_ONLY = 'converted to Markdown: its text only, without its layout or images'

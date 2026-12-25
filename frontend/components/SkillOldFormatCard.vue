@@ -62,25 +62,37 @@ function credentialsParagraph(): Segment[] | null {
       { t: '. Converting removes the folder.' }]
   }
   return [{ t: 'It keeps a ' }, folder, { t: ' folder (' }, ...paths,
-    { t: ') that JClaw cannot read names from. Converting removes the folder with nothing declared.' }]
+    { t: ') that holds no value JClaw can declare. Converting removes the folder with nothing declared.' }]
 }
 
+/** "declares A and B in SKILL.md and ", or nothing: a file can hold only names SKILL.md already declares. */
+function declares(f: SkillValueFile): Segment[] {
+  const added = f.names.filter(name => props.conversion.declared.some(d => d.name === name))
+  return added.length ? [{ t: 'declares ' }, ...monoList(added), { t: ' in SKILL.md and ' }] : []
+}
+
+/**
+ * Only `values-removed` and `keys-replaced` mean a key was found: a file of values can hold settings alone, or blanks.
+ * A `keys-replaced` path is where the converted file lands, so the text says what converting writes there.
+ */
 function keyFileParagraph(f: SkillValueFile): Segment[] {
   const path: Segment = { t: f.path, mono: true }
-  if (f.outcome === 'values-removed') {
-    return [{ t: 'SKILL.md\'s secrets section holds what looks like a key for ' }, ...monoList(f.names),
-      { t: ', where every agent reads it. Converting cuts the key from the declaration.' }]
+  switch (f.outcome) {
+    case 'values-removed':
+      return [{ t: 'SKILL.md\'s secrets section holds what looks like a key' },
+        ...(f.names.length ? [{ t: ' for ' }, ...monoList(f.names)] : []),
+        { t: `, where every agent reads it. Converting cuts ${f.names.length ? 'the key from the declaration' : 'the line it is on'}.` }]
+    case 'keys-replaced':
+      return [{ t: 'Converting ' }, ...declares(f), { t: 'writes ' }, ...monoList(f.names, '$'), { t: ' in ' }, path,
+        { t: ` in place of ${f.names.length === 1 ? 'what looks like a key' : 'what look like keys'}.` }]
+    case 'removed':
+      return [{ t: 'Converting ' }, ...declares(f), { t: 'removes ' }, path, { t: ', which holds nothing but values.' }]
+    case 'removed-already-declared':
+      return [{ t: 'SKILL.md already declares ' }, ...monoList(f.names), { t: '. Converting removes ' }, path,
+        { t: ', which holds nothing but values.' }]
+    case 'removed-undeclared':
+      return [{ t: 'Converting removes ' }, path, { t: ` with nothing declared: ${f.why ?? 'JClaw cannot read it'}.` }]
   }
-  const head: Segment[] = [path, { t: ' holds what looks like a key. Converting ' }]
-  if (f.outcome === 'keys-replaced') {
-    return [...head, { t: 'declares ' }, ...monoList(f.names), { t: ' in SKILL.md and writes ' }, ...monoList(f.names, '$'),
-      { t: ' in the file where the key was.' }]
-  }
-  if (f.names.length) {
-    return [...head, { t: 'declares ' }, ...monoList(f.names), { t: ' in SKILL.md and removes ' }, path,
-      { t: ', which holds nothing but values.' }]
-  }
-  return [...head, { t: `removes it with nothing declared: ${f.why ?? 'JClaw cannot read it'}.` }]
 }
 
 const valueParagraphs = computed(() => [
