@@ -37,15 +37,16 @@ public final class UsageTurns {
      */
     public record Row(Instant at, Long agentId, String channelType, String usageJson, String provider) {}
 
-    // Keyed by the usage tables' stamp too, so a reply recorded or deleted is read at once; a change those tables do
-    // not see, such as a conversation's provider override, shows within the TTL.
-    private record Key(Instant since, @Nullable Long agentId, @Nullable String channelType, List<@Nullable Object> stamp) {}
+    // Each answer carries the usage tables' stamp, so a reply recorded or deleted is read at once; a change those tables
+    // do not see, such as a conversation's provider override, shows within the TTL.
+    private record Key(Instant since, @Nullable Long agentId, @Nullable String channelType) {}
 
     /**
      * Chat Cost reads the same window from both of its panels on every page load, and each read decodes every assistant
-     * reply of it: 99-179 MB a read on a used install (JF-1512).
+     * reply of it: 99-179 MB a read on a used install (JF-1512). An answer holds every usage row of its window, several MB
+     * on a used install, so few are kept.
      */
-    private static final SingleFlightCache<Key, List<Row>> READS = new SingleFlightCache<>(Duration.ofSeconds(60));
+    private static final SingleFlightCache<Key, List<Row>> READS = new SingleFlightCache<>(Duration.ofSeconds(60), 8);
 
     /**
      * The records since {@code since}, oldest first, narrowed to an agent and a channel when given; channel {@code task}
@@ -54,7 +55,7 @@ public final class UsageTurns {
     public static List<Row> since(Instant since, @Nullable Long agentId, @Nullable String channelType) {
         // Read from the minute, so the panels' starts a few milliseconds apart share one read, then cut to the exact start.
         var from = since.truncatedTo(ChronoUnit.MINUTES);
-        var rows = READS.get(new Key(from, agentId, channelType, stamp()), () -> List.copyOf(read(from, agentId, channelType)));
+        var rows = READS.get(new Key(from, agentId, channelType), stamp(), () -> List.copyOf(read(from, agentId, channelType)));
         return from.equals(since) ? rows : rows.stream().filter(r -> !r.at().isBefore(since)).toList();
     }
 

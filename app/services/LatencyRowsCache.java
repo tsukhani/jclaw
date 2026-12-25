@@ -17,7 +17,8 @@ public final class LatencyRowsCache {
 
     private record Key(Instant since, @Nullable String agentId, @Nullable String channel) {}
 
-    private static final SingleFlightCache<Key, String> ANSWERS = new SingleFlightCache<>(TTL);
+    // An answer is about 45 KB; the dashboard asks for a handful of windows and filters.
+    private static final SingleFlightCache<Key, String> ANSWERS = new SingleFlightCache<>(TTL, 32);
 
     private LatencyRowsCache() {}
 
