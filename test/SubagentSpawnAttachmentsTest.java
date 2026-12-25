@@ -785,6 +785,37 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         assertEquals(List.of(), staged());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aChildWhoseMessageFailsToSaveOnceAFileHasMovedLeavesNoCopy(boolean async) throws Exception {
+        write("square.png", png(64, 48));
+        write("note.wav", wav());
+        var lost = new CopyOnWriteArrayList<String>();
+        var unsubscribe = NotificationBus.subscribeEvents((type, data) -> {
+            if (NotificationBus.BUS_SUBAGENT_RUN_STARTED.equals(type)) {
+                var leaf = staged().stream().filter(name -> name.endsWith(".wav")).findFirst().orElseThrow();
+                assertDoesNotThrow(() -> Files.delete(stagingFolder().resolve(leaf)));
+                lost.add(leaf);
+            }
+        });
+        try {
+            spawn(chat, FILE_TOOLS, GsonHolder.GSON.toJson(
+                    Map.of("task", TASK, "async", async, "attachments", List.of("square.png", "note.wav"))));
+        } finally {
+            unsubscribe.run();
+        }
+        awaitEveryRunEnded();
+
+        assertEquals(1, lost.size(), "test precondition: one staged copy is gone before the child saves its message");
+        SubagentRun run = Tx.run(() -> SubagentRun.<SubagentRun>findAll().getFirst());
+        assertEquals("No staged attachment found for id " + lost.getFirst().replace(".wav", "") + " under "
+                + stagingFolder(), run.outcome, "test precondition: the save failed at the second file");
+        assertEquals(SubagentRun.Status.FAILED, run.status);
+        assertEquals(List.of(), staged());
+        // The folder is there because the first file had moved into it.
+        assertEquals(List.of(), filesIn(workspace().resolve("attachments/" + run.childConversation.id)));
+    }
+
     @Test
     void deletingTheRunDeletesTheChildsFilesAndNotTheChats() throws Exception {
         var picture = png(64, 48);

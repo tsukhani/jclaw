@@ -764,10 +764,10 @@ class CapabilityRulesTest extends UnitTest {
      * production caller would hand its binding to everything that runs inside it — every URL screened,
      * every request sent, every time read.
      *
-     * <p>The other {@code *ForTest} setters in {@code app/} are deliberately not here: they flip
-     * process-global state, and several are called by other test hooks in {@code app/}
-     * ({@code TelegramChannel.installForTest} reaches {@code TelegramClientCache.installForTest}), so
-     * the same ban would fail on legitimate callers. Guarding those needs a frozen store, not this list.
+     * <p>A {@code *ForTest} setter that flips process-global state is here only when no test hook in
+     * {@code app/} calls it, as {@code ToolImages.failGoneChecksForTest}. One that a hook does call is left
+     * out ({@code TelegramChannel.installForTest} reaches {@code TelegramClientCache.installForTest}), since
+     * the ban would fail on that caller. Guarding those needs a frozen store, not this list.
      */
     @Test
     void noAppClassCallsATestOnlySeam() {
