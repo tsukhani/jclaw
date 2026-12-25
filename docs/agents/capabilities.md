@@ -95,7 +95,8 @@ filter for another architecture and writes it to another folder, so a test takes
 no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
 adds variables to the environment a run starts from, as if JClaw's parent had exported them, so a test sees what each
 media run is given (JF-738). `LocalSidecarDaemon.callWithLaunchCommandForTest` launches a stand-in in place of a
-sidecar's `uv run serve.py`, so a test has a sidecar fail, hang or come up while it starts (JF-1054).
+sidecar's `uv run serve.py`, so a test has a sidecar fail, hang or come up while it starts (JF-1054); its overload
+also starts the stand-in's environment with variables as if the JVM's own carried them (JF-1505).
 `AcpCapabilityCatalog.setLaunchCommandForTest` sets the ACP launch command a coding run of a harness starts, or none, so
 a test drives a run against a stand-in ACP agent or down the `claude -p` path whatever this host has installed;
 process-wide, since the run starts on a thread of its own, and `clearLaunchCommandsForTest` undoes it (JF-1249).

@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
@@ -132,8 +133,11 @@ public final class LocalSidecarDaemon {
     /** How long a child that exited may take to hand its last stderr lines to the drain. */
     private static final Duration STDERR_FLUSH = Duration.ofSeconds(1);
 
+    /** A stand-in's command, and variables its environment starts with as if the JVM's own carried them. */
+    private record LaunchForTest(List<String> command, Map<String, String> inherited) {}
+
     /** Bound only by {@link #callWithLaunchCommandForTest}. */
-    private static final ScopedValue<List<String>> LAUNCH_COMMAND_FOR_TEST = ScopedValue.newInstance();
+    private static final ScopedValue<LaunchForTest> LAUNCH_COMMAND_FOR_TEST = ScopedValue.newInstance();
 
     public LocalSidecarDaemon(Config cfg) {
         this.cfg = cfg;
@@ -267,7 +271,19 @@ public final class LocalSidecarDaemon {
      * {@code CapabilityRulesTest} fails the build if anything in {@code app/} calls it.
      */
     public static <T> T callWithLaunchCommandForTest(List<String> command, Supplier<T> body) {
-        return ScopedValue.where(LAUNCH_COMMAND_FOR_TEST, List.copyOf(command)).call(body::get);
+        return ScopedValue.where(LAUNCH_COMMAND_FOR_TEST, new LaunchForTest(List.copyOf(command), Map.of()))
+                .call(body::get);
+    }
+
+    /**
+     * As {@link #callWithLaunchCommandForTest(List, Supplier)}, with {@code inherited} added to the environment the
+     * stand-in starts from, as if the JVM's own environment carried them, so a test can see what a sidecar keeps
+     * and what it is not handed.
+     */
+    public static <T> T callWithLaunchCommandForTest(List<String> command, Map<String, String> inherited,
+                                                     Supplier<T> body) {
+        return ScopedValue.where(LAUNCH_COMMAND_FOR_TEST, new LaunchForTest(List.copyOf(command), Map.copyOf(inherited)))
+                .call(body::get);
     }
 
     /** JCLAW-830: internal marker that {@code spawnNow} raced a {@link #stop()}
@@ -288,7 +304,7 @@ public final class LocalSidecarDaemon {
         }
         reapOrphanedSquatter();
         int idleMin = ConfigService.getInt(cfg.configPrefix() + ".idleTimeoutMinutes", 15);
-        var cmd = LAUNCH_COMMAND_FOR_TEST.isBound() ? LAUNCH_COMMAND_FOR_TEST.get() : List.of("uv", "run", SERVE_SCRIPT,
+        var cmd = LAUNCH_COMMAND_FOR_TEST.isBound() ? LAUNCH_COMMAND_FOR_TEST.get().command() : List.of("uv", "run", SERVE_SCRIPT,
                 "--host", "127.0.0.1",
                 "--port", String.valueOf(port()),
                 "--model", model,
@@ -302,6 +318,11 @@ public final class LocalSidecarDaemon {
         Process proc;
         try {
             var pb = new ProcessBuilder(cmd).directory(sidecarDir);
+            if (LAUNCH_COMMAND_FOR_TEST.isBound()) pb.environment().putAll(LAUNCH_COMMAND_FOR_TEST.get().inherited());
+            // The JVM's malloc arena cap (JF-1505) is for its own native memory: a sidecar gained none
+            // from it, and one of two large-turbo transcription rounds ran 14% slower, so a sidecar
+            // starts with glibc's default.
+            pb.environment().remove("MALLOC_ARENA_MAX");
             // JCLAW-641: the sidecar's subprocess ceilings derive from the
             // JVM's timeout knob (minus a margin so the sidecar errors
             // before the JVM's socket gives up). Sidecars without the
