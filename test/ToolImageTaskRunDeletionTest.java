@@ -290,7 +290,9 @@ class ToolImageTaskRunDeletionTest extends FunctionalTest {
         var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, png));
 
         assertEquals("its task run was deleted", refused.getMessage());
-        assertEquals(List.of(), filesIn(agent));
+        var workspace = AgentService.workspacePath(agent.name);
+        assertFalse(Files.exists(workspace.resolve(ToolImages.FOLDER)), "the refused write left the folder it made");
+        assertTrue(Files.exists(workspace.resolve("AGENT.md")), "the agent is still there, and so is its workspace");
     }
 
     // --- helpers ---

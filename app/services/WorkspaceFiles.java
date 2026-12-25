@@ -1223,16 +1223,20 @@ public final class WorkspaceFiles {
     }
 
     /**
-     * Remove an agent's on-disk workspace directory, best-effort. Called from the
-     * deletion cascade after DB state is clean, so a failed delete leaves the
-     * filesystem in a recoverable state (logged, not thrown).
+     * Remove {@code dir}, the workspace of deleted agent {@code agentName}, best-effort: a failure is logged, not
+     * thrown. Called once the delete has committed, which frees the name: an agent that has it again by now keeps the
+     * folder, whose files it already uses.
      */
-    static void deleteWorkspaceDirectory(String agentName) {
-        var dir = workspacePath(agentName);
+    static void deleteWorkspaceDirectory(String agentName, Path dir) {
         if (!Files.exists(dir)) return;
         try {
+            if (Tx.inOwnTransaction(() -> Agent.count("name = ?1", agentName)) > 0) {
+                EventLogger.info(LOG_CATEGORY, "Kept the workspace of deleted agent %s: a new agent has its name"
+                        .formatted(agentName));
+                return;
+            }
             deleteRecursively(dir);
-        } catch (IOException | UncheckedIOException e) {
+        } catch (IOException | RuntimeException e) {
             EventLogger.warn(LOG_CATEGORY, "Failed to remove workspace for deleted agent %s: %s"
                     .formatted(agentName, e.getMessage()));
         } finally {

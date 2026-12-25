@@ -29,6 +29,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -46,7 +47,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -116,6 +119,8 @@ public final class ToolImages {
     private static final Set<String> NAMED_SUBTYPES = Set.of("png", "jpeg", "gif", "bmp", "tiff", "webp", "svg", "avif",
             "heic", "heif", "jxl");
     private static final AtomicLong SEQUENCE = new AtomicLong();
+    /** One write at a time in a workspace: a refused one removes the folders it made, which another could be using. */
+    private static final ConcurrentHashMap<Path, ReentrantLock> WRITE_LOCKS = new ConcurrentHashMap<>();
     /**
      * Each message {@link #weave} built with pixels, by instance, and the same round as captions: a fallback without
      * vision is sent those in its place ({@link #withCaptions}).
@@ -300,10 +305,11 @@ public final class ToolImages {
      * making the folder first. The workspace and the folder are each opened relative to the one above and never through
      * a link, and the file is made through the folder's handle: a command in the workspace that swaps a link in at the
      * folder's name, even after the folder is made, leads the write nowhere outside it, as JClaw writes unfenced. A file
-     * named for a conversation or a task run that is gone by the time it is written is deleted again: a turn runs on
-     * past its conversation's delete, and a fire until its next check after its task's, while the deletion's sweep has
-     * already passed. Call it with no transaction open: that check's read joins an open one, and a read failing there
-     * would mark the caller's transaction rollback-only.
+     * named for a conversation or a task run that is gone by the time it is written is deleted again, and so are the
+     * folders this made for it: a turn runs on past its conversation's delete, and a fire until its next check after
+     * its task's, while the deletion's sweep has already passed. That check reads in a transaction of its own, so a
+     * conversation or a run the caller has not committed counts as gone. Call it with no transaction open: it waits for
+     * another write in the same workspace, whose check needs a connection the caller could be holding.
      *
      * @throws IOException when it cannot be written; when {@code file} is not a name directly in {@link #FOLDER}; when a
      *                     link, or a file of any kind, is at the workspace's, the folder's or the file's name; when the
@@ -321,21 +327,34 @@ public final class ToolImages {
         } catch (SecurityException e) {
             throw new IOException(e.getMessage(), e);
         }
+        var lock = WRITE_LOCKS.computeIfAbsent(workspace, _ -> new ReentrantLock());
+        lock.lock();
+        try {
+            writeAndRecheck(agentName, workspace, file, Path.of(name), bytes);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private static void writeAndRecheck(String agentName, Path workspace, String file, Path path, byte[] bytes)
+            throws IOException {
+        var madeWorkspace = !Files.exists(workspace, LinkOption.NOFOLLOW_LINKS);
+        var madeFolder = !Files.exists(workspace.resolve(FOLDER), LinkOption.NOFOLLOW_LINKS);
         // A SecureDirectoryStream cannot make a folder; opening it below refuses a link or a FIFO put here after this.
         Files.createDirectories(workspace.resolve(FOLDER));
         try (var folder = openFolder(workspace)) {
-            var path = Path.of(name);
             try (var channel = folder.newByteChannel(path, Set.of(StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS))) {
                 var buffer = ByteBuffer.wrap(bytes);
                 while (buffer.hasRemaining()) channel.write(buffer);
             }
             // Read after the write: a deletion that commits before the read leaves nothing to find, and one that
-            // commits after it sweeps the folder once committed, finding the file.
+            // commits after it sweeps the folder, or removes the workspace, once committed, finding the file.
             for (var takenIn : TakenIn.values()) {
-                var id = takenIn.idOf(name);
+                var id = takenIn.idOf(path.toString());
                 if (id != null && gone(agentName, file, takenIn, id)) {
                     deleteRegularFile(folder, path);
+                    removeEmptyFolders(agentName, workspace, madeFolder, madeWorkspace);
                     throw new IOException("its " + takenIn.noun + " was deleted");
                 }
             }
@@ -348,7 +367,7 @@ public final class ToolImages {
      */
     private static boolean gone(String agentName, String file, TakenIn takenIn, long id) {
         try {
-            return Tx.run(() -> switch (takenIn) {
+            return Tx.inOwnTransaction(() -> switch (takenIn) {
                 case CONVERSATION -> Conversation.count("id = ?1", id);
                 case TASK_RUN -> TaskRun.count("id = ?1", id);
             }) == 0;
@@ -356,6 +375,37 @@ public final class ToolImages {
             EventLogger.warn("tool", agentName, null, "Could not read whether %s %d still exists, so %s is kept: %s"
                     .formatted(takenIn.noun, id, file, e.getMessage()));
             return false;
+        }
+    }
+
+    /**
+     * Removes the folders a refused write made, each only while empty and through the folder above it. Once no agent
+     * has the workspace's name both go, whichever write made them: the agent's delete leaves them behind when this
+     * write's file lands in {@link #FOLDER} while the delete is removing it.
+     */
+    private static void removeEmptyFolders(String agentName, Path workspace, boolean madeFolder, boolean madeWorkspace) {
+        try (var above = openAbove(workspace)) {
+            var name = workspace.getFileName();
+            var takeWorkspace = madeWorkspace
+                    || Tx.inOwnTransaction(() -> Agent.count("name = ?1", name.toString())) == 0;
+            if (!madeFolder && !takeWorkspace) return;
+            try (var opened = openSubfolder(above, name)) {
+                deleteIfEmpty(opened, Path.of(FOLDER));
+            }
+            if (takeWorkspace) deleteIfEmpty(above, name);
+        } catch (NoSuchFileException _) {
+            // The agent's delete removed the workspace first.
+        } catch (IOException | RuntimeException e) {
+            EventLogger.warn("tool", agentName, null, "The folders of an image not kept were not removed from %s: %s"
+                    .formatted(workspace.getFileName(), e.getMessage()));
+        }
+    }
+
+    private static void deleteIfEmpty(SecureDirectoryStream<Path> above, Path name) throws IOException {
+        try {
+            above.deleteDirectory(name);
+        } catch (DirectoryNotEmptyException | NoSuchFileException _) {
+            // Another image is in it, or the agent's delete took it first.
         }
     }
 
@@ -464,7 +514,8 @@ public final class ToolImages {
      * {@link #FOLDER} of {@code workspace}, the workspace and the folder each opened relative to the one above and never
      * through a link, and only once the handle above reads it as a folder: an open of a FIFO waits for a writer in
      * native code, where no cancel reaches. The JDK exposes no {@code O_DIRECTORY} or {@code O_NONBLOCK} for this open,
-     * so a FIFO swapped in during the few microseconds between that read and the open still holds it.
+     * so a FIFO swapped in during the few microseconds between that read and the open still holds it, and every later
+     * {@link #write} in the workspace behind it.
      *
      * @throws NoSuchFileException when the workspace or the folder is absent
      * @throws IOException         when the file system cannot open a folder relative to another, or a link or a file of
@@ -472,19 +523,21 @@ public final class ToolImages {
      */
     @MustBeClosed
     private static SecureDirectoryStream<Path> openFolder(Path workspace) throws IOException {
+        try (var above = openAbove(workspace);
+             var opened = openSubfolder(above, workspace.getFileName())) {
+            return openSubfolder(opened, Path.of(FOLDER));
+        }
+    }
+
+    /** The folder {@code workspace} is in. */
+    @MustBeClosed
+    private static SecureDirectoryStream<Path> openAbove(Path workspace) throws IOException {
         var root = workspace.getParent();
-        var workspaceName = workspace.getFileName();
-        if (root == null || workspaceName == null) {
-            throw new IOException("the workspace " + workspace + " has no folder above it");
-        }
-        try (var above = Files.newDirectoryStream(root)) {
-            if (!(above instanceof SecureDirectoryStream<Path> secureRoot)) {
-                throw new IOException("this file system cannot open a folder without following a link at its name");
-            }
-            try (var opened = openSubfolder(secureRoot, workspaceName)) {
-                return openSubfolder(opened, Path.of(FOLDER));
-            }
-        }
+        if (root == null) throw new IOException("the workspace " + workspace + " has no folder above it");
+        var above = Files.newDirectoryStream(root);
+        if (above instanceof SecureDirectoryStream<Path> secure) return secure;
+        above.close();
+        throw new IOException("this file system cannot open a folder without following a link at its name");
     }
 
     @MustBeClosed

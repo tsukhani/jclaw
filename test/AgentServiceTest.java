@@ -7,6 +7,7 @@ import models.Task;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
@@ -302,8 +303,10 @@ class AgentServiceTest extends TransactionalUnitTest {
                 "agent tool configs must cascade");
         assertEquals(0L, Agent.count("id = ?1", agentId),
                 "agent row itself must be deleted");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
         assertFalse(Files.exists(workspaceDir),
-                "workspace dir must be removed after delete");
+                "workspace dir must be removed once the delete commits");
     }
 
     @Test

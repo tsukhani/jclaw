@@ -49,6 +49,7 @@ import java.util.regex.Pattern;
  * JF-862: deleting a task while one of its fires is going stops that fire at its next check once the delete commits,
  * unless the fire deleted its own task, and no picture the fire saves after the delete stays in the agent's workspace,
  * even one its tool was already taking. JF-885: deleting the task's agent, or an agent above it, stops the fire too.
+ * JF-944: nor does such a picture make the deleted agent's workspace again.
  */
 class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
@@ -288,6 +289,22 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         assertFalse(Files.exists(workspace), "the deleted agent's workspace was made again");
         assertEquals(List.of(cancelLine(run.get()) + "canceled: its task was deleted"),
                 logged.stream().map(EventLogger.Captured::message).toList());
+    }
+
+    @Test
+    void aPictureTheToolTakesAfterTheApiDeletedItsAgentIsRefusedAndDoesNotMakeTheWorkspaceAgain() throws Exception {
+        var task = task();
+        var workspace = AgentService.workspacePath(agent.name);
+        var fire = fire(task);
+        runOnceTheToolIsTakingAPicture(task);
+
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+        assertFalse(Files.exists(workspace), "the delete left the workspace");
+        released.countDown();
+        fire.finish();
+
+        assertEquals(List.of(NOT_SAVED, "screenshot not saved: its task run was deleted"), toolHeard);
+        assertFalse(Files.exists(workspace), "the deleted agent's workspace was made again");
     }
 
     @Test

@@ -4,6 +4,7 @@ import models.Agent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import services.AgentService;
 import services.ChromeBridgePolicy;
 import services.ConfigService;
@@ -360,6 +361,9 @@ class ChromeControlToolTest extends TransactionalUnitTest {
             var fake = onAllowedTab("screenshot", "{\"url\":\"https://example.com/\",\"data\":\""
                     + java.util.Base64.getEncoder().encodeToString(png) + "\"}");
             var conversation = services.ConversationService.create(agent, "web", "peer").id;
+            // The write looks for the conversation in a transaction of its own, which reads only what is committed.
+            JPA.em().getTransaction().commit();
+            JPA.em().getTransaction().begin();
             var file = "tool-images/screenshot-1700000000000-c" + conversation + ".png";
             ChromeBridgeFixture.with(fake, () -> {
                 var clock = java.time.Clock.fixed(java.time.Instant.ofEpochMilli(1_700_000_000_000L), java.time.ZoneOffset.UTC);
@@ -470,10 +474,8 @@ class ChromeControlToolTest extends TransactionalUnitTest {
 
                 assertEquals("Error: the screenshot could not be saved.", result.text());
                 assertEquals(List.of(), result.modelImages());
-                try (var left = java.nio.file.Files.list(
-                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER))) {
-                    assertEquals(List.of(), left.toList());
-                }
+                assertFalse(java.nio.file.Files.exists(
+                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER)));
             });
         } finally {
             AgentService.delete(agent);
@@ -493,10 +495,8 @@ class ChromeControlToolTest extends TransactionalUnitTest {
 
                 assertEquals("Error: the screenshot could not be saved.", result.text());
                 assertEquals(List.of(), result.modelImages());
-                try (var left = java.nio.file.Files.list(
-                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER))) {
-                    assertEquals(List.of(), left.toList());
-                }
+                assertFalse(java.nio.file.Files.exists(
+                        AgentService.workspacePath(agent.name).resolve(agents.ToolImages.FOLDER)));
             });
         } finally {
             AgentService.delete(agent);

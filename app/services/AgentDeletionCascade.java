@@ -72,7 +72,7 @@ public final class AgentDeletionCascade {
      * <p>What lives outside the FK graph is cleaned up by an explicit walk over the
      * subtree, since {@code ON DELETE CASCADE} governs only rows in FK-linked tables:
      * <ul>
-     *   <li>the on-disk workspace directory of each agent;</li>
+     *   <li>the on-disk workspace directory of each agent, once the delete commits;</li>
      *   <li>{@code agent.{name}.*} config rows (keyed by a string LIKE, not an FK);</li>
      *   <li>Lucene index docs for each agent's memories — an external store the DB
      *       cascade of the memory rows themselves cannot reach, so deletion is
@@ -94,8 +94,9 @@ public final class AgentDeletionCascade {
      *       takes, another agent's child of one included, once the delete commits.</li>
      * </ul>
      *
-     * <p>Workspace directories are removed last, after DB state is clean, so a
-     * failed delete leaves the filesystem in a recoverable state.
+     * <p>Workspace directories go only once the delete has committed: a delete that rolls back keeps them, and a tool
+     * still running for the agent reads its conversation as there until then, so what it saves goes with them. A crash
+     * between the commit and the removal leaves them on disk.
      *
      * @param agent the agent to delete (must have a persisted id)
      */
@@ -168,7 +169,7 @@ public final class AgentDeletionCascade {
         Tx.afterCommit(() -> evictCascaded(cache, subtreeIds));
 
         // What the subtree's commands left running goes with it: by conversation where it shares a root's
-        // workspace, and everything in a root's own workspace, which is removed below with its files.
+        // workspace, and everything in a root's own workspace, which goes with its files once this commits.
         BackgroundProcesses.stopForConversations(workspaces, conversationIds);
         rootWorkspaces.forEach(BackgroundProcesses::stopAll);
         // A hand-off child's agent survives the delete, so a rollback must leave its commands running.
@@ -180,10 +181,13 @@ public final class AgentDeletionCascade {
         // Requests the operator paused in Chat's Queue never drain, so they would wait in memory until a restart.
         Tx.afterCommit(() -> ConversationQueue.forgetDeleted(deletedConversationIds));
 
-        // Workspace dirs last, after DB state is clean. One per subtree node.
         for (var name : names) {
-            WorkspaceFiles.deleteWorkspaceDirectory(name);
-            EventLogger.info(LOG_CATEGORY, name, null, "Agent deleted");
+            // Resolved with the rows gone, so a subagent's name leads to a folder of that name, never to its root's.
+            var folder = WorkspaceFiles.workspacePath(name);
+            Tx.afterCommit(() -> {
+                WorkspaceFiles.deleteWorkspaceDirectory(name, folder);
+                EventLogger.info(LOG_CATEGORY, name, null, "Agent deleted");
+            });
         }
     }
 

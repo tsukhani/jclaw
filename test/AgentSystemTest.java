@@ -6,6 +6,7 @@ import models.Config;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
@@ -685,7 +686,9 @@ class AgentSystemTest extends TransactionalUnitTest {
         assertEquals(0L, models.TaskRunMessage.count("taskRun.id = ?1", runId));
         assertNull(ConfigService.get("agent.delete-agent.shell.bypassAllowlist"));
         assertNull(ConfigService.get("agent.delete-agent.queue.mode"));
-        assertFalse(Files.exists(workspace), "workspace directory should be removed");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        assertFalse(Files.exists(workspace), "workspace directory should be removed once the delete commits");
     }
 
     @Test
@@ -744,7 +747,9 @@ class AgentSystemTest extends TransactionalUnitTest {
         // Out-of-band cleanup reached the descendant.
         assertNull(ConfigService.get("agent.subtree-child.shell.bypassAllowlist"),
                 "descendant config keys must be purged");
-        assertFalse(Files.exists(childWorkspace), "descendant workspace must be removed");
+        JPA.em().getTransaction().commit();
+        JPA.em().getTransaction().begin();
+        assertFalse(Files.exists(childWorkspace), "descendant workspace must be removed once the delete commits");
     }
 
     @Test

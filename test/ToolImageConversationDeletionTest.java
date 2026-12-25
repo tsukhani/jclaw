@@ -6,6 +6,7 @@ import models.ChannelType;
 import models.Conversation;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
@@ -17,10 +18,14 @@ import services.Tx;
 import utils.AppClock;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -28,18 +33,25 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
  * JF-848: an image a tool saved goes when the conversation whose turn saved it is deleted, by every route that deletes
- * one, and at no other time. JF-865: one saved after its conversation was deleted is not kept.
+ * one, and at no other time. JF-865: one saved after its conversation was deleted is not kept. JF-944: nor are the
+ * folders it made, a deleted agent's workspace among them.
  */
 class ToolImageConversationDeletionTest extends FunctionalTest {
 
     /** A distinct millisecond for each screenshot, so two never share a name. */
     private static final AtomicLong SHOT_TIME = new AtomicLong(1_700_000_000_000L);
+
+    private static final int RACED_IMAGES = 300;
 
     private final List<String> agentNames = new ArrayList<>();
 
@@ -101,9 +113,7 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
     @Test
     void deletingAConversationDeletesTheImagesOfTheSubagentConversationsUnderIt() throws IOException {
         var root = agent();
-        var subagent = Tx.run(() -> AgentService.create("jf848-sub-" + suffix(), "openrouter", "gpt-4.1", null, null,
-                false, Agent.findById(root.id)));
-        agentNames.add(subagent.name);
+        var subagent = subagentOf(root);
         var parent = conversation(root, "web");
         var child = childConversation(subagent, parent);
         var kept = conversation(root, "web");
@@ -262,7 +272,166 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         var refused = assertThrows(IOException.class, () -> ToolImages.write(agent.name, file, png));
 
         assertEquals("its conversation was deleted", refused.getMessage());
+        var workspace = AgentService.workspacePath(agent.name);
+        assertFalse(Files.exists(workspace.resolve(ToolImages.FOLDER)), "the refused write left the folder it made");
+        assertTrue(Files.exists(workspace.resolve("AGENT.md")), "the agent is still there, and so is its workspace");
+    }
+
+    @Test
+    void aRefusedScreenshotKeepsTheFolderItFoundInALiveAgentsWorkspace() throws IOException {
+        var agent = agent();
+        var folder = Files.createDirectory(AgentService.workspacePath(agent.name).resolve(ToolImages.FOLDER));
+        var file = fileOfADeletedConversation(agent);
+
+        assertRefused(agent.name, file);
+
         assertEquals(List.of(), filesIn(agent));
+        assertTrue(Files.isDirectory(folder), "the write did not make this folder");
+    }
+
+    @Test
+    void aRefusedScreenshotTakesBackTheWholeWorkspaceItMadeForALiveAgent() throws IOException {
+        var agent = agent();
+        var file = fileOfADeletedConversation(agent);
+        deleteTree(folderNamed(agent.name));
+
+        assertRefused(agent.name, file);
+
+        assertFalse(Files.exists(folderNamed(agent.name)), "the refused write left the workspace it made");
+    }
+
+    @Test
+    void aRefusalWhoseFoldersCannotBeRemovedStillSaysWhyAndLogsOneWarning() throws IOException {
+        var agent = agent();
+        var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+        var workspace = folderNamed(agent.name);
+        Files.createDirectories(workspace.resolve(ToolImages.FOLDER));
+        try {
+            Files.setPosixFilePermissions(workspace, PosixFilePermissions.fromString("r-xr-xr-x"));
+            // chmod is a no-op for root, whose removal would succeed.
+            Assumptions.assumeTrue(!Files.isWritable(workspace), "chmod r-x not effective; skipping");
+
+            var events = EventLogger.captureForTest(() -> {
+                try {
+                    assertRefused(agent.name, file);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+
+            assertEquals(List.of(), filesIn(agent));
+            assertEquals(List.of(new EventLogger.Captured("WARN", "tool", agent.name, null,
+                    "The folders of an image not kept were not removed from " + agent.name + ": " + ToolImages.FOLDER,
+                    null)), events);
+        } finally {
+            Files.setPosixFilePermissions(workspace, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    @Test
+    void aScreenshotOfADeletedAgentIsRefusedAndMakesNoFolder() throws IOException {
+        var agent = agent();
+        var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+
+        assertRefused(agent.name, file);
+
+        assertFalse(Files.exists(folderNamed(agent.name)), "the deleted agent's workspace was made again");
+    }
+
+    @Test
+    void aScreenshotOfASubagentDeletedWithItsParentMakesNoFolderOfTheSubagentsName() throws IOException {
+        var root = agent();
+        var subagent = subagentOf(root);
+        var file = ToolContext.withConversation(conversation(subagent, "subagent"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + root.id));
+
+        assertRefused(subagent.name, file);
+
+        assertFalse(Files.exists(folderNamed(subagent.name)), "a workspace was made for the deleted subagent");
+        assertFalse(Files.exists(folderNamed(root.name)), "the deleted root's workspace was made again");
+    }
+
+    /** What an image written while the agent's delete is removing its workspace keeps there. */
+    @Test
+    void aRefusedScreenshotOfADeletedAgentTakesTheEmptyFoldersItFound() throws IOException {
+        var agent = agent();
+        var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+        Files.createDirectories(folderNamed(agent.name).resolve(ToolImages.FOLDER));
+
+        assertRefused(agent.name, file);
+
+        assertFalse(Files.exists(folderNamed(agent.name)), "the deleted agent's empty workspace stayed");
+    }
+
+    @Test
+    void aRefusedScreenshotOfADeletedAgentLeavesAFolderThatStillHoldsAnotherFile() throws IOException {
+        var agent = agent();
+        var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+        var folder = Files.createDirectories(folderNamed(agent.name).resolve(ToolImages.FOLDER));
+        Files.writeString(folder.resolve("other.png"), "another write's");
+
+        assertRefused(agent.name, file);
+
+        assertEquals(List.of(ToolImages.FOLDER + "/other.png"), filesIn(agent));
+    }
+
+    /** A refused write removes the folder it made, which must not be the one a write beside it is about to use. */
+    @Test
+    void imagesOfALiveConversationAreAllSavedBesideRefusedOnesInTheSameWorkspace() throws Exception {
+        var agent = agent();
+        var live = conversation(agent, "web");
+        var refusedFile = fileOfADeletedConversation(agent);
+        var workspace = AgentService.workspacePath(agent.name);
+        var png = ToolImagesTest.png(4, 3);
+        var stop = new AtomicBoolean();
+        var refusals = new AtomicInteger();
+        var refusing = Thread.ofPlatform().start(() -> {
+            while (!stop.get()) {
+                try {
+                    ToolImages.write(agent.name, refusedFile, png);
+                } catch (IOException _) {
+                    refusals.incrementAndGet();
+                }
+            }
+        });
+        try {
+            for (var i = 0; i < RACED_IMAGES; i++) {
+                Files.delete(workspace.resolve(savedImage(agent, live)));
+                try {
+                    Files.delete(workspace.resolve(ToolImages.FOLDER));
+                } catch (DirectoryNotEmptyException | NoSuchFileException _) {
+                    // The other thread's file is in it, or that thread took it back.
+                }
+            }
+        } finally {
+            stop.set(true);
+            refusing.join();
+        }
+        assertTrue(refusals.get() > 0, "no refused write ran beside the others");
+    }
+
+    @Test
+    void anImageSavedBeforeItsAgentsDeleteCommitsGoesWithTheWorkspaceOnceItDoes() {
+        var agent = agent();
+        var conversation = conversation(agent, "web");
+        var workspace = AgentService.workspacePath(agent.name);
+
+        var saved = Tx.run(() -> {
+            AgentService.delete(Agent.findById(agent.id));
+            // On a thread of its own, as a tool saves one: it still reads the conversation the delete has not committed.
+            var save = new FutureTask<>(() -> savedImage(agent, conversation));
+            Thread.ofVirtual().start(save);
+            var file = save.get(30, TimeUnit.SECONDS);
+            assertTrue(Files.exists(workspace.resolve(file)), "the delete can still roll back, so the image is kept");
+            return file;
+        });
+
+        assertFalse(Files.exists(workspace.resolve(saved)), "the image outlived its agent");
+        assertFalse(Files.exists(workspace), "the image's write left the deleted agent's workspace");
     }
 
     // --- helpers ---
@@ -275,6 +444,32 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
 
     private static String suffix() {
         return UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private Agent subagentOf(Agent root) {
+        var subagent = Tx.run(() -> AgentService.create("jf848-sub-" + suffix(), "openrouter", "gpt-4.1", null, null,
+                false, Agent.findById(root.id)));
+        agentNames.add(subagent.name);
+        return subagent;
+    }
+
+    /** The name a screenshot took in a turn of {@code agent}'s whose conversation has been deleted since. */
+    private static String fileOfADeletedConversation(Agent agent) {
+        var gone = conversation(agent, "web");
+        var file = ToolContext.withConversation(gone, ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/conversations/" + gone));
+        return file;
+    }
+
+    private static void assertRefused(String agentName, String file) throws IOException {
+        var png = ToolImagesTest.png(4, 3);
+        var refused = assertThrows(IOException.class, () -> ToolImages.write(agentName, file, png));
+        assertEquals("its conversation was deleted", refused.getMessage());
+    }
+
+    /** The folder {@code name} in the workspace root, whichever agent {@code AgentService.workspacePath} leads to. */
+    private static Path folderNamed(String name) {
+        return AgentService.workspaceRoot().resolve(name);
     }
 
     private static Long conversation(Agent agent, String channel) {
