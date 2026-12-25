@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import services.AgentService;
 import services.AtomicDirSwap;
+import services.AttachmentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
 import services.transcription.FfmpegProcess;
@@ -126,7 +127,7 @@ public final class FrameSampler {
      * Probe the attachment's duration, compute the duration-aware frame count, and
      * extract that many evenly-spaced frames. The high-level entry point the video
      * dispatcher (JCLAW-224) calls; resolves the on-disk path the same way the
-     * transcription pipeline does ({@code workspaceRoot().resolve(storagePath)}).
+     * transcription pipeline does ({@link AttachmentService#storedFile}).
      */
     public static SampleResult sample(MessageAttachment video) {
         return sample(video, Integer.MAX_VALUE);
@@ -142,7 +143,7 @@ public final class FrameSampler {
     public static SampleResult sample(MessageAttachment video, int maxFrames) {
         if (video == null) throw new FrameSamplingException("attachment is null");
         requireFfmpeg();
-        var path = AgentService.workspaceRoot().resolve(video.storagePath);
+        var path = AttachmentService.storedFile(video);
         if (!Files.isReadable(path)) {
             throw new FrameSamplingException("video file is not readable: " + path);
         }

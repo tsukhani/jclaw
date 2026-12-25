@@ -348,12 +348,20 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         props.put(ARG_TASKS, Map.of(SchemaKeys.TYPE, SchemaKeys.ARRAY,
                 SchemaKeys.ITEMS, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING),
                 SchemaKeys.DESCRIPTION,
-                "BATCH FAN-OUT: an array of task strings (or {task, label} objects) to run as async subagents IN PARALLEL "
-                        + "from one call (provide this INSTEAD of 'task'). Returns {run_ids:[...]} "
+                "BATCH FAN-OUT: an array of task strings (or {task, label, attachments} objects) to run as async "
+                        + "subagents IN PARALLEL from one call (provide this INSTEAD of 'task'). Returns {run_ids:[...]} "
                         + "immediately; collect them all with ONE subagent_yield using runIds (or "
                         + "all=true). Session mode only."));
         props.put(FIELD_LABEL, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION, "Optional short display name for the spawn"));
+        props.put(SubagentAttachments.ARG_ATTACHMENTS, Map.of(SchemaKeys.TYPE, SchemaKeys.ARRAY,
+                SchemaKeys.ITEMS, Map.of(SchemaKeys.TYPE, SchemaKeys.STRING),
+                SchemaKeys.DESCRIPTION,
+                "Images, audio or video the child must see or hear itself: a path or a description in 'task' gives it no "
+                        + "picture. Each entry is an attachment of this conversation, by its id or its attachments/... "
+                        + "path, or the path of a file in your workspace. If one cannot be delivered, no child starts. "
+                        + "With 'tasks' every child gets them, except one whose object has its own 'attachments', which "
+                        + "gets only those. Only with mode=\"session\" and runtime=\"native\"."));
         props.put("mode", Map.of(SchemaKeys.TYPE, SchemaKeys.STRING,
                 SchemaKeys.DESCRIPTION,
                 "Spawn mode: \"session\" (default) creates a child Conversation that "
@@ -642,6 +650,11 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // round to an error can lose the run with it.
         final boolean inlineRanAsSession = ToolContext.noParentChat() && MODE_INLINE.equals(requested.resolvedMode());
         final var parsed = inlineRanAsSession ? requested.asSession() : requested;
+        var attachments = SubagentAttachments.named(args);
+        if (attachments.error() != null) return attachments.error();
+        var undeliverable = SubagentAttachments.refusal(attachments.files(), parsed.resolvedMode(),
+                SubagentAcpRunner.isAcpRuntime(args));
+        if (undeliverable != null) return undeliverable;
         var editsJclaw = SubagentAcpRunner.asksToEditJclaw(args);
         var refused = refusalBeforeSpawn(args, parentAgent, parsed, editsJclaw, refusalPrefix);
         if (refused != null) return refused;
@@ -674,10 +687,17 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
             if (failed != null) return failed;
         }
 
-        ChildSetup.Ready ready;
-        switch (setUpChild(args, parentAgent, parentConv, parentTaskRunId, parsed, approval)) {
-            case ChildSetup.NotStarted(var text) -> { return text; }
-            case ChildSetup.Ready written -> ready = written;
+        var staged = SubagentAttachments.stage(parentAgent, parsed.resolvedTask(), attachments.files());
+        if (staged.error() != null) return staged.error();
+        var message = staged.message();
+        ChildSetup.@Nullable Ready ready = null;
+        try {
+            switch (setUpChild(args, parentAgent, parentConv, parentTaskRunId, parsed, approval)) {
+                case ChildSetup.NotStarted(var text) -> { return text; }
+                case ChildSetup.Ready written -> ready = written;
+            }
+        } finally {
+            if (ready == null) message.discardFiles();
         }
         var runId = ready.runId();
 
@@ -689,7 +709,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         }
 
         boolean acpBridged = SubagentAcpRunner.isAcpRuntime(args);
-        var spawn = new Spawn(runId, ready.child(), parentAgent.name, parsed, acpBridged, handOffs);
+        var spawn = new Spawn(runId, ready.child(), parentAgent.name, parsed, message, acpBridged, handOffs);
         if (parsed.asyncRequested()) return dispatchAsync(spawn, parentConv);
         var note = inlineRanAsSession ? INLINE_RAN_AS_SESSION : null;
         return runSyncSpawn(spawn, parentConvIdFinal, note, resultExtras);
@@ -800,7 +820,8 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
 
     /** A child whose run row is written, on its way to running. */
     private record Spawn(Long runId, SubagentChildBootstrap.Bootstrap child, String parentAgentName,
-                         SubagentSpawnArgs parsed, boolean acpBridged, @Nullable AtomicInteger handOffs) {}
+                         SubagentSpawnArgs parsed, ChildMessage message, boolean acpBridged,
+                         @Nullable AtomicInteger handOffs) {}
 
     /**
      * JCLAW-270: an async request dispatches the run to a background VT and returns at once with
@@ -821,7 +842,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // collect its result inline. Chat keeps the announce/resume path.
         if (parentConv == null) {
             return SubagentAsyncRunner.launchAsyncSpawnForTask(runId, child.childAgentId(), child.childConvId(),
-                    parentAgentName, parsed, runIdStr);
+                    parentAgentName, parsed, spawn.message(), runIdStr);
         }
         // JF-168: nothing resumes a subagent's turn, so a background result there would reach no one.
         if (SubagentRegistry.inSubagentTurn()) {
@@ -830,7 +851,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         // JCLAW-1604: an announce reaches the chat unedited, so only a chat the owner reads alone gets one.
         if (DangerousActionGate.ownerReadsAlone(parentConv)) {
             return SubagentAsyncRunner.launchAsyncSpawn(runId, child.childAgentId(), child.childConvId(), parentConv.id,
-                    parentAgentName, parsed, runIdStr);
+                    parentAgentName, parsed, spawn.message(), runIdStr);
         }
         return runSyncSpawn(spawn, parentConv.id, ASYNC_RAN_IN_FOREGROUND, Map.of());
     }
@@ -855,7 +876,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         SyncRunOutcome runOutcome;
         try {
             runOutcome = SubagentSyncRunner.runChildSynchronously(runId, child.childAgentId(), childConvId,
-                    parsed.resolvedTask(), parsed.timeoutSeconds(), inlineMode, spawn.handOffs());
+                    spawn.message(), parsed.timeoutSeconds(), inlineMode, spawn.handOffs());
         } finally {
             if (acpBridged) SubagentChatBridge.clearRunCallbacks(runId);
         }
@@ -907,7 +928,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     private String executeBatch(JsonObject args, Agent parentAgent) {
         var tasksEl = args.get(ARG_TASKS);
         if (!tasksEl.isJsonArray() || tasksEl.getAsJsonArray().isEmpty()) {
-            return "Error: 'tasks' must be a non-empty array of task strings or {task, label} objects.";
+            return "Error: 'tasks' must be a non-empty array of task strings or {task, label, attachments} objects.";
         }
         // Batch is inherently async + session-scoped; inline has no batch semantics.
         var rawMode = SubagentSpawnArgs.optString(args, "mode");
@@ -935,20 +956,29 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         }
         final var acpLaunch = SubagentAcpRunner.isAcpRuntime(args) ? SubagentAcpRunner.resolveAcpLaunch(args) : null;
 
+        var shared = SubagentAttachments.named(args);
+        if (shared.error() != null) return shared.error();
         var specs = new ArrayList<BatchTaskSpec>();
         for (var el : tasksEl.getAsJsonArray()) {
             if (el.isJsonPrimitive()) {
                 var t = el.getAsString();
                 if (t.isBlank()) return "Error: each 'tasks' entry must be a non-blank task.";
-                specs.add(new BatchTaskSpec(t, null));
+                specs.add(new BatchTaskSpec(t, null, shared.files()));
             } else if (el.isJsonObject()) {
                 var o = el.getAsJsonObject();
                 var t = SubagentSpawnArgs.optString(o, "task");
                 if (t == null || t.isBlank()) return "Error: each 'tasks' object must have a non-blank 'task'.";
-                specs.add(new BatchTaskSpec(t, SubagentSpawnArgs.optString(o, FIELD_LABEL)));
+                var own = namesValue(o, SubagentAttachments.ARG_ATTACHMENTS) ? SubagentAttachments.named(o) : shared;
+                if (own.error() != null) return own.error();
+                specs.add(new BatchTaskSpec(t, SubagentSpawnArgs.optString(o, FIELD_LABEL), own.files()));
             } else {
                 return "Error: each 'tasks' entry must be a string or an object.";
             }
+        }
+
+        for (var spec : specs) {
+            var undeliverable = SubagentAttachments.refusal(spec.attachments(), mode, acpLaunch != null);
+            if (undeliverable != null) return undeliverable;
         }
 
         // Breadth cap for the whole fan-out (running + N must fit).
@@ -968,6 +998,16 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         if (parentConv == null && !noParentChat) {
             return "Error: Could not resolve a parent conversation for agent '%s'.".formatted(parentAgent.name);
         }
+        // All of them before any child starts: one that cannot be delivered refuses the whole call, as a bad 'task' does.
+        var children = new ArrayList<BatchChild>();
+        for (var spec : specs) {
+            var staged = SubagentAttachments.stage(parentAgent, spec.task(), spec.attachments());
+            if (staged.error() != null) {
+                children.forEach(child -> child.message().discardFiles());
+                return staged.error();
+            }
+            children.add(new BatchChild(staged.message(), spec.label()));
+        }
         final var parentConvIdFinal = parentConv == null ? null : parentConv.id;
         final var scopeKey = SubagentAsyncRunner.currentScopeKey();
         final var fMode = mode;
@@ -983,8 +1023,9 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
 
         var runIds = new ArrayList<String>();
         var failures = new LinkedHashMap<String, String>();
-        for (var spec : specs) {
-            var perArgs = SubagentSpawnArgs.batchChild(args, spec.task(), spec.label(),
+        for (var child : children) {
+            var message = child.message();
+            var perArgs = SubagentSpawnArgs.batchChild(args, message.task(), child.label(),
                     fMode, fContext, fTimeout);
             var bootstrap = SubagentChildBootstrap.bootstrapChildInTx(parentAgent, parentConv, perArgs, summary);
             var setupError = bootstrap.error();
@@ -993,16 +1034,16 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 // Record the reason against its task so the parent LLM sees which
                 // spawns were skipped and why, and emit an auditable event per skip
                 // (no child/run id yet — bootstrap never got that far).
-                skipChild(failures, spec.task(), parentAgent.name, null, fMode, fContext, setupError);
+                skipChild(failures, message, parentAgent.name, null, fMode, fContext, setupError);
                 continue; // the rest of the fan-out still runs
             }
             Long runId;
             try {
                 runId = SubagentRunStore.insertSubagentRun(parentAgentId, bootstrap.childAgentId(),
-                        parentConvIdFinal, parentTaskRunId, bootstrap.childConvId(), spec.label(), acpLaunch != null);
+                        parentConvIdFinal, parentTaskRunId, bootstrap.childConvId(), child.label(), acpLaunch != null);
             } catch (SubagentRunStore.RunNotRecorded e) {
                 discardChild(parentAgent.name, bootstrap, true, parentConvIdFinal);
-                skipChild(failures, spec.task(), parentAgent.name, bootstrap.childAgentName(), fMode, fContext,
+                skipChild(failures, message, parentAgent.name, bootstrap.childAgentName(), fMode, fContext,
                         setupRefusal(ChildSetupStep.RUN.action, e.failure));
                 continue;
             }
@@ -1012,7 +1053,7 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
                 SubagentAcpRunner.ACP_RUNS.put(runId, acpLaunch);
             }
             SubagentAsyncRunner.dispatchDetachedAsync(runId, bootstrap.childAgentId(), bootstrap.childConvId(),
-                    parentAgent.name, fMode, fContext, fTimeout, spec.task(), scopeKey);
+                    parentAgent.name, fMode, fContext, fTimeout, message, scopeKey);
             runIds.add(String.valueOf(runId));
         }
         var payload = new LinkedHashMap<String, Object>();
@@ -1029,9 +1070,10 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
         return GsonHolder.GSON.toJson(payload, Map.class);
     }
 
-    private static void skipChild(Map<String, String> failures, String task, String parentAgentName,
+    private static void skipChild(Map<String, String> failures, ChildMessage message, String parentAgentName,
                                   @Nullable String childAgentName, String mode, String context, String reason) {
-        failures.put(task, reason);
+        message.discardFiles();
+        failures.put(message.task(), reason);
         EventLogger.recordSubagentError(parentAgentName, childAgentName, null, mode, context, reason);
     }
 
@@ -1090,7 +1132,10 @@ public class SubagentSpawnTool implements ToolRegistry.Tool {
     }
 
     /** JCLAW-498: one entry of a batch fan-out. */
-    private record BatchTaskSpec(String task, @Nullable String label) {}
+    private record BatchTaskSpec(String task, @Nullable String label, List<String> attachments) {}
+
+    /** A {@link BatchTaskSpec} with its files staged, on its way to being set up. */
+    private record BatchChild(ChildMessage message, @Nullable String label) {}
 
     /**
      * JCLAW-809: reject a spawn mode that is not in {@link #ALLOWED_MODES},

@@ -30,6 +30,16 @@ public record MediaSwitches(boolean vision, boolean captions, boolean audio, boo
                 agent.audioEnabled, agent.transcriptionEnabled, agent.videoEnabled, agent.videoInterpretationEnabled);
     }
 
+    /** Gives {@code agent}, which the caller saves, these switches. */
+    public void setOn(Agent agent) {
+        agent.visionEnabled = vision;
+        agent.captionsEnabled = captions;
+        agent.audioEnabled = audio;
+        agent.transcriptionEnabled = transcription;
+        agent.videoEnabled = video;
+        agent.videoInterpretationEnabled = videoInterpretation;
+    }
+
     /** {@code model} as the agent's model is sent media: without each input whose switch is off. */
     public @Nullable ModelInfo applyTo(@Nullable ModelInfo model) {
         return model == null ? null : model.withMedia(vision, audio, video);

@@ -85,6 +85,7 @@ public final class AgentDeletionCascade {
      *   <li>the files {@link KeptSkillFiles} kept from its skills' old copies, outside the workspace;</li>
      *   <li>Hibernate's second-level cache of the rows the cascade deletes ({@link #CASCADE_CACHED_TYPES});</li>
      *   <li>the tool images of each conversation and task run the delete takes;</li>
+     *   <li>the attachments of each conversation the delete takes whose files are in a workspace that stays;</li>
      *   <li>the subtree's task fires running on this JVM, asked to cancel once the delete commits;</li>
      *   <li>the commands the subtree's conversations and root workspaces left running;</li>
      *   <li>the running commands' secret grants, checked once the delete commits;</li>
@@ -124,6 +125,8 @@ public final class AgentDeletionCascade {
         // Every conversation the delete takes, not only those whose workspace goes below: a hand-off child's images
         // are in its own agent's workspace, which stays.
         ToolImageDeletion.deleteAfterCommit(deletedConversationIds);
+        // A subagent's attachments are in its root's workspace, a hand-off's in its own agent's: neither goes below.
+        deleteAttachmentsAfterCommit(em, agent.parentAgent == null ? handOffIds : deletedConversationIds);
         // Only a root's workspace is removed below: a subagent's task runs saved theirs in its root's, which stays.
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
         TaskWriteService.cancelFiresAfterCommit("r.task.agent.id IN :ids", q -> q.setParameter("ids", subtreeIds));
@@ -223,6 +226,15 @@ public final class AgentDeletionCascade {
             }
         }
         return List.copyOf(workspaces);
+    }
+
+    private static void deleteAttachmentsAfterCommit(EntityManager em, List<Long> conversationIds) {
+        for (var chunk : conversationIds.stream().gather(Gatherers.windowFixed(ID_CHUNK_SIZE)).toList()) {
+            for (var row : em.createQuery("SELECT c.id, c.agent.name FROM Conversation c WHERE c.id IN :ids",
+                    Object[].class).setParameter("ids", chunk).getResultList()) {
+                AttachmentService.deleteConversationAttachmentsAfterCommit((String) row[1], (Long) row[0]);
+            }
+        }
     }
 
     private static void evictCascaded(Cache cache, List<Long> subtreeIds) {

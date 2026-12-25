@@ -127,12 +127,12 @@ final class SubagentAsyncRunner {
      *  acknowledgment payload. */
     static String launchAsyncSpawn(Long runId, @Nullable Long childAgentId, @Nullable Long childConvId,
                                    Long parentConvId, String parentAgentName,
-                                   SubagentSpawnArgs parsed, String runIdStr) {
+                                   SubagentSpawnArgs parsed, ChildMessage message, String runIdStr) {
         var outcome = track(runId, currentScopeKey());
         Thread.ofVirtual().name("subagent-async-" + runId).start(() ->
                 runAsyncAndAnnounce(runId, childAgentId, childConvId, parentConvId,
                         parentAgentName, parsed.mode(), parsed.context(), parsed.label(),
-                        parsed.timeoutSeconds(), parsed.resolvedTask(), outcome));
+                        parsed.timeoutSeconds(), message, outcome));
         var asyncPayload = new LinkedHashMap<String, Object>();
         asyncPayload.put(SubagentSpawnTool.FIELD_RUN_ID, runIdStr);
         asyncPayload.put(SubagentSpawnTool.FIELD_CONVERSATION_ID, String.valueOf(childConvId));
@@ -186,18 +186,19 @@ final class SubagentAsyncRunner {
      */
     static void dispatchDetachedAsync(Long runId, @Nullable Long childAgentId, @Nullable Long childConvId,
                                       String parentAgentName, @Nullable String mode, @Nullable String context,
-                                      int timeoutSeconds, String task, @Nullable String scopeKey) {
+                                      int timeoutSeconds, ChildMessage message, @Nullable String scopeKey) {
         var outcomeFuture = track(runId, scopeKey, true);
         Thread.ofVirtual().name("subagent-async-task-" + runId).start(() ->
                 runAsyncDetached(runId, childAgentId, childConvId, parentAgentName,
-                        mode, context, timeoutSeconds, task, outcomeFuture));
+                        mode, context, timeoutSeconds, message, outcomeFuture));
     }
 
     /** JCLAW-497: single async spawn inside a task fire. Returns run_id immediately. */
     static String launchAsyncSpawnForTask(Long runId, @Nullable Long childAgentId, @Nullable Long childConvId,
-                                          String parentAgentName, SubagentSpawnArgs parsed, String runIdStr) {
+                                          String parentAgentName, SubagentSpawnArgs parsed, ChildMessage message,
+                                          String runIdStr) {
         dispatchDetachedAsync(runId, childAgentId, childConvId, parentAgentName,
-                parsed.resolvedMode(), parsed.resolvedContext(), parsed.timeoutSeconds(), parsed.resolvedTask(), currentScopeKey());
+                parsed.resolvedMode(), parsed.resolvedContext(), parsed.timeoutSeconds(), message, currentScopeKey());
         var payload = new LinkedHashMap<String, Object>();
         payload.put(SubagentSpawnTool.FIELD_RUN_ID, runIdStr);
         payload.put(SubagentSpawnTool.FIELD_CONVERSATION_ID, String.valueOf(childConvId));
@@ -214,10 +215,10 @@ final class SubagentAsyncRunner {
     @SuppressWarnings("java:S1181")
     private static void runAsyncDetached(Long runId, @Nullable Long childAgentId, @Nullable Long childConvId,
                                          String parentAgentName, @Nullable String mode, @Nullable String context,
-                                         int timeoutSeconds, String task,
+                                         int timeoutSeconds, ChildMessage message,
                                          CompletableFuture<SyncRunOutcome> outcomeFuture) {
         try {
-            var future = startAsyncChild(runId, childAgentId, childConvId, task);
+            var future = startAsyncChild(runId, childAgentId, childConvId, message);
             SyncRunOutcome outcome;
             try {
                 outcome = awaitAsyncFuture(future, timeoutSeconds,
@@ -412,7 +413,7 @@ final class SubagentAsyncRunner {
                                     @Nullable String mode, @Nullable String context, @Nullable String label,
                                     int timeoutSeconds, String task) {
         runAsyncAndAnnounce(runId, childAgentId, childConvId, parentConvId, parentAgentName,
-                mode, context, label, timeoutSeconds, task, null);
+                mode, context, label, timeoutSeconds, ChildMessage.of(task), null);
     }
 
     /** {@link #runAsyncAndAnnounce(Long, Long, Long, Long, String, String, String, String, int, String)}
@@ -421,9 +422,9 @@ final class SubagentAsyncRunner {
     private static void runAsyncAndAnnounce(Long runId, @Nullable Long childAgentId, @Nullable Long childConvId,
                                             Long parentConvId, String parentAgentName,
                                             @Nullable String mode, @Nullable String context, @Nullable String label,
-                                            int timeoutSeconds, String task,
+                                            int timeoutSeconds, ChildMessage message,
                                             @Nullable CompletableFuture<SyncRunOutcome> collected) {
-        var future = startAsyncChild(runId, childAgentId, childConvId, task);
+        var future = startAsyncChild(runId, childAgentId, childConvId, message);
         SyncRunOutcome outcome;
         try {
             outcome = awaitAsyncFuture(future, timeoutSeconds,
@@ -519,7 +520,7 @@ final class SubagentAsyncRunner {
      */
     @SuppressWarnings("java:S1181")
     private static CompletableFuture<AgentRunner.RunResult> startAsyncChild(
-            Long runId, @Nullable Long childAgentId, @Nullable Long childConvId, String task) {
+            Long runId, @Nullable Long childAgentId, @Nullable Long childConvId, ChildMessage message) {
         var future = new CompletableFuture<AgentRunner.RunResult>();
         SubagentRegistry.register(runId, future);
         Thread.ofVirtual().name("subagent-async-runner-" + runId).start(() -> {
@@ -531,8 +532,9 @@ final class SubagentAsyncRunner {
                             "Subagent rows vanished before AgentRunner.run");
                 }
                 future.complete(SubagentRegistry.callAsRun(runId,
-                        () -> SubagentAcpRunner.executeChildRun(runId, childAgent, childConv, task, false)));
+                        () -> SubagentAcpRunner.executeChildRun(runId, childAgent, childConv, message, false)));
             } catch (Throwable t) {
+                message.discardFiles();
                 future.completeExceptionally(t);
             }
         });

@@ -17,6 +17,7 @@ import org.jspecify.annotations.Nullable;
 import play.Logger;
 import play.Play;
 import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.Tx;
 import services.transcription.AsrModel;
@@ -235,7 +236,7 @@ public class DiarizeAudioTool implements ToolRegistry.Tool {
         var attachment = Tx.run(() -> resolveAttachment(JsonArgs.optString(args, ARG_UUID)));
         if (attachment.error() != null) return attachment.error();
         var att = attachment.resolvedValue();
-        var path = AgentService.workspaceRoot().resolve(att.storagePath);
+        var path = AttachmentService.storedFile(att);
         if (!Files.isRegularFile(path)) {
             return "Error: the audio file for attachment %s is missing from storage.".formatted(att.uuid);
         }

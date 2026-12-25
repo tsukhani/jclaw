@@ -5,6 +5,7 @@ import org.jspecify.annotations.Nullable;
 import services.ConversationService;
 import services.TaskRunRegistry;
 
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -39,11 +40,13 @@ public final class ToolContext {
      * (Stop in chat, a subagent kill), or is null when it has none; {@code turnCancel} is the turn's own cancel flag,
      * which {@link #onCancel} registers against; {@code toolCallId} is the model's id for the call being dispatched;
      * {@code readOutsideBefore} is the conversation's outside-content mark as it stood before the call's tool round
-     * began, null outside a round in a conversation ({@link #readOutsideBeforeCall}).
+     * began, null outside a round in a conversation ({@link #readOutsideBeforeCall}); {@code offeredTools} is the names
+     * of the tools the turn offered its model, null when the dispatch does not say ({@link #offersAnyOf}).
      */
     public record Scope(@Nullable Long conversationId, @Nullable Long requestId, @Nullable Long taskRunId,
                         @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
-                        @Nullable String toolCallId, @Nullable Boolean readOutsideBefore) {}
+                        @Nullable String toolCallId, @Nullable Boolean readOutsideBefore,
+                        @Nullable Set<String> offeredTools) {}
 
     private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
 
@@ -70,7 +73,7 @@ public final class ToolContext {
     public static <T> T withScope(@Nullable Long conversationId, @Nullable Long taskRunId,
                                   @Nullable BooleanSupplier cancel, @Nullable AtomicBoolean turnCancel,
                                   @Nullable String toolCallId, Supplier<T> body) {
-        return withScope(new Scope(conversationId, null, taskRunId, cancel, turnCancel, toolCallId, null), body);
+        return withScope(new Scope(conversationId, null, taskRunId, cancel, turnCancel, toolCallId, null, null), body);
     }
 
     /** Run {@code body} with {@code scope} visible to the accessors below. */
@@ -145,6 +148,13 @@ public final class ToolContext {
         if (s == null || conversationId == null) return true;
         var before = s.readOutsideBefore();
         return before != null ? before : ConversationService.hasReadOutsideContent(conversationId);
+    }
+
+    /** Whether the turn dispatching this tool offered its model one of {@code tools}; false when the dispatch does not say. */
+    public static boolean offersAnyOf(Set<String> tools) {
+        var s = SCOPE.get();
+        var offered = s == null ? null : s.offeredTools();
+        return offered != null && tools.stream().anyMatch(offered::contains);
     }
 
     /** The id the model gave the call being dispatched, or {@code null} outside a dispatch that carries one. */

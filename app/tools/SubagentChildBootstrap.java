@@ -2,6 +2,7 @@ package tools;
 
 import agents.AgentRunner;
 import agents.DangerousActionGate;
+import agents.MediaSwitches;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import llm.ProviderRegistry;
@@ -243,6 +244,9 @@ final class SubagentChildBootstrap {
                             : "Subagent of " + parentAgent.name,
                     /* createWorkspace */ false,
                     parentAgent);
+            // A copy that saw pictures or had audio transcribed against its parent's switches would lift them (JF-1157).
+            MediaSwitches.of(parentAgent).setOn(created);
+            created.save();
         } catch (RuntimeException e) {
             throw new ChildSetupRefused("create child agent", e);
         }

@@ -387,14 +387,30 @@ public final class AttachmentService {
      * a missing directory (no attachments were ever written) is a quiet no-op.
      */
     public static void deleteConversationAttachments(String agentName, long conversationId) {
-        if (agentName == null) return;
-        Path dir;
+        var dir = conversationFolder(agentName, conversationId);
+        if (dir != null) deleteConversationFolder(dir, conversationId);
+    }
+
+    /**
+     * {@link #deleteConversationAttachments} once the caller's transaction commits. The folder is found now, so call it
+     * while the agent's row still leads to the workspace its files are in, a subagent's to its root's.
+     */
+    static void deleteConversationAttachmentsAfterCommit(String agentName, long conversationId) {
+        var dir = conversationFolder(agentName, conversationId);
+        if (dir != null) Tx.afterCommit(() -> deleteConversationFolder(dir, conversationId));
+    }
+
+    private static @Nullable Path conversationFolder(@Nullable String agentName, long conversationId) {
+        if (agentName == null) return null;
         try {
-            dir = AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + conversationId);
+            return AgentService.acquireWorkspacePath(agentName, ATTACHMENTS_DIR + conversationId);
         } catch (SecurityException e) {
             Logger.warn("Refused attachment-dir resolution for conversation %d: %s", conversationId, e.getMessage());
-            return;
+            return null;
         }
+    }
+
+    private static void deleteConversationFolder(Path dir, long conversationId) {
         if (!Files.isDirectory(dir)) return;
         try (var stream = Files.walk(dir)) {
             stream.sorted(Comparator.reverseOrder())
@@ -425,10 +441,20 @@ public final class AttachmentService {
      * agent-name prefix (the workspace root already keys on the agent) and
      * re-validate the remainder through the workspace path guard.
      */
-    static Path resolveOnDisk(MessageAttachment att) {
+    public static Path resolveOnDisk(MessageAttachment att) {
         var agentName = att.message.conversation.agent.name;
         return AgentService.acquireWorkspacePath(
                 agentName, att.storagePath.substring(agentName.length() + 1));
+    }
+
+    /**
+     * Where a finalized attachment's file is, by its {@code storagePath} alone, unguarded. The path names the agent whose
+     * conversation holds it, and a subagent's files are in its root agent's workspace, so that name is no folder of its
+     * own.
+     */
+    public static Path storedFile(MessageAttachment att) {
+        var slash = att.storagePath.indexOf('/');
+        return AgentService.workspacePath(att.storagePath.substring(0, slash)).resolve(att.storagePath.substring(slash + 1));
     }
 
     /**

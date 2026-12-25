@@ -224,7 +224,7 @@ With **vision** off, a video's frames are not sent as pictures: the agent gets t
 
 When the agent cannot view videos at all (video is off or the model has none, and interpretation is off or nothing is set to interpret a video), the note tells it so plainly, and the agent tells the sender it cannot view videos.
 
-Every switch is on for every agent until you turn it off.
+Every switch is on for every agent until you turn it off. A [subagent](/guide#subagents) starts with the switches of the agent that spawned it.
 
 This page is the only place the defaults change. The model picker and Think pill in [Chat](/guide#chat-model-and-thinking-for-this-conversation), and `/model` and `/think` on the other channels (the `/model` switch only from the binding's owner, see [Slash commands](/guide#chat-slash-commands)), override them for one conversation. The agent stays as you set it here.
 

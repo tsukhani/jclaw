@@ -60,7 +60,7 @@ final class SubagentSyncRunner {
      */
     @SuppressWarnings("java:S1181")
     static SyncRunOutcome runChildSynchronously(Long runId, @Nullable Long childAgentId,
-                                                @Nullable Long childConvId, String task,
+                                                @Nullable Long childConvId, ChildMessage message,
                                                 int timeoutSeconds, boolean inlineMode,
                                                 @Nullable AtomicInteger handOffs) {
         var future = new CompletableFuture<AgentRunner.RunResult>();
@@ -74,8 +74,9 @@ final class SubagentSyncRunner {
                             "Subagent rows vanished before AgentRunner.run");
                 }
                 future.complete(SubagentRegistry.callAsRun(runId, handOffs,
-                        () -> SubagentAcpRunner.executeChildRun(runId, childAgent, childConv, task, inlineMode)));
+                        () -> SubagentAcpRunner.executeChildRun(runId, childAgent, childConv, message, inlineMode)));
             } catch (Throwable t) {
+                message.discardFiles();
                 future.completeExceptionally(t);
             }
         });

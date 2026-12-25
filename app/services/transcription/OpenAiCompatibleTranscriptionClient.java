@@ -9,7 +9,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import play.Logger;
-import services.AgentService;
+import services.AttachmentService;
 import services.ConfigService;
 import services.openaicompat.OpenAiCompatibleClientBase;
 import utils.HttpFactories;
@@ -87,7 +87,7 @@ public class OpenAiCompatibleTranscriptionClient extends OpenAiCompatibleClientB
         var model = ConfigService.get("transcription.model");
         if (model == null || model.isBlank()) model = DEFAULT_MODEL;
 
-        var path = AgentService.workspaceRoot().resolve(attachment.storagePath);
+        var path = AttachmentService.storedFile(attachment);
         if (!Files.isRegularFile(path)) {
             throw new TranscriptionException(
                     "attachment file not found on disk: " + path);

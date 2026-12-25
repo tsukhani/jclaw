@@ -2,7 +2,7 @@ package services.transcription;
 
 import models.MessageAttachment;
 import play.Logger;
-import services.AgentService;
+import services.AttachmentService;
 import services.MimeExtensions;
 import tools.HarnessSandbox;
 
@@ -44,7 +44,7 @@ public final class LlmAudio {
 
     /** Prepare an attachment, using/refreshing the sibling MP3 cache. */
     public static Prepared prepare(MessageAttachment att) throws IOException {
-        var path = AgentService.workspaceRoot().resolve(att.storagePath);
+        var path = AttachmentService.storedFile(att);
         return prepare(path, att.mimeType);
     }
 

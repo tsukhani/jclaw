@@ -476,7 +476,11 @@ public final class DangerousActionGate {
      * it. Bound to neither, as for the prompt breakdown, it is the operator's.
      */
     public static boolean guestTurnOfMain(Agent agent, @Nullable Long conversationId) {
-        if (!agent.isMain()) return false;
+        return agent.isMain() && guestTurn(conversationId);
+    }
+
+    /** Whether this turn, whichever agent runs it, is a guest's, decided as {@link #guestTurnOfMain} decides main's. */
+    public static boolean guestTurn(@Nullable Long conversationId) {
         var fire = FIRE.get();
         if (fire != null && (conversationId == null || startedBy(fire, conversationId))) {
             return !AgentRunner.fireOffersOwnerTools(fire.taskRunId());

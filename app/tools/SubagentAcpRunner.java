@@ -242,7 +242,8 @@ final class SubagentAcpRunner {
      * dispatch paths so ACP composes with sync, async, and batch fan-out.
      */
     static AgentRunner.RunResult executeChildRun(Long runId, Agent childAgent,
-                                                 Conversation childConv, String task, boolean inlineMode) {
+                                                 Conversation childConv, ChildMessage message, boolean inlineMode) {
+        var task = message.task();
         var launch = ACP_RUNS.remove(runId);
         if (launch != null) {
             var acpCommand = launch.command();
@@ -315,7 +316,10 @@ final class SubagentAcpRunner {
             return ConversationService.withSubagentRunIdMarker(runId,
                     () -> AgentRunner.runInParentConversation(childAgent, childConv, task));
         }
-        return AgentRunner.run(childAgent, childConv, task);
+        var result = AgentRunner.run(childAgent, childConv, task, message.files());
+        // Stopped before the turn saved its message, it left the files where they were staged.
+        if (result.stopped()) message.discardFiles();
+        return result;
     }
 
     /**

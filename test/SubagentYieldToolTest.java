@@ -1470,8 +1470,11 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
     /** A run as a {@code tasks[]} batch starts it: only a {@code subagent_yield} that collects it hears of its end. */
     private YieldedRun startDetachedRun(String parentName) throws Exception {
+        var messageType = Class.forName("tools.ChildMessage");
+        var messageOf = messageType.getDeclaredMethod("of", String.class);
+        messageOf.setAccessible(true);
         var dispatch = Class.forName("tools.SubagentAsyncRunner").getDeclaredMethod("dispatchDetachedAsync",
-                Long.class, Long.class, Long.class, String.class, String.class, String.class, int.class, String.class,
+                Long.class, Long.class, Long.class, String.class, String.class, String.class, int.class, messageType,
                 String.class);
         dispatch.setAccessible(true);
         return startRun(parentName, SubagentSpawnTool.SUBAGENT_CHANNEL, null,
@@ -1479,7 +1482,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
                 (runId, childAgentId, childConvId, parentConvId) -> {
                     try {
                         dispatch.invoke(null, runId, childAgentId, childConvId, parentName, "session", "fresh", 3600,
-                                "Summarize the deploy logs", "conv:" + parentConvId);
+                                messageOf.invoke(null, "Summarize the deploy logs"), "conv:" + parentConvId);
                     } catch (ReflectiveOperationException e) {
                         throw new IllegalStateException(e);
                     }

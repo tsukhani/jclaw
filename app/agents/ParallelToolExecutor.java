@@ -133,7 +133,7 @@ public final class ParallelToolExecutor {
         // id for task fires) to tools that need it (ccr_retrieve) via
         // ToolContext, set on this tool's own VT.
         var scope = new ToolContext.Scope(conversationId, requestId, taskRunId, cancelled, turnCancel, toolCall.id(),
-                readOutsideBefore);
+                readOutsideBefore, offeredTools);
         var result = ToolContext.withScope(scope, () -> ToolRegistry.executeRich(rawName, rawArgs, agent, offeredTools));
         logResult(agent, displayName, result.text());
         return result;

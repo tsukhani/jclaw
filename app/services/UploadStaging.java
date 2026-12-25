@@ -10,10 +10,12 @@ import utils.WorkspacePathGuard;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import static utils.TikaHolder.TIKA;
@@ -117,11 +119,56 @@ public final class UploadStaging {
     }
 
     /**
+     * What {@link #stageMedia} did: the copy it staged, or why it staged none.
+     *
+     * @param refusal what is wrong with the file, to follow a colon; null when it was staged
+     */
+    public record StagedMedia(AttachmentService.@Nullable Input copy, @Nullable String refusal) {}
+
+    /**
+     * Stages a copy of {@code file}, a regular file the caller has resolved inside a workspace, as an upload named
+     * {@code name} for {@code agentName}, whose turn no browser sent it (JF-1006). Only an image, audio or video by its
+     * own bytes, within the upload limit of its kind.
+     *
+     * @throws IOException when the file cannot be read or copied; no partial copy is left
+     */
+    public static StagedMedia stageMedia(String agentName, Path file, String name) throws IOException {
+        var size = Files.size(file);
+        if (size == 0) return new StagedMedia(null, "the file is empty");
+        var mime = sniffMime(file.toFile(), null);
+        var kind = MessageAttachment.kindForMime(mime);
+        if (MessageAttachment.KIND_FILE.equals(kind)) {
+            return new StagedMedia(null, "it is " + mime + ", and only an image, audio or video can be attached");
+        }
+        var cap = UploadLimits.forKind(kind);
+        if (size > cap) {
+            return new StagedMedia(null, "it is %d bytes, over the limit of %d for %s"
+                    .formatted(size, cap, kind.toLowerCase(Locale.ROOT)));
+        }
+        var safeName = sanitizeFilename(name);
+        var ext = extensionFromFilename(safeName);
+        if (ext.isEmpty()) ext = canonicalExtensionForMime(mime);
+        var uuid = UUID.randomUUID().toString();
+        var stagingDir = AgentService.acquireWorkspacePath(agentName, "attachments/staging");
+        Files.createDirectories(stagingDir);
+        var target = WorkspacePathGuard.acquireContained(stagingDir, uuid + (ext.isEmpty() ? "" : "." + ext));
+        // O_NOFOLLOW: a link put at the name since the caller resolved it is refused rather than followed.
+        try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            Files.copy(in, target);
+        } catch (IOException e) {
+            Files.deleteIfExists(target);
+            throw e;
+        }
+        return new StagedMedia(new AttachmentService.Input(uuid, safeName.isEmpty() ? null : safeName, mime,
+                Files.size(target), kind), null);
+    }
+
+    /**
      * Tika reads file magic bytes — authoritative over the browser-declared
      * Content-Type. The one exception is WebM/Matroska audio-vs-video, resolved by
      * {@link MatroskaTracks#disambiguate}.
      */
-    private static String sniffMime(File f, String browserMime) throws IOException {
+    private static String sniffMime(File f, @Nullable String browserMime) throws IOException {
         var sniffedMime = TIKA.detect(f);
         return MatroskaTracks.disambiguate(sniffedMime, browserMime, f.toPath());
     }
