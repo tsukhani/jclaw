@@ -107,7 +107,8 @@ public final class UpgradeService {
     /**
      * Progress written by the helper, or null when no upgrade has ever run.
      * Mirrors {@code logs/upgrade-status.json} — see {@code upgrade_status} in
-     * jclaw.sh for the phase vocabulary.
+     * jclaw.sh for the phase vocabulary, and {@code upgrade_start_answered} for
+     * {@code started}, which the new release's own start writes over {@code starting}.
      */
     public record Status(@Nullable String phase, int pct, @Nullable String message,
                          @Nullable String fromVersion, @Nullable String toVersion, @Nullable String startedAt) {}
