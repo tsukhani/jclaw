@@ -8,6 +8,8 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -55,5 +57,61 @@ class TranscribeWorkerContractTest extends UnitTest {
                 print("PROBE:" + json.dumps({"av": [d for d in deps if re.match(r"av\\b", d)]}))
                 """);
         assertEquals(List.of("av<19"), strings(out, "av"));
+    }
+
+    /** Where faster-whisper 1.2.1 loads each size JClaw offers ({@code faster_whisper.utils._MODELS}). */
+    private static final Map<String, String> FASTER_WHISPER_REPOS = Map.of(
+            "small", "Systran/faster-whisper-small",
+            "medium", "Systran/faster-whisper-medium",
+            "large-v3", "Systran/faster-whisper-large-v3",
+            "large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo");
+
+    private static Map<String, String> strings(JsonObject out) {
+        var values = new TreeMap<String, String>();
+        out.entrySet().forEach(e -> values.put(e.getKey(), e.getValue().getAsString()));
+        return values;
+    }
+
+    /** Off Apple silicon, prefetch and status look in the repository faster-whisper loads from (JF-1507). */
+    @Test
+    void offAppleSiliconEachSizeReportsTheRepositoryFasterWhisperLoads() throws Exception {
+        var out = probe("""
+                import json, sys
+                sys.path.insert(0, sys.argv[1])
+                import transcribe
+                transcribe.is_apple_silicon = lambda: False
+                sizes = ["small", "medium", "large-v3", "large-v3-turbo"]
+                print("PROBE:" + json.dumps({s: transcribe._engine_repo(s)[1] for s in sizes}))
+                """);
+        assertEquals(new TreeMap<>(FASTER_WHISPER_REPOS), strings(out));
+    }
+
+    /**
+     * The model a transcription loads is the one prefetch fetched and status reports. faster-whisper stands
+     * in as a module that records what WhisperModel was given, and has no GPU.
+     */
+    @Test
+    void offAppleSiliconTheLoadedModelIsTheReportedOne() throws Exception {
+        var out = probe("""
+                import json, sys, types
+                sys.path.insert(0, sys.argv[1])
+                loaded = []
+                class WhisperModel:
+                    def __init__(self, model, device, compute_type):
+                        loaded.append(model)
+                        if device == "cuda":
+                            raise RuntimeError("no GPU here")
+                    def transcribe(self, audio, **kwargs):
+                        return iter([]), None
+                sys.modules["faster_whisper"] = types.SimpleNamespace(WhisperModel=WhisperModel)
+                import transcribe
+                transcribe.is_apple_silicon = lambda: False
+                answer = {}
+                for size in ["small", "medium", "large-v3", "large-v3-turbo"]:
+                    transcribe.run_ct2_cached("clip.wav", size, None)
+                    answer[size] = loaded[-1]
+                print("PROBE:" + json.dumps(answer))
+                """);
+        assertEquals(new TreeMap<>(FASTER_WHISPER_REPOS), strings(out));
     }
 }

@@ -43,6 +43,19 @@ MLX_REPOS = {
     "large-v3": "mlx-community/whisper-large-v3-mlx",
     "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
 }
+# Where faster-whisper loads each size (faster_whisper.utils._MODELS in 1.2.1). Turbo is
+# not Systran's: guessing Systran/faster-whisper-large-v3-turbo, a repo that does not
+# exist, failed its prefetch and read it as never downloaded (JF-1507).
+CT2_REPOS = {
+    "small": "Systran/faster-whisper-small",
+    "medium": "Systran/faster-whisper-medium",
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+}
+
+
+def ct2_repo(size):
+    return CT2_REPOS.get(size, "Systran/faster-whisper-" + size)
 
 
 def is_apple_silicon():
@@ -76,10 +89,10 @@ def run_ct2_cached(audio, size, language):
     model = _CT2_CACHE.get(size)
     if model is None:
         try:
-            model = WhisperModel(size, device="cuda", compute_type="float16")
+            model = WhisperModel(ct2_repo(size), device="cuda", compute_type="float16")
             sys.stderr.write(f"[transcribe] faster-whisper {size} on cuda\n")
         except Exception:  # noqa: BLE001 — no CUDA: int8 CPU
-            model = WhisperModel(size, device="cpu", compute_type="int8")
+            model = WhisperModel(ct2_repo(size), device="cpu", compute_type="int8")
             sys.stderr.write(f"[transcribe] faster-whisper {size} on cpu/int8\n")
         _CT2_CACHE[size] = model
     # JCLAW-635: VAD pre-filter suppresses hallucination on silence/music.
@@ -104,7 +117,7 @@ def _engine_repo(size):
     """The HF repo the HOST engine actually loads for this model size."""
     if is_apple_silicon():
         return "mlx-whisper", MLX_REPOS.get(size, MLX_REPOS["large-v3"])
-    return "faster-whisper", "Systran/faster-whisper-" + size
+    return "faster-whisper", ct2_repo(size)
 
 
 def _cache_dir_bytes(repo):
