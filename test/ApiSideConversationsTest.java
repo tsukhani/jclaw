@@ -1,3 +1,4 @@
+import agents.AgentRunner;
 import agents.SideConversations;
 import agents.ToolContext;
 import agents.ToolImages;
@@ -922,6 +923,52 @@ class ApiSideConversationsTest extends FunctionalTest {
     }
 
     @Test
+    void aSideWhoseFirstTurnCannotStartSaysSoAndIsListedAsFailedUntilItsPromptIsSentAgain() throws Exception {
+        var requests = new CopyOnWriteArrayList<JsonObject>();
+        try (var model = HeldModel.replying(request -> {
+            requests.add(request);
+            return completion(SIDE_REPLY);
+        })) {
+            var chat = seed(model);
+            var parentBefore = transcript(chat.conversationId());
+            var sidesUrl = "/api/conversations/" + chat.conversationId() + "/sides";
+            var sentAt = AppClock.now();
+            JsonObject answer;
+            var unobserve = failingTheRequestSavesOfSidesOf(chat.conversationId());
+            try {
+                answer = json(POST("/api/chat/turn", "application/json", turnBody(chat, "/side " + PROMPT)));
+            } finally {
+                unobserve.run();
+            }
+            var answeredAt = AppClock.now();
+            var sideId = sideOf(chat.conversationId());
+            sides.add(sideId);
+            var listed = jsonArray(GET(sidesUrl));
+
+            var expected = commandAnswer(chat.conversationId(), SideConversations.NOT_STARTED);
+            expected.add("side", startedJson(sideId, PROMPT, false));
+            assertEquals(expected, answer);
+            var at = listed.get(0).getAsJsonObject().get("at").getAsString();
+            var side = new JsonArray();
+            side.add(sideJson(sideId, PROMPT, "failed", at, SideConversations.COULD_NOT_START));
+            assertEquals(side, listed);
+            assertFalse(Instant.parse(at).isBefore(sentAt) || Instant.parse(at).isAfter(answeredAt),
+                    "failed at " + at + ", between " + sentAt + " and " + answeredAt);
+            assertEquals(parentBefore, transcript(sideId), "the side holds the copied rows, without its prompt");
+            assertEquals(parentBefore, transcript(chat.conversationId()), "nothing was written into the parent");
+            assertEquals(List.of(), requests, "no turn called the model");
+
+            var again = json(POST("/api/chat/turn", "application/json",
+                    turnBody(new Seeded(chat.agentId(), sideId), PROMPT)));
+            assertEquals("started", again.get("status").getAsString());
+            AwaitFixture.awaitIdle(sideId);
+            var answered = new JsonArray();
+            answered.add(sideJson(sideId, PROMPT, "answered", lastReplyAt(sideId), null));
+            assertEquals(answered, jsonArray(GET(sidesUrl)));
+        }
+    }
+
+    @Test
     void aSideCopiesOnlyTheParentsLiveSummaryNotOneAResetSetAsideOrOneMergedIntoAnother() throws Exception {
         try (var model = HeldModel.replying(_ -> completion(SIDE_REPLY))) {
             var chat = seed(model);
@@ -1195,6 +1242,19 @@ class ApiSideConversationsTest extends FunctionalTest {
                 .filter(m -> m.get("tool_calls") instanceof JsonArray calls && !calls.isEmpty()
                         || "tool".equals(m.get("role").getAsString()))
                 .count();
+    }
+
+    /**
+     * Fails each turn of a side of {@code parentId} as it comes to save its request, as a database that cannot be written
+     * does, until the handle returned is run.
+     */
+    private static Runnable failingTheRequestSavesOfSidesOf(long parentId) {
+        return AgentRunner.observeRequestSavesForTest(id -> {
+            var sideOf = Tx.run(() -> ConversationService.findById(id).sideOfId);
+            if (sideOf != null && sideOf == parentId) {
+                throw new IllegalStateException("the request could not be saved (test)");
+            }
+        });
     }
 
     /** Starts a side of {@code chat} on {@link #PROMPT} and waits for its first turn to end; the side's id. */

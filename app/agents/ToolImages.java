@@ -132,6 +132,8 @@ public final class ToolImages {
     /** Past {@code db.pool.timeout} in production (5 s), the longest a write that is not stuck waits for its check. */
     private static final Duration LOCK_WAIT = Duration.ofSeconds(10);
     private static final ScopedValue<Duration> LOCK_WAIT_OVERRIDE = ScopedValue.newInstance();
+    private static volatile boolean goneChecksFailForTest;
+    private static volatile boolean nameChecksFailForTest;
     /**
      * Each message {@link #weave} built with pixels, by instance, and the same round as captions: a fallback without
      * vision is sent those in its place ({@link #withCaptions}).
@@ -387,6 +389,19 @@ public final class ToolImages {
         return ScopedValue.where(LOCK_WAIT_OVERRIDE, wait).call(body);
     }
 
+    /**
+     * Test seam: whether each {@link #write}'s look for the conversation or task run its file is named for throws, as
+     * when the database cannot be read. Process-wide, so it reaches a write made on a tool's thread.
+     */
+    public static void failGoneChecksForTest(boolean fail) {
+        goneChecksFailForTest = fail;
+    }
+
+    /** {@link #failGoneChecksForTest}, for a refused write's look for an agent that has the workspace's name. */
+    public static void failNameChecksForTest(boolean fail) {
+        nameChecksFailForTest = fail;
+    }
+
     private static void writeAndRecheck(String agentName, Path workspace, String file, Path path, byte[] bytes)
             throws IOException {
         var madeWorkspace = !Files.exists(workspace, LinkOption.NOFOLLOW_LINKS);
@@ -419,9 +434,12 @@ public final class ToolImages {
      */
     private static boolean gone(String agentName, String file, TakenIn takenIn, long id) {
         try {
-            return Tx.inOwnTransaction(() -> switch (takenIn) {
-                case CONVERSATION -> Conversation.count("id = ?1", id);
-                case TASK_RUN -> TaskRun.count("id = ?1", id);
+            return Tx.inOwnTransaction(() -> {
+                if (goneChecksFailForTest) throw new IllegalStateException("the owner was not looked up (test)");
+                return switch (takenIn) {
+                    case CONVERSATION -> Conversation.count("id = ?1", id);
+                    case TASK_RUN -> TaskRun.count("id = ?1", id);
+                };
             }) == 0;
         } catch (RuntimeException e) {
             EventLogger.warn("tool", agentName, null, "Could not read whether %s %d still exists, so %s is kept: %s"
@@ -438,18 +456,26 @@ public final class ToolImages {
     private static void removeEmptyFolders(String agentName, Path workspace, boolean madeFolder, boolean madeWorkspace) {
         try (var above = openAbove(workspace)) {
             var name = workspace.getFileName();
-            var takeWorkspace = madeWorkspace
-                    || Tx.inOwnTransaction(() -> Agent.count("name = ?1", name.toString())) == 0;
-            if (!madeFolder && !takeWorkspace) return;
-            try (var opened = openSubfolder(above, name)) {
-                deleteIfEmpty(opened, Path.of(FOLDER));
-            }
-            if (takeWorkspace) deleteIfEmpty(above, name);
+            // Ahead of the read, which may fail: this write's own folder goes whichever agent has the name.
+            if (madeFolder) deleteFolderIfEmpty(above, name);
+            var takeWorkspace = madeWorkspace || Tx.inOwnTransaction(() -> {
+                if (nameChecksFailForTest) throw new IllegalStateException("the name was not looked up (test)");
+                return Agent.count("name = ?1", name.toString());
+            }) == 0;
+            if (!takeWorkspace) return;
+            deleteFolderIfEmpty(above, name);
+            deleteIfEmpty(above, name);
         } catch (NoSuchFileException _) {
             // The agent's delete removed the workspace first.
         } catch (IOException | RuntimeException e) {
-            EventLogger.warn("tool", agentName, null, "The folders of an image not kept were not removed from %s: %s"
+            EventLogger.warn("tool", agentName, null, "The folders of an image not kept were not all removed from %s: %s"
                     .formatted(workspace.getFileName(), e.getMessage()));
+        }
+    }
+
+    private static void deleteFolderIfEmpty(SecureDirectoryStream<Path> above, Path workspace) throws IOException {
+        try (var opened = openSubfolder(above, workspace)) {
+            deleteIfEmpty(opened, Path.of(FOLDER));
         }
     }
 

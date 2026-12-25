@@ -72,6 +72,7 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
 
     @AfterEach
     void deleteWorkspaces() throws IOException {
+        ToolImages.failNameChecksForTest(false);
         for (var name : agentNames) deleteTree(AgentService.workspacePath(name));
     }
 
@@ -344,11 +345,50 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
 
             assertEquals(List.of(), filesIn(agent));
             assertEquals(List.of(new EventLogger.Captured("WARN", "tool", agent.name, null,
-                    "The folders of an image not kept were not removed from " + agent.name + ": " + ToolImages.FOLDER,
+                    "The folders of an image not kept were not all removed from " + agent.name + ": " + ToolImages.FOLDER,
                     null)), events);
         } finally {
             Files.setPosixFilePermissions(workspace, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
+    }
+
+    @Test
+    void aRefusalWhoseAgentsNameCannotBeReadStillSaysWhyLogsOneWarningAndKeepsTheFoldersItFound() throws IOException {
+        var agent = agent();
+        var file = fileOfADeletedAgent(agent);
+        var folder = Files.createDirectories(folderNamed(agent.name).resolve(ToolImages.FOLDER));
+
+        var events = refusedWithTheNameUnread(agent.name, file);
+
+        assertEquals(List.of(foldersKept(agent)), events);
+        assertTrue(Files.isDirectory(folder), "the write did not make this folder, and nothing said it may go");
+        assertEquals(List.of(), filesIn(agent));
+    }
+
+    @Test
+    void aRefusalWhoseAgentsNameCannotBeReadTakesBackTheFolderItMadeAndKeepsTheWorkspaceItFound() throws IOException {
+        var agent = agent();
+        var file = fileOfADeletedAgent(agent);
+        var workspace = Files.createDirectory(folderNamed(agent.name));
+
+        var events = refusedWithTheNameUnread(agent.name, file);
+
+        assertEquals(List.of(foldersKept(agent)), events);
+        assertTrue(Files.isDirectory(workspace), "the write did not make this workspace, and nothing said it may go");
+        try (var entries = Files.list(workspace)) {
+            assertEquals(List.of(), entries.toList(), "the refused write left the folder it made");
+        }
+    }
+
+    @Test
+    void aRefusalTakesBackTheWholeWorkspaceItMadeWithoutReadingItsAgentsName() throws IOException {
+        var agent = agent();
+        var file = fileOfADeletedAgent(agent);
+
+        var events = refusedWithTheNameUnread(agent.name, file);
+
+        assertEquals(List.of(), events);
+        assertFalse(Files.exists(folderNamed(agent.name)), "the refused write left the workspace it made");
     }
 
     @Test
@@ -614,6 +654,31 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
         var file = ToolContext.withConversation(gone, ToolImages::screenshotFile);
         assertIsOk(DELETE("/api/conversations/" + gone));
         return file;
+    }
+
+    /** The name a screenshot took in a turn of {@code agent}'s, which has been deleted since with its workspace. */
+    private static String fileOfADeletedAgent(Agent agent) {
+        var file = ToolContext.withConversation(conversation(agent, "web"), ToolImages::screenshotFile);
+        assertIsOk(DELETE("/api/agents/" + agent.id));
+        return file;
+    }
+
+    /** What is logged as {@code file}'s write is refused while no agent's name can be read from the database. */
+    private static List<EventLogger.Captured> refusedWithTheNameUnread(String agentName, String file) {
+        ToolImages.failNameChecksForTest(true);
+        return EventLogger.captureForTest(() -> {
+            try {
+                assertRefused(agentName, file);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        });
+    }
+
+    private static EventLogger.Captured foldersKept(Agent agent) {
+        return new EventLogger.Captured("WARN", "tool", agent.name, null,
+                "The folders of an image not kept were not all removed from " + agent.name
+                        + ": the name was not looked up (test)", null);
     }
 
     private static void assertRefused(String agentName, String file) throws IOException {

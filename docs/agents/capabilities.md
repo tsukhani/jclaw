@@ -130,8 +130,8 @@ wake its parent, once the parent's conversation was found, so a test deletes tha
 `AgentRunner.observeRequestSavesForTest` runs a hook on a streamed turn's thread each time the turn is about to save
 its request, once it has found its conversation and holds its queue, so a test deletes the
 conversation in between (JF-952; listener-based, since the turn runs on a thread of its own),
-`AgentRunner.observeRequestCommitsForTest` one each time the commit of that request has returned, before the turn
-settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one
+`AgentRunner.observeRequestCommitsForTest` one each time the commit of that request has returned or thrown, before the
+turn settles its files, so a test stops the turn in between (JF-1047), and `AgentRunner.observeUnsavedRequestsForTest` one
 each time a turn that did not save its request has settled that request's files, before it releases the conversation,
 so a test stops the turn in between (JF-951), a drain whose read of its conversation failed included (JF-1017).
 `LlmProvider.Fallback.observeRequestBuildsForTest` runs a hook each time a fallback's request is about to be built, so a

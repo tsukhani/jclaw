@@ -823,13 +823,20 @@ final class StreamingAgentRunner {
         boolean saved = false;
         try {
             AgentRunner.requestAboutToBeSaved(conversationId);
-            saved = sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
-            AgentRunner.requestCommitted(conversationId);
+            saved = commitRequest(turn, conversationId, sink);
         } finally {
             if (sink.requestSkipped()) discardStaged(turn);
             else if (!saved) discardUnsaved(turn, conversationId, generation);
         }
         return !sink.requestSkipped();
+    }
+
+    private static boolean commitRequest(TurnRequest turn, Long conversationId, ConversationSink sink) {
+        try {
+            return sink.commit(() -> sink.appendUserMessage(turn.userMessage(), turn.attachments()));
+        } finally {
+            AgentRunner.requestCommitted(conversationId);
+        }
     }
 
     /**

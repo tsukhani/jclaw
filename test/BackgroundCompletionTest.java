@@ -8,6 +8,7 @@ import channels.TelegramChannel;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
+import jakarta.persistence.RollbackException;
 import llm.LlmResilience;
 import llm.LlmTypes.FunctionCall;
 import llm.LlmTypes.ToolCall;
@@ -22,6 +23,7 @@ import models.Task;
 import models.TaskRun;
 import models.TelegramBinding;
 import org.hibernate.Session;
+import org.hibernate.exception.DataException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -765,6 +767,38 @@ class BackgroundCompletionTest extends UnitTest {
         assertEquals(List.of(new EventLogger.Captured("WARN", "agent", null, null,
                 "Notice %d in conversation %d is read where it was saved: database unreachable"
                         .formatted(notice, chat.conversationId()), null)), events);
+    }
+
+    // The move's UPDATE went through, and the transaction it joined then fails at its commit: no transaction of the
+    // take's own is left to end the hold with, so only the caller's end can.
+    @Test
+    void aTakeWhoseTransactionFailsAtItsCommitEndsTheHoldAndLeavesTheNoticeWhereItWasSaved() {
+        var chat = chat("commit-fails");
+        var notice = post(chat, "Scrape job 10 finished: 3 of 3 pages read.");
+        var saved = Tx.run(() -> ((Message) Message.findById(notice)).createdAt);
+        var beforeTheCommit = new ArrayList<Object>();
+        var failure = new AtomicReference<RuntimeException>();
+
+        var events = EventLogger.captureForTest(() -> failure.set(assertThrows(RuntimeException.class,
+                () -> Tx.run(() -> {
+                    beforeTheCommit.add(BackgroundCompletion.callWithTakeHookForTest(() -> {
+                        Conversation conversation = Conversation.findById(chat.conversationId());
+                        // Past the column's 255 characters. The move flushes changed messages alone, so the commit is
+                        // the first to send this to the database.
+                        conversation.peerId = "x".repeat(256);
+                        // As save() marks it, or the fork writes no change of it; save() itself would flush at once.
+                        conversation.willBeSaved = true;
+                    }, () -> take(chat, notice)));
+                    beforeTheCommit.add(BackgroundCompletion.untaken(chat.conversationId()));
+                }))));
+
+        assertEquals(List.of(true, Set.of(notice)), beforeTheCommit, "taken, and held while the move is uncommitted");
+        assertEquals(List.of(), events, "the move itself did not fail");
+        assertEquals(RollbackException.class, failure.get().getClass());
+        assertEquals("22001", assertInstanceOf(DataException.class, failure.get().getCause()).getSQLState(),
+                "the value was too long, as the commit sent it");
+        assertEquals(Set.of(), BackgroundCompletion.untaken(chat.conversationId()), "no longer held");
+        assertEquals(saved, Tx.run(() -> ((Message) Message.findById(notice)).createdAt), "read where it was saved");
     }
 
     // Only a take in the plan's own conversation can move a row the plan read, so only one there has it read again.

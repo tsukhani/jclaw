@@ -1,4 +1,7 @@
 import agents.AgentRunner;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmResilience;
 import llm.ProviderRegistry;
@@ -12,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
+import play.test.FunctionalTest;
 import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
@@ -35,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * JCLAW-1514: a channel message that arrives while its conversation is running a turn is queued, and
+ * JCLAW-1514: a channel message or a chat send that arrives while its conversation is running a turn is queued, and
  * the drained turn must save its staged attachments on the USER row exactly as an unqueued turn does.
  */
 class QueuedAttachmentDrainTest extends TransactionalUnitTest {
@@ -115,6 +119,38 @@ class QueuedAttachmentDrainTest extends TransactionalUnitTest {
         assertTrue(finalized(agent, convo, voice), "the staged file moved into the conversation's directory");
     }
 
+    /** JF-680: {@code POST /api/chat/send} answers its caller at once, and its files wait in staging for the drained turn. */
+    @Test
+    void aChatSendQueuedBehindARunningTurnKeepsItsAttachment() throws Exception {
+        var agent = persistAgent();
+        var convo = persistConversation(agent, "web", "admin");
+        var upload = stage(agent, "sent.txt", "what the page uploaded");
+        AuthFixture.seedAdminPassword("changeme");
+        commit();
+        FunctionalTest.assertIsOk(FunctionalTest.POST("/api/auth/login", "application/json",
+                "{\"username\": \"admin\", \"password\": \"changeme\"}"));
+        hold(agent, convo);
+
+        var response = FunctionalTest.POST("/api/chat/send", "application/json", chatSend(agent, convo, "read this", upload));
+
+        FunctionalTest.assertIsOk(response);
+        var answer = new JsonObject();
+        answer.addProperty("conversationId", convo.id);
+        answer.addProperty("response", QUEUED);
+        answer.addProperty("agentId", agent.id);
+        answer.addProperty("agentName", agent.name);
+        assertEquals(answer, JsonParser.parseString(FunctionalTest.getContent(response)));
+        assertTrue(staged(agent, upload), "the file waits in staging while its message does");
+        assertFalse(finalized(agent, convo, upload));
+        finishOwnerTurn(agent, convo);
+
+        assertEquals(List.of(new UserRow("owner turn", List.of()),
+                        new UserRow("read this", List.of(upload.attachmentId()))),
+                userRows(convo));
+        assertFalse(staged(agent, upload), "the staged file left staging");
+        assertTrue(finalized(agent, convo, upload), "the staged file moved into the conversation's directory");
+    }
+
     @Test
     void aSendersQueuedAttachmentsAreSavedOnOneRowInArrivalOrder() throws Exception {
         var agent = persistAgent();
@@ -169,7 +205,11 @@ class QueuedAttachmentDrainTest extends TransactionalUnitTest {
     }
 
     private Conversation persistConversation(Agent agent) {
-        var convo = ConversationService.create(agent, "telegram", "tg-1514-" + UUID.randomUUID());
+        return persistConversation(agent, "telegram", "tg-1514-" + UUID.randomUUID());
+    }
+
+    private Conversation persistConversation(Agent agent, String channelType, String peerId) {
+        var convo = ConversationService.create(agent, channelType, peerId);
         conversationIds.add(convo.id);
         return convo;
     }
@@ -181,6 +221,23 @@ class QueuedAttachmentDrainTest extends TransactionalUnitTest {
         var bytes = body.getBytes(StandardCharsets.UTF_8);
         Files.write(staging.resolve(id + ".txt"), bytes);
         return new AttachmentService.Input(id, filename, "text/plain", bytes.length, MessageAttachment.KIND_FILE);
+    }
+
+    private static String chatSend(Agent agent, Conversation convo, String text, AttachmentService.Input file) {
+        var attachment = new JsonObject();
+        attachment.addProperty("attachmentId", file.attachmentId());
+        attachment.addProperty("originalFilename", file.originalFilename());
+        attachment.addProperty("mimeType", file.mimeType());
+        attachment.addProperty("sizeBytes", file.sizeBytes());
+        attachment.addProperty("kind", file.kind());
+        var attachments = new JsonArray();
+        attachments.add(attachment);
+        var body = new JsonObject();
+        body.addProperty("agentId", agent.id);
+        body.addProperty("conversationId", convo.id);
+        body.addProperty("message", text);
+        body.add("attachments", attachments);
+        return body.toString();
     }
 
     private static boolean staged(Agent agent, AttachmentService.Input input) {

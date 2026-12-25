@@ -689,6 +689,45 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
         assertEquals(1L, (long) Tx.run(() -> MessageAttachment.count("uuid = ?1", sent.input().attachmentId())));
     }
 
+    /**
+     * The save holds the lock a stop takes, so a stop sent meanwhile lands once the save has failed at the earliest: before
+     * the turn drops the request, as here, or after it, as in the tests above.
+     */
+    @Test
+    void aStopThatLandsBetweenTheRequestsFailedSaveAndItsDropListsItAndKeepsItsUploads() {
+        var agent = agent();
+        var convo = conversation(agent);
+        var missing = unstaged(UUID.randomUUID().toString());
+        var present = upload(convo, "present.txt");
+        var hold = new Hold();
+        observers.add(AgentRunner.observeRequestCommitsForTest(id -> {
+            if (id.equals(convo.id)) hold.hold();
+        }));
+        var ended = new CountDownLatch(1);
+        var stop = new AtomicReference<Http.Response>();
+
+        var errors = EventLogger.captureMatchingForTest(
+                e -> "ERROR".equals(e.level()) && agent.name.equals(e.agentId()), _ -> {
+                    AgentRunner.runStreaming(agent, convo.id, "web", "admin", "A", new AtomicBoolean(), endingOn(ended),
+                            null, List.of(missing.input(), present.input()));
+                    hold.awaitReached();
+                    stop.set(POST("/api/conversations/" + convo.id + "/stop", "application/json", "{}"));
+                    hold.release();
+                    awaitQuietly(ended);
+                    awaitIdle(convo);
+                });
+
+        assertBody(stopped(), stop.get());
+        assertEquals(0, ended.getCount(), "the stopped turn ends");
+        assertEquals(List.of(new EventLogger.Captured("ERROR", "llm", agent.name, "web",
+                "Streaming error: No staged attachment found for id " + missing.input().attachmentId() + " under "
+                        + AgentService.acquireWorkspacePath(agent.name, "attachments/staging"), null)), errors,
+                "test precondition: the save failed, and no stop refused it first");
+        assertEquals(leaves(present), staged(convo));
+        assertEquals(List.of(List.of("A", "file.txt", "present.txt")), Tx.run(() -> InterruptedRequests.list(convo.id))
+                .stream().map(v -> concat(v.text(), v.attachmentNames())).toList());
+    }
+
     // ── A drained request whose read of its conversation fails ──
 
     @Test
@@ -862,8 +901,9 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
             awaitQuietly(released);
         }
 
-        void awaitReached() throws InterruptedException {
-            assertTrue(reached.await(10, TimeUnit.SECONDS), "the turn reached the seam");
+        void awaitReached() {
+            awaitQuietly(reached);
+            assertEquals(0, reached.getCount(), "the turn reached the seam");
         }
 
         void release() {

@@ -1360,8 +1360,8 @@ public class AgentRunner {
 
     /**
      * Test-only: call {@code observer} with the conversation's id on a streamed turn's thread each time the commit of its
-     * request's USER row has returned, saved, refused or skipped, before the turn settles the files staged for it, so a
-     * test can stop the turn in between (JF-1047). Process-global: it hears every turn, so it must keep to the caller's
+     * request's USER row has ended, saved, refused, skipped or failed, before the turn settles the files staged for it, so
+     * a test can stop the turn in between (JF-1047). Process-global: it hears every turn, so it must keep to the caller's
      * own. Returns the handle that removes it.
      */
     public static Runnable observeRequestCommitsForTest(Consumer<Long> observer) {
@@ -1369,7 +1369,7 @@ public class AgentRunner {
         return () -> REQUEST_COMMIT_OBSERVERS.remove(observer);
     }
 
-    /** Tells what {@link #observeRequestCommitsForTest} registered that a turn's commit of its request has returned. */
+    /** Tells what {@link #observeRequestCommitsForTest} registered that a turn's commit of its request has ended. */
     static void requestCommitted(Long conversationId) {
         REQUEST_COMMIT_OBSERVERS.forEach(observer -> observer.accept(conversationId));
     }
