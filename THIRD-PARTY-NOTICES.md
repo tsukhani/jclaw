@@ -107,8 +107,8 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | com.squareup.okhttp3:okhttp | 5.5.1 | Apache-2.0 | below | https://lysine.dev/okhttp/ |
 | com.squareup.okhttp3:okhttp-jvm | 5.5.1 | Apache-2.0 | below | https://lysine.dev/okhttp/ |
 | com.squareup.okhttp3:okhttp-sse | 5.5.1 | Apache-2.0 | below | https://lysine.dev/okhttp/ |
-| com.squareup.okio:okio | 3.18.2 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
-| com.squareup.okio:okio-jvm | 3.18.2 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
+| com.squareup.okio:okio | 3.19.0 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
+| com.squareup.okio:okio-jvm | 3.19.0 | Apache-2.0 | below | https://github.com/lysine-dev/okio/ |
 | com.sun.istack:istack-commons-runtime | 4.2.1 | BSD-3-Clause | below | https://github.com/eclipse-ee4j/jaxb-istack-commons |
 | com.sun.mail:jakarta.mail | 2.0.2 | EPL-2.0 / GPL-2.0-with-classpath-exception / BSD-3-Clause | in the jar | http://eclipse-ee4j.github.io/mail |
 | com.twelvemonkeys.common:common-image | 3.15.3 | BSD | below | https://github.com/haraldk/TwelveMonkeys |
@@ -318,7 +318,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 | org.telegram:telegrambots-meta | 9.5.0 | MIT | below | https://github.com/rubenlagus/TelegramBots |
 | org.tukaani:xz | 1.12 | 0BSD | below | https://tukaani.org/xz/java.html |
 | org.yaml:snakeyaml | 2.7 | Apache-2.0 | below | https://codeberg.org/snakeyaml/snakeyaml |
-| Play Framework 1.x (tsukhani/play1 fork) | 1.13.140 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
+| Play Framework 1.x (tsukhani/play1 fork) | 1.13.141 | Apache-2.0 | below | https://github.com/tsukhani/play1 |
 | tools.jackson.core:jackson-core | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-core |
 | tools.jackson.core:jackson-databind | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson |
 | tools.jackson.dataformat:jackson-dataformat-cbor | 3.3.1 | Apache-2.0 | in the jar | https://github.com/FasterXML/jackson-dataformats-binary |
