@@ -308,7 +308,8 @@ final class AgentPromptPreparer {
      * {@link services.video.VideoUnderstandingDispatcher} gives it for {@code model} (JCLAW-224), not for the agent's
      * own model, which a conversation's {@code /model} pick or a routed turn replaces (JF-866). Runs after compaction
      * and the trim, whose bearers {@code hydration} carries; a model that takes audio and vision waits on no transcript
-     * or caption.
+     * or caption. The passes for sound and pictures skip an upload whose message was deleted since the turn began, so
+     * {@link VisionAudioAssembler#forModel} closes, which leaves a note in place of what {@code model} does not take.
      *
      * @param model  as its provider lists it; null for one it does not list, which is sent every upload as text
      * @param access the turn's ({@link MediaAccess#forTurn}), as {@code hydration} was built with
@@ -322,8 +323,9 @@ final class AgentPromptPreparer {
         // The caption and video rebuilds take both flags, so a message they rebuild keeps its transcript and caption.
         var captioned = VisionAudioAssembler.applyCaptionsForCapability(transcribed, hydration.imageBearers(),
                 supportsVision, supportsAudio, access);
-        return VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), overviewFrom, model,
-                access);
+        var spliced = VisionAudioAssembler.applyVideoForCapability(captioned, hydration.videoBearers(), overviewFrom,
+                model, access);
+        return VisionAudioAssembler.forModel(spliced, model, access);
     }
 
     /** The withheld skills name the operator's secrets, so only a turn the owner reads alone is told them (JF-327). */

@@ -240,7 +240,7 @@ public final class ToolCallLoopRunner {
             // or mid-tool-call (would orphan partial side effects).
             checkpoint.run();
             var attempt = invokeOneRound(agent, conversation, model, currentMessages, tools,
-                    note != null ? note : CheckListTool.staleNote(currentMessages));
+                    note != null ? note : CheckListTool.staleNote(currentMessages), checkpoint);
             if (attempt.retry()) {
                 currentMessages = attempt.retryMessages();
                 round--;  // re-issue this round with the rewritten messages (bounded by the downgrades and models left)
@@ -406,16 +406,16 @@ public final class ToolCallLoopRunner {
      */
     private static RoundAttempt invokeOneRound(Agent agent, Conversation conversation, TurnModel model,
                                                 ArrayList<ChatMessage> currentMessages, List<ToolDef> tools,
-                                                @Nullable String note) {
+                                                @Nullable String note, Runnable checkpoint) {
         var images = model.images();
         var view = sendView(currentMessages, agent, conversation, model.provider(), tools, model.overflow(), images);
         RoundAttempt attempt;
         try {
             attempt = sendRound(agent, conversation, model, model.fallbackFor(currentMessages, note, tools, true),
-                    currentMessages, view, tools, images, note);
-        } catch (RunCancelledException killed) {
-            // The hand-over's checkpoint: a kill is not a failed call to answer.
-            throw killed;
+                    currentMessages, view, tools, images, note, checkpoint);
+        } catch (RunCancelledException ended) {
+            // The hand-over's or the failover's checkpoint: a stop or a kill is not a failed call to answer.
+            throw ended;
         } catch (Exception e) {
             var retryOutcome = handleLlmCallException(e, agent, conversation, model, currentMessages);
             return retryOutcome.retry()
@@ -437,17 +437,18 @@ public final class ToolCallLoopRunner {
      * {@code messages} to its next model, whose window is tried before anything is trimmed. Without one, or when its
      * request cannot be built, the call is resent once per turn with {@code view} fitted, its tool images counted, to the
      * turn's overflow budget, which sends them as captions only when the pictures do not fit. A second failure
-     * propagates, as does every other one.
+     * propagates, as does every other one. {@code checkpoint} runs once a fallback's request is built, which can wait a
+     * minute on a transcript, so a turn stopped meanwhile sends it nothing.
      */
-    @SuppressWarnings("java:S107") // the round's call surface plus its tool images
+    @SuppressWarnings("java:S107") // the round's call surface plus its tool images and the turn's checkpoint
     private static RoundAttempt sendRound(Agent agent, Conversation conversation, TurnModel model,
                                           LlmProvider.@Nullable Fallback fallback, List<ChatMessage> messages,
                                           List<ChatMessage> view, List<ToolDef> tools, ToolImages.Weave images,
-                                          @Nullable String note) {
+                                          @Nullable String note, Runnable checkpoint) {
         var primary = model.provider();
         var sendMessages = withNote(images.apply(view), note);
         try {
-            return RoundAttempt.ok(callRound(agent, conversation, model, fallback, sendMessages, tools));
+            return RoundAttempt.ok(callRound(agent, conversation, model, fallback, sendMessages, tools, checkpoint));
         } catch (LlmProvider.LlmException e) {
             if (!overflowed(primary, e)) throw e;
             var rebuilt = model.promote(messages, e, null);
@@ -465,18 +466,18 @@ public final class ToolCallLoopRunner {
             logFallbackFailure(agent, conversation.channelType, primary, fallback, e);
             var resend = withNote(images.apply(trimmed), note);
             logOverflowRetry(agent, conversation.channelType, sendMessages, resend);
-            return RoundAttempt.ok(callRound(agent, conversation, model, fallback, resend, tools));
+            return RoundAttempt.ok(callRound(agent, conversation, model, fallback, resend, tools, checkpoint));
         }
     }
 
     private static ChatResponse callRound(Agent agent, Conversation conversation, TurnModel model,
                                           LlmProvider.@Nullable Fallback fallback, List<ChatMessage> request,
-                                          List<ToolDef> tools) {
+                                          List<ToolDef> tools, Runnable checkpoint) {
         // Recompute per-round so the clamp tracks the growing history.
         var maxTokens = ContextWindowManager.effectiveMaxTokens(agent, conversation, model.provider(), request, tools);
         if (fallback != null) {
             return LlmProvider.chatStreamedWithFailover(model.provider(), fallback, model.modelId(), request, tools,
-                    maxTokens, model.thinkingMode(), conversation.channelType);
+                    maxTokens, model.thinkingMode(), conversation.channelType, checkpoint);
         }
         try {
             return model.provider().chatStreamed(model.modelId(), request, tools, maxTokens, model.thinkingMode(),

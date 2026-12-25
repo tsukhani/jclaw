@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import agents.RunCancelledException;
 import agents.ToolRegistry;
+import agents.TurnFrames;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import com.google.gson.JsonElement;
@@ -36,6 +37,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationQueue;
 import services.ConversationService;
+import services.ConversationTurnStream;
 import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
@@ -598,6 +600,31 @@ class RoutedTurnHandoverTest extends UnitTest {
         assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
         assertEquals(first.size(), bodies.get(Who.FIRST).size());
         assertNeverAsked(Who.NEXT);
+    }
+
+    /** The stopped turn's thread stays in the build, which can wait a minute on a transcript. */
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aStopWhileTheNextModelsRequestIsBuiltReleasesTheConversationAtOnce(Engine engine) {
+        scripts.get(Who.FIRST).addAll(List.of(toolCall(), refused()));
+        var convo = seedConversation(null, null);
+        var sink = new ConversationTurnStreamTest.RecordingSink();
+        var unsubscribe = ConversationTurnStream.subscribe(convo.id, null, sink);
+        var duringTheBuild = new ArrayList<Object>();
+        try {
+            assertTrue(duringTheBuildFor(Who.NEXT, () -> {
+                duringTheBuild.add(ConversationQueue.stopOperatorTurn(convo.id, convo.channelType));
+                duringTheBuild.add(ConversationQueue.isBusy(convo.id));
+                sink.awaitData(new String(TurnFrames.json(TurnFrames.stopped()), StandardCharsets.UTF_8));
+                duringTheBuild.add(CompletableFuture.supplyAsync(() -> engine.ask(convo)).join());
+            }, () -> engine.endsStopped(convo)));
+        } finally {
+            unsubscribe.run();
+        }
+
+        assertEquals(List.of(ConversationQueue.OperatorStop.STOPPED, false, "from NEXT"), duringTheBuild);
+        assertEquals(List.of(Who.FIRST.call(), Who.FIRST.call(), Who.NEXT.call()), calls,
+                "the next message goes to the model that did not fail, and the stopped turn asks no more");
     }
 
     /** The stop lands as the model writes its reply after the tool round, or its answer to the retry of that reply. */

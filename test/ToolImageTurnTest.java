@@ -81,6 +81,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -144,6 +145,10 @@ class ToolImageTurnTest extends UnitTest {
     private static final String VIDEO = ",\"supportsVideo\":true";
     /** Holds the system prompt and the turn's question, and not {@link #EARLIER_ANSWER} beside them. */
     private static final int SMALL_WINDOW = 6000;
+    private static final String PICTURE_NOT_VIEWED = "[Image: you cannot view pictures, so you cannot know what it shows; "
+            + "tell the sender you cannot view pictures rather than asking for it again]";
+    private static final String CLIP_NOT_VIEWED = "[Video: you cannot view videos, so you cannot know what it shows; "
+            + "tell the sender you cannot view videos rather than asking for it again]";
     private static final String RECORDING_QUESTION = "What is said in this recording?";
     private static final byte[] RECORDING = {1, 2, 3, 4, 5};
     private static final byte[] CLIP = {0, 0, 0, 24, 'f', 't', 'y', 'p'};
@@ -174,7 +179,10 @@ class ToolImageTurnTest extends UnitTest {
     /** What the MCP tool returns: one text part and one PNG unless a test sets another result. */
     private volatile String mcpResult;
     private volatile String textResult = "ok";
-    private String priorCaptionProvider;
+    /** What names a model for the media another cannot take, each blank here: the notes say whether there is one. */
+    private static final List<String> MEDIA_PROVIDERS =
+            List.of("caption.provider", "video.provider", "transcription.provider");
+    private final Map<String, @Nullable String> priorMediaProviders = new HashMap<>();
 
     @BeforeEach
     void setUp() throws Exception {
@@ -187,8 +195,10 @@ class ToolImageTurnTest extends UnitTest {
         var adapter = new McpToolAdapter(server, def, (_, _, _) -> CallToolResult.fromResultObject(
                 JsonParser.parseString(mcpResult).getAsJsonObject()));
         ToolRegistryFixture.publishForTest(List.of(new McpServerTool(server), adapter, textTool()));
-        priorCaptionProvider = ConfigService.get("caption.provider");
-        ConfigService.set("caption.provider", "");
+        for (var key : MEDIA_PROVIDERS) {
+            priorMediaProviders.put(key, ConfigService.get(key));
+            ConfigService.set(key, "");
+        }
 
         provider = "jf828-" + suffix;
         blindProvider = provider + "-blind";
@@ -230,8 +240,10 @@ class ToolImageTurnTest extends UnitTest {
             ProviderRegistry.refresh();
             conversations.forEach(ConversationQueue::forgetForTest);
             Tx.run(() -> McpAllowlist.unregister(server));
-            if (priorCaptionProvider == null) ConfigService.delete("caption.provider");
-            else ConfigService.set("caption.provider", priorCaptionProvider);
+            priorMediaProviders.forEach((key, prior) -> {
+                if (prior == null) ConfigService.delete(key);
+                else ConfigService.set(key, prior);
+            });
             for (var id : agentIds) {
                 Tx.run(() -> {
                     Agent agent = Agent.findById(id);
@@ -1313,6 +1325,138 @@ class ToolImageTurnTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(Engine.class)
+    void uploadsDeletedDuringTheTurnReachAFallbackWithoutVisionOrAudioAsNotes(Engine engine) {
+        var next = registered("-next", "");
+        assertDeletedUploadsReachTheNextModelAsNotes(engine, seedConversation(blindProvider, next), next);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void uploadsDeletedDuringTheTurnReachARoutersNextModelWithoutVisionOrAudioAsNotes(Engine engine) {
+        var next = registered("-next", "");
+        assertDeletedUploadsReachTheNextModelAsNotes(engine, seedRoutedConversation(blindProvider, next), next);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void uploadsDeletedDuringTheTurnOfAnAgentWithVisionOffReachAFallbackWithVisionAsNotes(Engine engine) {
+        assertDeletedUploadsReachTheNextModelAsNotes(engine, switched(seedConversation(blindProvider, provider), false, true),
+                provider);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void uploadsDeletedDuringTheTurnOfAnAgentWithVisionOffReachARoutersNextModelWithVisionAsNotes(Engine engine) {
+        assertDeletedUploadsReachTheNextModelAsNotes(engine,
+                switched(seedRoutedConversation(blindProvider, provider), false, true), provider);
+    }
+
+    /** A picture's and a recording's messages, deleted as the request of {@code next} is built: it gets neither's bytes. */
+    private void assertDeletedUploadsReachTheNextModelAsNotes(Engine engine, Conversation convo, String next) {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Both are gone."))));
+        var picture = seedPicture(convo);
+        var recording = seedRecording(convo, TRANSCRIPT);
+        var removal = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
+            if (built.provider().config().name().equals(next)) deleteQuestions(convo, PICTURE_QUESTION, RECORDING_QUESTION);
+        });
+        try {
+            assertEquals("Both are gone.", engine.reply(this, convo));
+        } finally {
+            removal.run();
+        }
+
+        assertEquals(2, bodies.size());
+        var expected = messages(bodies.get(0)).deepCopy();
+        expected.set(pictureIndex(expected), withNote(pictureAsPixels(picture),
+                PICTURE_NOT_VIEWED));
+        expected.set(questionIndex(expected, RECORDING_QUESTION), withNote(recordingAsAudio(recording),
+                "[Voice note: you cannot hear audio, so you cannot know what it says; tell the sender you cannot hear "
+                        + "audio rather than asking for it again]"));
+        assertEquals(expected, messages(bodies.get(1)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aClipDeletedDuringTheTurnReachesAFallbackAsANote(Engine engine) throws Exception {
+        var next = registered("-next", "");
+        assertADeletedClipReachesTheNextModelAsANote(engine, seedConversation(blindProvider, next), next, false);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aClipAloneDeletedDuringTheTurnReachesAFallbackAsANote(Engine engine) throws Exception {
+        var next = registered("-next", "");
+        assertADeletedClipReachesTheNextModelAsANote(engine, seedConversation(blindProvider, next), next, true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aClipDeletedDuringTheTurnReachesARoutersNextModelAsANote(Engine engine) throws Exception {
+        var next = registered("-next", "");
+        assertADeletedClipReachesTheNextModelAsANote(engine, seedRoutedConversation(blindProvider, next), next, false);
+    }
+
+    /** A clip's message, with a picture beside it or alone, deleted as the request of {@code next} is built. */
+    private void assertADeletedClipReachesTheNextModelAsANote(Engine engine, Conversation convo, String next, boolean alone)
+            throws Exception {
+        var picture = seedPicture(convo);
+        addClip(convo, CLIP, CLIP_SUMMARY);
+        if (alone) {
+            Tx.run(() -> {
+                MessageAttachment upload = MessageAttachment.find("storagePath like ?1", "%" + picture).first();
+                upload.message.attachments.remove(upload);
+                upload.delete();
+            });
+        }
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("It is gone."))));
+        var removal = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
+            if (built.provider().config().name().equals(next)) deleteQuestions(convo, PICTURE_QUESTION);
+        });
+        try {
+            assertEquals("It is gone.", engine.reply(this, convo));
+        } finally {
+            removal.run();
+        }
+
+        assertEquals(2, bodies.size());
+        var asked = new JsonObject();
+        asked.addProperty("role", "user");
+        if (alone) {
+            asked.addProperty("content", PICTURE_QUESTION + "\n\n" + CLIP_NOT_VIEWED);
+        } else {
+            asked = withNote(pictureAsPixels(picture), PICTURE_NOT_VIEWED);
+            var note = new JsonObject();
+            note.addProperty("type", "text");
+            note.addProperty("text", CLIP_NOT_VIEWED);
+            asked.getAsJsonArray("content").add(note);
+        }
+        assertEquals(List.of(asked), messages(bodies.get(1)).asList().stream()
+                .filter(m -> m.toString().contains(PICTURE_QUESTION)).toList());
+    }
+
+    private static void deleteQuestions(Conversation convo, String... questions) {
+        List<Long> ids = Tx.run(() -> {
+            var found = new ArrayList<Long>();
+            for (var question : questions) {
+                Message message = Message.find("conversation.id = ?1 and content = ?2", convo.id, question).first();
+                found.add(message.id);
+            }
+            return found;
+        });
+        ids.forEach(ConversationService::deleteMessage);
+    }
+
+    /** {@code asMedia}, a question and its media part, with {@code note} in the part's place. */
+    private static JsonObject withNote(JsonObject asMedia, String note) {
+        var part = new JsonObject();
+        part.addProperty("type", "text");
+        part.addProperty("text", note);
+        asMedia.getAsJsonArray("content").set(1, part);
+        return asMedia;
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
     void aRecordingOnlyTheFallbackHeardAndRefusedGoesToBothAsItsTranscriptFromThenOn(Engine engine) {
         script.addAll(List.of(status(400, PRIMARY_DOWN), status(400, AUDIO_REFUSAL), status(400, PRIMARY_DOWN),
                 json(reply("At noon."))));
@@ -1507,9 +1651,46 @@ class ToolImageTurnTest extends UnitTest {
         }
     }
 
+    /** A read stream's stop is LlmStreamFailoverTest's: here it could land before the turn awaits the call it ends. */
+    @ParameterizedTest
+    @EnumSource(value = Engine.class, names = {"UNREAD", "SYNC"})
+    void aStopWhileTheFallbacksRequestForAFailedCallIsBuiltSendsItNothing(Engine engine) {
+        var fallback = registered("-unasked", VISION);
+        var convo = seedConversation(provider, fallback);
+        var stopped = new AtomicBoolean();
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Never sent."))));
+
+        assertNotAskedOnce(fallback, 1, () -> stopped.set(ConversationQueue.stop(convo.id)),
+                () -> assertTrue(engine.endsStopped(this, convo)));
+
+        assertTrue(stopped.get(), "test precondition: the stop reached the running turn");
+    }
+
+    /** A streamed turn reads a kill at its next checkpoint, as it does one that comes while a call is in flight. */
+    @Test
+    void aSyncRunKilledWhileTheFallbacksRequestForAFailedCallIsBuiltSendsItNothing() {
+        var fallback = registered("-unasked", VISION);
+        var convo = seedConversation(provider, fallback);
+        var runId = seedRunningRunIn(convo);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("Never sent."))));
+        try {
+            assertNotAskedOnce(fallback, 1, () -> SubagentRegistry.requestStop(runId),
+                    () -> SubagentRegistry.callAsRun(runId, () -> replyOrKill(Engine.SYNC, convo)));
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
     /** {@code turn}, whose model writes no text, never calls {@code fallback} once {@code event} ran as its request is built. */
     private void assertNotAskedAfter(String fallback, Runnable event, Runnable turn) {
         script.addAll(List.of(json(snapCall()), json(reply("")), json(reply("")), json(reply("Never sent."))));
+        // The round, its empty continuation and the model's own retry.
+        assertNotAskedOnce(fallback, 3, event, turn);
+    }
+
+    /** {@code turn} sends its own model {@code calls} requests, and {@code fallback} none once {@code event} ran as its was built. */
+    private void assertNotAskedOnce(String fallback, int calls, Runnable event, Runnable turn) {
         var builds = new AtomicInteger();
         var removal = LlmProvider.Fallback.observeRequestBuildsForTest(built -> {
             if (!built.provider().config().name().equals(fallback)) return;
@@ -1523,7 +1704,7 @@ class ToolImageTurnTest extends UnitTest {
         }
 
         assertEquals(1, builds.get(), "test precondition: the fallback's request was built");
-        assertEquals(3, bodies.size(), "the round, its empty continuation and the model's own retry");
+        assertEquals(calls, bodies.size(), "requests to the turn's own model");
         // The breaker is made as the first call begins, while the server may miss a call a stop ends at once.
         assertEquals(Optional.empty(), CircuitBreakers.find(LlmResilience.breakerName(fallback)));
     }

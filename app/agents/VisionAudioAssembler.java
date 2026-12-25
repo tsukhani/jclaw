@@ -870,7 +870,10 @@ public final class VisionAudioAssembler {
             for (var b : videoBearers) {
                 if (!holdsUserTurn(rewritten, b.chatMessageIndex())) continue;
                 var msg = (Message) Message.findById(b.msgId());
-                if (msg == null) continue;
+                if (msg == null) {
+                    rewritten.set(b.chatMessageIndex(), withVideosLost(rewritten.get(b.chatMessageIndex()), access));
+                    continue;
+                }
                 var base = userMessageFor(msg, supportsAudio, supportsVision, access);
                 var byVideo = partsByMessage.get(b.msgId());
                 var spliced = spliceVideoParts(base, byVideo == null ? null : flatten(byVideo));
@@ -883,6 +886,17 @@ public final class VisionAudioAssembler {
             }
             return rewritten;
         });
+    }
+
+    /**
+     * {@code sent}, whose row is gone, with a note for its videos: it never held them, so {@link #forModel}, which leaves
+     * the note a lost picture or recording gets, has none to replace.
+     */
+    private static ChatMessage withVideosLost(ChatMessage sent, MediaAccess access) {
+        var noted = spliceVideoParts(sent, videoNote(access));
+        var withMedia = WITH_MEDIA.getIfPresent(sent);
+        if (withMedia != null) WITH_MEDIA.put(noted, withMedia);
+        return noted;
     }
 
     /**
@@ -915,7 +929,7 @@ public final class VisionAudioAssembler {
         return whole != null ? whole : videoNote(access);
     }
 
-    /** A video the model is not sent, for an agent with video interpretation off. */
+    /** A video the model is not sent: the agent's video interpretation is off, or the video's message is gone. */
     private static List<Map<String, Object>> videoNote(MediaAccess access) {
         return List.of(Map.of("type", "text", "text", access.videoAtAll() ? VIDEO_UNAVAILABLE : VIDEO_NOT_VIEWED));
     }

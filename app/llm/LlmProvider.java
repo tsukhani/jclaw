@@ -1497,7 +1497,8 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             EventLogger.warn("llm", "Failing over from %s to %s: %s"
                     .formatted(primary.config().name(), fallback.describe(), e.getMessage()));
             var request = fallback.requestInPlaceOf(new Fallback.Request(messages, maxTokens, thinkingMode));
-            if (request == null) return failedCall(e, attempts);
+            // The build can wait a minute on a transcript, and a stop since sends nothing more.
+            if (request == null || stop.stopped()) return failedCall(e, attempts);
             try {
                 return fallback.provider().chatStreamedAccumulate(fallback.modelId(), request.messages(), tools,
                         request.maxTokens(), request.thinkingMode(), channel, false, attempts);
