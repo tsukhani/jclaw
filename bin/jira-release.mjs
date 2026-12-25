@@ -45,7 +45,7 @@ export function ticketKeys(subjects) {
   return [...numbers].sort((a, b) => a - b).map((n) => `${PROJECT}-${n}`);
 }
 
-function client(jira) {
+export function client(jira) {
   const headers = { Authorization: `Bearer ${jira.token}`, Accept: "application/json", "Content-Type": "application/json" };
   return async (method, path, body) => {
     const response = await fetch(jira.base + path, {

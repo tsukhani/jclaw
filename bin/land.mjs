@@ -3,23 +3,32 @@
 // "tested" is never the word of the agent that wrote the code. It catches mistakes, not a deliberate bypass: agents
 // run as the operator and could write a record themselves.
 //
+//   node bin/land.mjs criteria <KEY>
+//   node bin/land.mjs evidence <branch> <file.json>
+//   node bin/land.mjs red <branch> [--tests <name>,...]
 //   node bin/land.mjs reviewed <branch> --by "<who>"
 //   node bin/land.mjs delta <branch>
-//   node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"]
+//   node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
+//   node bin/land.mjs show <KEY>
 //   node bin/land.mjs audit [<from>]
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { ticketKeys } from "./jira-release.mjs";
+import { client, jiraFrom, ticketKeys } from "./jira-release.mjs";
 import { TICKET_BRANCH } from "./policy-guard.mjs";
 import { classOfPath } from "./select-tests.mjs";
 
-const USAGE = `usage: node bin/land.mjs reviewed <branch> --by "<who>"
+const USAGE = `usage: node bin/land.mjs criteria <KEY>
+       node bin/land.mjs evidence <branch> <file.json>
+       node bin/land.mjs red <branch> [--tests <name>,...]
+       node bin/land.mjs reviewed <branch> --by "<who>"
        node bin/land.mjs delta <branch>
-       node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"]
+       node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
+       node bin/land.mjs show <KEY>
        node bin/land.mjs audit [<from>]`;
 const MAIN = "refs/heads/main";
 const BUFFER = 256 * 1024 * 1024;
@@ -58,7 +67,7 @@ function ticketBranch(repo, branch) {
   const tip = git(repo.main, "rev-parse", `refs/heads/${branch}^{commit}`);
   const base = git(repo.main, "merge-base", MAIN, tip);
   if (base === tip) refuse(`${branch} holds nothing main lacks.`);
-  return { key, branch, tip, base, worktree: repo.worktrees.find((w) => w.branch === branch)?.path };
+  return { key, branch, type: branch.split("/").at(-2), tip, base, worktree: repo.worktrees.find((w) => w.branch === branch)?.path };
 }
 
 function requireClean(ticket) {
@@ -69,7 +78,7 @@ function requireClean(ticket) {
 
 // ─── The review ───
 
-const reviewFile = (repo, key) => join(repo.records, "reviews", `${key}.json`);
+const recordFile = (repo, kind, key) => join(repo.records, kind, `${key}.json`);
 
 function readJson(path) {
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
@@ -81,14 +90,14 @@ function writeJson(path, value) {
 }
 
 /**
- * The tree the reviewed commit gives once replayed over the branch's present base: the branch's own tree when only a
- * clean rebase came after the review. Not git patch-id, which ignores whitespace and so a re-indented Python line.
+ * The tree a recorded commit gives once replayed over the branch's present base: the branch's own tree when only a
+ * clean rebase came after the record. Not git patch-id, which ignores whitespace and so a re-indented Python line.
  */
-function reviewedTree(repo, review, base) {
-  if (!gitSays(repo.main, "cat-file", "-e", `${review.tip}^{commit}`)) {
-    refuse(`the reviewed commit ${review.tip.slice(0, 9)} is gone from this repository: review the branch again.`);
+function replayed(repo, recorded, base) {
+  if (!gitSays(repo.main, "cat-file", "-e", `${recorded.tip}^{commit}`)) {
+    refuse(`the recorded commit ${recorded.tip.slice(0, 9)} is gone from this repository: record the branch again.`);
   }
-  const args = ["merge-tree", "--write-tree", `--merge-base=${review.base}`, base, review.tip];
+  const args = ["merge-tree", "--write-tree", `--merge-base=${recorded.base}`, base, recorded.tip];
   const r = spawnSync("git", ["-C", repo.main, ...args], { encoding: "utf8", maxBuffer: BUFFER });
   // 1 is a conflict: the tree then holds its markers, so it differs from the branch and the diff shows the resolution.
   if (r.status !== 0 && r.status !== 1) fail(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
@@ -96,21 +105,21 @@ function reviewedTree(repo, review, base) {
 }
 
 function changedSinceReview(repo, review, ticket) {
-  const tree = reviewedTree(repo, review, ticket.base);
+  const tree = replayed(repo, review, ticket.base);
   return tree === git(repo.main, "rev-parse", `${ticket.tip}^{tree}`) ? null : tree;
 }
 
 function recordReview(repo, branch, by) {
   const ticket = ticketBranch(repo, branch);
   if (ticket.worktree) requireClean(ticket);
-  writeJson(reviewFile(repo, ticket.key), { key: ticket.key, branch, by, tip: ticket.tip, base: ticket.base,
+  writeJson(recordFile(repo, "reviews", ticket.key), { key: ticket.key, branch, by, tip: ticket.tip, base: ticket.base,
     at: new Date().toISOString() });
   return { code: 0, lines: [`${ticket.key}: review by ${by} recorded for ${ticket.tip.slice(0, 9)}.`] };
 }
 
 function delta(repo, branch) {
   const ticket = ticketBranch(repo, branch);
-  const review = readJson(reviewFile(repo, ticket.key));
+  const review = readJson(recordFile(repo, "reviews", ticket.key));
   if (!review) refuse(`${ticket.key} has no recorded review.`);
   const tree = changedSinceReview(repo, review, ticket);
   return tree ? { code: 1, lines: [git(repo.main, "diff", tree, ticket.tip)] }
@@ -118,7 +127,7 @@ function delta(repo, branch) {
 }
 
 function reviewFor(repo, ticket, unreviewed) {
-  const review = readJson(reviewFile(repo, ticket.key));
+  const review = readJson(recordFile(repo, "reviews", ticket.key));
   if (!review) {
     if (unreviewed) return { unreviewed };
     refuse(`${ticket.key} has no recorded review. After a passing one run node bin/land.mjs reviewed ${ticket.branch} `
@@ -136,10 +145,20 @@ function reviewFor(repo, ticket, unreviewed) {
 const ATTRIBUTES = String.raw`(?:\s+[\w:.-]+="[^"]*")*`;
 const TESTCASE = new RegExp(String.raw`<testcase(${ATTRIBUTES})\s*(?:/>|>([\s\S]*?)</testcase>)`, "g");
 
-/** The outcome of each test case in a JUnit report, as Gradle, vitest and node --test write it. */
+const ENTITIES = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" };
+const unescape = (text) => text.replace(/&(?:#x([\da-f]+)|#(\d+)|(lt|gt|quot|apos|amp));/gi, (_, hex, dec, name) =>
+  (name ? ENTITIES[name] : String.fromCodePoint(hex ? parseInt(hex, 16) : Number(dec))));
+
+/** Each test case of a JUnit report, as Gradle, vitest and node --test write it: its outcome, and why it failed. */
 export function testCases(xml) {
-  return [...xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "").matchAll(TESTCASE)].map(([, , body = ""]) =>
-    /<(?:failure|error)\b/.test(body) ? "failed" : /<skipped\b/.test(body) ? "skipped" : "passed");
+  return [...xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "").matchAll(TESTCASE)].map(([, attributes, body = ""]) => {
+    const attribute = (key) => unescape(new RegExp(`\\s${key}="([^"]*)"`).exec(attributes)?.[1] ?? "");
+    const name = attribute("name");
+    const within = attribute("classname");
+    const failure = /<(?:failure|error)\b[^>]*?(?:\smessage="([^"]*)"|>)/.exec(body);
+    if (failure) return { name, within, outcome: "failed", message: unescape(failure[1] ?? "").trim().split("\n")[0].slice(0, 200) };
+    return { name, within, outcome: /<skipped\b/.test(body) ? "skipped" : "passed" };
+  });
 }
 
 const VITEST = /^frontend\/test\/.+\.(?:test|spec)\.ts$/;
@@ -174,6 +193,7 @@ function testsToRun(ticket, changed, named) {
   return [...tests.values()];
 }
 
+// Runs a command in dir with its output in the ticket's own logs, which outlive a temporary worktree.
 function runStep(ctx, ticket, label, dir, command, args) {
   const log = join(ticket.worktree, "logs", `land-${label}.log`);
   mkdirSync(join(ticket.worktree, "logs"), { recursive: true });
@@ -191,52 +211,56 @@ function reportsOf(dir, test) {
   return readdirSync(dir).filter((f) => f === `TEST-${test}.xml` || f.startsWith(`TEST-${test}$`)).map((f) => join(dir, f));
 }
 
-function runTests(ctx, ticket, tests) {
+const casesIn = (path) => (existsSync(path) ? testCases(readFileSync(path, "utf8")) : []);
+
+/** Runs the tests in dir. Each comes back with its own report's cases, none when it did not run, and its run's step. */
+function runTests(ctx, ticket, dir, tests, label = "") {
   const of = (kind) => tests.filter((t) => t.kind === kind).map((t) => t.name);
   const results = [];
-  const record = (step, name, outcomes) => {
-    if (outcomes.length === 0) refuse(`${name} produced no result, so it did not run: ${step.log}`);
-    const count = (outcome) => outcomes.filter((o) => o === outcome).length;
-    results.push({ name, passed: count("passed"), failed: count("failed"), skipped: count("skipped") });
-  };
-  const settle = (step, names) => {
-    const failed = results.filter((r) => names.includes(r.name) && r.failed > 0).map((r) => r.name);
-    if (failed.length > 0 || !step.ok) refuse(`tests failed${failed.length ? `: ${failed.join(", ")}` : ""}. Log: ${step.log}`);
-  };
 
   for (const name of of("node")) {
     const report = join(ticket.worktree, "logs", "land-node.xml");
     rmSync(report, { force: true });
-    const step = runStep(ctx, ticket, "node", ticket.worktree, "node", ["--test", "--test-reporter=spec",
+    const step = runStep(ctx, ticket, `${label}node`, dir, "node", ["--test", "--test-reporter=spec",
       "--test-reporter-destination=stdout", "--test-reporter=junit", `--test-reporter-destination=${report}`, name]);
-    record(step, name, existsSync(report) ? testCases(readFileSync(report, "utf8")) : []);
-    settle(step, [name]);
+    // node reports a file that registers no test as one passing case, named after the file.
+    results.push({ name, step, cases: casesIn(report).filter((c) => c.outcome === "failed" || !isFile(c.name, name)) });
   }
 
   const vitest = of("vitest");
   if (vitest.length > 0) {
-    const report = join(ticket.worktree, "frontend", "test-report", "junit.xml");
+    const report = join(dir, "frontend", "test-report", "junit.xml");
     rmSync(report, { force: true });
     const files = vitest.map((name) => name.slice("frontend/".length));
-    const step = runStep(ctx, ticket, "vitest", join(ticket.worktree, "frontend"), "pnpm", ["exec", "vitest", "run", ...files]);
+    const step = runStep(ctx, ticket, `${label}vitest`, join(dir, "frontend"), "pnpm", ["exec", "vitest", "run", ...files]);
     const suites = existsSync(report) ? readFileSync(report, "utf8").split(/(?=<testsuite )/) : [];
-    vitest.forEach((name, i) => record(step, name,
-      suites.filter((s) => s.startsWith(`<testsuite name="${files[i]}"`)).flatMap(testCases)));
-    settle(step, vitest);
+    vitest.forEach((name, i) => results.push({ name, step,
+      cases: suites.filter((s) => s.startsWith(`<testsuite name="${files[i]}"`)).flatMap(testCases) }));
   }
 
   const java = of("java");
   if (java.length > 0) {
-    const dir = join(ticket.worktree, "build", "test-results", "test");
-    for (const name of java) for (const old of reportsOf(dir, name)) rmSync(old);
-    const step = runStep(ctx, ticket, "gradle", ticket.worktree, "./gradlew",
+    const reports = join(dir, "build", "test-results", "test");
+    for (const name of java) for (const old of reportsOf(reports, name)) rmSync(old);
+    const step = runStep(ctx, ticket, `${label}gradle`, dir, "./gradlew",
       ["test", "--rerun", ...java.flatMap((name) => ["--tests", name])]);
-    for (const name of java) {
-      record(step, name, reportsOf(dir, name).flatMap((path) => testCases(readFileSync(path, "utf8"))));
-    }
-    settle(step, java);
+    for (const name of java) results.push({ name, step, cases: reportsOf(reports, name).flatMap(casesIn) });
   }
   return results;
+}
+
+const isFile = (caseName, file) => caseName === file || caseName.endsWith(`/${file}`) || file.endsWith(`/${caseName}`);
+
+const count = ({ cases }, outcome) => cases.filter((c) => c.outcome === outcome).length;
+
+function requirePassed(results) {
+  const idle = results.find((r) => r.cases.length === 0);
+  if (idle) refuse(`${idle.name} produced no result, so it did not run: ${idle.step.log}`);
+  const failed = results.filter((r) => count(r, "failed") > 0);
+  const broken = failed.length > 0 ? failed : results.filter((r) => !r.step.ok);
+  if (broken.length > 0) {
+    refuse(`tests failed${failed.length ? `: ${failed.map((r) => r.name).join(", ")}` : ""}. Log: ${broken[0].step.log}`);
+  }
 }
 
 // AGENTS.md, Running and verifying: a run started beside a full suite or /deploy's pre-push hook starves, and both fail
@@ -259,6 +283,241 @@ async function waitForQuiet(ctx) {
     if (busy !== said) ctx.say(`waiting for ${busy} to end`);
     await sleep(ctx.pollMs);
   }
+}
+
+// ─── The evidence for each acceptance criterion ───
+
+const CRITERIA_HEADING = /\b(?:acceptance|done when)\b/i;
+// A line in bold alone serves as a heading below every real one.
+const HEADING = /^(?:h([1-6])\.\s*(.*)|\*([^\s*][^*]*)\*:?\s*)$/;
+const ITEM = /^\s*([*#]+|-|\d+[.)]|AC-?\d+[:.])\s+(.*)$/;
+// Not {{code}}, which is a word in monospace.
+const VERBATIM = /(?<!\{)\{(noformat|code)\b[^}]*\}(?!\})[\s\S]*?(?<!\{)\{\1\}(?!\})/g;
+
+/**
+ * The list items and table rows under a ticket's Acceptance criteria, Acceptance or Done when heading and its
+ * subheadings. Prose stands as one item where there is no list, and is left out beside one.
+ */
+export function criteriaIn(description) {
+  const sections = [];
+  let section = null;
+  // The depth of the item a line may still belong to, 0 when none: a deeper item is a part of it.
+  let open = 0;
+  // A verbatim block becomes one line, so nothing in it reads as an item, a heading or the blank line that ends a list.
+  for (const line of description.replaceAll("\r", "").replace(VERBATIM, plain).split("\n")) {
+    const [heading, level = 7, title, bold] = HEADING.exec(line) ?? [];
+    if (heading !== undefined) {
+      open = 0;
+      if (section && level > section.level) continue;
+      section = CRITERIA_HEADING.test(title ?? bold) ? { level, items: [], prose: [] } : null;
+      if (section) sections.push(section);
+      continue;
+    }
+    if (!section) continue;
+    const { items, prose } = section;
+    const [, marks, text] = ITEM.exec(line) ?? [];
+    const depth = /^[*#]+$/.test(marks) ? marks.length : marks || /^\|(?!\|)/.test(line) ? 1 : 0;
+    if (depth > 0 && (open === 0 || depth <= open)) {
+      items.push(text ?? line);
+      open = depth;
+    } else if (!line.trim()) {
+      // A blank line ends a list item in Jira's markup, so a paragraph after the list is no part of it.
+      open = 0;
+    } else if (open > 0) items[items.length - 1] += ` ${text ?? line}`;
+    else prose.push(line);
+  }
+  return sections.flatMap(({ items, prose }) => (items.length > 0 ? items : [prose.join(" ")]).map(plain).filter(Boolean));
+}
+
+const plain = (text) => text.replace(/\s+/g, " ").trim();
+
+async function fromJira(ctx, key) {
+  const path = ctx.env.JCLAW_CLAUDE_JSON ?? join(homedir(), ".claude.json");
+  let jira;
+  try {
+    jira = jiraFrom(readJson(path));
+  } catch {
+    // The parser's own message quotes the file, which holds tokens, and this one reaches the landing's Jira comment.
+    return { error: `${path} could not be read as JSON` };
+  }
+  if (!jira) return { error: `no Jira address and token in ${path}` };
+  try {
+    const issue = await client(jira)("GET", `/rest/api/2/issue/${key}?fields=summary,description`);
+    if (issue.status !== 200) return { error: `Jira answered ${issue.status} for ${key}` };
+    const { summary, description } = issue.json().fields;
+    return { summary, criteria: criteriaIn(description ?? "") };
+  } catch (error) {
+    return { error: `Jira could not be asked: ${error.cause?.code ?? error.name}` };
+  }
+}
+
+async function printCriteria(ctx, key) {
+  const { error, summary, criteria } = await fromJira(ctx, key);
+  if (error) fail(`${error}.`);
+  if (criteria.length === 0) ctx.say(`${key} lists no criteria in Jira: its summary stands for them, or write your own.`);
+  const entries = (criteria.length > 0 ? criteria : [summary]).map((criterion) => ({ criterion, tests: [], unverified: "" }));
+  return { code: 0, lines: [JSON.stringify({ key, criteria: entries }, null, 2)] };
+}
+
+/** A test as evidence names it: a class or test file, and after a # one case of it. */
+function testNamed(reference) {
+  const [name, ...rest] = reference.split("#");
+  const test = testOf(name.trim());
+  return test && { ...test, reference, wanted: rest.join("#").trim() };
+}
+
+function evidenceProblems(evidence) {
+  if (!Array.isArray(evidence?.criteria) || evidence.criteria.length === 0) return ["it lists no criteria."];
+  return evidence.criteria.flatMap((entry, i) => {
+    const { criterion, tests = [], unverified } = entry ?? {};
+    if (typeof criterion !== "string" || !criterion.trim()) return [`entry ${i + 1} has no criterion.`];
+    if (!Array.isArray(tests)) return [`"${criterion}": tests is not a list.`];
+    if (unverified !== undefined && typeof unverified !== "string") return [`"${criterion}": unverified is not a text.`];
+    if (tests.length === 0 && !unverified?.trim()) return [`"${criterion}" names no test and no reason it is unverified.`];
+    return tests.filter((t) => !testNamed(String(t)))
+      .map((t) => `"${criterion}": ${t} is no Java test class, frontend/test/ file or *.test.mjs file.`);
+  });
+}
+
+function recordEvidence(repo, branch, file, cwd) {
+  const ticket = ticketBranch(repo, branch);
+  let evidence;
+  try {
+    evidence = JSON.parse(readFileSync(resolve(cwd, file), "utf8"));
+  } catch (error) {
+    fail(`${file} could not be read as JSON: ${error.message}`);
+  }
+  if (evidence?.key !== ticket.key) refuse(`${file} is evidence for ${evidence?.key}, not for ${ticket.key}.`);
+  const problems = evidenceProblems(evidence);
+  if (problems.length > 0) refuse(problems.join("\n"));
+  const criteria = evidence.criteria.map(({ criterion, tests = [], unverified }) => ({ criterion: plain(criterion), tests,
+    ...(unverified?.trim() ? { unverified: unverified.trim() } : {}) }));
+  writeJson(recordFile(repo, "evidence", ticket.key), { key: ticket.key, criteria, at: new Date().toISOString() });
+  return { code: 0, lines: [`${ticket.key}: evidence for ${criteria.length} criteria recorded, `
+    + `${criteria.filter((c) => c.unverified).length} of them unverified.`] };
+}
+
+async function evidenceFor(ctx, repo, ticket) {
+  const evidence = readJson(recordFile(repo, "evidence", ticket.key));
+  if (!evidence) {
+    refuse(`${ticket.key} has no recorded evidence: node bin/land.mjs criteria ${ticket.key} > <file.json> lists its criteria. `
+      + `Give each the tests that prove it, or why it is unverified, then node bin/land.mjs evidence ${ticket.branch} <file.json>.`);
+  }
+  const jira = await fromJira(ctx, ticket.key);
+  if (jira.error) {
+    ctx.say(`the criteria were not compared with the ticket's: ${jira.error}`);
+    return { criteria: evidence.criteria, notCompared: jira.error };
+  }
+  if (jira.criteria.length === 0) return { criteria: evidence.criteria, noneInJira: true };
+  const covered = new Set(evidence.criteria.map((c) => c.criterion));
+  const left = jira.criteria.filter((criterion) => !covered.has(criterion));
+  if (left.length > 0) refuse(`the evidence leaves out criteria ${ticket.key} lists in Jira:\n${left.join("\n")}`);
+  return { criteria: evidence.criteria };
+}
+
+// Gradle writes a method as "name()", or "name(Type)" with an injected parameter; vitest puts the describe blocks first;
+// node names only the subtests of a test that has some, each within "suite.test".
+const isCase = ({ name, within }, wanted) => name === wanted || name.replace(/\(.*\)$/, "") === wanted
+  || name.endsWith(` > ${wanted}`) || within === wanted || within.endsWith(`.${wanted}`);
+
+/** The evidence with each test's results from this run; refuses a test the run cannot show passing. */
+function proven(criteria, results) {
+  const problems = [];
+  const shown = criteria.map(({ criterion, tests, unverified }) => ({ criterion, ...(unverified ? { unverified } : {}),
+    tests: tests.map((reference) => {
+      const { name, wanted } = testNamed(reference);
+      const { cases } = results.find((r) => r.name === name);
+      const own = wanted ? cases.filter((c) => isCase(c, wanted)) : cases;
+      const passed = own.filter((c) => c.outcome === "passed").length;
+      if (own.length === 0) {
+        problems.push(`${reference}: ${name} ran no such case. A parameterized test reports each case under its display `
+          + "name, so name the class.");
+      } else if (passed === 0) {
+        problems.push(`${reference}: every case was skipped, so it proves nothing.`);
+      }
+      return { reference, passed };
+    }) }));
+  if (problems.length > 0) refuse(`the evidence names tests this run does not show passing:\n${problems.join("\n")}`);
+  return shown;
+}
+
+// ─── A bug's failing run ───
+
+const TEST_PATHS = ["test", "frontend/test", ":(glob)**/*.test.mjs"];
+
+function changedPaths(repo, ticket, filter, paths = []) {
+  return git(repo.main, "diff", "--name-only", "--no-renames", "-z", ...filter, ticket.base, ticket.tip, "--", ...paths)
+    .split("\0").filter(Boolean);
+}
+
+const SHOWS_THE_BUG = ["failed", "did not load", "did not compile"];
+
+function howItFailed({ name, step, cases }) {
+  if (cases.length === 0) {
+    const log = readFileSync(step.log, "utf8");
+    // A build that broke for another reason, such as a dependency it could not fetch, says nothing about the bug.
+    const [, file, message] = /([^/\s]+\.java:\d+): error: (.*)/.exec(log) ?? [];
+    if (file && /:compileTestJava FAILED/.test(log)) return { name, how: "did not compile", cases: [{ name: file, message }] };
+    refuse(`${name} did not run over the code from before the fix: ${step.log}`);
+  }
+  const failed = cases.filter((c) => c.outcome === "failed").map(({ name: test, message }) => ({ name: test, message }));
+  if (failed.length === 0) return { name, how: cases.some((c) => c.outcome === "passed") ? "passed" : "was skipped", cases: [] };
+  // node and vitest report a file they could not load as one case that carries the file's own name.
+  return { name, how: failed.every((c) => isFile(c.name, name)) ? "did not load" : "failed", cases: failed };
+}
+
+async function red(ctx, repo, branch, named) {
+  const ticket = ticketBranch(repo, branch);
+  requireClean(ticket);
+  const files = changedPaths(repo, ticket, ["--diff-filter=d"], TEST_PATHS);
+  const tests = testsToRun(ticket, files, named);
+  if (tests.length === 0) {
+    refuse(`${branch} changes no test this can run: name one with --tests, or land it with --no-red "<why>".`);
+  }
+  const tree = join(repo.main, ".claude", "worktrees", `red-${ticket.key}`);
+  await waitForQuiet(ctx);
+  if (existsSync(tree)) {
+    refuse(`${tree} belongs to a run still going or to an interrupted one: if none is, remove it with git worktree remove --force.`);
+  }
+  // Outside the try, so that when another run made the folder first, this one does not remove it.
+  git(repo.main, "worktree", "add", "--detach", tree, ticket.base);
+  let outcomes;
+  try {
+    if (files.length > 0) git(tree, "--literal-pathspecs", "checkout", ticket.tip, "--", ...files);
+    const gone = changedPaths(repo, ticket, ["--diff-filter=D"], TEST_PATHS);
+    if (gone.length > 0) git(tree, "--literal-pathspecs", "rm", "--quiet", "--", ...gone);
+    if (tests.some((t) => t.kind === "vitest")) {
+      const step = runStep(ctx, ticket, "red-install", join(tree, "frontend"), "pnpm", ["install", "--frozen-lockfile"]);
+      if (!step.ok) fail(`pnpm install failed in the temporary worktree. Log: ${step.log}`);
+    }
+    outcomes = runTests(ctx, ticket, tree, tests, "red-").map(howItFailed);
+  } finally {
+    if (existsSync(tree)) git(repo.main, "worktree", "remove", "--force", tree);
+  }
+  if (!outcomes.some((o) => SHOWS_THE_BUG.includes(o.how))) {
+    refuse(`no test fails over the code from before the fix, so none shows the bug: ${outcomes.map(redLine).join(", ")}.`);
+  }
+  writeJson(recordFile(repo, "red", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
+    tests: outcomes, at: new Date().toISOString() });
+  return { code: 0, lines: [`${ticket.key}: failing run recorded over ${ticket.base.slice(0, 9)}, the code from before the fix.`,
+    ...outcomes.map(redLine)] };
+}
+
+function redLine({ name, how, cases }) {
+  const shown = cases.slice(0, 3).map((c) => `${isFile(c.name, name) ? "" : `${c.name}: `}${c.message || "no message"}`);
+  return `${name} ${how}${shown.length > 0 ? `: ${shown.join("; ")}` : ""}${cases.length > 3 ? `; and ${cases.length - 3} more` : ""}`;
+}
+
+function redFor(repo, ticket, noRed) {
+  if (ticket.type !== "bug") return {};
+  const run = readJson(recordFile(repo, "red", ticket.key));
+  if (run && gitSays(repo.main, "diff", "--quiet", replayed(repo, run, ticket.base), ticket.tip, "--", ...TEST_PATHS)) {
+    return { red: { base: run.base, tests: run.tests, at: run.at } };
+  }
+  if (noRed) return { noRed };
+  return refuse(`${ticket.key} is a bug ${run ? "whose tests changed after its failing run" : "with no recorded failing run"}: `
+    + `node bin/land.mjs red ${ticket.branch} runs its tests over the code from before the fix. If no test can show the bug, `
+    + `land it with --no-red "<why>", which the record keeps.`);
 }
 
 // ─── Landing ───
@@ -285,18 +544,22 @@ function requireFreeMainCheckout(repo, changed, added) {
   }
 }
 
-async function land(ctx, repo, branch, { tests: named, unreviewed }) {
+async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const ticket = ticketBranch(repo, branch);
   requireClean(ticket);
   const main = git(repo.main, "rev-parse", MAIN);
   if (ticket.base !== main) refuse(`${branch} is not rebased onto main: run git rebase main in ${ticket.worktree}.`);
-  const paths = (...filter) => git(repo.main, "diff", "--name-only", "--no-renames", "-z", ...filter, main, ticket.tip)
-    .split("\0").filter(Boolean);
-  const mainIsFree = () => requireFreeMainCheckout(repository(repo.main), paths(), paths("--diff-filter=A"));
+  const mainIsFree = () => requireFreeMainCheckout(repository(repo.main), changedPaths(repo, ticket, []),
+    changedPaths(repo, ticket, ["--diff-filter=A"]));
   mainIsFree();
   requireSigned(repo, ticket);
   const review = reviewFor(repo, ticket, unreviewed);
-  const selected = testsToRun(ticket, paths("--diff-filter=d"), named);
+  const { criteria, ...comparison } = await evidenceFor(ctx, repo, ticket);
+  const failingRun = redFor(repo, ticket, noRed);
+  // What failed before the fix has to pass with it, or its failure showed something else.
+  const showedTheBug = (failingRun.red?.tests ?? []).filter((t) => SHOWS_THE_BUG.includes(t.how)).map((t) => t.name);
+  const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
+    [...named, ...criteria.flatMap((c) => c.tests).map((reference) => testNamed(reference).name), ...showedTheBug]);
 
   await waitForQuiet(ctx);
   const checks = ["check", "check-arch"];
@@ -305,7 +568,11 @@ async function land(ctx, repo, branch, { tests: named, unreviewed }) {
     if (!step.ok) refuse(`./jclaw.sh ${name} failed. Log: ${step.log}`);
   };
   check(checks[0]);
-  const results = runTests(ctx, ticket, selected);
+  const results = runTests(ctx, ticket, ticket.worktree, selected);
+  requirePassed(results);
+  const evidence = proven(criteria, results);
+  const unshown = showedTheBug.filter((name) => count(results.find((r) => r.name === name), "passed") === 0);
+  if (unshown.length > 0) refuse(`${unshown.join(", ")} failed before the fix and was skipped with it, so nothing shows the bug is gone.`);
   check(checks[1]);
 
   requireClean(ticket);
@@ -318,18 +585,43 @@ async function land(ctx, repo, branch, { tests: named, unreviewed }) {
   if (merged.status !== 0) refuse(`the fast-forward was refused: ${merged.stderr.trim()}`);
   if (git(repo.main, "rev-parse", MAIN) !== ticket.tip) fail(`main is not at ${ticket.tip} after the merge.`);
 
-  writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), { key: ticket.key, branch,
-    base: main, tip: ticket.tip, commits, ...review, tests: results, checks, at: new Date().toISOString() });
-  // Used up: a later branch of the same ticket needs a review of its own.
-  rmSync(reviewFile(repo, ticket.key), { force: true });
-  const idle = results.filter((r) => r.passed === 0).map((r) => r.name);
+  const landing = { key: ticket.key, branch, base: main, tip: ticket.tip, commits, ...review, criteria: evidence,
+    ...comparison, ...failingRun, checks, at: new Date().toISOString(),
+    tests: results.map((r) => ({ name: r.name, passed: count(r, "passed"), skipped: count(r, "skipped") })) };
+  writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
+  // Used up: a later branch of the same ticket needs a review, evidence and a failing run of its own.
+  for (const kind of ["reviews", "evidence", "red"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
+  const idle = landing.tests.filter((t) => t.passed === 0).map((t) => t.name);
   return { code: 0, lines: [
     `${ticket.key}: main is at ${ticket.tip}.`,
     review.review ? `Reviewed by ${review.review.by}.` : `Unreviewed: ${unreviewed}`,
-    `Tests: ${results.map((r) => `${r.name} (${r.passed} passed${r.skipped ? `, ${r.skipped} skipped` : ""})`).join(", ")
-      || "none changed and none named"}.`,
+    `Tests: ${landing.tests.map(testLine).join(", ") || "none changed and none named"}.`,
     ...(idle.length > 0 ? [`Every test was skipped in ${idle.join(", ")}: that proves nothing.`] : []),
-    `Then: git worktree remove ${ticket.worktree} && git branch -d ${branch}, and move ${ticket.key} to Review.`,
+    `Then: git worktree remove ${ticket.worktree} && git branch -d ${branch}, and move ${ticket.key} to Review with a `
+      + `comment holding what node bin/land.mjs show ${ticket.key} prints.`,
+  ] };
+}
+
+const testLine = ({ name, passed, skipped }) => `${name} (${passed} passed${skipped ? `, ${skipped} skipped` : ""})`;
+
+/** The latest landing of a ticket in Jira's markup. */
+function show(repo, key) {
+  const landing = landings(repo).filter((l) => l.key === key).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+  if (!landing) refuse(`${key} has no landing record.`);
+  const { criteria = [], review, unreviewed, red: run, noRed, notCompared, noneInJira, tests } = landing;
+  const code = (text) => `{{${text}}}`;
+  const proof = ({ tests: named, unverified }) => [...named.map((t) => `${code(t.reference)}, ${t.passed} passed`),
+    ...(unverified ? [`*unverified*: ${unverified}`] : [])].join("; ");
+  return { code: 0, lines: [
+    `Landed on main at ${landing.tip}. ${review ? `Reviewed by ${review.by}.` : `Not reviewed: ${unreviewed}`}`,
+    "", "h3. Acceptance criteria", ...criteria.map((c) => `# ${c.criterion} — ${proof(c)}`),
+    ...(noneInJira ? ["", "The ticket lists no criteria: these are the ones its implementer wrote."] : []),
+    ...(notCompared ? ["", `Not compared with the criteria in Jira: ${notCompared}.`] : []),
+    ...(run || noRed ? ["", "h3. Failing run before the fix"] : []),
+    ...(run ? run.tests.map((t) => `* ${code(t.name)} ${redLine({ ...t, name: "" }).trim()}`) : []),
+    ...(noRed ? [`None: ${noRed}`] : []),
+    "", "h3. Run on the commit that landed", ...tests.map((t) => `* ${testLine({ ...t, name: code(t.name) })}`),
+    ...landing.checks.map((check) => `* {noformat}./jclaw.sh ${check}{noformat}`),
   ] };
 }
 
@@ -355,12 +647,18 @@ function audit(repo, from) {
     const landing = byCommit.get(commit);
     if (!landing) {
       if (ticketKeys([subject]).length > 0) lines.add(`${commit.slice(0, 9)} landed without bin/land.mjs: ${subject}`);
-    } else if (landing.unreviewed) {
-      lines.add(`${landing.key} landed unreviewed: ${landing.unreviewed}`);
+    } else {
+      const { key, unreviewed, noRed, notCompared, criteria = [] } = landing;
+      if (unreviewed) lines.add(`${key} landed unreviewed: ${unreviewed}`);
+      if (noRed) lines.add(`${key} landed with no failing run: ${noRed}`);
+      if (notCompared) lines.add(`${key} landed with its criteria not compared with Jira's: ${notCompared}`);
+      for (const { criterion, unverified } of criteria) {
+        if (unverified) lines.add(`${key} landed with a criterion unverified: "${criterion}": ${unverified}`);
+      }
     }
   }
   return lines.size > 0 ? { code: 1, lines: [...lines] }
-    : { code: 0, lines: [`Every ticket's commit on main since ${start} landed through bin/land.mjs with a review.`] };
+    : { code: 0, lines: [`Every ticket's commit on main since ${start} landed through bin/land.mjs, reviewed and verified.`] };
 }
 
 // ─── Command line ───
@@ -374,25 +672,34 @@ function parse(args) {
     else if (rest[i + 1]?.trim() && !(rest[i] in options)) options[rest[i]] = rest[++i].trim();
     else return null;
   }
-  const takes = { reviewed: ["--by"], delta: [], land: ["--tests", "--unreviewed"], audit: [] }[command];
+  const [takes, fewest, most] = { criteria: [[], 1, 1], evidence: [[], 2, 2], red: [["--tests"], 1, 1],
+    reviewed: [["--by"], 1, 1], delta: [[], 1, 1], land: [["--tests", "--unreviewed", "--no-red"], 1, 1],
+    show: [[], 1, 1], audit: [[], 0, 1] }[command] ?? [];
   if (!takes || Object.keys(options).some((o) => !takes.includes(o))) return null;
-  if (command === "audit" ? names.length > 1 : names.length !== 1) return null;
-  if (command === "reviewed" && !options["--by"]) return null;
-  return { command, name: names[0], options };
+  if (names.length < fewest || names.length > most || (command === "reviewed" && !options["--by"])) return null;
+  if (["criteria", "show"].includes(command) && !/^[A-Z]+-\d+$/.test(names[0])) return null;
+  return { command, names, options };
 }
 
 /** 0 when done or nothing to list, 1 when refused or something listed, 2 when misused or a tool could not run. */
 export async function run(args, { cwd, env = process.env, say = () => {}, pollMs = 10_000, waitMs = 30 * 60_000 }) {
   const asked = parse(args);
   if (!asked) return { code: 2, lines: [USAGE] };
-  const { command, name, options } = asked;
+  const { command, names: [name, file], options } = asked;
+  const ctx = { env, say, pollMs, waitMs };
+  const tests = (options["--tests"] ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   try {
+    if (command === "criteria") return await printCriteria(ctx, name);
     const repo = repository(cwd);
-    if (command === "reviewed") return recordReview(repo, name, options["--by"]);
-    if (command === "delta") return delta(repo, name);
-    if (command === "audit") return audit(repo, name);
-    return await land({ env, say, pollMs, waitMs }, repo, name, { unreviewed: options["--unreviewed"],
-      tests: (options["--tests"] ?? "").split(",").map((t) => t.trim()).filter(Boolean) });
+    switch (command) {
+      case "evidence": return recordEvidence(repo, name, file, cwd);
+      case "red": return await red(ctx, repo, name, tests);
+      case "reviewed": return recordReview(repo, name, options["--by"]);
+      case "delta": return delta(repo, name);
+      case "show": return show(repo, name);
+      case "audit": return audit(repo, name);
+      default: return await land(ctx, repo, name, { tests, unreviewed: options["--unreviewed"], noRed: options["--no-red"] });
+    }
   } catch (error) {
     if (error instanceof Stop) return { code: error.code, lines: [error.message] };
     throw error;

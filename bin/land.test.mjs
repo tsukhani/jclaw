@@ -6,25 +6,34 @@ import { deepStrictEqual, match, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, suite, test } from "node:test";
 
-import { run, testCases, testOf } from "./land.mjs";
+import { criteriaIn, run, testCases, testOf } from "./land.mjs";
 
 const REPORT = `report() { # <file> <name> <text that says how it ends>
+  more='<testcase name="[1] x = 1"/>'
   case "$3" in
     *NO_RESULT*) return 0 ;;
-    *FAILS*) body='<failure message="no"/>'; failed=1 ;;
-    *SKIPS*) body='<skipped/>' ;;
+    *FAILS*) body='<failure message="no&#10;at line 3"/>'; failed=1 ;;
+    *SKIPPED_WITH_FIX*) if grep -q fixed "$APP"; then body='<skipped/>'; more=''; else body='<failure message="the bug"/>'; failed=1; fi ;;
+    *SKIPS*) body='<skipped/>'; more='' ;;
+    *NEEDS_FIX*) grep -q fixed "$APP" && body='' || { body='<failure message="the bug"/>'; failed=1; } ;;
     *) body='' ;;
   esac
-  printf '<testsuite name="%s"><testcase name="t">%s</testcase></testsuite>' "$2" "$body" >> "$1"
+  printf '<testsuite name="%s"><testcase name="t()">%s</testcase>%s</testsuite>' "$2" "$body" "$more" >> "$1"
 }
 `;
 const GRADLEW = `#!/bin/bash
 echo "gradlew $*" >> "$CALLS"
 mkdir -p build/test-results/test
+APP=app.txt
+if grep -qs NEEDS_API test/*.java && ! grep -q api app.txt; then
+  echo "$PWD/test/ATest.java:3: error: cannot find symbol"; echo "> Task :compileTestJava FAILED"; exit 1
+fi
+if grep -qs NO_NETWORK test/*.java; then echo "Could not resolve a:b:1"; echo "> Task :compileTestJava FAILED"; exit 1; fi
 ${REPORT}
 while [ $# -gt 0 ]; do
   if [ "$1" = --tests ]; then
@@ -46,6 +55,7 @@ echo "jclaw.sh $*" >> "$CALLS"
 const PNPM = `#!/bin/bash
 echo "pnpm $*" >> "$CALLS"
 mkdir -p test-report
+APP=../app.txt
 ${REPORT}
 for f in "$@"; do case "$f" in *.test.ts) report test-report/junit.xml "$f" "$(cat "$f")" ;; esac; done
 exit \${failed:-0}
@@ -60,6 +70,18 @@ fi
 exit 1
 `;
 const BRANCH = "epic/JF-1/story/JF-7";
+const BUG = "bug/JF-9";
+
+// One Jira for the whole file: each ticket's description, or a status to answer with.
+const TICKETS = { "JF-7": "h2. Acceptance criteria\n\n# It works.", "JF-9": "h2. Fix direction\n* Fix it." };
+const jira = createServer((req, res) => {
+  const key = /issue\/([A-Z]+-\d+)\?/.exec(req.url)?.[1];
+  // The tests block this process for seconds, long enough for a kept connection to time out as a request reuses it.
+  res.writeHead(key in TICKETS ? 200 : 404, { "Content-Type": "application/json", Connection: "close" });
+  res.end(JSON.stringify({ fields: { summary: `summary of ${key}`, description: TICKETS[key] } }));
+});
+await new Promise((ready) => jira.listen(0, "127.0.0.1", ready));
+after(() => jira.close());
 
 const git = (cwd, ...args) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -85,6 +107,8 @@ after(() => rmSync(TEMPLATE, { recursive: true, force: true }));
   const main = join(TEMPLATE, "main");
   const key = join(TEMPLATE, "key");
   spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
+  write(TEMPLATE, "claude.json", JSON.stringify({ mcpServers: { "jira-confluence": { env: {
+    JIRA_URL: `http://127.0.0.1:${jira.address().port}`, JIRA_PERSONAL_TOKEN: "stand-in" } } } }));
   write(TEMPLATE, "signers", `t@example.invalid ${readFileSync(`${key}.pub`, "utf8")}`);
   git(TEMPLATE, "init", "-q", "-b", "main", main);
   for (const [k, v] of Object.entries({ "user.name": "t", "user.email": "t@example.invalid", "commit.gpgsign": "true",
@@ -111,16 +135,22 @@ async function inRepo(body) {
     const calls = join(scratch, "calls");
     const said = [];
     const env = { ...process.env, PATH: `${join(TEMPLATE, "path")}:${process.env.PATH}`, CALLS: calls,
-      BUSY: join(scratch, "busy"), MAIN_CHECKOUT: main };
+      BUSY: join(scratch, "busy"), MAIN_CHECKOUT: main,
+      JCLAW_CLAUDE_JSON: join(TEMPLATE, "claude.json") };
     // node --test in a test's child would otherwise report to this process instead of running its file.
     delete env.NODE_TEST_CONTEXT;
     const limits = { pollMs: 5, waitMs: 60_000 };
     const land = (...args) => run(args, { cwd: main, env, say: (line) => said.push(line), ...limits });
-    await body({ scratch, main, tree, git, write, commit, land, limits, env, said,
+    const records = join(main, ".git", "landing");
+    const evidence = (key, criteria = [{ criterion: "It works.", tests: [], unverified: "a test" }]) => {
+      write(records, `evidence/${key}.json`, JSON.stringify({ key, criteria }));
+    };
+    evidence("JF-7");
+    await body({ scratch, records, evidence, main, tree, git, write, commit, land, limits, env, said,
       calls: () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []),
       head: () => git(main, "rev-parse", "main"),
       landed: () => {
-        const dir = join(main, ".git", "landing", "landed");
+        const dir = join(records, "landed");
         return existsSync(dir) ? readdirSync(dir).map((f) => JSON.parse(readFileSync(join(dir, f), "utf8"))) : [];
       } });
   } finally {
@@ -136,7 +166,7 @@ const refusal = ({ code, lines }) => {
 // Most of a test is git and process starts, so four run at a time.
 suite("landing", { concurrency: 4 }, () => {
 test("a reviewed branch lands: its changed and named tests and both checks run, main moves to it, a record stays",
-  () => inRepo(async ({ main, tree, commit, land, calls, head, landed }) => {
+  () => inRepo(async ({ tree, commit, land, calls, head, landed }) => {
     const base = head();
     const tip = commit(tree, "feat: x (JF-7)", { "test/NewTest.java": "class NewTest {}", "frontend/test/a.test.ts": "",
       "bin/x.test.mjs": 'import { test } from "node:test"; test("t", () => {});' });
@@ -147,8 +177,9 @@ test("a reviewed branch lands: its changed and named tests and both checks run, 
     deepStrictEqual({ code, lines }, { code: 0, lines: [
       `JF-7: main is at ${tip}.`,
       "Reviewed by a reviewer.",
-      "Tests: bin/x.test.mjs (1 passed), frontend/test/a.test.ts (1 passed), OtherTest (1 passed), NewTest (1 passed).",
-      `Then: git worktree remove ${tree} && git branch -d ${BRANCH}, and move JF-7 to Review.`] });
+      "Tests: bin/x.test.mjs (1 passed), frontend/test/a.test.ts (2 passed), OtherTest (2 passed), NewTest (2 passed).",
+      `Then: git worktree remove ${tree} && git branch -d ${BRANCH}, and move JF-7 to Review with a comment holding what `
+        + "node bin/land.mjs show JF-7 prints."] });
     strictEqual(head(), tip);
     deepStrictEqual(calls(), ["jclaw.sh check", "pnpm exec vitest run test/a.test.ts",
       "gradlew test --rerun --tests OtherTest --tests NewTest", "jclaw.sh check-arch"]);
@@ -156,9 +187,9 @@ test("a reviewed branch lands: its changed and named tests and both checks run, 
     strictEqual(Number.isNaN(Date.parse(at)), false);
     deepStrictEqual({ by: review.by, tip: review.tip }, { by: "a reviewer", tip });
     deepStrictEqual(record, { key: "JF-7", branch: BRANCH, base, tip, commits: [tip], checks: ["check", "check-arch"],
-      tests: ["bin/x.test.mjs", "frontend/test/a.test.ts", "OtherTest", "NewTest"].map((name) => (
-        { name, passed: 1, failed: 0, skipped: 0 })) });
-    strictEqual(existsSync(join(main, "test/NewTest.java")), true);
+      criteria: [{ criterion: "It works.", tests: [], unverified: "a test" }],
+      tests: [["bin/x.test.mjs", 1], ["frontend/test/a.test.ts", 2], ["OtherTest", 2], ["NewTest", 2]].map(
+        ([name, passed]) => ({ name, passed, skipped: 0 })) });
   }));
 
 test("code changed after the review is refused, a whitespace-only change included, and delta shows it",
@@ -221,6 +252,7 @@ test("a failing test, one that produced no result, or a failing check leaves mai
     ["a changed test with no result", { "test/ATest.java": "NO_RESULT" }, [], /^ATest produced no result/],
     ["a frontend test that fails", { "frontend/test/a.test.ts": "FAILS" }, [], /^tests failed: frontend\/test\/a\.test\.ts\./],
     ["a frontend test with no result", { "frontend/test/a.test.ts": "NO_RESULT" }, [], /^frontend\/test\/a\.test\.ts produced no/],
+    ["a node file with no test", { "bin/x.test.mjs": "" }, [], /^bin\/x\.test\.mjs produced no result/],
     ["a node test that fails", { "bin/x.test.mjs": 'import { test } from "node:test"; test("t", () => { throw 1; });' }, [],
       /^tests failed: bin\/x\.test\.mjs\./],
     ["check", { "breaks-check": "" }, [], /^\.\/jclaw\.sh check failed\. Log: .*land-check\.log$/],
@@ -331,19 +363,21 @@ test("a narrowed run in another checkout holds nothing up", () => inRepo(async (
   strictEqual(said[0], "check: ./jclaw.sh check");
 }));
 
-test("audit lists what landed past the script or unreviewed, and not what came before it or names no ticket",
-  () => inRepo(async ({ main, tree, git, commit, land }) => {
+test("audit lists what landed past the script, unreviewed or unverified, and not what came before it or names no ticket",
+  () => inRepo(async ({ main, tree, git, commit, land, evidence }) => {
     deepStrictEqual(await land("audit"), { code: 0,
-      lines: ["Every ticket's commit on main since v1.0.0 landed through bin/land.mjs with a review."] });
-    commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+      lines: ["Every ticket's commit on main since v1.0.0 landed through bin/land.mjs, reviewed and verified."] });
+    commit(tree, "feat: x (JF-7)", { "test/ATest.java": "" });
+    evidence("JF-7", [{ criterion: "It works.", tests: ["ATest"] }]);
     await land("reviewed", BRANCH, "--by", "a reviewer");
-    await land("land", BRANCH);
+    strictEqual((await land("land", BRANCH)).code, 0);
     commit(main, "chore: no ticket", { "a.md": "" });
     strictEqual((await land("audit")).code, 0);
 
     git(tree, "rebase", "-q", "main");
     commit(tree, "fix: more (JF-7)", { "note.md": "y" });
-    await land("land", BRANCH, "--unreviewed", "a typo");
+    evidence("JF-7");
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a typo")).code, 0);
     const direct = commit(main, "fix: straight on main (JF-8)", { "b.md": "" });
     const merged = (branch) => {
       git(tree, "checkout", "-q", "--detach", "main");
@@ -354,10 +388,272 @@ test("audit lists what landed past the script or unreviewed, and not what came b
     merged("agent/JF-5");
     const past = merged("bug/JF-6");
     deepStrictEqual(await land("audit"), { code: 1, lines: ["JF-7 landed unreviewed: a typo",
+      'JF-7 landed with a criterion unverified: "It works.": a test',
       `${direct.slice(0, 9)} landed without bin/land.mjs: fix: straight on main (JF-8)`,
       `${past} landed without bin/land.mjs: Merge branch 'bug/JF-6'`] });
     strictEqual((await land("audit", "main")).code, 0);
   }));
+
+test("criteria prints the ticket's own, or its summary when it lists none", () => inRepo(async ({ land, said, env }) => {
+  const printed = async (key) => JSON.parse((await land("criteria", key)).lines.join("\n"));
+  deepStrictEqual(await printed("JF-7"), { key: "JF-7", criteria: [{ criterion: "It works.", tests: [], unverified: "" }] });
+  deepStrictEqual(said, []);
+  deepStrictEqual(await printed("JF-9"),
+    { key: "JF-9", criteria: [{ criterion: "summary of JF-9", tests: [], unverified: "" }] });
+  deepStrictEqual(said, ["JF-9 lists no criteria in Jira: its summary stands for them, or write your own."]);
+  deepStrictEqual(await land("criteria", "JF-404"), { code: 2, lines: ["Jira answered 404 for JF-404."] });
+  env.JCLAW_CLAUDE_JSON = "/nowhere.json";
+  deepStrictEqual(await land("criteria", "JF-7"), { code: 2, lines: ["no Jira address and token in /nowhere.json."] });
+}));
+
+test("evidence is refused with every fault it holds, and recorded once it has none",
+  () => inRepo(async ({ scratch, records, tree, commit, write, land }) => {
+    commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+    rmSync(join(records, "evidence"), { recursive: true });
+    const record = (content) => {
+      write(scratch, "evidence.json", typeof content === "string" ? content : JSON.stringify(content));
+      return land("evidence", BRANCH, join(scratch, "evidence.json"));
+    };
+    strictEqual((await record("{")).code, 2);
+    match(refusal(await record({ key: "JF-8", criteria: [] })), /is evidence for JF-8, not for JF-7\.$/);
+    strictEqual(refusal(await record({ key: "JF-7", criteria: [] })), "it lists no criteria.");
+    strictEqual(refusal(await record({ key: "JF-7", criteria: [null, { criterion: "A" }, { criterion: "B", tests: ["the docs"] },
+      { criterion: "C", tests: "ATest" }, { criterion: "D", unverified: " " }, { criterion: "E", unverified: true }] })), [
+      "entry 1 has no criterion.",
+      '"A" names no test and no reason it is unverified.',
+      '"B": the docs is no Java test class, frontend/test/ file or *.test.mjs file.',
+      '"C": tests is not a list.',
+      '"D" names no test and no reason it is unverified.',
+      '"E": unverified is not a text.'].join("\n"));
+    strictEqual(existsSync(join(records, "evidence")), false);
+
+    deepStrictEqual(await record({ key: "JF-7", criteria: [{ criterion: "It  works.", tests: ["ATest#t", "bin/x.test.mjs"] },
+      { criterion: "It looks right.", tests: [], unverified: "needs a live channel" }] }),
+      { code: 0, lines: ["JF-7: evidence for 2 criteria recorded, 1 of them unverified."] });
+    const { at, ...recorded } = JSON.parse(readFileSync(join(records, "evidence", "JF-7.json"), "utf8"));
+    strictEqual(Number.isNaN(Date.parse(at)), false);
+    deepStrictEqual(recorded, { key: "JF-7", criteria: [{ criterion: "It works.", tests: ["ATest#t", "bin/x.test.mjs"] },
+      { criterion: "It looks right.", tests: [], unverified: "needs a live channel" }] });
+  }));
+
+test("a landing without evidence, or whose evidence leaves out one of the ticket's criteria, is refused before anything runs",
+  () => inRepo(async ({ records, tree, commit, land, evidence, calls }) => {
+    commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+    evidence("JF-7", [{ criterion: "Something else.", tests: [], unverified: "a test" }]);
+    strictEqual(refusal(await land("land", BRANCH, "--unreviewed", "a test")),
+      "the evidence leaves out criteria JF-7 lists in Jira:\nIt works.");
+    rmSync(join(records, "evidence"), { recursive: true });
+    match(refusal(await land("land", BRANCH, "--unreviewed", "a test")),
+      /^JF-7 has no recorded evidence: node bin\/land\.mjs criteria JF-7 > <file\.json> lists its criteria\./);
+    deepStrictEqual(calls(), []);
+  }));
+
+test("when Jira cannot be read the landing goes on, and its record says the criteria were not compared",
+  () => inRepo(async ({ tree, commit, land, evidence, landed, env, said }) => {
+    commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+    evidence("JF-7", [{ criterion: "Something else.", tests: [], unverified: "a test" }]);
+    env.JCLAW_CLAUDE_JSON = "/nowhere.json";
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+    strictEqual(landed()[0].notCompared, "no Jira address and token in /nowhere.json");
+    strictEqual(said[0], "the criteria were not compared with the ticket's: no Jira address and token in /nowhere.json");
+    strictEqual((await land("audit")).lines.includes(
+      "JF-7 landed with its criteria not compared with Jira's: no Jira address and token in /nowhere.json"), true);
+  }));
+
+test("a test the evidence names runs unasked, and its criterion stands only on a case of it that passed", async (t) => {
+  const proof = (...tests) => [{ criterion: "It works.", tests }];
+  await t.test("passed", () => inRepo(async ({ tree, commit, land, evidence, landed, calls }) => {
+    commit(tree, "feat: x (JF-7)", { "bin/x.test.mjs": 'import { test } from "node:test"; test("a > b", () => {});' });
+    evidence("JF-7", proof("ATest#t", "ATest", "bin/x.test.mjs#a > b"));
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+    deepStrictEqual(landed()[0].criteria, [{ criterion: "It works.", tests: [{ reference: "ATest#t", passed: 1 },
+      { reference: "ATest", passed: 2 }, { reference: "bin/x.test.mjs#a > b", passed: 1 }] }]);
+    strictEqual(calls().includes("gradlew test --rerun --tests ATest"), true);
+  }));
+  for (const [name, text, reference, expected] of [
+    ["a case that does not exist", "", "ATest#gone", /\nATest#gone: ATest ran no such case\. A parameterized test reports /],
+    ["a skipped case", "SKIPS", "ATest#t", /\nATest#t: every case was skipped, so it proves nothing\.$/],
+    ["a failed test", "FAILS", "ATest#t", /^tests failed: ATest\./],
+    ["a test that did not run", "NO_RESULT", "ATest", /^ATest produced no result/],
+  ]) {
+    await t.test(name, () => inRepo(async ({ tree, commit, land, evidence, head, landed }) => {
+      const base = head();
+      commit(tree, "feat: x (JF-7)", { "test/ATest.java": text });
+      evidence("JF-7", proof(reference));
+      match(refusal(await land("land", BRANCH, "--unreviewed", "a test")), expected);
+      strictEqual(head(), base);
+      deepStrictEqual(landed(), []);
+    }));
+  }
+});
+
+const inBug = (body) => inRepo(async (repo) => {
+  const tree = join(repo.scratch, "bug");
+  git(repo.main, "worktree", "add", "-q", "-b", BUG, tree);
+  repo.evidence("JF-9");
+  await body({ ...repo, tree });
+});
+
+test("a bug's failing run is its own tests over the code from before the fix, in a worktree that is gone afterwards",
+  () => inBug(async ({ main, records, tree, commit, git, land, calls, head }) => {
+    commit(main, "test: old", { "test/OldTest.java": "", "test/Helper.java": "old",
+      "test/GoneTest.java": "NEEDS_API, so it breaks the compile if it is left there" });
+    git(tree, "rebase", "-q", "main");
+    const base = head();
+    git(tree, "rm", "-q", "test/GoneTest.java");
+    const tip = commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n", "test/ATest.java": "NEEDS_FIX", "test/Helper.java": "new",
+      "test/OldTest.java": "still passes", "frontend/test/a.test.ts": "NEEDS_FIX",
+      "bin/x.mjs": "export const x = 1;", "bin/x.test.mjs": 'import { x } from "./x.mjs"; import { test } from "node:test"; test("x", () => x);' });
+
+    deepStrictEqual(await land("red", BUG), { code: 0, lines: [
+      `JF-9: failing run recorded over ${base.slice(0, 9)}, the code from before the fix.`,
+      "bin/x.test.mjs did not load: test failed", "frontend/test/a.test.ts failed: t(): the bug",
+      "ATest failed: t(): the bug", "OldTest passed"] });
+    const { at, ...run } = JSON.parse(readFileSync(join(records, "red", "JF-9.json"), "utf8"));
+    strictEqual(Number.isNaN(Date.parse(at)), false);
+    const shown = [{ name: "t()", message: "the bug" }];
+    strictEqual(run.tests[0].cases.length, 1);
+    run.tests[0].cases = [];
+    deepStrictEqual(run, { key: "JF-9", branch: BUG, tip, base, tests: [
+      { name: "bin/x.test.mjs", how: "did not load", cases: [] },
+      { name: "frontend/test/a.test.ts", how: "failed", cases: shown },
+      { name: "ATest", how: "failed", cases: shown }, { name: "OldTest", how: "passed", cases: [] }] });
+    deepStrictEqual(calls(), ["pnpm install --frozen-lockfile", "pnpm exec vitest run test/a.test.ts",
+      "gradlew test --rerun --tests ATest --tests OldTest"]);
+    strictEqual(git(main, "worktree", "list").includes("red-JF-9"), false);
+    strictEqual(existsSync(join(main, ".claude", "worktrees", "red-JF-9")), false);
+    strictEqual(head(), base);
+  }));
+
+test("a test that does not compile over the old code is recorded as that", () => inBug(async ({ tree, commit, land }) => {
+  commit(tree, "fix: x (JF-9)", { "app.txt": "api\n", "test/ATest.java": "NEEDS_API" });
+  deepStrictEqual((await land("red", BUG)).lines.slice(1), ["ATest did not compile: ATest.java:3: cannot find symbol"]);
+}));
+
+test("two runs for one ticket at once: the second is refused and leaves the first one's worktree alone",
+  () => inBug(async ({ main, tree, commit, land, git }) => {
+    commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n", "test/ATest.java": "NEEDS_FIX" });
+    const first = join(main, ".claude", "worktrees", "red-JF-9");
+    git(main, "worktree", "add", "-q", "--detach", first, "main");
+    match(refusal(await land("red", BUG)), /red-JF-9 belongs to a run still going or to an interrupted one/);
+    strictEqual(existsSync(join(first, "app.txt")), true);
+  }));
+
+test("a run in which every test passes, none ran or the branch changes none is no failing run", async (t) => {
+  for (const [name, files, expected] of [
+    ["all pass", { "test/ATest.java": "" }, /^no test fails over the code from before the fix, .*: ATest passed\.$/],
+    ["all skipped", { "test/ATest.java": "SKIPS" }, /^no test fails over .*: ATest was skipped\.$/],
+    ["the build broke elsewhere", { "test/ATest.java": "NO_NETWORK" }, /^ATest did not run over the code from before the fix/],
+    ["none ran", { "test/ATest.java": "NO_RESULT" }, /^ATest did not run over the code from before the fix: .*land-red-gradle\.log$/],
+    ["no test", { "app.txt": "fixed\n" }, /^bug\/JF-9 changes no test this can run: name one with --tests/],
+  ]) {
+    await t.test(name, () => inBug(async ({ main, records, tree, commit, git, land }) => {
+      commit(tree, "fix: x (JF-9)", files);
+      match(refusal(await land("red", BUG)), expected);
+      strictEqual(existsSync(join(records, "red")), false);
+      strictEqual(git(main, "worktree", "list").includes("red-JF-9"), false);
+    }));
+  }
+});
+
+test("a bug lands on a failing run of the tests it lands with, or on a stated reason; other tickets need neither",
+  () => inBug(async ({ main, tree, commit, git, land, evidence, landed, calls }) => {
+    commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n", "test/ATest.java": "NEEDS_FIX" });
+    const go = (...args) => land("land", BUG, "--unreviewed", "a test", ...args);
+    match(refusal(await go()), /^JF-9 is a bug with no recorded failing run: node bin\/land\.mjs red bug\/JF-9 runs its tests/);
+    deepStrictEqual(calls(), []);
+    strictEqual((await land("red", BUG)).code, 0);
+    commit(tree, "test: more (JF-9)", { "test/ATest.java": "NEEDS_FIX and more" });
+    match(refusal(await go()), /^JF-9 is a bug whose tests changed after its failing run: node bin\/land\.mjs red bug\/JF-9 runs/);
+    strictEqual((await land("red", BUG)).code, 0);
+
+    commit(tree, "fix: the app alone (JF-9)", { "app.txt": "fixed again\n" });
+    commit(main, "chore: elsewhere", { "z.md": "" });
+    git(tree, "rebase", "-q", "main");
+    strictEqual((await go()).code, 0);
+    deepStrictEqual(landed()[0].red.tests, [{ name: "ATest", how: "failed", cases: [{ name: "t()", message: "the bug" }] }]);
+
+    commit(tree, "fix: a second try (JF-9)", { "app.txt": "fixed once more\n" });
+    evidence("JF-9");
+    match(refusal(await go()), /no recorded failing run/);
+    strictEqual((await go("--no-red", "only on a real phone")).code, 0);
+    strictEqual(landed().find((l) => l.noRed)?.noRed, "only on a real phone");
+    strictEqual((await land("audit")).lines.includes("JF-9 landed with no failing run: only on a real phone"), true);
+  }));
+
+test("a test that failed before the fix has to pass with it, one the branch does not change included",
+  () => inBug(async ({ main, tree, commit, git, land, head }) => {
+    commit(main, "test: always red", { "test/OldTest.java": "FAILS" });
+    git(tree, "rebase", "-q", "main");
+    const base = head();
+    commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n" });
+    deepStrictEqual((await land("red", BUG, "--tests", "OldTest")).lines.slice(1), ["OldTest failed: t(): no"]);
+    match(refusal(await land("land", BUG, "--unreviewed", "a test")), /^tests failed: OldTest\. Log: /);
+    strictEqual(head(), base);
+
+    const other = commit(tree, "fix: y (JF-9)", { "test/ATest.java": "SKIPPED_WITH_FIX" });
+    deepStrictEqual((await land("red", BUG)).lines.slice(1), ["ATest failed: t(): the bug"]);
+    strictEqual(refusal(await land("land", BUG, "--unreviewed", "a test")),
+      "ATest failed before the fix and was skipped with it, so nothing shows the bug is gone.");
+    strictEqual(git(tree, "rev-parse", "HEAD"), other);
+    strictEqual(head(), base);
+  }));
+
+test("a bug whose rewritten test no longer shows it lands on a stated reason", () => inBug(async ({ tree, commit, land, landed }) => {
+  commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n", "test/ATest.java": "NEEDS_FIX" });
+  await land("red", BUG);
+  commit(tree, "test: rewritten (JF-9)", { "test/ATest.java": "" });
+  match(refusal(await land("red", BUG)), /^no test fails/);
+  strictEqual((await land("land", BUG, "--unreviewed", "a test", "--no-red", "only on a real phone")).code, 0);
+  deepStrictEqual({ noRed: landed()[0].noRed, red: landed()[0].red }, { noRed: "only on a real phone", red: undefined });
+}));
+
+test("a configuration that is not JSON is named without the text around the fault, which may be a token",
+  () => inRepo(async ({ scratch, land, env }) => {
+    env.JCLAW_CLAUDE_JSON = join(scratch, "claude.json");
+    writeFileSync(env.JCLAW_CLAUDE_JSON, '{"JIRA_PERSONAL_TOKEN": "stand-in" oops}');
+    deepStrictEqual(await land("criteria", "JF-7"),
+      { code: 2, lines: [`${env.JCLAW_CLAUDE_JSON} could not be read as JSON.`] });
+  }));
+
+test("a node test is named by its own name, whether or not it has subtests", () => inRepo(async ({ tree, commit, land, evidence, landed }) => {
+  commit(tree, "feat: x (JF-7)", { "bin/x.test.mjs": `import { suite, test } from "node:test";
+    suite("all", () => { test("whole", async (t) => { await t.test("one", () => {}); await t.test("two", () => {}); }); test("plain", () => {}); });` });
+  evidence("JF-7", [{ criterion: "It works.", tests: ["bin/x.test.mjs#whole", "bin/x.test.mjs#one", "bin/x.test.mjs#plain"] }]);
+  strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+  deepStrictEqual(landed()[0].criteria[0].tests.map((t) => t.passed), [2, 1, 1]);
+}));
+
+test("a landing uses up its review and evidence, so the ticket's next branch needs its own",
+  () => inRepo(async ({ tree, commit, land, evidence }) => {
+    commit(tree, "feat: x (JF-7)", { "note.md": "x" });
+    await land("reviewed", BRANCH, "--by", "a reviewer");
+    strictEqual((await land("land", BRANCH)).code, 0);
+    commit(tree, "feat: y (JF-7)", { "note.md": "y" });
+    match(refusal(await land("land", BRANCH)), /^JF-7 has no recorded review/);
+    match(refusal(await land("land", BRANCH, "--unreviewed", "a test")), /^JF-7 has no recorded evidence/);
+    evidence("JF-7");
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+  }));
+
+test("show prints the latest landing as a Jira comment", () => inBug(async ({ tree, commit, land, evidence }) => {
+  strictEqual(refusal(await land("show", "JF-9")), "JF-9 has no landing record.");
+  const tip = commit(tree, "fix: x (JF-9)", { "app.txt": "fixed\n", "test/ATest.java": "NEEDS_FIX" });
+  evidence("JF-9", [{ criterion: "It is fixed.", tests: ["ATest#t", "BTest"] },
+    { criterion: "It looks right.", tests: ["ATest"], unverified: "on a phone" }]);
+  await land("red", BUG);
+  await land("reviewed", BUG, "--by", "a reviewer");
+  strictEqual((await land("land", BUG)).code, 0);
+  deepStrictEqual(await land("show", "JF-9"), { code: 0, lines: [
+    `Landed on main at ${tip}. Reviewed by a reviewer.`, "",
+    "h3. Acceptance criteria",
+    "# It is fixed. — {{ATest#t}}, 1 passed; {{BTest}}, 2 passed",
+    "# It looks right. — {{ATest}}, 2 passed; *unverified*: on a phone", "",
+    "The ticket lists no criteria: these are the ones its implementer wrote.", "",
+    "h3. Failing run before the fix", "* {{ATest}} failed: t(): the bug", "",
+    "h3. Run on the commit that landed", "* {{ATest}} (2 passed)", "* {{BTest}} (2 passed)",
+    "* {noformat}./jclaw.sh check{noformat}", "* {noformat}./jclaw.sh check-arch{noformat}"] });
+}));
 
 test("a branch that is no ticket's, has nothing to land or does not exist is refused", () => inRepo(async ({ land, git, main }) => {
   git(main, "branch", "quality");
@@ -369,10 +665,11 @@ test("a branch that is no ticket's, has nothing to land or does not exist is ref
 
 test("a malformed call prints the usage", async () => {
   for (const args of [[], ["land"], ["land", "a", "b"], ["land", "bug/JF-1", "--force", "x"], ["reviewed", "bug/JF-1"],
-    ["reviewed", "bug/JF-1", "--by"], ["audit", "a", "b"], ["delta", "bug/JF-1", "--tests", "A"]]) {
+    ["reviewed", "bug/JF-1", "--by"], ["audit", "a", "b"], ["delta", "bug/JF-1", "--tests", "A"], ["criteria", "bug/JF-1"], ["evidence", "bug/JF-1"],
+    ["show"], ["red", "bug/JF-1", "--no-red", "x"]]) {
     const { code, lines } = await run(args, { cwd: "/" });
     strictEqual(code, 2);
-    match(lines[0], /^usage: node bin\/land\.mjs/);
+    match(lines[0], /^usage: node bin\/land\.mjs/, args.join(" "));
   }
 });
 
@@ -387,11 +684,37 @@ test("a test's runner follows from its name", () => {
   }
 });
 
-test("a report's outcomes are read past a raw > in a name and a testcase quoted in a log", () => {
+test("a report's cases are read past a raw > in a name and a testcase quoted in a log", () => {
   deepStrictEqual(testCases(`<testsuite name="A" tests="4">
-    <testcase name="a > b &lt;c>" classname="A" time="0.1"/>
+    <testcase name="a > b &lt;c> &quot;&#x1f31e;&#10;&amp;lt;" classname="A" time="0.1"/>
     <testcase name="fails()" failure="x > y"><failure message="1 &lt; 2">trace</failure></testcase>
     <testcase name="errors"><error/></testcase>
     <testcase name="skipped"><skipped/></testcase>
-    <system-out><![CDATA[<testcase name="not one"/>]]></system-out></testsuite>`), ["passed", "failed", "failed", "skipped"]);
+    <system-out><![CDATA[<testcase name="not one"/>]]></system-out></testsuite>`), [
+    { name: 'a > b <c> "\u{1f31e}\n&lt;', within: "A", outcome: "passed" }, { name: "fails()", within: "", outcome: "failed", message: "1 < 2" },
+    { name: "errors", within: "", outcome: "failed", message: "" }, { name: "skipped", within: "", outcome: "skipped" }]);
+});
+
+test("a ticket's criteria are the list, or the prose, under each heading that announces them", () => {
+  deepStrictEqual(criteriaIn(["h2. Problem", "* not this", "h2. Acceptance criteria", "All of these:", "", "# First, over",
+    "two lines", "## with a part", "# Second", "", "A note on them.", "", "h2. Notes", "* nor this"].join("\r\n")),
+    ["First, over two lines with a part", "Second"]);
+  deepStrictEqual(criteriaIn("h2. Done when\n* {{x}} is *gone*\n- and y too"), ["{{x}} is *gone*", "and y too"]);
+  deepStrictEqual(criteriaIn("h3. Part 1 - Acceptance\n# a\nh3. Part 2\n* x\nh3. Part 2 - Acceptance criteria\n# b"), ["a", "b"]);
+  deepStrictEqual(criteriaIn("h2. Done when\nEach item is accepted\nor has a ticket.\n"), ["Each item is accepted or has a ticket."]);
+  deepStrictEqual(criteriaIn("h2. Acceptance criteria\nh3. Backend\n# a\n\n*Tests*\n# b\nh3. Frontend\n# c\nh2. Notes\n# x"), ["a", "b", "c"]);
+  deepStrictEqual(criteriaIn("*Acceptance criteria*\n* a\n* b\n\n*Notes*\n* x"), ["a", "b"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n# run:\n{noformat}\n# not an item\n\nh2. nor a heading\n{noformat}\n# next"),
+    ["run: {noformat} # not an item h2. nor a heading {noformat}", "next"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n# a\n\na note\nover two lines"), ["a"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n* It deletes logs/*\n* b"), ["It deletes logs/*", "b"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n** logs/*\n** b"), ["logs/*", "b"]);
+  deepStrictEqual(criteriaIn("h2. Problem\n{{code}} is lost\nh2. Acceptance\n* {{code}} a\n* {{code}} b\n* {code:java}\n* x\n{code}"),
+    ["{{code}} a", "{{code}} b", "{code:java} * x {code}"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n** a\n** b\n*** its part\n\n* C\n\n** c1\n** c2"), ["a", "b its part", "C", "c1", "c2"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n1. a\n2. b\n\nAC3: c"), ["a", "b", "c"]);
+  deepStrictEqual(criteriaIn("h2. Acceptance\n||Case||Result||\n|x|y|\n|z|w|"), ["|x|y|", "|z|w|"]);
+  for (const none of ["", "h2. Fix direction\n* Fix it.", "Acceptance criteria\n* no heading", "h2. Done when\n"]) {
+    deepStrictEqual(criteriaIn(none), [], none);
+  }
 });
