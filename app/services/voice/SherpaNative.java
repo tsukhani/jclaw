@@ -9,6 +9,8 @@ import utils.PinnedDownload;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -134,6 +136,26 @@ public final class SherpaNative {
     }
 
     /**
+     * Installs the native-lib jar on the classpath, as a checkout has, the way a download is installed. Left to itself
+     * sherpa extracts that jar into {@code java.io.tmpdir}, which the macOS fence leaves writable to every fenced
+     * command, and loads it from there (JF-1474).
+     */
+    public static Path installBundled(Build build, ClassLoader classLoader, Path cacheRoot) throws IOException {
+        var installed = installDir(cacheRoot, build.classifier());
+        var jni = jniLibrary(build.classifier());
+        if (Files.isRegularFile(installed.resolve(jni))) return installed;
+        var resource = classLoader.getResource("sherpa-onnx/native/" + build.classifier() + "/" + jni);
+        // jar:<the jar's own address>!/<the entry>
+        var inJar = resource == null || !"jar".equals(resource.getProtocol()) ? -1 : resource.getFile().indexOf("!/");
+        if (inJar < 0) throw new IOException("no jar on the classpath holds " + jni + " for " + build.classifier());
+        try {
+            return install(build, Path.of(new URI(resource.getFile().substring(0, inJar))), cacheRoot);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            throw new IOException("the native-lib jar's address is not a path: " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * Checks {@code jar} against {@code build}'s SHA-256 and extracts the libraries in its platform's directory
      * to {@link #installDir}. Nothing reaches that directory unless every step succeeded, so a failed attempt
      * is simply retried.
@@ -192,7 +214,9 @@ public final class SherpaNative {
         var status = resolve(cacheRoot(), System.getProperty(NATIVE_PATH), LibraryUtils.class.getClassLoader(), classifier);
         try {
             switch (status.source()) {
-                case PROVIDED, BUNDLED -> { }
+                case PROVIDED -> { }
+                case BUNDLED -> activate(installBundled(Objects.requireNonNull(build(Objects.requireNonNull(classifier))),
+                        LibraryUtils.class.getClassLoader(), cacheRoot()), classifier);
                 case DOWNLOADED -> activate(Objects.requireNonNull(status.dir()), Objects.requireNonNull(classifier));
                 case MISSING -> {
                     var build = Objects.requireNonNull(build(Objects.requireNonNull(classifier)));

@@ -56,7 +56,7 @@ class RestartProgressScriptTest extends UnitTest {
             "sha256_file", "upgrade_current_version", "is_developer_clone", "is_container", "release_path_is_yours",
             "listed_sha", "retire_unlisted_release_files");
     private static final List<String> SETTINGS = List.of("RELEASE_FILES", "RETIRED_RELEASE_FILES", "H2_BIND_LOOPBACK",
-            "AWT_HEADLESS", "NETTY_NATIVE_DIR", "BROTLI_NATIVE_DIR");
+            "AWT_HEADLESS", "NETTY_NATIVE_DIR", "BROTLI_NATIVE_DIR", "NATIVE_LIBRARY_PATH");
 
     /** What the stubs leave out of a real start; wait_for_backend_ready stays real where a test asks for it. */
     private static final String STUBBED = """
@@ -410,7 +410,7 @@ class RestartProgressScriptTest extends UnitTest {
         assertEquals(0, run.exit(), run.out());
 
         var flags = List.of("-Dh2.bindAddress=127.0.0.1", HeadlessJvmTest.FLAG, NativeLibraryFolderTest.FLAG,
-                NativeLibraryFolderTest.BROTLI_FLAG);
+                NativeLibraryFolderTest.BROTLI_FLAG, NativeLibraryFolderTest.LIBRARY_PATH_FLAG);
         var carried = new LinkedHashMap<String, List<String>>();
         for (var command : List.of("aot-gen", "start")) {
             var args = Files.readAllLines(tmp.resolve("calls.log." + command));

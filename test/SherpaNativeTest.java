@@ -160,6 +160,38 @@ class SherpaNativeTest extends UnitTest {
     }
 
     @Test
+    void aNativeJarOnTheClasspathInstallsAsADownloadDoesAndACopyAlreadyThereIsKept(@TempDir Path elsewhere) throws IOException {
+        var bytes = jar(Map.of("sherpa-onnx/native/linux-x64/libsherpa-onnx-jni.so", "jni"));
+        var onDisk = Files.write(elsewhere.resolve("native.jar"), bytes);
+        var build = new Build("linux-x64", URL, sha256(bytes));
+        try (var loader = new URLClassLoader(new URL[]{onDisk.toUri().toURL()}, null)) {
+            var dir = SherpaNative.installBundled(build, loader, root);
+
+            assertEquals(SherpaNative.installDir(root, "linux-x64"), dir);
+            assertEquals(List.of(dir, dir.resolve("libsherpa-onnx-jni.so")), tree());
+
+            Files.writeString(dir.resolve("libsherpa-onnx-jni.so"), "kept");
+            assertEquals(dir, SherpaNative.installBundled(build, loader, root));
+            assertEquals("kept", Files.readString(dir.resolve("libsherpa-onnx-jni.so")));
+        }
+    }
+
+    @Test
+    void aNativeJarOnTheClasspathThatIsNotThePinnedOneOrIsMissingInstallsNothing(@TempDir Path elsewhere) throws IOException {
+        var onDisk = Files.write(elsewhere.resolve("native.jar"),
+                jar(Map.of("sherpa-onnx/native/linux-x64/libsherpa-onnx-jni.so", "swapped")));
+        var build = new Build("linux-x64", URL, "0".repeat(64));
+        try (var loader = new URLClassLoader(new URL[]{onDisk.toUri().toURL()}, null);
+             var none = new URLClassLoader(new URL[0], null)) {
+            assertTrue(assertThrows(IOException.class, () -> SherpaNative.installBundled(build, loader, root))
+                    .getMessage().startsWith("checksum mismatch for " + URL));
+            assertEquals("no jar on the classpath holds libsherpa-onnx-jni.so for linux-x64",
+                    assertThrows(IOException.class, () -> SherpaNative.installBundled(build, none, root)).getMessage());
+        }
+        assertEquals(List.of(), tree());
+    }
+
+    @Test
     void anHttpErrorOrAJarWithoutTheJniLibraryInstallsNothing() throws IOException {
         var http = assertThrows(UncheckedIOException.class,
                 () -> HttpFactories.callWith(serving(404, new byte[0]), () -> download(new Build("linux-x64", URL, "0".repeat(64)))));
@@ -204,10 +236,20 @@ class SherpaNativeTest extends UnitTest {
                                 java.nio.file.Path.of(args[2]), java.nio.file.Path.of(args[1]));
                         services.voice.SherpaNative.activate(dir, classifier);
                     }
+                    if (args[0].equals("bundled")) {
+                        play.Play.applicationPath = new java.io.File(args[1]);
+                        services.voice.SherpaNative.ensureLoadable();
+                    }
                     try {
                         System.out.println("NATIVE " + com.k2fsa.sherpa.onnx.VersionInfo.getVersion());
                     } catch (UnsatisfiedLinkError e) {
                         System.out.println("UNSATISFIED " + e.getMessage());
+                    }
+                    if (args[0].equals("bundled")) {
+                        System.out.println("FOLDER " + System.getProperty("sherpa_onnx.native.path"));
+                        try (var temp = java.nio.file.Files.list(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")))) {
+                            System.out.println("TEMP " + temp.filter(f -> f.getFileName().toString().contains("sherpa")).count());
+                        }
                     }
                 }
             }
@@ -215,37 +257,48 @@ class SherpaNativeTest extends UnitTest {
 
     /**
      * Runs sherpa in a JVM whose classpath lacks every native-lib jar, as a bundle install's does, and prints
-     * what its native code reports. {@code installed} first installs this host's jar the way a download would.
+     * what its native code reports. {@code installed} first installs this host's jar the way a download would;
+     * {@code bundled} keeps the jar on the classpath, as a checkout's is, and makes it loadable the way JClaw does.
      */
-    private String runProbe(Path dir, String mode) throws Exception {
+    private List<String> runProbe(Path dir, String mode) throws Exception {
         var probe = dir.resolve("Probe.java");
         Files.writeString(probe, PROBE);
         var entries = Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator)).toList();
         var nativeJar = entries.stream().filter(e -> Path.of(e).getFileName().toString().startsWith("sherpa-onnx-native-lib-"))
                 .findFirst().orElseThrow();
         var classpath = Stream.concat(Stream.of(Path.of("build/classes/java/main").toAbsolutePath().toString()),
-                entries.stream().filter(e -> !Path.of(e).getFileName().toString().startsWith("sherpa-onnx-native-lib-")))
+                entries.stream().filter(e -> mode.equals("bundled") || !e.equals(nativeJar)))
                 .reduce((a, b) -> a + File.pathSeparator + b).orElseThrow();
         var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        var process = new ProcessBuilder(java, "-cp", classpath, probe.toString(), mode, dir.resolve("cache").toString(), nativeJar)
+        var temp = Files.createDirectories(dir.resolve("temp"));
+        var process = new ProcessBuilder(java, "-Djava.io.tmpdir=" + temp, "-cp", classpath, probe.toString(), mode,
+                dir.resolve("cache").toString(), nativeJar)
                 .redirectErrorStream(true)
                 .start();
         var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the probe JVM exited");
         assertEquals(0, process.exitValue(), output);
-        return output.lines().filter(l -> l.startsWith("NATIVE ") || l.startsWith("UNSATISFIED ")).findFirst().orElse(output);
+        return output.lines().filter(l -> l.matches("(NATIVE|UNSATISFIED|FOLDER|TEMP) .*")).toList();
     }
 
     @Test
     void withoutItsNativeJarSherpaCannotLoadTheWayItFailedOnABundleInstall(@TempDir Path dir) throws Exception {
-        var outcome = runProbe(dir, "bare");
+        var outcome = runProbe(dir, "bare").getFirst();
 
         assertTrue(outcome.startsWith("UNSATISFIED no sherpa-onnx-jni in java.library.path"), outcome);
     }
 
     @Test
     void installedAndActivatedTheLibrariesLoadAndSherpasNativeCodeRuns(@TempDir Path dir) throws Exception {
-        assertEquals("NATIVE " + SherpaNative.VERSION, runProbe(dir, "installed"));
+        assertEquals(List.of("NATIVE " + SherpaNative.VERSION), runProbe(dir, "installed"));
+    }
+
+    /** sherpa's own loader extracts a classpath jar into the temp folder, which the macOS fence leaves writable (JF-1474). */
+    @Test
+    void aNativeJarOnTheClasspathLoadsFromJClawsOwnFolderAndLeavesNothingInTheTempFolder(@TempDir Path dir) throws Exception {
+        var folder = SherpaNative.installDir(dir.resolve("cache/data/sherpa-onnx-native"), SherpaNative.hostClassifier());
+
+        assertEquals(List.of("NATIVE " + SherpaNative.VERSION, "FOLDER " + folder, "TEMP 0"), runProbe(dir, "bundled"));
     }
 
     private Path download(Build build) {

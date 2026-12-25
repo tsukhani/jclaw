@@ -3107,6 +3107,8 @@ AWT_HEADLESS="-Djava.awt.headless=true"
 NETTY_NATIVE_DIR="-Dio.netty.native.workdir=data/native"
 # brotli4j's own setting, which Netty's does not reach (JF-1475).
 BROTLI_NATIVE_DIR="-Dcom.aayushatharva.brotli4j.native.workdir=data/native"
+# Both look a library up by name before they extract it, so that lookup searches only the same folder (JF-1474).
+NATIVE_LIBRARY_PATH="-Djava.library.path=data/native"
 
 # Probe whether host:port accepts a TCP connection within ~2s. Returns 0
 # when reachable, non-zero otherwise. Bash /dev/tcp + a watchdog kill is
@@ -4193,6 +4195,7 @@ do_start_prod() {
         "$AWT_HEADLESS"
         "$NETTY_NATIVE_DIR"
         "$BROTLI_NATIVE_DIR"
+        "$NATIVE_LIBRARY_PATH"
         "-Xlog:gc*:file=logs/gc.log:time,uptime,level,tags:filecount=5,filesize=10M"
     )
 
@@ -4453,10 +4456,10 @@ do_start_dev() {
     echo "==> Starting Play backend on port $BACKEND_PORT (dev)..."
     if certs_valid; then
         echo "    HTTPS: enabled on 9443 (certs valid)"
-        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" "$NETTY_NATIVE_DIR" "$BROTLI_NATIVE_DIR" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" "$NETTY_NATIVE_DIR" "$BROTLI_NATIVE_DIR" "$NATIVE_LIBRARY_PATH" -Dhttps.port=9443 > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     else
         echo "    HTTPS: disabled — run '$0 https' to enable HTTPS/h2/h3"
-        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" "$NETTY_NATIVE_DIR" "$BROTLI_NATIVE_DIR" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
+        nohup play run --http.port="$BACKEND_PORT" "$H2_BIND_LOOPBACK" "$AWT_HEADLESS" "$NETTY_NATIVE_DIR" "$BROTLI_NATIVE_DIR" "$NATIVE_LIBRARY_PATH" > "$SCRIPT_DIR/logs/backend-dev.out" 2>&1 &
     fi
     local play_pid=$!
     # play run doesn't create server.pid — store the wrapper pid ourselves

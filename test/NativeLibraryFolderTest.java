@@ -23,6 +23,8 @@ class NativeLibraryFolderTest extends UnitTest {
     static final String FLAG = "-Dio.netty.native.workdir=data/native";
     /** brotli4j's own setting, which Netty's does not reach (JF-1475). */
     static final String BROTLI_FLAG = "-Dcom.aayushatharva.brotli4j.native.workdir=data/native";
+    /** Both try System.loadLibrary before they extract, so a lookup by name searches only the same folder (JF-1474). */
+    static final String LIBRARY_PATH_FLAG = "-Djava.library.path=data/native";
     private static final Pattern PROFILE_KEY = Pattern.compile("%[^.]+\\.jvm\\.memory");
 
     @Test
@@ -32,7 +34,12 @@ class NativeLibraryFolderTest extends UnitTest {
     }
 
     @Test
-    void everyJvmMemoryKeyNamesTheFolderForNettyAndBrotli() {
+    void theTestJvmLooksForALibraryByNameOnlyInData() {
+        assertEquals("data/native", System.getProperty("java.library.path"));
+    }
+
+    @Test
+    void everyJvmMemoryKeyNamesTheFolderForEachFlag() {
         var conf = IO.readUtf8Properties(
                 VirtualFile.open(Play.applicationPath).child("conf/application.conf").inputstream());
         // The base key counts even when absent: a profile without its own key launches with it.
@@ -45,7 +52,7 @@ class NativeLibraryFolderTest extends UnitTest {
         var expected = new TreeMap<String, String>();
         var last = new TreeMap<String, String>();
         for (var key : keys) {
-            for (var flag : List.of(FLAG, BROTLI_FLAG)) {
+            for (var flag : List.of(FLAG, BROTLI_FLAG, LIBRARY_PATH_FLAG)) {
                 var property = flag.substring(0, flag.indexOf('='));
                 var found = "no " + property + " flag";
                 for (var token : conf.getProperty(key, "").strip().split("\\s+")) {
