@@ -345,6 +345,14 @@ function reportedLevels(discovered: DiscoveredModel): string[] {
 }
 
 /**
+ * Whether a discovered model is added as one that thinks: as its provider reported, else only when its id marks it as
+ * always thinking (o-series, QwQ, R1). Those id patterns are tight; the ones behind a plain thinking guess are not.
+ */
+function addedAsThinking(discovered: DiscoveredModel): boolean {
+  return (discovered.thinkingDetectedFromProvider ? discovered.supportsThinking : discovered.alwaysThinks) ?? false
+}
+
+/**
  * Fills prices only. A saved model's levels change only when the operator sets them: blank levels offer low, medium
  * and high, and an agent or chat saved at a level a written list lacks is then sent with no reasoning (JF-941).
  */
@@ -712,18 +720,15 @@ async function addDiscoveredModels() {
   if (!providerName || discoverySelected.value.size === 0) return
   const toAdd: ProviderModelDef[] = discoveredModels.value
     .filter(m => discoverySelected.value.has(m.id))
-    .map(m => ({ m, levels: reportedLevels(m) }))
-    .map(({ m, levels }) => ({
+    .map(m => ({ m, levels: reportedLevels(m), thinks: addedAsThinking(m) }))
+    .map(({ m, levels, thinks }) => ({
       id: m.id,
       name: m.name,
       contextWindow: m.contextWindow,
       maxTokens: m.maxTokens,
-      supportsThinking: m.thinkingDetectedFromProvider ? m.supportsThinking : false,
-      // alwaysThinks is saved from either source (provider metadata for R1
-      // via OpenRouter's instruct_type, or id-pattern match for o-series /
-      // QwQ). Patterns are tight enough that a defensive false-by-default
-      // gate isn't warranted; operators can still untick it in the form.
-      ...(m.alwaysThinks ? { alwaysThinks: true } : {}),
+      supportsThinking: thinks,
+      // The route refuses alwaysThinks on a model that does not think, and a refusal stops the add.
+      ...(thinks && m.alwaysThinks ? { alwaysThinks: true } : {}),
       ...(levels.length ? { thinkingLevels: levels } : {}),
       supportsVision: m.visionDetectedFromProvider ? m.supportsVision : false,
       supportsAudio: m.audioDetectedFromProvider ? m.supportsAudio : false,

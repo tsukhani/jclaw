@@ -25,6 +25,8 @@ const MODELS_URL = `/api/providers/${PROVIDER}/models`
 const KIMI: Model = { id: 'kimi-k2.5', name: 'Kimi K2.5', contextWindow: 262144, maxTokens: 65535,
   supportsThinking: true, promptPrice: 1.5, completionPrice: 3 }
 const GLM: Model = { id: 'glm-5', name: 'GLM 5', contextWindow: 202752, maxTokens: 131072 }
+const NEEDS_THINKING = '\'alwaysThinks\' and \'thinkingLevels\' need a model that supports thinking: '
+  + 'send "supportsThinking": true with them'
 
 interface Server {
   models: Model[]
@@ -86,6 +88,11 @@ function serve(initial: Model[], perModelIds: string[], options: { priceRefresh?
       server.writes.push({ method: 'POST', url: MODELS_URL, body })
       const refused = refusal(event)
       if (refused) return refused
+      // The route's own rule (ApiProvidersController.applyModelFields).
+      if (!body.supportsThinking && (body.alwaysThinks || (body.thinkingLevels as string[] | undefined)?.length)) {
+        setResponseStatus(event, 400)
+        return { type: 'error', code: 'invalid_request', message: NEEDS_THINKING, template: null }
+      }
       server.models.push({ ...body })
       return { provider: PROVIDER, model: { id: body.id, name: body.name }, count: server.models.length }
     },
@@ -177,6 +184,22 @@ async function click(component: VueWrapper, selector: string) {
 
 async function addSelected(component: VueWrapper) {
   await component.findAll('button').find(b => b.text() === 'Add Selected')!.trigger('click')
+}
+
+/** Discovers the server's catalog and picks these models in it. */
+async function pickDiscovered(ids: string[]): Promise<VueWrapper> {
+  const component = await openProviders()
+  await click(component, 'button[title="Discover models from provider"]')
+  await until(() => ids.every(id => offers(component, id)))
+  for (const id of ids) {
+    await component.findAll('button[type="button"]').find(b => b.text().includes(id))!.trigger('click')
+  }
+  return component
+}
+
+/** An added model's flags as the server stored them: thinking, then always thinking. */
+function storedThinking(server: Server) {
+  return server.models.map(m => [m.id, m.supportsThinking, m.alwaysThinks])
 }
 
 describe('Settings LLM Providers: model changes go through the per-model routes (JF-721)', () => {
@@ -431,6 +454,80 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
         supportsAudio: false, supportsVideo: false, supportsTools: false } },
     ])
     expect(server.models.map(m => m.id)).toEqual(['kimi-k2.5', 'glm-5', 'qwen3.5', 'deepseek/r1'])
+  })
+
+  it('modelsKnownToAlwaysThinkOnlyByTheirIdAreAddedThinkingWithTheModelsAfterThem', async () => {
+    const server = serve([], [])
+    server.discovered = [
+      { id: 'openai/o3', name: 'o3', supportsThinking: true, thinkingDetectedFromProvider: false,
+        alwaysThinks: true, alwaysThinksDetectedFromProvider: false },
+      // LM Studio's catalog says nothing about thinking, so the parser leaves supportsThinking false.
+      { id: 'qwen/qwq-32b', name: 'qwq-32b', supportsThinking: false, thinkingDetectedFromProvider: false,
+        alwaysThinks: true, alwaysThinksDetectedFromProvider: false },
+      { id: 'zeta-1', name: 'Zeta', supportsThinking: false, thinkingDetectedFromProvider: false,
+        alwaysThinks: false, alwaysThinksDetectedFromProvider: false },
+    ]
+    const component = await pickDiscovered(['openai/o3', 'qwen/qwq-32b', 'zeta-1'])
+    await addSelected(component)
+    await until(() => hasError(component) || !discovering(component))
+
+    expect(hasError(component)).toBe(false)
+    expect(server.writes).toEqual([
+      { method: 'POST', url: MODELS_URL, body: { id: 'openai/o3', name: 'o3', supportsThinking: true, alwaysThinks: true,
+        supportsVision: false, supportsAudio: false, supportsVideo: false } },
+      { method: 'POST', url: MODELS_URL, body: { id: 'qwen/qwq-32b', name: 'qwq-32b', supportsThinking: true,
+        alwaysThinks: true, supportsVision: false, supportsAudio: false, supportsVideo: false } },
+      { method: 'POST', url: MODELS_URL, body: { id: 'zeta-1', name: 'Zeta', supportsThinking: false,
+        supportsVision: false, supportsAudio: false, supportsVideo: false } },
+    ])
+    expect(storedThinking(server)).toEqual([
+      ['openai/o3', true, true], ['qwen/qwq-32b', true, true], ['zeta-1', false, undefined]])
+  })
+
+  it('aModelItsProviderReportsAsNotThinkingIsAddedSoWhateverItsIdSuggestsWithTheModelsAfterIt', async () => {
+    const server = serve([], [])
+    server.discovered = [
+      { id: 'qwq:32b', name: 'qwq:32b', supportsThinking: false, thinkingDetectedFromProvider: true,
+        alwaysThinks: true, alwaysThinksDetectedFromProvider: false },
+      { id: 'zeta-1', name: 'Zeta', supportsThinking: false, thinkingDetectedFromProvider: true,
+        alwaysThinks: false, alwaysThinksDetectedFromProvider: false },
+    ]
+    const component = await pickDiscovered(['qwq:32b', 'zeta-1'])
+    await addSelected(component)
+    await until(() => hasError(component) || !discovering(component))
+
+    expect(hasError(component)).toBe(false)
+    expect(storedThinking(server)).toEqual([['qwq:32b', false, undefined], ['zeta-1', false, undefined]])
+  })
+
+  it('aModelOnlyGuessedToTakeThinkingIsAddedWithThinkingOff', async () => {
+    const server = serve([], [])
+    server.discovered = [{ id: 'openai/o3-deep-research', name: 'o3 Deep Research', supportsThinking: true,
+      thinkingDetectedFromProvider: false, alwaysThinks: false, alwaysThinksDetectedFromProvider: false }]
+    const component = await pickDiscovered(['openai/o3-deep-research'])
+    await addSelected(component)
+    await until(() => hasError(component) || !discovering(component))
+
+    expect(hasError(component)).toBe(false)
+    expect(storedThinking(server)).toEqual([['openai/o3-deep-research', false, undefined]])
+  })
+
+  it('theCatalogSaysWhetherTheProviderOrTheIdMarkedAModelAsAlwaysThinking', async () => {
+    const server = serve([], [])
+    server.discovered = [
+      { id: 'deepseek/r1', supportsThinking: true, thinkingDetectedFromProvider: true,
+        alwaysThinks: true, alwaysThinksDetectedFromProvider: true },
+      { id: 'openai/o3', supportsThinking: true, thinkingDetectedFromProvider: false,
+        alwaysThinks: true, alwaysThinksDetectedFromProvider: false },
+    ]
+    const component = await pickDiscovered(['deepseek/r1', 'openai/o3'])
+
+    const badges = ['deepseek/r1', 'openai/o3'].map(id => component.findAll('button[type="button"]')
+      .find(b => b.text().includes(id))!.find('span[title^="Pure reasoning model"]').attributes('title'))
+    expect(badges).toEqual([
+      'Pure reasoning model (provider-confirmed) — thinking is always on',
+      'Pure reasoning model (id-pattern match) — thinking is always on',
+    ])
   })
 
   it('theEditFormSaysWhichPricesTheNightlyRefreshKeepsAsEntered', async () => {

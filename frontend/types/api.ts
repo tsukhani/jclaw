@@ -1558,7 +1558,8 @@ export interface DiscoveredModel extends ProviderModelDef {
    * True when alwaysThinks was set from a provider-surfaced field
    * (currently only OpenRouter's architecture.instruct_type for the R1
    * family). False when set from the id-pattern fallback for o-series /
-   * QwQ — still saved automatically because the patterns are tight.
+   * QwQ — still saved, with thinking on, because the patterns are tight,
+   * unless the provider reported that the model does not think.
    */
   alwaysThinksDetectedFromProvider?: boolean
   visionDetectedFromProvider?: boolean
