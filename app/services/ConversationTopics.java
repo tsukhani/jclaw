@@ -340,7 +340,7 @@ public final class ConversationTopics {
      */
     private static CompletableFuture<Void> reload() {
         var done = new CompletableFuture<Void>();
-        // Off the start's thread, which an upgrade waits on for 120 s (JF-892); never interrupted, as it reads H2.
+        // Off the start's thread, which jclaw.sh waits on for a limited time (JF-892); never interrupted, as it reads H2.
         Thread.ofVirtual().name("outline-reload").inheritInheritableThreadLocals(false)
                 .start(Context.current().wrap(() -> {
                     try {

@@ -215,8 +215,11 @@ class SystemEventDeliveryTest extends UnitTest {
         writeUpgradeStatus("rolled-back", "Upgrade to 1.0.40 failed; rolled back to 1.0.39.", "2030-01-01T00:00:01Z");
         assertEquals(new Result(Outcome.FAILED, "Upgrade to 1.0.40 failed; rolled back to 1.0.39."),
                 SystemEventDelivery.resultOf(upgrade, BACK));
-        writeUpgradeStatus("starting", "Starting 1.0.40…", "2030-01-01T00:00:01Z");
-        assertEquals(new Result(Outcome.PENDING, ""), SystemEventDelivery.resultOf(upgrade, BACK));
+        // "started": the new release has answered and the upgrade has yet to confirm it.
+        for (var phase : List.of("starting", "started")) {
+            writeUpgradeStatus(phase, "Starting 1.0.40…", "2030-01-01T00:00:01Z");
+            assertEquals(new Result(Outcome.PENDING, ""), SystemEventDelivery.resultOf(upgrade, BACK), phase);
+        }
         writeUpgradeStatus("done", "Upgraded to 1.0.39.", "2029-12-31T23:59:59Z");
         assertEquals(new Result(Outcome.UNRECORDED, "No result was recorded for it."),
                 SystemEventDelivery.resultOf(upgrade, BACK), "an earlier upgrade's result");

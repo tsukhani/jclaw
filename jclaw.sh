@@ -899,7 +899,7 @@ Kept across the upgrade:
 
 Safety:
   The database is copied to data/backups/ before the swap, and a release
-  that fails to answer /api/status within 4 minutes is rolled back
+  that fails to answer /api/status within $((UPGRADE_START_BUDGET / 60)) minutes is rolled back
   automatically — tree and database together.
 
 Options:
@@ -1619,6 +1619,7 @@ COMPLETION_SHELL=""   # shell name for the `completion` subcommand (bash|zsh)
 ASSUME_YES=""         # confirmation bypass for uninstall/upgrade (--yes / -y)
 UPGRADE_VERSION=""    # `upgrade --version <tag>`; empty = newest release
 UPGRADE_CHECK=false   # `upgrade --check`: report only, change nothing
+UPGRADE_START_BUDGET=240   # seconds an upgraded release's first start has to answer before the rollback
 # Set once the upgrade is committed to a target; read by upgrade_status, which
 # can run before they are assigned on the resolve path.
 UPGRADE_FROM=""
@@ -5641,6 +5642,25 @@ print_startup_error_block() {
     printf '%s\n' "$block" | sed 's/^/         /' >&2
 }
 
+# Whether this start is the first of the release an upgrade just installed. Read from the upgrade's status file, not
+# passed by it as a flag: the jclaw.sh that runs the upgrade is the release being replaced (JF-977). The version has to
+# match too, since a file an upgrade left when it was killed can name a release that was never kept.
+upgrade_start_pending() {
+    local to
+    to=$(LC_ALL=C sed -n 's/^{"phase":"starting",.*"toVersion":"\([^"]*\)".*/\1/p' \
+        "$SCRIPT_DIR/logs/upgrade-status.json" 2>/dev/null || true)
+    [[ -n "$to" && "$to" == "$(upgrade_current_version || true)" ]]
+}
+
+# Ends the first start's longer limit. The upgrade writes its outcome over this, unless it was killed meanwhile, and then
+# "starting" would lengthen every later start.
+upgrade_start_answered() {
+    local file="$SCRIPT_DIR/logs/upgrade-status.json"
+    if LC_ALL=C sed 's/^{"phase":"starting"/{"phase":"started"/' "$file" >"$file.tmp" 2>/dev/null; then
+        mv -f "$file.tmp" "$file" 2>/dev/null || true
+    fi
+}
+
 # Block until the backend answers /api/status, so a caller can treat a returned
 # start/restart as "reachable" rather than "process launched". Same shape as the
 # dev-mode loop in do_start_dev: a JVM that dies during startup fails now, not
@@ -5652,7 +5672,12 @@ wait_for_backend_ready() {
         return 0
     fi
     echo "==> Waiting for the backend to answer on port ${BACKEND_PORT}..."
-    local deadline=$((SECONDS + 120)) pid
+    local budget=120 upgraded=false deadline pid
+    if upgrade_start_pending; then
+        budget=$UPGRADE_START_BUDGET
+        upgraded=true
+    fi
+    deadline=$((SECONDS + budget))
     while true; do
         pid=$(cat "$SCRIPT_DIR/server.pid" 2>/dev/null || true)
         if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
@@ -5665,13 +5690,14 @@ wait_for_backend_ready() {
             return 1
         fi
         if curl -fs -m 5 -o /dev/null "http://localhost:${BACKEND_PORT}/api/status" 2>/dev/null; then
+            if [[ "$upgraded" == true ]]; then upgrade_start_answered; fi
             return 0
         fi
         # A short poll, because the first answer is when start returns; a 1 s sleep added up to a second.
         sleep 0.2
         if (( SECONDS >= deadline )); then
-            echo "Error: backend did not answer on port ${BACKEND_PORT} within 120 seconds." >&2
-            RESTART_FAIL_REASON="JClaw did not answer within 120 seconds"
+            echo "Error: backend did not answer on port ${BACKEND_PORT} within $budget seconds." >&2
+            RESTART_FAIL_REASON="JClaw did not answer within $budget seconds"
             echo "       Check logs/system.out for details." >&2
             [[ -n "$pid" ]] && kill_tree "$pid"
             rm -f "$SCRIPT_DIR/server.pid"
@@ -7187,8 +7213,8 @@ upgrade_cleanup() {
 # for the same reason SettingsRestartPanel requires them: a half-initialised
 # Play can answer one request mid-boot.
 upgrade_health_ok() {
-    local budget=240 elapsed=0 ok=0 url="http://127.0.0.1:$BACKEND_PORT/api/status"
-    while ((elapsed < budget)); do
+    local deadline=$((SECONDS + UPGRADE_START_BUDGET)) ok=0 url="http://127.0.0.1:$BACKEND_PORT/api/status"
+    while ((SECONDS < deadline)); do
         if upgrade_probe "$url"; then
             ((ok++))
             ((ok >= 2)) && return 0
@@ -7196,7 +7222,6 @@ upgrade_health_ok() {
             ok=0
         fi
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     return 1
 }
@@ -7205,7 +7230,8 @@ upgrade_probe() {
     if command -v curl >/dev/null 2>&1; then
         curl -fsS --max-time 4 "$1" >/dev/null 2>&1
     else
-        wget -q --timeout=4 -O /dev/null "$1" >/dev/null 2>&1
+        # Unless told otherwise, GNU wget tries 20 times, so a server that hangs would hold one probe for minutes.
+        wget -q --tries=1 --timeout=4 -O /dev/null "$1" >/dev/null 2>&1
     fi
 }
 

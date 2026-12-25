@@ -588,8 +588,8 @@ bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip   # as the Large Upgrade 
 
 Three conversations hide startup work whose cost grows with an install's history. JF-892's backfill took
 milliseconds on them, so v1.1.1 to v1.1.3 passed the rehearsal above, yet it took 17 min 59 s on 400,000 messages
-and rolled back a real install, because `jclaw.sh` gives a start 120 s to answer. The large leg upgrades that
-history (JF-898):
+and rolled back a real install, because `jclaw.sh` then gave every start 120 s to answer. The first start after an
+upgrade now has 240 s (JF-977). The large leg upgrades that history (JF-898):
 
 1. **The oldest release GitHub still lists.** Not the last release, so the upgrade runs every one-time startup step
    the releases since then added. Not a pinned one either: the RELEASE build's cleanup keeps only the five newest
@@ -627,9 +627,9 @@ and ran out of its 2 GB heap (2026-12-08; the heap dump's histogram showed both)
 rollup does not count each metric once. The search rebuild's own share is JF-899.
 
 It fails at the upgrade step on two counts:
-- **A start that does not answer in 120 s**, naming the rollback.
+- **A start that does not answer in 240 s**, naming the rollback.
 - **A failed AOT training boot**, quoting its last lines. `jclaw.sh` starts on without the cache when that boot
-  dies, and the real start then redoes its one-time work inside the same 120 s: a run that ran out of heap there
+  dies, and the real start then redoes its one-time work inside its own limit: a run that ran out of heap there
   still passed, at 121 s.
 
 The last line prints each boot's time, with its schema and startup-job shares from Play's `Started in` line.
@@ -649,7 +649,7 @@ Measured on this Mac on 2026-12-09 in two runs, upgrading v1.0.37 to `main`, whi
 - **The whole leg** took 124 s and 123 s.
 
 v1.1.3 fails the leg at the upgrade step: its start runs JF-892's backfill, which took 17 min 59 s on 400,000 messages,
-so it does not answer within 120 s, and `jclaw.sh` rolls back to 1.0.37.
+so it does not answer within the 120 s its own `jclaw.sh` gives it, and is rolled back to 1.0.37.
 
 | Code | Meaning |
 | --- | --- |

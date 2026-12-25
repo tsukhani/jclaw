@@ -631,7 +631,7 @@ pipeline {
                 stage('Large Upgrade Rehearsal') {
                     // A small database hides startup work whose cost grows with history: JF-892's backfill passed the
                     // rehearsal above and rolled back a v1.0.37 install with a large one. This leg upgrades the oldest
-                    // release GitHub still lists, holding 400,000 messages, under jclaw.sh's 120 s start limit (JF-898).
+                    // release GitHub still lists, holding 400,000 messages, under jclaw.sh's 240 s limit for that start (JF-898).
                     steps {
                         withCredentials([string(credentialsId: 'github-token', variable: 'GH_TOKEN')]) {
                             sh 'bin/upgrade-rehearsal.sh --large dist/jclaw-bundle.zip'

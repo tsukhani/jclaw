@@ -355,7 +355,7 @@ holds_candidates conf/application.conf \
     || fail "the upgrade kept $prev's conf/application.conf as the operator's, though nothing edited it" "$work/upgrade.log"
 grep '^==> ' "$work/upgrade.log" | sed 's/^/[rehearsal]   /'
 # jclaw.sh starts on without the cache when the AOT training boot dies, and the real start then redoes that boot's
-# one-time work inside the 120 s the upgrade waits, so a run of 2026-12-08 passed at 121 s after a training OOM.
+# one-time work inside the time the upgrade waits, so a run of 2026-12-08 passed at 121 s after a training OOM.
 if grep -q 'AOT cache: training failed' "$work/upgrade.log"; then
     fail "the first boot after the upgrade, the AOT training run, failed: $(grep -A 5 'AOT cache: training failed' "$work/upgrade.log" \
         | sed -n '2,6p' | sed -E 's/^ +//' | grep -v -E 'exec:|args:' | paste -s -d '|' -)" "$work/upgrade.log"
