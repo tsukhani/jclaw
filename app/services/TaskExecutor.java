@@ -399,8 +399,8 @@ public final class TaskExecutor {
 
     /**
      * Resolve the executing agent + user prompt, then drive the agent loop.
-     * Returns true on success/normal completion, false when the Task was
-     * deleted mid-execution (in which case the sink has already been failed).
+     * Returns true on success/normal completion, false when the fire stopped
+     * short: canceled, its task deleted, or cut off by JClaw stopping.
      * Rethrows on RuntimeException so JClawFailureHandler can classify.
      */
     private static boolean driveAgentLoop(Task task, TaskRunSink sink) {
@@ -417,14 +417,8 @@ public final class TaskExecutor {
                         TaskToolPolicy.parse(t.enabledToolNames), t.name, t.modelProvider, t.modelId);
             });
             if (prep == null) {
-                // Task deleted after the TaskRun row was opened. Mark the
-                // run FAILED so it surfaces in monitoring, and let the
-                // scheduler reap the orphan via the normal completion path.
-                String msg = "Task disappeared mid-execution";
-                EventLogger.warn("task", null, null,
-                        "TaskExecutor.runTask: Task id %d deleted after RUNNING row created; marking TaskRun FAILED"
-                                .formatted(task.id));
-                sink.onFailure(msg);
+                // A delete committed since runIsStillThere read the run, and took the run with the task.
+                logCancel(sink.taskRunId(), TASK_DELETED);
                 return false;
             }
 

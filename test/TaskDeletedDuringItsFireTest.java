@@ -430,6 +430,28 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
+    void aFireWhoseTaskIsDeletedAsItLogsItsStartAsksTheModelNothingAndIsLoggedOnlyAsCanceled() {
+        var task = task();
+        var started = "Task '" + Tx.run(() -> Task.<Task>findById(task).name) + "' fire started";
+        var run = new AtomicReference<@Nullable Long>();
+
+        // The fire logs its start between the check of its run and its next read of its task.
+        var logged = EventLogger.captureMatchingForTest(e -> {
+            if (e.message().startsWith(started)) {
+                run.set(runOf(task));
+                Tx.run(() -> TaskWriteService.deleteWithHistory(Task.findById(task)));
+            }
+            return e.message().startsWith(cancelLine(run.get()))
+                    || e.message().startsWith("TaskExecutor.runTask: Task id " + task + " ");
+        }, _ -> finish(fire(task)));
+
+        assertEquals(List.of(cancelLine(run.get()) + "canceled: its task was deleted"),
+                logged.stream().map(EventLogger.Captured::message).toList());
+        assertEquals(List.of(), requests);
+        assertEquals(0L, (long) Tx.run(() -> TaskRun.count("id = ?1", run.get())));
+    }
+
+    @Test
     void aFireThatCannotReadWhetherItsRunIsThereCancelsItselfAndAsksTheModelNothing() throws Exception {
         var task = task();
         var run = new AtomicReference<@Nullable Long>();
