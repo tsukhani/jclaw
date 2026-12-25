@@ -1707,7 +1707,7 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
             return new ChatResponse(null, model, List.of(), stream.usage());
         }
         var message = new ChatMessage(MessageRole.ASSISTANT.value, content.isEmpty() && !calls.isEmpty() ? null : content,
-                calls.isEmpty() ? null : calls, null, null);
+                calls.isEmpty() ? null : calls, null, null, stream.providerContent());
         return new ChatResponse(null, model, List.of(new Choice(0, message, stream.finishReason())), stream.usage());
     }
 

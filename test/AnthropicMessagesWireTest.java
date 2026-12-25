@@ -231,6 +231,38 @@ class AnthropicMessagesWireTest extends UnitTest {
                 json(message.providerContent().blocks()));
     }
 
+    /** The tool loop of a task, a subagent or a channel turn reads each reply this way. */
+    @Test
+    void aReplyReadOffItsStreamForTheSyncToolLoopCarriesItsContentToo() {
+        answers.add(new Answer(200, "text/event-stream", sse(
+                """
+                {"type":"message_start","message":{"id":"msg_5","model":"claude-test","usage":{"input_tokens":5,"output_tokens":1}}}""",
+                """
+                {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"Hm.","signature":"sig-5"}}""",
+                """
+                {"type":"content_block_stop","index":0}""",
+                """
+                {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_5","name":"now","input":{}}}""",
+                """
+                {"type":"content_block_stop","index":1}""",
+                """
+                {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}""",
+                """
+                {"type":"message_stop"}""")));
+        var provider = provider(thinker(MODEL));
+
+        var message = provider.chatStreamed(MODEL, List.of(ChatMessage.user("time?")), null, null, null, "web", false)
+                .choices().getFirst().message();
+
+        assertEquals(List.of(new ToolCall("toolu_5", "function", new FunctionCall("now", "{}"))), message.toolCalls());
+        assertNotNull(message.providerContent());
+        assertEquals(provider.config().name(), message.providerContent().provider());
+        assertEquals(json("""
+                [{"type":"thinking","thinking":"Hm.","signature":"sig-5"},
+                 {"type":"tool_use","id":"toolu_5","name":"now","input":{}}]"""),
+                json(message.providerContent().blocks()));
+    }
+
     @Test
     void aRequestSendsTheKeyAsABearerTokenAndNamesTheApiVersion() {
         answers.add(new Answer(200, "application/json", """
