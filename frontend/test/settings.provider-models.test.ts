@@ -197,6 +197,12 @@ async function pickDiscovered(ids: string[]): Promise<VueWrapper> {
   return component
 }
 
+/** What a discovered model's row in the catalog says about thinking, by its badges' titles. */
+function thinkingBadges(component: VueWrapper, id: string) {
+  return component.findAll('button[type="button"]').find(b => b.text().includes(id))!
+    .findAll('span[title]').map(s => s.attributes('title')!).filter(title => /thinking/i.test(title))
+}
+
 /** An added model's flags as the server stored them: thinking, then always thinking. */
 function storedThinking(server: Server) {
   return server.models.map(m => [m.id, m.supportsThinking, m.alwaysThinks])
@@ -517,17 +523,25 @@ describe('Settings LLM Providers: model changes go through the per-model routes 
     server.discovered = [
       { id: 'deepseek/r1', supportsThinking: true, thinkingDetectedFromProvider: true,
         alwaysThinks: true, alwaysThinksDetectedFromProvider: true },
-      { id: 'openai/o3', supportsThinking: true, thinkingDetectedFromProvider: false,
+      // OpenRouter reports that it thinks; only its id says that it always does.
+      { id: 'openai/o3', supportsThinking: true, thinkingDetectedFromProvider: true,
         alwaysThinks: true, alwaysThinksDetectedFromProvider: false },
     ]
     const component = await pickDiscovered(['deepseek/r1', 'openai/o3'])
 
-    const badges = ['deepseek/r1', 'openai/o3'].map(id => component.findAll('button[type="button"]')
-      .find(b => b.text().includes(id))!.find('span[title^="Pure reasoning model"]').attributes('title'))
-    expect(badges).toEqual([
-      'Pure reasoning model (provider-confirmed) — thinking is always on',
-      'Pure reasoning model (id-pattern match) — thinking is always on',
+    expect(['deepseek/r1', 'openai/o3'].map(id => thinkingBadges(component, id))).toEqual([
+      ['Pure reasoning model (provider-confirmed) — thinking is always on'],
+      ['Pure reasoning model (id-pattern match) — thinking is always on'],
     ])
+  })
+
+  it('theCatalogMarksNoThinkingOnAModelItsProviderReportsAsNotThinkingWhateverItsIdSuggests', async () => {
+    const server = serve([], [])
+    server.discovered = [{ id: 'qwq:32b', name: 'qwq:32b', supportsThinking: false, thinkingDetectedFromProvider: true,
+      alwaysThinks: true, alwaysThinksDetectedFromProvider: false }]
+    const component = await pickDiscovered(['qwq:32b'])
+
+    expect(thinkingBadges(component, 'qwq:32b')).toEqual([])
   })
 
   it('theEditFormSaysWhichPricesTheNightlyRefreshKeepsAsEntered', async () => {

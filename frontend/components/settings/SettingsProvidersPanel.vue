@@ -2246,7 +2246,7 @@ const groupedProviders = computed(() => {
                     ${{ (model.promptPrice ?? 0) < 1 ? (model.promptPrice ?? 0).toFixed(2) : (model.promptPrice ?? 0).toFixed(0) }}/M
                   </span>
                   <span
-                    v-if="model.alwaysThinks"
+                    v-if="model.alwaysThinks && addedAsThinking(model)"
                     class="inline-flex items-center gap-0.5 text-xs text-emerald-800 dark:text-emerald-300 border border-emerald-500/60 bg-emerald-500/15 px-1"
                     :title="model.alwaysThinksDetectedFromProvider
                       ? 'Pure reasoning model (provider-confirmed) — thinking is always on'
