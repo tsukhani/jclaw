@@ -60,8 +60,14 @@ You can also [watch it on YouTube](https://youtu.be/9XxW7HWfC7o).
 
 ## Fast, even with smaller models
 
-In our own tests, we gave JClaw, Claude Cowork, Hermes and OpenClaw the same tasks and prompts.
-JClaw was often 5 to 10 times faster. Its answers were also better, even on less powerful models.
+In our own benchmark, we gave JClaw, OpenClaw and Hermes the same tasks and prompts, with the same
+model and ten runs per task. The time a harness adds around each model call was often 5 to 10
+times smaller for JClaw than for OpenClaw, and more than 10 times smaller than for Hermes. The
+answers were equally correct. In the two runs we keep as a baseline, JClaw missed 1 of 240 graded
+answers, OpenClaw none and Hermes 3. In an earlier run on Node.js 24, JClaw and OpenClaw made no
+mistakes and Hermes missed 4 of 120. From your request to the final answer, JClaw was not slower
+on any task and was faster on some.
+The benchmark is in [`bench/harness-compare/`](https://github.com/tsukhani/jclaw/blob/main/bench/harness-compare/README.md).
 
 Most of this comes from **context engineering**. This means that JClaw is careful about what it
 puts in front of the AI model at each step:
@@ -74,6 +80,9 @@ puts in front of the AI model at each step:
   older parts. It keeps the recent turns word for word.
 
 A smaller prompt is faster to read, costs less and gives the model less to get wrong.
+
+We ran that benchmark with one model only, and it did not include Claude Cowork. We have not shown
+that the result holds on other models.
 
 To measure JClaw's agents yourself, use the test sets in [`evals/`](https://github.com/tsukhani/jclaw/blob/main/evals/README.md). They check
 that an agent picks the right tools, returns valid structured answers, answers only from its
