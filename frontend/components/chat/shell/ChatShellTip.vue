@@ -23,6 +23,11 @@ const props = withDefaults(defineProps<{
    * the box's top edge, over the trigger, since no slot or host boundary can keep a tip off a box its trigger is in.
    */
   clearOf?: HTMLElement | null
+  /**
+   * For a tip to the trigger's left: the control above the trigger that the tip would land on where the bottom edge of
+   * its slot pushes it up. There the tip opens to the left of that control instead. Asked at each placement.
+   */
+  pushedOnto?: ((trigger: Element) => Element | null | undefined) | null
 }>(), {
   text: '',
   side: 'top',
@@ -31,7 +36,9 @@ const props = withDefaults(defineProps<{
   within: 'slot',
   info: false,
   clearOf: null,
+  pushedOnto: null,
 })
+const EDGE_GAP = 8
 const shell = inject(CHAT_SHELL, null)
 const trigger = ref<{ $el?: Element } | null>(null)
 const triggerEl = ref<Element | null>(null)
@@ -39,6 +46,19 @@ onMounted(() => {
   triggerEl.value = trigger.value?.$el ?? null
 })
 const reference = computed(() => {
+  const el = triggerEl.value
+  const { pushedOnto } = props
+  if (pushedOnto && el) {
+    return {
+      contextElement: el,
+      getBoundingClientRect: () => {
+        const at = el.getBoundingClientRect()
+        const edge = boundary.value?.getBoundingClientRect().bottom ?? Infinity
+        const other = at.bottom + EDGE_GAP > edge ? pushedOnto(el)?.getBoundingClientRect() : undefined
+        return other ? new DOMRect(other.left, at.top, at.right - other.left, at.height) : at
+      },
+    }
+  }
   const box = props.clearOf
   if (!box) return undefined
   return {
@@ -103,7 +123,7 @@ function onOpenChange(open: boolean) {
         :side="side"
         :align="align"
         :side-offset="0"
-        :collision-padding="8"
+        :collision-padding="EDGE_GAP"
         :collision-boundary="boundary"
         :sticky="within === 'host' ? 'always' : 'partial'"
         :aria-label="$slots.content ? undefined : text || undefined"

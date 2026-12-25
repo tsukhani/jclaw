@@ -89,7 +89,13 @@ function toggleRow(row: BackgroundRow) {
 }
 const detailId = (row: BackgroundRow) => `chat-background-detail-${row.key.replace('#', '-')}`
 const rowWhat = (row: BackgroundRow) => (row.kind === 'CODING' ? 'steps' : 'transcript')
-const toggleLabel = (row: BackgroundRow) => `${expanded.value.has(row.key) ? 'Hide' : 'Show'} ${rowWhat(row)} of ${row.name}`
+const toggleTip = (row: BackgroundRow) => `${expanded.value.has(row.key) ? 'Hide' : 'Show'} ${rowWhat(row)}`
+const toggleLabel = (row: BackgroundRow) => `${toggleTip(row)} of ${row.name}`
+// An expanded row's lines keep its Stop out of a tip's reach, and past that Stop the tip would lie on Open full run.
+function stopAbove(toggle: Element) {
+  const above = toggle.closest('li')?.previousElementSibling
+  return above?.querySelector('[data-testid="chat-background-detail"]') ? null : above?.querySelector('[data-testid="chat-background-stop"]')
+}
 
 // ---- the ten seconds an ended row shows ----
 
@@ -197,6 +203,9 @@ function stopButton(row: BackgroundRow) {
 const stop = (row: BackgroundRow) => props.work.stop(row, () => stopButton(row) ?? disclosure())
 
 const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-md text-fg-muted hover:text-fg-strong hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-fg-strong'
+// Beside the Stop above (stopAbove) the tip stands a Stop's width off its toggle, and reka closes a tip under a pointer
+// crossing bare page to it, so while its tip is open the toggle reaches that far.
+const REACHES_TIP = 'relative before:absolute before:-top-2 before:bottom-0 before:right-full before:w-10 data-[state=closed]:before:hidden'
 </script>
 
 <template>
@@ -234,9 +243,14 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
             aria-hidden="true"
           />
           <ChatBackgroundName :row="row" />
+          <!-- One line beside the toggle, its foot on the toggle's: above, the tip lay on the toggle and Stop of the row
+               before, and beside, a second line, which the row's name would take, reaches a Stop (JF-1296). -->
           <ChatShellTip
             v-if="expandable(row)"
-            :text="toggleLabel(row)"
+            :text="toggleTip(row)"
+            side="left"
+            align="end"
+            :pushed-onto="stopAbove"
           >
             <button
               type="button"
@@ -244,7 +258,7 @@ const ROW_BTN = 'inline-flex items-center justify-center w-6 h-6 shrink-0 rounde
               :aria-expanded="expanded.has(row.key)"
               :aria-controls="expanded.has(row.key) ? detailId(row) : undefined"
               :aria-label="toggleLabel(row)"
-              :class="ROW_BTN"
+              :class="[ROW_BTN, REACHES_TIP]"
               @click="toggleRow(row)"
             >
               <ChevronDownIcon

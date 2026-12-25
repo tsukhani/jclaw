@@ -465,9 +465,10 @@ test.describe('UAT-18 chat Background section', () => {
     await expect(hideSteps).toHaveAttribute('aria-expanded', 'true')
     await hideSteps.click()
     await expect(steps).toHaveCount(0)
-    // The toggle's tip opens over the row above and stays while the pointer is on it, blocking its toggle (JF-1296).
-    await page.mouse.move(700, 450)
 
+    // The pointer is still on the coding row's toggle. Nothing may come between its open tip and the click on the toggle
+    // above, not even a trial click, which moves the pointer too (JF-1296).
+    await expect(page.getByRole('tooltip')).toHaveText('Show steps')
     // The task the subagent was given is the row's name, so its lines start at its first reply.
     const research = rowOf(page, RESEARCH)
     await research.getByRole('button', { name: `Show transcript of ${RESEARCH.name}`, exact: true }).click()
@@ -484,6 +485,51 @@ test.describe('UAT-18 chat Background section', () => {
       .toHaveText(`Subagent transcript for ${RESEARCH.agentName}`)
     await expect(page.getByText('e2e-uat checked the webhook logs')).toBeVisible()
     expectNoLeaks(server)
+  })
+
+  test('an open toggle tip takes no click meant for its row\'s Stop or the Stop above, at the rail\'s bottom edge too, and stays open under the pointer (JF-1296)', async ({ page, request }) => {
+    const runs = Array.from({ length: 14 }, (_, i) => work({ kind: 'SUBAGENT', id: 990510 + i, name: `e2e-uat run ${i + 1}`,
+      childConversationId: 990110 + i, childAgentId: 990610 + i }))
+    const server = await serve(page, request, { work: runs })
+    await openParent(page, server, { width: 1024, height: 768 })
+    const tip = page.getByRole('tooltip')
+    const middle = async (target: Locator) => {
+      const { x, y, width, height } = (await target.boundingBox())!
+      return [x + width / 2, y + height / 2] as const
+    }
+    /** Opens the tip of `run`'s toggle once the rail has scrolled its foot `above` px over the rail's edge, or past it. */
+    const openTip = async (run: Work, above: number) => {
+      await page.mouse.move(100, 400)
+      await expect(tip).toHaveCount(0)
+      const toggle = rowOf(page, run).getByTestId('chat-background-expand')
+      await toggle.evaluate((el, px) => new Promise<void>((resolve) => {
+        const rail = el.closest('[data-testid="chat-rail"]')!
+        rail.scrollTop += el.getBoundingClientRect().bottom - rail.getBoundingClientRect().bottom + px
+        // Two frames on, the scroll's own event is past, which would close a tip opened before it.
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }), above)
+      const { x, y } = (await toggle.boundingBox())!
+      await page.mouse.move(x + 12, y + 4)
+      await expect(tip).toHaveText('Show transcript')
+    }
+    // The mouse itself, since a click on a locator that finds the tip in its way scrolls the rail, which closes the tip.
+    const stop = async (run: Work) => {
+      await page.mouse.click(...await middle(rowOf(page, run).getByTestId('chat-background-stop')))
+      await expect(rowOf(page, run).getByTestId('chat-background-status')).toHaveText('Stopping…')
+    }
+
+    await openTip(runs[6]!, 100)
+    await stop(runs[6]!)
+    await openTip(runs[4]!, 100)
+    await stop(runs[3]!)
+
+    // Here the tip stands off its toggle, and the pointer crosses the gap from near the toggle's top.
+    await openTip(runs[9]!, 0)
+    await page.mouse.move(...await middle(page.locator('[data-side]', { has: tip })), { steps: 10 })
+    await expect(tip).toHaveText('Show transcript')
+    await openTip(runs[9]!, -12)
+    await stop(runs[8]!)
+    expectNoLeaks(server, [6, 3, 8].map(i => `POST /api/subagent-runs/${runs[i]!.id}/kill`))
   })
 
   test('at 700 the rail stays closed, and its toggle carries the running count and names it', async ({ page, request }) => {

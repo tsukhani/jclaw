@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
-import { defineComponent, h, nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, provide, ref } from 'vue'
 import { TooltipProvider } from 'reka-ui'
 import { setResponseStatus } from 'h3'
 import ConfirmDialog from '~/components/ConfirmDialog.vue'
 import ChatBackgroundSection from '~/components/chat/background/ChatBackgroundSection.vue'
 import ChatRailSection from '~/components/chat/shell/ChatRailSection.vue'
+import { CHAT_SHELL, createChatShell } from '~/composables/useChatShell'
 import { resetBackgroundWorkMemory, useChatBackgroundWork, type BackgroundItem } from '~/composables/useChatBackgroundWork'
 import { bgEnded, bgItem, crawl, digest, hook, research } from './background-work-fixtures'
 import { serveConversation } from './conversation-endpoint'
@@ -65,12 +66,13 @@ function serve(running: BackgroundItem[], ended: BackgroundItem[] = []) {
   listing = { running, ended }
 }
 
-async function mountSection() {
+async function mountSection({ rail = false } = {}) {
   const Host = defineComponent({
     setup() {
       const work = useChatBackgroundWork(ref(601))
+      if (rail) provide(CHAT_SHELL, createChatShell())
       // ChatShell's, which the rail's sections render inside.
-      return () => h(TooltipProvider, { delayDuration: 100 }, () => h('div', [
+      return () => h(TooltipProvider, { delayDuration: 100 }, () => h('div', rail ? { id: 'chat-rail-panel' } : {}, [
         work.loadedFor.value === 601 ? h(ChatBackgroundSection, { work, conversationId: 601 }) : null,
         h(ConfirmDialog),
       ]))
@@ -571,7 +573,78 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     expect(detail.find('[data-testid="chat-background-open-run"]').attributes('href')).toBe('/chat?conversation=604')
   })
 
-  it('names its icon-only chevron in a tooltip that opens on keyboard focus, in the words it is named by', async () => {
+  // jsdom lays nothing out, so this pins what the browser run measured: one line beside the toggle, its foot on the
+  // toggle's, covers no row's toggle or Stop at a 288 or 320 px rail, where the row's name in it made it two lines or
+  // more and reached the Stops (JF-1296).
+  it.each([
+    { kind: 'a coding run', item: hook, words: ['Show steps', 'Hide steps'] },
+    { kind: 'a subagent run', item: research, words: ['Show transcript', 'Hide transcript'] },
+    { kind: 'a run named with as many characters as a label holds', item: { ...hook, name: 'x'.repeat(255) }, words: ['Show steps', 'Hide steps'] },
+  ])('says what the toggle of $kind does in a one-line tip beside it, as it is pressed too, and names the run to a screen reader', async ({ item, words }) => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => [])
+    serveConversation(603, [])
+    serve([item])
+    const w = await mountSection()
+    const chevron = row(w, `${item.kind}#${item.id}`).find('[data-testid="chat-background-expand"]')
+    const tip = () => {
+      const said = document.body.querySelector('[role="tooltip"]')
+      const placed = said?.closest('[data-side]')
+      return [said?.textContent?.trim(), placed?.getAttribute('data-side'), placed?.getAttribute('data-align')]
+    }
+
+    chevron.element.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+    await vi.waitFor(() => expect(tip()).toEqual([words[0], 'left', 'end']))
+    expect(chevron.attributes('aria-label')).toBe(`${words[0]} of ${item.name}`)
+
+    await chevron.trigger('click')
+    await vi.waitFor(() => expect(tip()).toEqual([words[1], 'left', 'end']))
+    expect(chevron.attributes('aria-label')).toBe(`${words[1]} of ${item.name}`)
+  })
+
+  // Beside the toggle, the tip near the rail's bottom edge is pushed up onto the Stop above. The boxes are the browser's
+  // at the 288 px rail; jsdom gives the tip no width, so where it starts is where its right edge goes.
+  const TOGGLE_LEFT = 250
+  const STOP_LEFT = 218
+  it.each([
+    { where: '8 px above the rail\'s bottom edge', below: 8, left: TOGGLE_LEFT },
+    { where: '7 px above it', below: 7, left: STOP_LEFT },
+    { where: 'on it', below: 0, left: STOP_LEFT },
+    { where: 'cut by it', below: -12, left: STOP_LEFT },
+    { where: 'cut by it, under a row whose lines are between', below: -12, left: TOGGLE_LEFT, above: 'expanded' },
+    { where: 'cut by it, under a row that is stopping', below: -12, left: TOGGLE_LEFT, above: 'stopping' },
+    { where: 'cut by it, under no other row', below: -12, left: TOGGLE_LEFT, above: 'none' },
+  ])('opens the tip of a toggle $where at $left px, clear of the Stop above', async ({ below, left, above }) => {
+    registerEndpoint('/api/subagent-runs/418/steps', () => [])
+    const upper = { ...hook, stopping: above === 'stopping' }
+    serve(above === 'none' ? [research] : [upper, research])
+    const w = await mountSection({ rail: true })
+    if (above === 'expanded') await row(w, 'CODING#418').find('[data-testid="chat-background-expand"]').trigger('click')
+    const toggle = row(w, 'SUBAGENT#41').find('[data-testid="chat-background-expand"]').element
+    const top = 768 - below - 24
+    const boxes = new Map<Element, DOMRect>([
+      [document.querySelector('#chat-rail-panel')!, new DOMRect(0, 0, 288, 768)],
+      [toggle, new DOMRect(TOGGLE_LEFT, top, 24, 24)],
+    ])
+    const stopAbove = document.querySelector('[data-testid="chat-background-row-CODING#418"] [data-testid="chat-background-stop"]')
+    if (stopAbove) boxes.set(stopAbove, new DOMRect(STOP_LEFT, top - 36, 56, 24))
+    const spies = [
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return boxes.get(this) ?? new DOMRect()
+      }),
+      vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(288),
+      vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768),
+    ]
+    onTestFinished(() => spies.forEach(spy => spy.mockRestore()))
+
+    toggle.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+
+    await vi.waitFor(() => {
+      const content = document.body.querySelector('[role="tooltip"]')?.closest<HTMLElement>('[data-reka-popper-content-wrapper]')
+      expect(content?.style.transform).toMatch(new RegExp(`^translate\\(${left}px, `))
+    })
+  })
+
+  it('opens its icon-only chevron\'s tip on keyboard focus', async () => {
     registerEndpoint('/api/subagent-runs/418/steps', () => [])
     serve([hook])
     const w = await mountSection()
@@ -580,8 +653,7 @@ describe('ChatBackgroundSection — a row\'s latest lines', () => {
     ;(chevron.element as HTMLButtonElement).focus()
     await chevron.trigger('focus')
 
-    await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim())
-      .toBe('Show steps of Fix the cert-renewal hook'))
+    await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent?.trim()).toBe('Show steps'))
   })
 
   it('offers no expansion for a scrape, a task run, or a subagent run that writes into this conversation', async () => {
