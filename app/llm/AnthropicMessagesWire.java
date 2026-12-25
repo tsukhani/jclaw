@@ -392,9 +392,8 @@ public final class AnthropicMessagesWire implements ChatWire {
             if (TEXT.equals(type)) {
                 text.append(stringOr(block, TEXT, ""));
             } else if (TOOL_USE.equals(type)) {
-                var input = block.get(INPUT);
                 toolCalls.add(new ToolCall(stringOr(block, "id", ""), FUNCTION, new FunctionCall(
-                        stringOrNull(block, "name"), input == null ? "{}" : LlmProvider.gson.toJson(input))));
+                        stringOrNull(block, "name"), LlmProvider.argumentsText(block.get(INPUT)))));
             }
         }
         var message = new ChatMessage(MessageRole.ASSISTANT.value, text.toString(),

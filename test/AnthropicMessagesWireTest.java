@@ -231,6 +231,21 @@ class AnthropicMessagesWireTest extends UnitTest {
                 json(message.providerContent().blocks()));
     }
 
+    /** {@code PATCH /api/config} reads a null as the key to clear, while an argument that is null is one left out. */
+    @Test
+    void aNullInACallsInputReachesTheToolButNotAnArgumentThatIsNull() {
+        var input = "{\"method\":\"PATCH\",\"body\":{\"a\":null,\"b\":\"1\"}}";
+        answers.add(new Answer(200, "application/json", """
+                {"id":"msg_6","type":"message","role":"assistant","model":"claude-test",
+                 "content":[{"type":"tool_use","id":"toolu_6","name":"jclaw_api","input":%s}],
+                 "stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}""".formatted(input.replaceFirst("}$", ",\"charOffset\":null}"))));
+
+        var response = provider(thinker(MODEL)).chat(MODEL, List.of(ChatMessage.user("hi")), null, null, null, "web");
+
+        assertEquals(List.of(new ToolCall("toolu_6", "function", new FunctionCall("jclaw_api", input))),
+                response.choices().getFirst().message().toolCalls());
+    }
+
     /** The tool loop of a task, a subagent or a channel turn reads each reply this way. */
     @Test
     void aReplyReadOffItsStreamForTheSyncToolLoopCarriesItsContentToo() {

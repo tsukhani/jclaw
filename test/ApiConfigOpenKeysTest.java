@@ -1,9 +1,19 @@
+import agents.DangerousActionGate;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import controllers.RequestPrincipal;
+import llm.LlmTypes.ProviderConfig;
+import llm.OllamaNativeWire;
+import llm.OllamaProvider;
 import llm.ProviderRegistry;
 import models.Agent;
+import okhttp3.Interceptor;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +24,8 @@ import services.ConfigService;
 import services.EventLogger;
 import services.MainConfigWrites;
 import services.Tx;
+import tools.JClawApiTool;
+import utils.HttpFactories;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -476,6 +488,40 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
 
         assertEquals(Arrays.asList(provider, "plain/m1:cloud", null, null), stored(FIND_PROVIDER, FIND_MODEL, stale, "alerts.delivery"));
         assertEquals(List.of(logLine("main", FIND_MODEL + " set"), logLine("main", stale + " cleared")), logged);
+    }
+
+    /** From the model's reply to the row: every step between them can lose a null. */
+    @Test
+    void aKeyMainsModelClearsWithNullOverOllamasNativeApiIsGone() {
+        var stale = MULTIPLIER + provider + ".deleted-1.5:cloud";
+        store(stale, "1.62");
+        var reply = """
+                {"model":"m","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"jclaw_api",\
+                "arguments":{"method":"PATCH","path":"/api/config","body":{"%s":null}}}}]},"done":true,"done_reason":"stop"}
+                """.formatted(stale);
+        var wire = new OllamaNativeWire(new OllamaProvider(new ProviderConfig(provider, "http://127.0.0.1:1/v1", "key", List.of())));
+        var call = wire.parseResponse(reply, null).choices().getFirst().message().toolCalls().getFirst().function();
+        var main = mainAgentId();
+        Agent agent = Tx.run(() -> Agent.findById(main));
+
+        var result = HttpFactories.callWith(servedByTheRoute(main), () -> DangerousActionGate.withFireOrigin("web",
+                () -> new JClawApiTool().execute(call.arguments(), agent)));
+
+        assertEquals("HTTP 200\n{\"set\":{},\"cleared\":[\"%s\"],\"notSet\":[]}".formatted(stale), result);
+        assertEquals(Arrays.asList((String) null), stored(stale));
+    }
+
+    /** Hands {@code jclaw_api}'s request to the route in this JVM: the tool's own address is a running JClaw's. */
+    private OkHttpClient servedByTheRoute(long agentId) {
+        Interceptor route = chain -> {
+            var request = chain.request();
+            var sent = new Buffer();
+            Objects.requireNonNull(request.body()).writeTo(sent);
+            var response = asAgent(() -> PatchFixture.patch(agentRequest(agentId), request.url().encodedPath(), sent.readUtf8()));
+            return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(response.status).message("status")
+                    .body(ResponseBody.create(getContent(response), null)).build();
+        };
+        return new OkHttpClient.Builder().addInterceptor(route).build();
     }
 
     @Test

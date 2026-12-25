@@ -107,7 +107,8 @@ public final class OllamaNativeWire implements ChatWire {
         obj.add("think", thinkFor(request));
         obj.addProperty("keep_alive", provider.keepAlive());
         LlmProvider.stripCacheBoundaryMarker(obj);
-        return LlmProvider.gson.toJson(obj);
+        // Gson would drop a null in an earlier call's arguments, which the shim passes on.
+        return obj.toString();
     }
 
     /**
@@ -207,7 +208,7 @@ public final class OllamaNativeWire implements ChatWire {
         var array = new JsonArray();
         for (var tc : toolCalls) {
             var fn = new JsonObject();
-            fn.addProperty("name", tc.function().name());
+            if (tc.function().name() != null) fn.addProperty("name", tc.function().name());
             fn.add(JSON_ARGUMENTS, argumentsObject(tc.function().arguments()));
             var obj = new JsonObject();
             if (tc.id() != null && !tc.id().isEmpty()) obj.addProperty("id", tc.id());
@@ -261,19 +262,12 @@ public final class OllamaNativeWire implements ChatWire {
             var tc = el.getAsJsonObject();
             var fn = tc.has(JSON_FUNCTION) && tc.get(JSON_FUNCTION).isJsonObject()
                     ? tc.getAsJsonObject(JSON_FUNCTION) : new JsonObject();
-            var arguments = argumentsText(fn.get(JSON_ARGUMENTS));
+            var arguments = LlmProvider.argumentsText(fn.get(JSON_ARGUMENTS));
             // The shim emits an empty id when the daemon has none, and the OpenAI path reads it as "".
             out.add(new ToolCall(stringOr(tc, "id", ""), JSON_FUNCTION,
                     new FunctionCall(stringOrNull(fn, "name"), arguments)));
         }
         return out;
-    }
-
-    /** The shim hands the arguments on as the string form of whatever object the model produced. */
-    private static String argumentsText(@Nullable JsonElement args) {
-        if (args == null) return "{}";
-        if (args.isJsonPrimitive() && args.getAsJsonPrimitive().isString()) return args.getAsString();
-        return LlmProvider.gson.toJson(args);
     }
 
     /**

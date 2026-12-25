@@ -79,6 +79,8 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
             {"model":"qwen3.5:9b-mlx","created_at":"2026-09-18T05:28:40.668901Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","total_duration":6333627375,"load_duration":2169395125,"prompt_eval_count":277,"prompt_eval_cached_count":0,"prompt_eval_duration":1355263167,"eval_count":82,"eval_duration":2249808459}
             """;
 
+    private static final String CLEARING_CALL = "{\"method\":\"PATCH\",\"body\":{\"a\":null,\"b\":\"<m> & 1\"}}";
+
     private static final String OPENAI_REPLY = """
             {"id":"chatcmpl-1","object":"chat.completion","model":"dolphin3:8b","choices":[{"index":0,"message":{"role":"assistant","content":"Hello from /v1."},"finish_reason":"stop"}],"usage":{"prompt_tokens":29,"completion_tokens":5,"total_tokens":34}}
             """;
@@ -244,6 +246,57 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertEquals("weather_get", calls.get(0).function().name());
         assertEquals("{\"city\":\"Paris\"}", calls.get(0).function().arguments(), "arguments are a JSON string downstream");
         assertEquals("", calls.get(1).id(), "an id the daemon did not give reads as empty, as it does through /v1");
+    }
+
+    /** {@code PATCH /api/config} reads a null as the key to clear. */
+    @Test
+    void aNullInACallsArgumentsReachesTheToolWholeAndStreamed() {
+        var line = """
+                {"model":"m","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"jclaw_api","arguments":%s}}]},"done":true,"done_reason":"stop"}
+                """.formatted(CLEARING_CALL);
+
+        assertEquals(CLEARING_CALL, wire().parseResponse(line, null).choices().getFirst().message().toolCalls()
+                .getFirst().function().arguments());
+        assertEquals(CLEARING_CALL, streamThroughCanned(line).getFirst().choices().getFirst().delta().toolCalls()
+                .getFirst().function().arguments());
+    }
+
+    /** A tool that reads an argument the model filled with null as a number or a path would fail on it. */
+    @Test
+    void anArgumentThatIsNullIsOneTheModelLeftOut() {
+        var line = """
+                {"model":"m","message":{"role":"assistant","content":"","tool_calls":[{"id":"c1","function":{"name":"exec","arguments":{"command":"ls","timeout":null}}}]},"done":true,"done_reason":"stop"}
+                """;
+
+        assertEquals("{\"command\":\"ls\"}", wire().parseResponse(line, null).choices().getFirst().message().toolCalls()
+                .getFirst().function().arguments());
+        assertEquals("{\"command\":\"ls\"}", streamThroughCanned(line).getFirst().choices().getFirst().delta().toolCalls()
+                .getFirst().function().arguments());
+    }
+
+    /** Shown its own call without them, a model would learn to send none. */
+    @Test
+    void aNullInACallsArgumentsGoesBackToTheModelWithTheCall() {
+        var call = new ToolCall("c1", "function", new FunctionCall("jclaw_api", CLEARING_CALL));
+        var history = List.of(new ChatMessage("assistant", "", List.of(call), null, null));
+
+        var body = JsonParser.parseString(wire().serialize(new ChatRequest("m", history, null, false, null, null)))
+                .getAsJsonObject();
+
+        assertEquals(JsonParser.parseString(CLEARING_CALL), body.getAsJsonArray("messages").get(0).getAsJsonObject()
+                .getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function").get("arguments"));
+    }
+
+    @Test
+    void anEarlierCallWithNoNameGoesBackWithNone() {
+        var call = new ToolCall("c1", "function", new FunctionCall(null, "{}"));
+        var history = List.of(new ChatMessage("assistant", "", List.of(call), null, null));
+
+        var body = JsonParser.parseString(wire().serialize(new ChatRequest("m", history, null, false, null, null)))
+                .getAsJsonObject();
+
+        assertEquals("{\"arguments\":{}}", body.getAsJsonArray("messages").get(0).getAsJsonObject()
+                .getAsJsonArray("tool_calls").get(0).getAsJsonObject().get("function").toString());
     }
 
     @Test

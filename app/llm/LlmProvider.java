@@ -432,6 +432,21 @@ public abstract sealed class LlmProvider implements LlmStreamCarriers
     }
 
     /**
+     * A tool call's arguments as the text a tool reads, where a provider sends them as an object. A null argument is one
+     * the model left out, which many tools would fail to read; a null inside one stays, since {@code PATCH /api/config}
+     * takes it as the key to clear, and {@link #gson} would drop it.
+     */
+    static String argumentsText(@Nullable JsonElement args) {
+        if (args == null) return "{}";
+        if (args.isJsonPrimitive() && args.getAsJsonPrimitive().isString()) return args.getAsString();
+        if (!args.isJsonObject()) return args.toString();
+        var given = new JsonObject();
+        args.getAsJsonObject().entrySet().stream().filter(e -> !e.getValue().isJsonNull())
+                .forEach(e -> given.add(e.getKey(), e.getValue()));
+        return given.toString();
+    }
+
+    /**
      * Scrub {@link SystemPromptAssembler#CACHE_BOUNDARY_MARKER} from the first system
      * message. Runs on every outbound request after {@link #applyCacheDirectives}, so a
      * provider whose cache protocol already consumed the marker by splitting on it sees
