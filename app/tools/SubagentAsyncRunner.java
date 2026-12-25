@@ -226,7 +226,9 @@ final class SubagentAsyncRunner {
             } finally {
                 SubagentRegistry.unregister(runId);
             }
-            if (!outcome.killedByOperator()) {
+            if (outcome.killedByOperator()) {
+                recordKillLeftUnwritten(runId, outcome);
+            } else {
                 SubagentRunStore.persistAsyncTerminalRun(runId, outcome);
                 SubagentResponses.emitTerminalEvent(parentAgentName, SubagentRunStore.lookupAgentName(childAgentId),
                         String.valueOf(runId), mode, context, outcome.terminalStatus(), outcome.errorReason());
@@ -438,6 +440,7 @@ final class SubagentAsyncRunner {
             // A parent yielded on the run still waits for its end (JF-220), unless the kill is that parent's turn
             // being stopped, whose stopped conversation the end must not reply into (JF-219).
             if (outcome.killedByOperator()) {
+                recordKillLeftUnwritten(runId, outcome);
                 if (!SubagentSpawnTool.PARENT_STOPPED_REASON.equals(outcome.terminalOutcome())
                         && !AWAITED.contains(runId)) {
                     notice = keptNotice(inlineRead, parentConvId, SubagentResponses.postAnnounce(runId, childConvId,
@@ -466,6 +469,20 @@ final class SubagentAsyncRunner {
             // A throw above still ends a yield waiting on this run, and still wakes the parent for its notice.
             if (collected != null) collected.complete(outcome);
             if (notice != null) wakeParent(parentConvId, runId, notice);
+        }
+    }
+
+    /**
+     * Kills a run again whose kill stopped it and then could not write KILLED, as when another transaction held the row
+     * past H2's lock timeout: a parent that yields on a run left RUNNING waits for good (JF-1224). Changes nothing when
+     * the row was written. Never throws: the run's end must still reach whoever waits for it.
+     */
+    private static void recordKillLeftUnwritten(Long runId, SyncRunOutcome killed) {
+        try {
+            SubagentRegistry.kill(runId, killed.terminalOutcome());
+        } catch (RuntimeException e) {
+            EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL,
+                    "Failed to record the kill of run " + runId + ": " + e.getMessage());
         }
     }
 

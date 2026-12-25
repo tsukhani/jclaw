@@ -131,6 +131,26 @@ class SubagentRegistryTest extends UnitTest {
     }
 
     @Test
+    void aKillsReasonIsThereForTheRunsWaiterBeforeTheKillIsCommitted() {
+        // A second kill that reads KILLED releases the waiter itself, perhaps before the first has stopped the run.
+        var runId = runningRun("kill-reason");
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        var locked = new CountDownLatch(1);
+        var reasonWhileTheKillWaits = RaceFixture.fork(() -> Tx.run(() -> {
+            SubagentRun run = SubagentRun.findById(runId);
+            run.label = "held";
+            run.save();
+            locked.countDown();
+            RaceFixture.awaitASessionWaitingOnThisTransaction();
+            return SubagentRegistry.killReason(runId);
+        }));
+        RaceFixture.awaitLatch(locked);
+
+        assertTrue(SubagentRegistry.kill(runId, "an agent's words", "Killed by agent main").killed());
+        assertEquals("Killed by agent main", reasonWhileTheKillWaits.join());
+    }
+
+    @Test
     void aRunWhoseKillCannotBeWrittenIsStoppedAllTheSame() {
         var runId = runningRun("kill-unwritten");
         var future = new CompletableFuture<Void>();

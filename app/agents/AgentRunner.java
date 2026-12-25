@@ -350,12 +350,14 @@ public class AgentRunner {
     }
 
     /**
-     * JCLAW-291: cooperative-cancellation checkpoint for subagent runs. If
-     * the conversation belongs to a still-RUNNING subagent whose
-     * {@link services.SubagentRegistry} entry has had its cancel flag
-     * flipped (by {@code /subagent kill} or the admin UI), throws
-     * {@link RunCancelledException} so the caller bails cleanly. No-op for
-     * non-subagent conversations (no SubagentRun row points at them).
+     * JCLAW-291: cooperative-cancellation checkpoint for subagent runs. Throws
+     * {@link RunCancelledException}, so the caller bails cleanly, once the run's
+     * cancel flag in {@link services.SubagentRegistry} is set. A run's own thread
+     * reads the flag bound to it, whether a kill or a timeout set it. Any other
+     * thread finds the run by its child conversation while the row reads RUNNING,
+     * so it sees only a timeout's {@code requestStop}, or a kill whose write failed:
+     * a kill commits KILLED before it sets the flag. No-op for non-subagent
+     * conversations (no SubagentRun row points at them).
      *
      * <p>Replaces the prior {@code Thread.interrupt()} mechanism. The
      * checkpoint is intentionally placed at safe boundaries — between LLM

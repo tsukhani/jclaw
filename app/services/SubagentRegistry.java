@@ -363,9 +363,8 @@ public final class SubagentRegistry {
     }
 
     /**
-     * Test-only helper: flips the cancel flag without the DB write that
-     * {@link #kill} does; lets tests verify the in-memory checkpoint path
-     * that runs between flag-flip and DB-write in production. Returns
+     * Test-only helper: flips the cancel flag and writes no row, as
+     * {@link #requestStop} does before a timeout saves TIMEOUT. Returns
      * {@code true} when an entry existed and was flipped, {@code false}
      * otherwise (no entry registered for {@code runId}).
      *
@@ -476,6 +475,11 @@ public final class SubagentRegistry {
             return handleAlreadyTerminal(runId, existing.status);
         }
 
+        // Ahead of the row: a second kill that reads KILLED cancels the future itself, perhaps before this one does, and
+        // the waiter it wakes must find why. A later kill changes nothing, so it keeps the first one's reason too.
+        var entry = ACTIVE.get(runId);
+        if (entry != null) entry.killReason().compareAndSet(null, killOutcome(told));
+
         // The KILLED row commits before the run is stopped: the stop ends the run at once, and a parent yielded on it
         // wakes and may yield on it again, which suspends it for good if the row still reads RUNNING (JF-1224).
         SubagentRun.Status updatedStatus;
@@ -483,7 +487,7 @@ public final class SubagentRegistry {
             updatedStatus = transitionToKilled(runId, reason);
         } finally {
             // A kill that cannot be written still stops the run.
-            stopKilledRun(runId, told);
+            stopKilledRun(runId);
         }
 
         if (updatedStatus == SubagentRun.Status.KILLED) {
@@ -528,11 +532,9 @@ public final class SubagentRegistry {
      * <p>The entry stays in the active map: the VT body's finally block ({@link #unregister}) is the canonical cleanup
      * path, and removing it here would let the runner's checkpoint miss the flag and go on to its next LLM call.
      */
-    private static void stopKilledRun(Long runId, @Nullable String told) {
+    private static void stopKilledRun(Long runId) {
         var entry = ACTIVE.get(runId);
         if (entry != null) {
-            // A later kill finds the row already KILLED and changes nothing, so it keeps the first one's reason too.
-            entry.killReason().compareAndSet(null, killOutcome(told));
             TurnCancellation.cancel(entry.cancelRequested());
             entry.future().cancel(false);
         }
