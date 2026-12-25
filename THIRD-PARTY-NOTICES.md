@@ -409,7 +409,7 @@ bundle ships; what is not in the bundle comes from `gradle/third-party-outside-b
 
 The release bundle carries none of these. uv installs each into the Python environment of each sidecar named, the first
 time JClaw starts that sidecar, from PyPI unless its source names a git repository or another package index. The sidecars
-commit no lock, so this is uv's resolution of what they declare on 2026-12-03; an install made later can
+commit no lock, so this is uv's resolution of what they declare on 2026-12-25; an install made later can
 resolve newer versions.
 
 | Package | Version | License | Sidecars | Source |
@@ -427,7 +427,7 @@ resolve newer versions.
 | asteroid-filterbanks | 0.4.0 | MIT | diarize | https://pypi.org/project/asteroid-filterbanks/ |
 | attrs | 26.1.0 | MIT | diarize, tts | https://pypi.org/project/attrs/ |
 | audioread | 3.1.0 | MIT | tts | https://pypi.org/project/audioread/ |
-| av | 17.1.0, 18.1.1, 19.0.2 | BSD-3-Clause | asr, video | https://pypi.org/project/av/ |
+| av | 17.1.0, 18.1.1, 19.1.0 | BSD-3-Clause | asr, video | https://pypi.org/project/av/ |
 | babel | 2.19.0 | BSD-3-Clause | tts | https://pypi.org/project/babel/ |
 | blis | 1.3.4 | BSD | tts | https://pypi.org/project/blis/ |
 | brotli | 1.2.1 | MIT | tts | https://pypi.org/project/brotli/ |
@@ -447,19 +447,19 @@ resolve newer versions.
 | conformer | 0.3.2 | MIT | tts | https://pypi.org/project/conformer/ |
 | contourpy | 1.3.3, 1.4.0 | BSD-3-Clause | diarize | https://pypi.org/project/contourpy/ |
 | csvw | 4.2.0 | Apache-2.0 | tts | https://pypi.org/project/csvw/ |
-| ctranslate2 | 4.9.1 | MIT | asr | https://pypi.org/project/ctranslate2/ |
-| cuda-bindings | 13.4.4, 13.5.0 | Apache-2.0 | asr, diarize, image, video | https://pypi.org/project/cuda-bindings/ |
-| cuda-pathfinder | 1.8.3, 1.9.1 | Apache-2.0 | asr, diarize, image, video | https://pypi.org/project/cuda-pathfinder/ |
+| ctranslate2 | 4.9.5 | MIT | asr | https://pypi.org/project/ctranslate2/ |
+| cuda-bindings | 13.4.4, 13.5.1 | Apache-2.0 | asr, diarize, image, video | https://pypi.org/project/cuda-bindings/ |
+| cuda-pathfinder | 1.8.3, 1.10.2 | Apache-2.0 | asr, diarize, image, video | https://pypi.org/project/cuda-pathfinder/ |
 | cuda-toolkit | 13.0.3.0, 13.2.2 | NOASSERTION | asr, diarize, image, video | https://pypi.org/project/cuda-toolkit/ |
 | curated-tokenizers | 0.0.10 | MIT | tts | https://pypi.org/project/curated-tokenizers/ |
 | curated-transformers | 0.1.1 | MIT | tts | https://pypi.org/project/curated-transformers/ |
-| curl-cffi | 0.17.0 | MIT | fetch | https://pypi.org/project/curl-cffi/ |
+| curl-cffi | 0.17.1 | MIT | fetch | https://pypi.org/project/curl-cffi/ |
 | cycler | 0.12.1 | BSD-3-Clause | diarize | https://pypi.org/project/cycler/ |
 | cymem | 2.0.16 | MIT | tts | https://pypi.org/project/cymem/ |
 | decorator | 5.3.2 | BSD-2-Clause | tts | https://pypi.org/project/decorator/ |
 | deprecated | 1.3.1, 3.0.1 | MIT | tts | https://pypi.org/project/deprecated/ |
 | diffusers | 0.29.0, 0.41.0, 0.43.0 | Apache-2.0 | image, tts, video | https://pypi.org/project/diffusers/ |
-| distlib | 0.4.4 | PSF-2.0 | tts | https://pypi.org/project/distlib/ |
+| distlib | 0.4.5 | Python-2.0.1 | tts | https://pypi.org/project/distlib/ |
 | dlinfo | 2.0.0 | MIT | tts | https://pypi.org/project/dlinfo/ |
 | docopt | 0.6.2 | MIT | tts | https://pypi.org/project/docopt/ |
 | einops | 0.8.2 | MIT | diarize, tts, video | https://pypi.org/project/einops/ |
@@ -468,8 +468,8 @@ resolve newer versions.
 | fastapi | 0.162.5, 0.163.2 | MIT | tts | https://pypi.org/project/fastapi/ |
 | faster-whisper | 1.2.1 | MIT | asr | https://pypi.org/project/faster-whisper/ |
 | ffmpy | 1.0.0 | MIT | tts | https://pypi.org/project/ffmpy/ |
-| filelock | 4.1.0, 4.3.2 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/filelock/ |
-| flatbuffers | 25.12.19 | Apache-2.0 | asr | https://pypi.org/project/flatbuffers/ |
+| filelock | 4.1.0, 4.7.0 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/filelock/ |
+| flatbuffers | 26.12.11 | Apache-2.0 | asr | https://pypi.org/project/flatbuffers/ |
 | fonttools | 4.69.1 | MIT | diarize | https://pypi.org/project/fonttools/ |
 | frozenlist | 1.8.0 | Apache-2.0 | diarize | https://pypi.org/project/frozenlist/ |
 | fsspec | 2026.9.0 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/fsspec/ |
@@ -478,18 +478,18 @@ resolve newer versions.
 | gradio-client | 2.2.0 | Apache-2.0 | tts | https://pypi.org/project/gradio-client/ |
 | greenlet | 3.5.6 | MIT AND PSF-2.0 | stealth | https://pypi.org/project/greenlet/ |
 | groovy | 0.1.2 | MIT | tts | https://pypi.org/project/groovy/ |
-| grpcio | 1.86.0 | Apache-2.0 | diarize | https://pypi.org/project/grpcio/ |
+| grpcio | 1.86.1 | Apache-2.0 | diarize | https://pypi.org/project/grpcio/ |
 | h11 | 0.16.0 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/h11/ |
-| hf-xet | 1.8.0 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/hf-xet/ |
+| hf-xet | 1.8.2 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/hf-xet/ |
 | httpcore | 1.0.9 | BSD-3-Clause | image, tts, video | https://pypi.org/project/httpcore/ |
-| httpcore2 | 2.14.0, 2.17.0 | BSD-3-Clause | asr, diarize, image | https://pypi.org/project/httpcore2/ |
+| httpcore2 | 2.14.0, 2.18.2 | BSD-3-Clause | asr, diarize, image, tts | https://pypi.org/project/httpcore2/ |
 | httpx | 0.29.0 | BSD-3-Clause | image, tts, video | https://pypi.org/project/httpx/ |
-| httpx2 | 2.14.0, 2.17.0 | BSD-3-Clause | asr, diarize, image | https://pypi.org/project/httpx2/ |
+| httpx2 | 2.14.0, 2.18.2 | BSD-3-Clause | asr, diarize, image, tts | https://pypi.org/project/httpx2/ |
 | httpx2-jsfetch | 1.0 | BSD-3-Clause | asr, diarize, image | https://pypi.org/project/httpx2-jsfetch/ |
-| huggingface-hub | 0.36.2, 1.33.0, 2.5.0 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/huggingface-hub/ |
+| huggingface-hub | 0.36.2, 1.33.0, 2.8.0 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/huggingface-hub/ |
 | identify | 2.6.20 | MIT | tts | https://pypi.org/project/identify/ |
-| idna | 3.20 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/idna/ |
-| imageio | 2.38.2 | BSD-2-Clause | video | https://pypi.org/project/imageio/ |
+| idna | 3.22 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/idna/ |
+| imageio | 2.39.0 | BSD-2-Clause | video | https://pypi.org/project/imageio/ |
 | imageio-ffmpeg | 0.8.2 | BSD-2-Clause | video | https://pypi.org/project/imageio-ffmpeg/ |
 | importlib-metadata | 9.0.1, 10.2.0 | Apache-2.0 | image, tts, video | https://pypi.org/project/importlib-metadata/ |
 | isodate | 0.7.2 | BSD-3-Clause | tts | https://pypi.org/project/isodate/ |
@@ -499,7 +499,7 @@ resolve newer versions.
 | jsonschema | 4.26.0 | MIT | tts | https://pypi.org/project/jsonschema/ |
 | jsonschema-specifications | 2025.9.1 | MIT | tts | https://pypi.org/project/jsonschema-specifications/ |
 | julius | 0.2.8 | MIT | diarize | https://pypi.org/project/julius/ |
-| kernels | 0.19.1 | Apache-2.0 | image | https://pypi.org/project/kernels/ |
+| kernels | 0.19.3 | Apache-2.0 | image | https://pypi.org/project/kernels/ |
 | kiwisolver | 1.5.1 | BSD-3-Clause | diarize | https://pypi.org/project/kiwisolver/ |
 | language-tags | 1.3.2 | MIT | tts | https://pypi.org/project/language-tags/ |
 | lazy-importer | 0.1.0 | Apache-2.0 | image, tts, video | https://pypi.org/project/lazy-importer/ |
@@ -509,35 +509,35 @@ resolve newer versions.
 | lightning-utilities | 0.15.3 | Apache-2.0 | diarize | https://pypi.org/project/lightning-utilities/ |
 | llvmlite | 0.50.0 | BSD-2-Clause AND Apache-2.0 WITH LLVM-exception | asr, tts | https://pypi.org/project/llvmlite/ |
 | ltx-core | 1.6.3 | Apache-2.0 | video | https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-core |
-| ltx-core-mlx | 0.18.0 | MIT | video | https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-core-mlx |
+| ltx-core-mlx | 0.19.1 | MIT | video | https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-core-mlx |
 | ltx-pipelines | 1.6.3 | Apache-2.0 | video | https://github.com/Lightricks/LTX-2.git?subdirectory=packages%2Fltx-pipelines |
-| ltx-pipelines-mlx | 0.18.0 | MIT | video | https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-pipelines-mlx |
+| ltx-pipelines-mlx | 0.19.1 | MIT | video | https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-pipelines-mlx |
 | mako | 1.4.3 | MIT | diarize | https://pypi.org/project/mako/ |
-| markdown-it-py | 4.3.0 | MIT | diarize, image, tts, video | https://pypi.org/project/markdown-it-py/ |
+| markdown-it-py | 4.4.0 | MIT | diarize, image, tts, video | https://pypi.org/project/markdown-it-py/ |
 | markupsafe | 3.0.4 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/markupsafe/ |
 | matplotlib | 3.11.2 | MIT | diarize | https://pypi.org/project/matplotlib/ |
 | mdurl | 0.1.2 | MIT | diarize, image, tts, video | https://pypi.org/project/mdurl/ |
 | miniaudio | 1.71, 1.73 | MIT | tts | https://pypi.org/project/miniaudio/ |
 | misaki | 0.9.4 | Apache-2.0 | tts | https://pypi.org/project/misaki/ |
 | ml-dtypes | 0.5.4 | Apache-2.0 | tts | https://pypi.org/project/ml-dtypes/ |
-| mlx | 0.32.5 | MIT | asr, tts, video | https://pypi.org/project/mlx/ |
-| mlx-arsenal | 0.19.0 | Apache-2.0 | video | https://pypi.org/project/mlx-arsenal/ |
+| mlx | 0.32.5, 0.33.0 | MIT | asr, tts, video | https://pypi.org/project/mlx/ |
+| mlx-arsenal | 0.21.0 | Apache-2.0 | video | https://pypi.org/project/mlx-arsenal/ |
 | mlx-audio | 0.4.2 | MIT | tts | https://pypi.org/project/mlx-audio/ |
 | mlx-lm | 0.31.1, 0.32.2 | MIT | tts, video | https://pypi.org/project/mlx-lm/ |
-| mlx-metal | 0.32.5 | MIT | asr, tts, video | https://pypi.org/project/mlx-metal/ |
+| mlx-metal | 0.32.5, 0.33.0 | MIT | asr, tts, video | https://pypi.org/project/mlx-metal/ |
 | mlx-whisper | 0.4.3 | MIT | asr | https://pypi.org/project/mlx-whisper/ |
 | more-itertools | 11.1.0, 11.2.1 | MIT | asr | https://pypi.org/project/more-itertools/ |
 | mpmath | 1.3.0 | BSD | asr, diarize, image, tts, video | https://pypi.org/project/mpmath/ |
 | msgpack | 1.2.4 | Apache-2.0 | tts | https://pypi.org/project/msgpack/ |
-| multidict | 7.2.1 | Apache-2.0 | diarize | https://pypi.org/project/multidict/ |
+| multidict | 7.3.0 | Apache-2.0 | diarize | https://pypi.org/project/multidict/ |
 | murmurhash | 1.0.16 | MIT | tts | https://pypi.org/project/murmurhash/ |
-| narwhals | 2.30.0 | MIT | diarize, tts | https://pypi.org/project/narwhals/ |
+| narwhals | 2.31.0 | MIT | diarize, tts | https://pypi.org/project/narwhals/ |
 | networkx | 3.4.2, 3.6.1, 3.7 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/networkx/ |
 | nodeenv | 1.12.0 | BSD | tts | https://pypi.org/project/nodeenv/ |
 | num2words | 0.5.14 | LGPL | tts | https://pypi.org/project/num2words/ |
 | numba | 0.68.1 | BSD | asr, tts | https://pypi.org/project/numba/ |
 | numpy | 1.26.4, 2.2.6, 2.4.6, 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | asr, diarize, image, tts, video | https://pypi.org/project/numpy/ |
-| nvidia-cublas | 13.1.1.3, 13.4.1.3 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cublas/ |
+| nvidia-cublas | 13.1.1.3, 13.4.1.3, 13.4.3.11 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cublas/ |
 | nvidia-cublas-cu12 | 12.4.5.8 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cublas-cu12/ |
 | nvidia-cuda-cccl | 13.3.5.0.6 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cuda-cccl/ |
 | nvidia-cuda-cupti | 13.0.85, 13.2.86 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cuda-cupti/ |
@@ -547,39 +547,39 @@ resolve newer versions.
 | nvidia-cuda-runtime | 13.0.96, 13.2.86 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cuda-runtime/ |
 | nvidia-cuda-runtime-cu12 | 12.4.127 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cuda-runtime-cu12/ |
 | nvidia-cudnn-cu12 | 9.1.0.70 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cudnn-cu12/ |
-| nvidia-cudnn-cu13 | 9.24.0.43, 9.26.0.51 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cudnn-cu13/ |
+| nvidia-cudnn-cu13 | 9.24.0.43, 9.28.1.4 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cudnn-cu13/ |
 | nvidia-cufft | 12.0.0.61, 12.2.0.57 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cufft/ |
 | nvidia-cufft-cu12 | 11.2.1.3 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cufft-cu12/ |
 | nvidia-cufile | 1.15.1.6, 1.17.1.22 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cufile/ |
-| nvidia-curand | 10.4.0.35 | LicenseRef-NVIDIA-Proprietary | image | https://pypi.org/project/nvidia-curand/ |
+| nvidia-curand | 10.4.0.35, 10.4.2.66 | LicenseRef-NVIDIA-Proprietary | image, video | https://pypi.org/project/nvidia-curand/ |
 | nvidia-curand-cu12 | 10.3.5.147 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-curand-cu12/ |
 | nvidia-cusolver | 12.0.4.66, 12.2.0.11 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cusolver/ |
 | nvidia-cusolver-cu12 | 11.6.1.9 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cusolver-cu12/ |
 | nvidia-cusparse | 12.6.3.3, 12.7.10.12 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cusparse/ |
 | nvidia-cusparse-cu12 | 12.3.1.170 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cusparse-cu12/ |
 | nvidia-cusparselt-cu12 | 0.6.2 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-cusparselt-cu12/ |
-| nvidia-cusparselt-cu13 | 0.8.1 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cusparselt-cu13/ |
+| nvidia-cusparselt-cu13 | 0.8.1, 0.8.1.post1 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-cusparselt-cu13/ |
 | nvidia-nccl-cu12 | 2.21.5 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-nccl-cu12/ |
-| nvidia-nccl-cu13 | 2.30.7 | BSD-3-Clause | asr, diarize, image, video | https://pypi.org/project/nvidia-nccl-cu13/ |
-| nvidia-nvjitlink | 13.5.37 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-nvjitlink/ |
+| nvidia-nccl-cu13 | 2.30.7, 2.32.3 | BSD-3-Clause | asr, diarize, image, video | https://pypi.org/project/nvidia-nccl-cu13/ |
+| nvidia-nvjitlink | 13.5.79 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-nvjitlink/ |
 | nvidia-nvjitlink-cu12 | 12.4.127 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-nvjitlink-cu12/ |
-| nvidia-nvshmem-cu13 | 3.4.5, 3.7.2 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-nvshmem-cu13/ |
+| nvidia-nvshmem-cu13 | 3.4.5, 3.8.0 | LicenseRef-NVIDIA-Proprietary | asr, diarize, image, video | https://pypi.org/project/nvidia-nvshmem-cu13/ |
 | nvidia-nvtx | 13.0.85, 13.2.86 | Apache-2.0 | asr, diarize, image, video | https://pypi.org/project/nvidia-nvtx/ |
 | nvidia-nvtx-cu12 | 12.4.127 | LicenseRef-NVIDIA-Proprietary | tts | https://pypi.org/project/nvidia-nvtx-cu12/ |
 | omegaconf | 2.4.0 | BSD | diarize, tts | https://pypi.org/project/omegaconf/ |
-| onnx | 1.23.2 | Apache-2.0 | tts | https://pypi.org/project/onnx/ |
+| onnx | 1.23.2, 1.24.0 | Apache-2.0 | tts | https://pypi.org/project/onnx/ |
 | onnxruntime | 1.24.3, 1.32.0 | MIT | asr | https://pypi.org/project/onnxruntime/ |
 | openimageio | 3.2.3.0 | Apache-2.0 | video | https://pypi.org/project/openimageio/ |
-| opentelemetry-api | 1.45.3 | Apache-2.0 | diarize, tts | https://pypi.org/project/opentelemetry-api/ |
-| opentelemetry-exporter-http-transport | 0.66b3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-http-transport/ |
-| opentelemetry-exporter-otlp | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp/ |
-| opentelemetry-exporter-otlp-common | 0.66b3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-common/ |
-| opentelemetry-exporter-otlp-proto-common | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-common/ |
-| opentelemetry-exporter-otlp-proto-grpc | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/ |
-| opentelemetry-exporter-otlp-proto-http | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/ |
-| opentelemetry-proto | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-proto/ |
-| opentelemetry-sdk | 1.45.3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-sdk/ |
-| opentelemetry-semantic-conventions | 0.66b3 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-semantic-conventions/ |
+| opentelemetry-api | 1.46.2 | Apache-2.0 | diarize, tts | https://pypi.org/project/opentelemetry-api/ |
+| opentelemetry-exporter-http-transport | 0.67b2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-http-transport/ |
+| opentelemetry-exporter-otlp | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp/ |
+| opentelemetry-exporter-otlp-common | 0.67b2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-common/ |
+| opentelemetry-exporter-otlp-proto-common | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-common/ |
+| opentelemetry-exporter-otlp-proto-grpc | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/ |
+| opentelemetry-exporter-otlp-proto-http | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/ |
+| opentelemetry-proto | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-proto/ |
+| opentelemetry-sdk | 1.46.2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-sdk/ |
+| opentelemetry-semantic-conventions | 0.67b2 | Apache-2.0 | diarize | https://pypi.org/project/opentelemetry-semantic-conventions/ |
 | optuna | 5.1.0 | MIT | diarize | https://pypi.org/project/optuna/ |
 | orjson | 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | tts | https://pypi.org/project/orjson/ |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | asr, diarize, image, tts, video | https://pypi.org/project/packaging/ |
@@ -588,13 +588,13 @@ resolve newer versions.
 | peft | 0.22.0 | Apache-2.0 | diarize | https://pypi.org/project/peft/ |
 | phonemizer-fork | 3.3.2 | GPL-3.0 | tts | https://pypi.org/project/phonemizer-fork/ |
 | pillow | 12.3.0, 13.0.0 | MIT-CMU | diarize, image, tts, video | https://pypi.org/project/pillow/ |
-| platformdirs | 4.12.4, 4.14.9 | MIT | tts | https://pypi.org/project/platformdirs/ |
+| platformdirs | 4.12.4, 4.16.0 | MIT | tts | https://pypi.org/project/platformdirs/ |
 | pooch | 1.9.0 | BSD-3-Clause | tts | https://pypi.org/project/pooch/ |
 | pre-commit | 4.6.2, 4.7.0 | MIT | tts | https://pypi.org/project/pre-commit/ |
-| preshed | 3.0.15 | MIT | tts | https://pypi.org/project/preshed/ |
+| preshed | 3.0.16 | MIT | tts | https://pypi.org/project/preshed/ |
 | primepy | 1.3 | MIT | diarize | https://pypi.org/project/primepy/ |
 | propcache | 0.5.4 | Apache-2.0 | diarize | https://pypi.org/project/propcache/ |
-| protobuf | 7.36.2 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/protobuf/ |
+| protobuf | 7.37.1 | BSD-3-Clause | asr, diarize, image, tts, video | https://pypi.org/project/protobuf/ |
 | psutil | 7.2.2 | BSD-3-Clause | asr, diarize, image, video | https://pypi.org/project/psutil/ |
 | pyannote-audio | 4.2.0 | MIT | diarize | https://pypi.org/project/pyannote-audio/ |
 | pyannote-core | 6.1.0 | MIT | diarize | https://pypi.org/project/pyannote-core/ |
@@ -607,29 +607,29 @@ resolve newer versions.
 | pydantic-core | 2.50.5 | MIT | image, tts, video | https://pypi.org/project/pydantic-core/ |
 | pydub | 0.25.1 | MIT | tts | https://pypi.org/project/pydub/ |
 | pyee | 13.0.1, 14.0.0 | MIT | stealth | https://pypi.org/project/pyee/ |
-| pygments | 2.21.0 | BSD-2-Clause | diarize, image, tts, video | https://pypi.org/project/pygments/ |
+| pygments | 2.21.1 | BSD-2-Clause | diarize, image, tts, video | https://pypi.org/project/pygments/ |
 | pykakasi | 2.3.0 | GPL-3.0-or-later | tts | https://pypi.org/project/pykakasi/ |
 | pyloudnorm | 0.2.0 | MIT | tts | https://pypi.org/project/pyloudnorm/ |
-| pyparsing | 3.3.3 | MIT | diarize, tts | https://pypi.org/project/pyparsing/ |
+| pyparsing | 3.3.4 | MIT | diarize, tts | https://pypi.org/project/pyparsing/ |
 | python-dateutil | 3.0.0, 4.0.0 | BSD-3-Clause | diarize, tts | https://pypi.org/project/python-dateutil/ |
-| python-discovery | 1.9.9 | MIT | tts | https://pypi.org/project/python-discovery/ |
-| python-multipart | 0.0.32, 0.0.34 | Apache-2.0 | tts | https://pypi.org/project/python-multipart/ |
+| python-discovery | 1.9.16 | MIT | tts | https://pypi.org/project/python-discovery/ |
+| python-multipart | 0.0.32, 0.0.37 | Apache-2.0 | tts | https://pypi.org/project/python-multipart/ |
 | pytorch-lightning | 2.6.6 | Apache-2.0 | diarize | https://pypi.org/project/pytorch-lightning/ |
-| pytorch-metric-learning | 2.9.0, 3.0.4 | MIT | diarize | https://pypi.org/project/pytorch-metric-learning/ |
+| pytorch-metric-learning | 2.9.0, 3.0.6 | MIT | diarize | https://pypi.org/project/pytorch-metric-learning/ |
 | pytz | 2026.6 | MIT | tts | https://pypi.org/project/pytz/ |
-| pyyaml | 6.0.4 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/pyyaml/ |
+| pyyaml | 6.0.5 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/pyyaml/ |
 | rdflib | 7.6.0 | BSD-3-Clause | tts | https://pypi.org/project/rdflib/ |
 | referencing | 0.37.0 | MIT | tts | https://pypi.org/project/referencing/ |
-| regex | 2026.9.29, 2026.12.2 | Apache-2.0 AND CNRI-Python | asr, diarize, image, tts, video | https://pypi.org/project/regex/ |
+| regex | 2026.9.29, 2026.12.23 | Apache-2.0 AND CNRI-Python | asr, diarize, image, tts, video | https://pypi.org/project/regex/ |
 | requests | 2.34.2 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/requests/ |
 | resemble-perth | 1.0.1 | MIT | tts | https://pypi.org/project/resemble-perth/ |
 | rfc3986 | 1.5.0 | Apache-2.0 | tts | https://pypi.org/project/rfc3986/ |
 | rich | 15.0.0 | MIT | diarize, image, tts, video | https://pypi.org/project/rich/ |
-| rpds-py | 0.30.0, 2026.9.1 | MIT | tts | https://pypi.org/project/rpds-py/ |
+| rpds-py | 0.30.0, 2026.9.1, 2026.12.2 | MIT | tts | https://pypi.org/project/rpds-py/ |
 | s3tokenizer | 0.3.0 | Apache-2.0 | tts | https://pypi.org/project/s3tokenizer/ |
-| safehttpx | 0.1.7 | MIT | tts | https://pypi.org/project/safehttpx/ |
+| safehttpx | 0.1.9 | MIT | tts | https://pypi.org/project/safehttpx/ |
 | safetensors | 0.5.3, 0.8.0 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/safetensors/ |
-| scikit-learn | 1.7.2, 1.9.1 | BSD-3-Clause | diarize, tts | https://pypi.org/project/scikit-learn/ |
+| scikit-learn | 1.7.2, 1.9.1, 1.10.0 | BSD-3-Clause | diarize, tts | https://pypi.org/project/scikit-learn/ |
 | scipy | 1.15.3, 1.17.1, 1.18.1 | BSD-3-Clause | asr, diarize, tts, video | https://pypi.org/project/scipy/ |
 | segments | 2.4.0 | Apache-2.0 | tts | https://pypi.org/project/segments/ |
 | semantic-version | 2.10.0 | BSD | tts | https://pypi.org/project/semantic-version/ |
@@ -638,49 +638,49 @@ resolve newer versions.
 | shellingham | 1.5.4 | ISC | image, tts, video | https://pypi.org/project/shellingham/ |
 | silero-vad | 6.3 | MIT | asr | https://pypi.org/project/silero-vad/ |
 | six | 1.17.0 | MIT | tts | https://pypi.org/project/six/ |
-| smart-open | 10.0.1 | MIT | tts | https://pypi.org/project/smart-open/ |
+| smart-open | 10.0.6 | MIT | tts | https://pypi.org/project/smart-open/ |
 | sortedcontainers | 2.4.0 | Apache-2.0 | diarize | https://pypi.org/project/sortedcontainers/ |
 | sounddevice | 0.5.3 | MIT | tts | https://pypi.org/project/sounddevice/ |
 | soundfile | 0.14.0 | BSD-3-Clause | asr, diarize, tts | https://pypi.org/project/soundfile/ |
 | soxr | 1.2.0 | LGPL-2.1-or-later | tts | https://pypi.org/project/soxr/ |
-| spacy | 3.8.18 | MIT | tts | https://pypi.org/project/spacy/ |
+| spacy | 3.8.21 | MIT | tts | https://pypi.org/project/spacy/ |
 | spacy-curated-transformers | 0.3.1 | MIT | tts | https://pypi.org/project/spacy-curated-transformers/ |
 | spacy-legacy | 3.0.12 | MIT | tts | https://pypi.org/project/spacy-legacy/ |
 | spacy-loggers | 1.0.5 | MIT | tts | https://pypi.org/project/spacy-loggers/ |
 | spacy-pkuseg | 1.0.2 | MIT | tts | https://pypi.org/project/spacy-pkuseg/ |
-| sqlalchemy | 2.1.9 | MIT | diarize | https://pypi.org/project/sqlalchemy/ |
+| sqlalchemy | 2.1.10 | MIT | diarize | https://pypi.org/project/sqlalchemy/ |
 | srsly | 2.5.6 | MIT | tts | https://pypi.org/project/srsly/ |
 | starlette | 0.52.1 | BSD-3-Clause | tts | https://pypi.org/project/starlette/ |
 | sympy | 1.13.1, 1.14.0 | BSD | asr, diarize, image, tts, video | https://pypi.org/project/sympy/ |
-| termcolor | 3.3.0 | MIT | tts | https://pypi.org/project/termcolor/ |
-| thinc | 8.3.14 | MIT | tts | https://pypi.org/project/thinc/ |
+| termcolor | 3.3.0, 3.4.0 | MIT | tts | https://pypi.org/project/termcolor/ |
+| thinc | 10.0.0 | MIT | tts | https://pypi.org/project/thinc/ |
 | threadpoolctl | 3.8.0 | BSD-3-Clause | diarize, tts | https://pypi.org/project/threadpoolctl/ |
 | tiktoken | 0.14.0 | MIT | asr | https://pypi.org/project/tiktoken/ |
 | tokenizers | 0.21.4, 0.22.2, 0.23.3 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/tokenizers/ |
 | tomli | 2.5.0 | MIT | asr, image, tts | https://pypi.org/project/tomli/ |
 | tomlkit | 0.13.3, 0.15.3 | MIT | image, tts | https://pypi.org/project/tomlkit/ |
-| torch | 2.6.0, 2.14.1, 2.15.0, 2.15.0+cu132 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib | asr, diarize, image, tts, video | https://pypi.org/project/torch/ and https://download.pytorch.org/whl/cu132 |
+| torch | 2.6.0, 2.14.1, 2.16.0, 2.16.0+cu132 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib | asr, diarize, image, tts, video | https://pypi.org/project/torch/ and https://download.pytorch.org/whl/cu132 |
 | torch-audiomentations | 0.12.0 | MIT | diarize | https://pypi.org/project/torch-audiomentations/ |
 | torch-pitch-shift | 1.2.5 | MIT | diarize | https://pypi.org/project/torch-pitch-shift/ |
 | torchaudio | 2.6.0, 2.11.1, 2.11.1+cu132 | BSD | asr, diarize, tts, video | https://pypi.org/project/torchaudio/ and https://download.pytorch.org/whl/test/cu132/ |
 | torchcodec | 1.0.0 | BSD-3-Clause | diarize | https://pypi.org/project/torchcodec/ |
 | torchmetrics | 1.9.0 | Apache-2.0 | diarize | https://pypi.org/project/torchmetrics/ |
 | torchvision | 0.29.2, 0.29.2+cu132 | BSD | image, video | https://pypi.org/project/torchvision/ and https://download.pytorch.org/whl/cu132 |
-| tqdm | 4.70.1 | MPL-2.0 AND MIT | asr, diarize, image, tts, video | https://pypi.org/project/tqdm/ |
-| transformers | 4.49.0, 4.50.1, 5.2.0, 5.14.1, 5.20.2, 5.25.1 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/transformers/ |
+| tqdm | 4.70.2 | MPL-2.0 AND MIT | asr, diarize, image, tts, video | https://pypi.org/project/tqdm/ |
+| transformers | 4.49.0, 4.50.1, 5.2.0, 5.14.1, 5.20.2, 5.27.1 | Apache-2.0 | asr, diarize, image, tts, video | https://pypi.org/project/transformers/ |
 | triton | 3.2.0, 3.8.0, 3.9.0 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/triton/ |
-| truststore | 0.10.5 | MIT | asr, diarize, image | https://pypi.org/project/truststore/ |
-| typer | 0.29.1, 0.29.3 | MIT | image, tts, video | https://pypi.org/project/typer/ |
+| truststore | 0.10.5 | MIT | asr, diarize, image, tts | https://pypi.org/project/truststore/ |
+| typer | 0.29.1, 0.29.5 | MIT | image, tts, video | https://pypi.org/project/typer/ |
 | typer-slim | 0.24.0 | MIT | tts | https://pypi.org/project/typer-slim/ |
 | typing-extensions | 4.16.0 | PSF-2.0 | asr, diarize, image, stealth, tts, video | https://pypi.org/project/typing-extensions/ |
 | typing-inspection | 0.4.5 | MIT | image, tts, video | https://pypi.org/project/typing-inspection/ |
 | tzdata | 2026.6 | Apache-2.0 | diarize, tts | https://pypi.org/project/tzdata/ |
 | uritemplate | 4.2.0 | BSD-3-Clause OR Apache-2.0 | tts | https://pypi.org/project/uritemplate/ |
-| urllib3 | 2.8.0 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/urllib3/ |
-| uvicorn | 0.54.0, 0.55.0 | BSD-3-Clause | tts | https://pypi.org/project/uvicorn/ |
-| virtualenv | 21.15.14 | MIT | tts | https://pypi.org/project/virtualenv/ |
+| urllib3 | 2.8.1 | MIT | asr, diarize, image, tts, video | https://pypi.org/project/urllib3/ |
+| uvicorn | 0.54.0, 0.58.0 | BSD-3-Clause | tts | https://pypi.org/project/uvicorn/ |
+| virtualenv | 21.19.0 | MIT | tts | https://pypi.org/project/virtualenv/ |
 | wasabi | 1.1.3 | MIT | tts | https://pypi.org/project/wasabi/ |
-| weasel | 1.0.1 | MIT | tts | https://pypi.org/project/weasel/ |
+| weasel | 1.1.0 | MIT | tts | https://pypi.org/project/weasel/ |
 | wrapt | 2.5.2 | BSD-2-Clause | tts | https://pypi.org/project/wrapt/ |
 | yarl | 1.25.1 | Apache-2.0 | diarize | https://pypi.org/project/yarl/ |
 | zipp | 4.1.2 | MIT | image, tts, video | https://pypi.org/project/zipp/ |
@@ -692,53 +692,57 @@ They were read from the packages' macOS arm64 and Linux x86_64 wheels.
 
 | Component | Version | License | Inside | Sidecars | Source |
 |---|---|---|---|---|---|
-| ALSA library | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-2.1-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://www.alsa-project.org |
+| ALSA library | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://www.alsa-project.org |
 | Brotli | as bundled in pillow 12.3.0, 13.0.0 | MIT | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://github.com/google/brotli |
-| dav1d | as bundled in av 17.1.0, 18.1.1, 19.0.2 | BSD-2-Clause | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://code.videolan.org/videolan/dav1d |
+| dav1d | as bundled in av 17.1.0, 18.1.1, 19.1.0 | BSD-2-Clause | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://code.videolan.org/videolan/dav1d |
 | eSpeak NG | as bundled in espeakng-loader 0.2.4 | GPL-3.0-or-later | espeakng-loader 0.2.4 | tts | https://github.com/espeak-ng/espeak-ng |
 | FFmpeg (imageio-ffmpeg build), Linux x86_64 | n9.0.2-17-g2a571b6068-20260930 | GPL-3.0-or-later | imageio-ffmpeg 0.8.2 | video | https://ffmpeg.org |
 | FFmpeg (imageio-ffmpeg build), macOS arm64 | 9.0 | GPL-2.0-or-later | imageio-ffmpeg 0.8.2 | video | https://ffmpeg.org |
-| FFmpeg libraries (PyAV build) | 8.1.1, 8.1.3, 9.0.2 | LGPL-3.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://ffmpeg.org |
-| FreeType | as bundled in pillow 12.3.0, 13.0.0 | FTL OR GPL-2.0-or-later | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://freetype.org |
+| FFmpeg libraries (PyAV build) | 8.1.1, 8.1.3, 9.1 | LGPL-3.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://ffmpeg.org |
+| FreeType | as bundled in av 19.1.0, as bundled in pillow 12.3.0, 13.0.0 | FTL OR GPL-2.0-or-later | av 19.1.0; pillow 12.3.0, 13.0.0 | asr, diarize, image, tts, video | https://freetype.org |
 | GCC libquadmath | as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scipy 1.15.3, 1.17.1, 1.18.1 | LGPL-2.1-or-later | numpy 1.26.4, 2.2.6, 2.4.6; scipy 1.15.3, 1.17.1, 1.18.1 | asr, diarize, image, tts, video | https://gcc.gnu.org |
-| GCC runtime libraries | as bundled in ctranslate2 4.9.1, as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scikit-learn 1.7.2, 1.9.1, as bundled in scipy 1.15.3, 1.17.1, 1.18.1, as bundled in sentencepiece 0.2.3, as bundled in torch 2.6.0, 2.15.0, 2.15.0+cu132 | GPL-3.0-or-later WITH GCC-exception-3.1 | ctranslate2 4.9.1; numpy 1.26.4, 2.2.6, 2.4.6; scikit-learn 1.7.2, 1.9.1; scipy 1.15.3, 1.17.1, 1.18.1; sentencepiece 0.2.3; torch 2.6.0, 2.15.0, 2.15.0+cu132 | asr, diarize, image, tts, video | https://gcc.gnu.org |
-| GNU libunistring | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://www.gnu.org/software/libunistring/ |
-| GNU MP | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://gmplib.org |
-| GnuTLS | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-2.1-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://gnutls.org |
-| HarfBuzz | as bundled in pillow 12.3.0, 13.0.0 | MIT-Modern-Variant | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://harfbuzz.github.io |
-| Intel VPL | as bundled in av 17.1.0, 18.1.1, 19.0.2 | MIT | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://github.com/intel/libvpl |
+| GCC runtime libraries | as bundled in ctranslate2 4.9.5, as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0, as bundled in scipy 1.15.3, 1.17.1, 1.18.1, as bundled in sentencepiece 0.2.3, as bundled in torch 2.6.0, 2.16.0, 2.16.0+cu132 | GPL-3.0-or-later WITH GCC-exception-3.1 | ctranslate2 4.9.5; numpy 1.26.4, 2.2.6, 2.4.6; scikit-learn 1.7.2, 1.9.1, 1.10.0; scipy 1.15.3, 1.17.1, 1.18.1; sentencepiece 0.2.3; torch 2.6.0, 2.16.0, 2.16.0+cu132 | asr, diarize, image, tts, video | https://gcc.gnu.org |
+| GNU FriBidi | as bundled in av 19.1.0 | LGPL-2.1-or-later | av 19.1.0 | asr, video | https://github.com/fribidi/fribidi |
+| GNU Libtasn1 | as bundled in av 19.1.0 | LGPL-2.1-or-later | av 19.1.0 | asr, video | https://www.gnu.org/software/libtasn1/ |
+| GNU libunistring | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://www.gnu.org/software/libunistring/ |
+| GNU MP | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://gmplib.org |
+| GnuTLS | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://gnutls.org |
+| HarfBuzz | as bundled in av 19.1.0, as bundled in pillow 12.3.0, 13.0.0 | MIT-Modern-Variant | av 19.1.0; pillow 12.3.0, 13.0.0 | asr, diarize, image, tts, video | https://harfbuzz.github.io |
+| Intel VPL | as bundled in av 17.1.0, 18.1.1, 19.1.0 | MIT | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://github.com/intel/libvpl |
 | LAME | as bundled in av 17.1.0 | LGPL-2.0-or-later | av 17.1.0 | asr, video | https://lame.sourceforge.io |
 | libavif | as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0 | BSD-2-Clause | pillow 12.3.0, 13.0.0; torchcodec 1.0.0 | diarize, image, tts, video | https://github.com/AOMediaCodec/libavif |
-| libdrm | as bundled in av 17.1.0, 18.1.1, 19.0.2 | MIT | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://gitlab.freedesktop.org/mesa/drm |
+| libdrm | as bundled in av 17.1.0, 18.1.1, 19.1.0 | MIT | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://gitlab.freedesktop.org/mesa/drm |
 | libjpeg-turbo | as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132 | IJG AND BSD-3-Clause AND Zlib | pillow 12.3.0, 13.0.0; torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132 | diarize, image, tts, video | https://libjpeg-turbo.org |
 | libpng | as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132 | libpng-2.0 | pillow 12.3.0, 13.0.0; torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132 | diarize, image, tts, video | http://www.libpng.org/pub/png/libpng.html |
 | libsndfile | as bundled in soundfile 0.14.0 | LGPL-2.1-or-later | soundfile 0.14.0 | asr, diarize, tts | https://github.com/libsndfile/libsndfile |
 | LibTIFF | as bundled in pillow 12.3.0, 13.0.0 | libtiff | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://libtiff.gitlab.io/libtiff/ |
-| libvmaf | as bundled in av 18.1.1, 19.0.2 | BSD-2-Clause-Patent | av 18.1.1, 19.0.2 | asr, video | https://github.com/Netflix/vmaf |
-| libvpx | as bundled in av 17.1.0, 18.1.1, 19.0.2 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://chromium.googlesource.com/webm/libvpx |
-| libwebp | as bundled in av 17.1.0, 18.1.1, 19.0.2, as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.0.2; pillow 12.3.0, 13.0.0; torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132 | asr, diarize, image, tts, video | https://chromium.googlesource.com/webm/libwebp |
-| libxcb and libXau | as bundled in av 17.1.0, 18.1.1, 19.0.2, as bundled in pillow 12.3.0, 13.0.0 | MIT | av 17.1.0, 18.1.1, 19.0.2; pillow 12.3.0, 13.0.0 | asr, diarize, image, tts, video | https://xcb.freedesktop.org |
+| libunibreak | as bundled in av 19.1.0 | Zlib | av 19.1.0 | asr, video | https://github.com/adah1972/libunibreak |
+| libvmaf | as bundled in av 18.1.1, 19.1.0 | BSD-2-Clause-Patent | av 18.1.1, 19.1.0 | asr, video | https://github.com/Netflix/vmaf |
+| libvpx | as bundled in av 17.1.0, 18.1.1, 19.1.0 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://chromium.googlesource.com/webm/libvpx |
+| libwebp | as bundled in av 17.1.0, 18.1.1, 19.1.0, as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.1.0; pillow 12.3.0, 13.0.0; torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132 | asr, diarize, image, tts, video | https://chromium.googlesource.com/webm/libwebp |
+| libxcb and libXau | as bundled in av 17.1.0, 18.1.1, 19.1.0, as bundled in pillow 12.3.0, 13.0.0 | MIT | av 17.1.0, 18.1.1, 19.1.0; pillow 12.3.0, 13.0.0 | asr, diarize, image, tts, video | https://xcb.freedesktop.org |
 | Little CMS | as bundled in pillow 12.3.0, 13.0.0 | MIT | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://www.littlecms.com |
 | LLVM FileCheck | as bundled in triton 3.8.0, 3.9.0 | Apache-2.0 WITH LLVM-exception | triton 3.8.0, 3.9.0 | asr, diarize, image, tts, video | https://llvm.org |
 | LLVM libc++ | as bundled in torchaudio 2.6.0, 2.11.1, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2 | Apache-2.0 WITH LLVM-exception | torchaudio 2.6.0, 2.11.1; torchcodec 1.0.0; torchvision 0.29.2 | asr, diarize, image, tts, video | https://libcxx.llvm.org |
-| LLVM OpenMP runtime | as bundled in scikit-learn 1.7.2, 1.9.1, as bundled in torch 2.6.0, 2.14.1, 2.15.0 | Apache-2.0 WITH LLVM-exception | scikit-learn 1.7.2, 1.9.1; torch 2.6.0, 2.14.1, 2.15.0 | asr, diarize, image, tts, video | https://openmp.llvm.org |
-| Nettle | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://www.lysator.liu.se/~nisse/nettle/ |
+| LLVM OpenMP runtime | as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0, as bundled in torch 2.6.0, 2.14.1, 2.16.0 | Apache-2.0 WITH LLVM-exception | scikit-learn 1.7.2, 1.9.1, 1.10.0; torch 2.6.0, 2.14.1, 2.16.0 | asr, diarize, image, tts, video | https://openmp.llvm.org |
+| Nettle | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://www.lysator.liu.se/~nisse/nettle/ |
 | Node.js | as bundled in patchright 1.64.4 | MIT | patchright 1.64.4 | stealth | https://nodejs.org |
 | NVIDIA CUDA libraries and tools | as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132, as bundled in triton 3.2.0, 3.8.0, 3.9.0 | LicenseRef-NVIDIA-Proprietary | torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132; triton 3.2.0, 3.8.0, 3.9.0 | asr, diarize, image, tts, video | https://developer.nvidia.com/cuda-toolkit |
 | OpenBLAS | as bundled in numpy 1.26.4, 2.2.6, 2.4.6, 2.5.5, as bundled in scipy 1.15.3, 1.17.1, 1.18.1 | BSD-3-Clause | numpy 1.26.4, 2.2.6, 2.4.6, 2.5.5; scipy 1.15.3, 1.17.1, 1.18.1 | asr, diarize, image, tts, video | https://www.openmathlib.org/OpenBLAS/ |
 | OpenCORE AMR | as bundled in av 17.1.0 | Apache-2.0 | av 17.1.0 | asr, video | https://sourceforge.net/projects/opencore-amr/ |
 | OpenJPEG | as bundled in pillow 12.3.0, 13.0.0 | BSD-2-Clause | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://www.openjpeg.org |
-| Opus | as bundled in av 17.1.0, 18.1.1, 19.0.2 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://opus-codec.org |
+| Opus | as bundled in av 17.1.0, 18.1.1, 19.1.0 | BSD-3-Clause | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://opus-codec.org |
 | PortAudio | as bundled in sounddevice 0.5.3 | MIT | sounddevice 0.5.3 | tts | https://www.portaudio.com |
-| Protocol Buffers compiler | as bundled in torch 2.6.0, 2.14.1, 2.15.0, 2.15.0+cu132 | BSD-3-Clause | torch 2.6.0, 2.14.1, 2.15.0, 2.15.0+cu132 | asr, diarize, image, tts, video | https://github.com/protocolbuffers/protobuf |
-| SVT-AV1 | as bundled in av 17.1.0, 18.1.1, 19.0.2 | BSD-3-Clause-Clear | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://gitlab.com/AOMediaCodec/SVT-AV1 |
-| x264 | as bundled in av 17.1.0, 18.1.1, 19.0.2 | GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://code.videolan.org/videolan/x264 |
-| x265 | as bundled in av 17.1.0, 18.1.1, 19.0.2 | GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.0.2 | asr, video | https://bitbucket.org/multicoreware/x265_git |
+| Protocol Buffers compiler | as bundled in torch 2.6.0, 2.14.1, 2.16.0, 2.16.0+cu132 | BSD-3-Clause | torch 2.6.0, 2.14.1, 2.16.0, 2.16.0+cu132 | asr, diarize, image, tts, video | https://github.com/protocolbuffers/protobuf |
+| SVT-AV1 | as bundled in av 17.1.0, 18.1.1, 19.1.0 | BSD-3-Clause-Clear | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://gitlab.com/AOMediaCodec/SVT-AV1 |
+| x264 | as bundled in av 17.1.0, 18.1.1, 19.1.0 | GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://code.videolan.org/videolan/x264 |
+| x265 | as bundled in av 17.1.0, 18.1.1, 19.1.0 | GPL-2.0-or-later | av 17.1.0, 18.1.1, 19.1.0 | asr, video | https://bitbucket.org/multicoreware/x265_git |
 | XZ Utils liblzma | as bundled in pillow 12.3.0, 13.0.0 | 0BSD | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://tukaani.org/xz/ |
 | zlib | as bundled in pillow 12.3.0, 13.0.0, as bundled in torchcodec 1.0.0, as bundled in torchvision 0.29.2, 0.29.2+cu132 | Zlib | pillow 12.3.0, 13.0.0; torchcodec 1.0.0; torchvision 0.29.2, 0.29.2+cu132 | diarize, image, tts, video | https://zlib.net |
 | Zstandard | as bundled in pillow 12.3.0, 13.0.0 | BSD-3-Clause OR GPL-2.0-only | pillow 12.3.0, 13.0.0 | diarize, image, tts, video | https://facebook.github.io/zstd/ |
 
 - **FFmpeg libraries (PyAV build):** The build reports LGPL-3.0-or-later, yet its configuration also enables --enable-libx264 and --enable-libx265, GPL libraries the wheel carries and this inventory lists apart.
+- **GNU Libtasn1:** the library's license; its tools, which the wheel does not carry, are GPL-3.0-or-later
 - **libsndfile:** It carries libmp3lame (LGPL-2.0-or-later) and libmpg123 (LGPL-2.1) inside it, with BSD-licensed FLAC, Ogg, Opus and Vorbis, as the wheel's licensing/license_notes.md lists
 
 ## Docker image packages (not in the release bundle)
@@ -1109,7 +1113,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 | Component | Version | License | Source | Used by | Reason |
 |---|---|---|---|---|---|
 | adduser | 3.153ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/adduser | the Docker image, for gnupg | docker-gnupg |
-| ALSA library | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-2.1-or-later | https://www.alsa-project.org | the asr sidecar; the video sidecar | pyav-libraries |
+| ALSA library | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | https://www.alsa-project.org | the asr sidecar; the video sidecar | pyav-libraries |
 | apt | 3.2.1ubuntu0.1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/apt | the Docker image's Ubuntu base | docker-ubuntu-base |
 | at-spi2-common | 2.60.4-0ubuntu0.1 | LGPL-2.0-or-later | https://launchpad.net/ubuntu/+source/at-spi2-core | the Docker image, for libatk-bridge2.0-0t64; the Docker image, for libatk1.0-0t64 | docker-chromium-libraries |
 | base-files | 14ubuntu6.3 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/base-files | the Docker image's Ubuntu base | docker-ubuntu-base |
@@ -1131,15 +1135,17 @@ below in place outside the bundle, each under such licenses only, for the reason
 | FFmpeg (imageio-ffmpeg build), Linux x86_64 | n9.0.2-17-g2a571b6068-20260930 | GPL-3.0-or-later | https://ffmpeg.org | the video sidecar | video-sidecar-ffmpeg |
 | FFmpeg (imageio-ffmpeg build), macOS arm64 | 9.0 | GPL-2.0-or-later | https://ffmpeg.org | the video sidecar | video-sidecar-ffmpeg |
 | FFmpeg (Playwright build) | n7.0.1-playwright-build-1013 | LGPL-2.1-or-later | https://github.com/microsoft/playwright/tree/main/browser_patches/ffmpeg | the browser tool | playwright-ffmpeg |
-| FFmpeg libraries (PyAV build) | 8.1.1, 8.1.3, 9.0.2 | LGPL-3.0-or-later | https://ffmpeg.org | the asr sidecar; the video sidecar | pyav-libraries |
+| FFmpeg libraries (PyAV build) | 8.1.1, 8.1.3, 9.1 | LGPL-3.0-or-later | https://ffmpeg.org | the asr sidecar; the video sidecar | pyav-libraries |
 | GCC libquadmath | as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scipy 1.15.3, 1.17.1, 1.18.1 | LGPL-2.1-or-later | https://gcc.gnu.org | the asr sidecar; the diarize sidecar; the image sidecar; the tts sidecar; the video sidecar | gcc-runtime |
-| GCC runtime libraries | as bundled in ctranslate2 4.9.1, as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scikit-learn 1.7.2, 1.9.1, as bundled in scipy 1.15.3, 1.17.1, 1.18.1, as bundled in sentencepiece 0.2.3, as bundled in torch 2.6.0, 2.15.0, 2.15.0+cu132 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://gcc.gnu.org | the asr sidecar; the diarize sidecar; the image sidecar; the tts sidecar; the video sidecar | gcc-runtime |
+| GCC runtime libraries | as bundled in ctranslate2 4.9.5, as bundled in numpy 1.26.4, 2.2.6, 2.4.6, as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0, as bundled in scipy 1.15.3, 1.17.1, 1.18.1, as bundled in sentencepiece 0.2.3, as bundled in torch 2.6.0, 2.16.0, 2.16.0+cu132 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://gcc.gnu.org | the asr sidecar; the diarize sidecar; the image sidecar; the tts sidecar; the video sidecar | gcc-runtime |
 | gcc-16-base | 16-20260322-1ubuntu1 | GPL-3.0-or-later WITH GCC-exception-3.1 | https://launchpad.net/ubuntu/+source/gcc-16 | the Docker image's Ubuntu base | docker-ubuntu-base |
-| GNU libunistring | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://www.gnu.org/software/libunistring/ | the asr sidecar; the video sidecar | pyav-libraries |
-| GNU MP | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://gmplib.org | the asr sidecar; the video sidecar | pyav-libraries |
+| GNU FriBidi | as bundled in av 19.1.0 | LGPL-2.1-or-later | https://github.com/fribidi/fribidi | the asr sidecar; the video sidecar | pyav-libraries |
+| GNU Libtasn1 | as bundled in av 19.1.0 | LGPL-2.1-or-later | https://www.gnu.org/software/libtasn1/ | the asr sidecar; the video sidecar | pyav-libraries |
+| GNU libunistring | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://www.gnu.org/software/libunistring/ | the asr sidecar; the video sidecar | pyav-libraries |
+| GNU MP | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://gmplib.org | the asr sidecar; the video sidecar | pyav-libraries |
 | gnu-coreutils | 9.7-3ubuntu2.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/coreutils | the Docker image's Ubuntu base | docker-ubuntu-base |
 | gnupg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
-| GnuTLS | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-2.1-or-later | https://gnutls.org | the asr sidecar; the video sidecar | pyav-libraries |
+| GnuTLS | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-2.1-or-later | https://gnutls.org | the asr sidecar; the video sidecar | pyav-libraries |
 | gpg | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | gpg-agent | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
 | gpgconf | 2.4.8-4ubuntu3.1 | GPL-3.0-or-later | https://launchpad.net/ubuntu/+source/gnupg2 | the Docker image, for gnupg | docker-gnupg |
@@ -1271,7 +1277,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 | logsave | 1.47.2-3ubuntu4 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/e2fsprogs | the Docker image's Ubuntu base | docker-ubuntu-base |
 | mawk | 1.3.4.20260129-1 | GPL-2.0-only | https://launchpad.net/ubuntu/+source/mawk | the Docker image's Ubuntu base | docker-ubuntu-base |
 | mount | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
-| Nettle | as bundled in av 17.1.0, 18.1.1, 19.0.2 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://www.lysator.liu.se/~nisse/nettle/ | the asr sidecar; the video sidecar | pyav-libraries |
+| Nettle | as bundled in av 17.1.0, 18.1.1, 19.1.0 | LGPL-3.0-or-later OR GPL-2.0-or-later | https://www.lysator.liu.se/~nisse/nettle/ | the asr sidecar; the video sidecar | pyav-libraries |
 | num2words | 0.5.14 | LGPL | https://pypi.org/project/num2words/ | the tts sidecar | tts-sidecar-speech |
 | phonemizer-fork | 3.3.2 | GPL-3.0 | https://pypi.org/project/phonemizer-fork/ | the tts sidecar | tts-sidecar-speech |
 | pinentry-curses | 1.3.2-3ubuntu1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/pinentry | the Docker image, for gnupg | docker-gnupg |
@@ -1287,8 +1293,8 @@ below in place outside the bundle, each under such licenses only, for the reason
 | ubuntu-keyring | 2023.11.28.1build1 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/ubuntu-keyring | the Docker image's Ubuntu base | docker-ubuntu-base |
 | util-linux | 2.41.3-3ubuntu2.2 | GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/util-linux | the Docker image's Ubuntu base | docker-ubuntu-base |
 | x11-common | 1:7.7+26ubuntu1 | MIT AND GPL-2.0-or-later | https://launchpad.net/ubuntu/+source/xorg | the Docker image, for ffmpeg | docker-ffmpeg |
-| x264 | as bundled in av 17.1.0, 18.1.1, 19.0.2 | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 | the asr sidecar; the video sidecar | pyav-libraries |
-| x265 | as bundled in av 17.1.0, 18.1.1, 19.0.2 | GPL-2.0-or-later | https://bitbucket.org/multicoreware/x265_git | the asr sidecar; the video sidecar | pyav-libraries |
+| x264 | as bundled in av 17.1.0, 18.1.1, 19.1.0 | GPL-2.0-or-later | https://code.videolan.org/videolan/x264 | the asr sidecar; the video sidecar | pyav-libraries |
+| x265 | as bundled in av 17.1.0, 18.1.1, 19.1.0 | GPL-2.0-or-later | https://bitbucket.org/multicoreware/x265_git | the asr sidecar; the video sidecar | pyav-libraries |
 | zulu25-ca-jre-headless | 25.0.5.1-1 | GPL-2.0-only with exceptions | https://www.azul.com/products/core/ | the Docker image, for zulu25-jre-headless | docker-java-runtime |
 | zulu25-jre-headless | 25.0.5.1-1 | GPL-2.0-only with exceptions | https://www.azul.com/products/core/ | the Docker image, for zulu25-jre-headless | docker-java-runtime |
 
@@ -1305,7 +1311,7 @@ below in place outside the bundle, each under such licenses only, for the reason
 - **jvm-voice-espeak-ng:** The JVM-native speech engine and the voice detector run sherpa-onnx's native library, whose JNI library has eSpeak NG compiled in to turn text into phonemes, and the engine's voices carry eSpeak NG's data. Neither the release bundle nor the Docker image carries them (JF-1097): JClaw downloads the library the first time either feature runs, into the data folder (the data volume in the Docker image), and a voice when the operator downloads it under Settings > Speech. Unlike the sidecars, the library loads in JClaw's own process.
 - **libsndfile:** soundfile, which the speech sidecars read and write audio files with, carries libsndfile in its wheel and loads it in the sidecar's own Python process, never in JClaw's.
 - **playwright-ffmpeg:** Playwright, which JClaw's browser tool drives, downloads its own ffmpeg build with Chromium, and BrowserSetup installs the two together the first time the tool runs: into Playwright's cache on a bundle install, onto the data volume in the Docker image. Playwright runs it as a separate process only to record videos of pages, which JClaw never asks for.
-- **pyav-libraries:** PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP and libunistring (TLS), and the ALSA library (Linux sound). They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP.
+- **pyav-libraries:** PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP, libunistring and GNU Libtasn1 (TLS), the ALSA library (Linux sound), and GNU FriBidi (right-to-left text in FFmpeg's text filters); PyAV 19.1 added Libtasn1 and FriBidi. They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP.
 - **tts-sidecar-speech:** The tts sidecar reads replies aloud on the operator's machine, and its speech libraries pull these in: misaki needs num2words, phonemizer-fork and espeakng-loader, whose wheel carries the eSpeak NG library; chatterbox-tts needs pykakasi; chatterbox-tts and mlx-audio need soxr. They live in the sidecar's own Python environment and load in its process, never in JClaw's, which talks to the sidecar over HTTP.
 - **video-sidecar-ffmpeg:** The video sidecar, which generates video clips on the operator's machine, declares imageio[ffmpeg], and the imageio-ffmpeg wheel that extra installs carries this ffmpeg build. imageio-ffmpeg runs it as a separate process, so nothing links it: neither the sidecar's Python code nor JClaw, which talks to the sidecar over HTTP. uv installs it into the sidecar's own environment the first time JClaw starts the sidecar.
 

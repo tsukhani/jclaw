@@ -3,7 +3,7 @@
   "copyleftRule": "copyleftOnly is true when every way to take the component's license includes a GPL, LGPL or AGPL license, any version, with or without an exception (JF-519). Why JClaw puts each such component in place is written by hand under copyleftOutsideBundle in gradle/third-party-licenses.json, never here.",
   "sources": {
     "sidecars": {
-      "resolved": "2026-12-03",
+      "resolved": "2026-12-25",
       "resolver": "uv 0.9.9 (Homebrew 2025-11-12)",
       "method": "uv lock --refresh on a copy of each sidecar's pyproject.toml, and uv lock --script --refresh on a copy of each script with a PEP 723 block: uv's universal resolution, which does not depend on the machine it runs on, against PyPI on the day it runs. The sidecars commit no lock: each machine resolves its own on first start.",
       "wheelsRead": "the macOS arm64 and Linux x86_64 wheels of each locked version, through HTTP range reads of their zip directory",
@@ -150,7 +150,7 @@
           "settings": [
             "requires-python = \">=3.10,<3.13\""
           ],
-          "packages": 174
+          "packages": 177
         },
         "video": {
           "declares": [
@@ -175,7 +175,7 @@
             "ltx-pipelines = { git = \"https://github.com/Lightricks/LTX-2.git\", subdirectory = \"packages/ltx-pipelines\" }",
             "ltx-core = { git = \"https://github.com/Lightricks/LTX-2.git\", subdirectory = \"packages/ltx-core\" }"
           ],
-          "packages": 88
+          "packages": 89
         }
       }
     },
@@ -505,7 +505,7 @@
       "versions": [
         "17.1.0",
         "18.1.1",
-        "19.0.2"
+        "19.1.0"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -938,7 +938,7 @@
       "kind": "sidecar-package",
       "name": "ctranslate2",
       "versions": [
-        "4.9.1"
+        "4.9.5"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -957,7 +957,7 @@
       "name": "cuda-bindings",
       "versions": [
         "13.4.4",
-        "13.5.0"
+        "13.5.1"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -986,7 +986,7 @@
       "name": "cuda-pathfinder",
       "versions": [
         "1.8.3",
-        "1.9.1"
+        "1.10.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -1079,7 +1079,7 @@
       "kind": "sidecar-package",
       "name": "curl-cffi",
       "versions": [
-        "0.17.0"
+        "0.17.1"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -1191,9 +1191,9 @@
       "kind": "sidecar-package",
       "name": "distlib",
       "versions": [
-        "0.4.4"
+        "0.4.5"
       ],
-      "license": "PSF-2.0",
+      "license": "Python-2.0.1",
       "licenseFrom": "License",
       "source": "https://pypi.org/project/distlib/",
       "usedBy": [
@@ -1366,7 +1366,7 @@
       "name": "filelock",
       "versions": [
         "4.1.0",
-        "4.3.2"
+        "4.7.0"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -1404,7 +1404,7 @@
       "kind": "sidecar-package",
       "name": "flatbuffers",
       "versions": [
-        "25.12.19"
+        "26.12.11"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License",
@@ -1588,7 +1588,7 @@
       "kind": "sidecar-package",
       "name": "grpcio",
       "versions": [
-        "1.86.0"
+        "1.86.1"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -1639,7 +1639,7 @@
       "kind": "sidecar-package",
       "name": "hf-xet",
       "versions": [
-        "1.8.0"
+        "1.8.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -1691,7 +1691,6 @@
         "huggingface-hub",
         "ltx-pipelines",
         "ltx-pipelines-mlx",
-        "misaki",
         "mlx-audio",
         "transformers"
       ]
@@ -1701,7 +1700,7 @@
       "name": "httpcore2",
       "versions": [
         "2.14.0",
-        "2.17.0"
+        "2.18.2"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -1709,7 +1708,8 @@
       "usedBy": [
         "asr",
         "diarize",
-        "image"
+        "image",
+        "tts"
       ],
       "install": "uv installs it from PyPI into the sidecar's Python environment when the sidecar first starts",
       "copyleftOnly": false,
@@ -1718,6 +1718,7 @@
         "diffusers",
         "faster-whisper",
         "huggingface-hub",
+        "misaki",
         "mlx-whisper",
         "pyannote-audio",
         "transformers"
@@ -1746,7 +1747,6 @@
         "huggingface-hub",
         "ltx-pipelines",
         "ltx-pipelines-mlx",
-        "misaki",
         "mlx-audio",
         "transformers"
       ]
@@ -1756,7 +1756,7 @@
       "name": "httpx2",
       "versions": [
         "2.14.0",
-        "2.17.0"
+        "2.18.2"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -1764,7 +1764,8 @@
       "usedBy": [
         "asr",
         "diarize",
-        "image"
+        "image",
+        "tts"
       ],
       "install": "uv installs it from PyPI into the sidecar's Python environment when the sidecar first starts",
       "copyleftOnly": false,
@@ -1773,6 +1774,7 @@
         "diffusers",
         "faster-whisper",
         "huggingface-hub",
+        "misaki",
         "mlx-whisper",
         "pyannote-audio",
         "transformers"
@@ -1810,7 +1812,7 @@
       "versions": [
         "0.36.2",
         "1.33.0",
-        "2.5.0"
+        "2.8.0"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License",
@@ -1860,7 +1862,7 @@
       "kind": "sidecar-package",
       "name": "idna",
       "versions": [
-        "3.20"
+        "3.22"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -1896,7 +1898,7 @@
       "kind": "sidecar-package",
       "name": "imageio",
       "versions": [
-        "2.38.2"
+        "2.39.0"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "License-Expression",
@@ -2097,7 +2099,7 @@
       "kind": "sidecar-package",
       "name": "kernels",
       "versions": [
-        "0.19.1"
+        "0.19.3"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License",
@@ -2285,10 +2287,10 @@
       "kind": "sidecar-package",
       "name": "ltx-core-mlx",
       "versions": [
-        "0.18.0"
+        "0.19.1"
       ],
       "license": "MIT",
-      "licenseFrom": "packages/ltx-core-mlx/pyproject.toml at fb838fbdde30",
+      "licenseFrom": "packages/ltx-core-mlx/pyproject.toml at 4bcbf54fa138",
       "source": "https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-core-mlx",
       "usedBy": [
         "video"
@@ -2318,10 +2320,10 @@
       "kind": "sidecar-package",
       "name": "ltx-pipelines-mlx",
       "versions": [
-        "0.18.0"
+        "0.19.1"
       ],
       "license": "MIT",
-      "licenseFrom": "packages/ltx-pipelines-mlx/pyproject.toml at fb838fbdde30",
+      "licenseFrom": "packages/ltx-pipelines-mlx/pyproject.toml at 4bcbf54fa138",
       "source": "https://github.com/dgrauet/ltx-2-mlx.git?subdirectory=packages%2Fltx-pipelines-mlx",
       "usedBy": [
         "video"
@@ -2351,7 +2353,7 @@
       "kind": "sidecar-package",
       "name": "markdown-it-py",
       "versions": [
-        "4.3.0"
+        "4.4.0"
       ],
       "license": "MIT",
       "licenseFrom": "classifiers",
@@ -2509,7 +2511,8 @@
       "kind": "sidecar-package",
       "name": "mlx",
       "versions": [
-        "0.32.5"
+        "0.32.5",
+        "0.33.0"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -2531,7 +2534,7 @@
       "kind": "sidecar-package",
       "name": "mlx-arsenal",
       "versions": [
-        "0.19.0"
+        "0.21.0"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -2585,7 +2588,8 @@
       "kind": "sidecar-package",
       "name": "mlx-metal",
       "versions": [
-        "0.32.5"
+        "0.32.5",
+        "0.33.0"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -2693,7 +2697,7 @@
       "kind": "sidecar-package",
       "name": "multidict",
       "versions": [
-        "7.2.1"
+        "7.3.0"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -2732,7 +2736,7 @@
       "kind": "sidecar-package",
       "name": "narwhals",
       "versions": [
-        "2.30.0"
+        "2.31.0"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -2884,10 +2888,11 @@
       "name": "nvidia-cublas",
       "versions": [
         "13.1.1.3",
-        "13.4.1.3"
+        "13.4.1.3",
+        "13.4.3.11"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
-      "licenseFrom": "nvidia_cublas-13.4.1.3.dist-info/licenses/License.txt in nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_x86_64.whl",
+      "licenseFrom": "License-Expression",
       "source": "https://pypi.org/project/nvidia-cublas/",
       "usedBy": [
         "asr",
@@ -3123,10 +3128,10 @@
       "name": "nvidia-cudnn-cu13",
       "versions": [
         "9.24.0.43",
-        "9.26.0.51"
+        "9.28.1.4"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
-      "licenseFrom": "nvidia_cudnn_cu13-9.26.0.51.dist-info/licenses/License.txt in nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_x86_64.whl",
+      "licenseFrom": "nvidia_cudnn_cu13-9.28.1.4.dist-info/licenses/License.txt in nvidia_cudnn_cu13-9.28.1.4-py3-none-manylinux_2_27_x86_64.whl",
       "source": "https://pypi.org/project/nvidia-cudnn-cu13/",
       "usedBy": [
         "asr",
@@ -3228,18 +3233,21 @@
       "kind": "sidecar-package",
       "name": "nvidia-curand",
       "versions": [
-        "10.4.0.35"
+        "10.4.0.35",
+        "10.4.2.66"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
-      "licenseFrom": "License",
+      "licenseFrom": "nvidia_curand-10.4.2.66.dist-info/licenses/License.txt in nvidia_curand-10.4.2.66-py3-none-win_amd64.whl",
       "source": "https://pypi.org/project/nvidia-curand/",
       "usedBy": [
-        "image"
+        "image",
+        "video"
       ],
       "install": "uv installs it from PyPI into the sidecar's Python environment when the sidecar first starts",
       "copyleftOnly": false,
       "dependencyOf": [
         "accelerate",
+        "ltx-pipelines",
         "torch",
         "torchvision"
       ]
@@ -3382,7 +3390,8 @@
       "kind": "sidecar-package",
       "name": "nvidia-cusparselt-cu13",
       "versions": [
-        "0.8.1"
+        "0.8.1",
+        "0.8.1.post1"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
       "licenseFrom": "License",
@@ -3429,10 +3438,11 @@
       "kind": "sidecar-package",
       "name": "nvidia-nccl-cu13",
       "versions": [
-        "2.30.7"
+        "2.30.7",
+        "2.32.3"
       ],
       "license": "BSD-3-Clause",
-      "licenseFrom": "nvidia_nccl_cu13-2.30.7.dist-info/licenses/License.txt in nvidia_nccl_cu13-2.30.7-py3-none-manylinux_2_18_x86_64.whl",
+      "licenseFrom": "nvidia_nccl_cu13-2.32.3.dist-info/licenses/License.txt in nvidia_nccl_cu13-2.32.3-py3-none-manylinux_2_27_x86_64.whl",
       "source": "https://pypi.org/project/nvidia-nccl-cu13/",
       "usedBy": [
         "asr",
@@ -3457,7 +3467,7 @@
       "kind": "sidecar-package",
       "name": "nvidia-nvjitlink",
       "versions": [
-        "13.5.37"
+        "13.5.79"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
       "licenseFrom": "License-Expression",
@@ -3505,10 +3515,10 @@
       "name": "nvidia-nvshmem-cu13",
       "versions": [
         "3.4.5",
-        "3.7.2"
+        "3.8.0"
       ],
       "license": "LicenseRef-NVIDIA-Proprietary",
-      "licenseFrom": "nvidia_nvshmem_cu13-3.7.2.dist-info/licenses/License.txt in nvidia_nvshmem_cu13-3.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+      "licenseFrom": "nvidia_nvshmem_cu13-3.8.0.dist-info/licenses/License.txt in nvidia_nvshmem_cu13-3.8.0-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
       "source": "https://pypi.org/project/nvidia-nvshmem-cu13/",
       "usedBy": [
         "asr",
@@ -3600,7 +3610,8 @@
       "kind": "sidecar-package",
       "name": "onnx",
       "versions": [
-        "1.23.2"
+        "1.23.2",
+        "1.24.0"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3655,7 +3666,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-api",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3675,7 +3686,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-http-transport",
       "versions": [
-        "0.66b3"
+        "0.67b2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3693,7 +3704,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-otlp",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3711,7 +3722,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-otlp-common",
       "versions": [
-        "0.66b3"
+        "0.67b2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3729,7 +3740,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-otlp-proto-common",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3747,7 +3758,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-otlp-proto-grpc",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3765,7 +3776,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-exporter-otlp-proto-http",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3783,7 +3794,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-proto",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3801,7 +3812,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-sdk",
       "versions": [
-        "1.45.3"
+        "1.46.2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3819,7 +3830,7 @@
       "kind": "sidecar-package",
       "name": "opentelemetry-semantic-conventions",
       "versions": [
-        "0.66b3"
+        "0.67b2"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -3893,6 +3904,7 @@
         "diffusers",
         "faster-whisper",
         "huggingface-hub",
+        "imageio",
         "ltx-pipelines",
         "ltx-pipelines-mlx",
         "misaki",
@@ -4007,7 +4019,7 @@
       "name": "platformdirs",
       "versions": [
         "4.12.4",
-        "4.14.9"
+        "4.16.0"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -4064,7 +4076,7 @@
       "kind": "sidecar-package",
       "name": "preshed",
       "versions": [
-        "3.0.15"
+        "3.0.16"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -4120,7 +4132,7 @@
       "kind": "sidecar-package",
       "name": "protobuf",
       "versions": [
-        "7.36.2"
+        "7.37.1"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License",
@@ -4387,7 +4399,7 @@
       "kind": "sidecar-package",
       "name": "pygments",
       "versions": [
-        "2.21.0"
+        "2.21.1"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "License-Expression",
@@ -4451,7 +4463,7 @@
       "kind": "sidecar-package",
       "name": "pyparsing",
       "versions": [
-        "3.3.3"
+        "3.3.4"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -4493,7 +4505,7 @@
       "kind": "sidecar-package",
       "name": "python-discovery",
       "versions": [
-        "1.9.9"
+        "1.9.16"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -4512,7 +4524,7 @@
       "name": "python-multipart",
       "versions": [
         "0.0.32",
-        "0.0.34"
+        "0.0.37"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License-Expression",
@@ -4549,7 +4561,7 @@
       "name": "pytorch-metric-learning",
       "versions": [
         "2.9.0",
-        "3.0.4"
+        "3.0.6"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -4585,7 +4597,7 @@
       "kind": "sidecar-package",
       "name": "pyyaml",
       "versions": [
-        "6.0.4"
+        "6.0.5"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -4656,7 +4668,7 @@
       "name": "regex",
       "versions": [
         "2026.9.29",
-        "2026.12.2"
+        "2026.12.23"
       ],
       "license": "Apache-2.0 AND CNRI-Python",
       "licenseFrom": "License-Expression",
@@ -4780,7 +4792,8 @@
       "name": "rpds-py",
       "versions": [
         "0.30.0",
-        "2026.9.1"
+        "2026.9.1",
+        "2026.12.2"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -4816,7 +4829,7 @@
       "kind": "sidecar-package",
       "name": "safehttpx",
       "versions": [
-        "0.1.7"
+        "0.1.9"
       ],
       "license": "MIT",
       "licenseFrom": "classifiers",
@@ -4866,7 +4879,8 @@
       "name": "scikit-learn",
       "versions": [
         "1.7.2",
-        "1.9.1"
+        "1.9.1",
+        "1.10.0"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -5062,7 +5076,7 @@
       "kind": "sidecar-package",
       "name": "smart-open",
       "versions": [
-        "10.0.1"
+        "10.0.6"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5156,7 +5170,7 @@
       "kind": "sidecar-package",
       "name": "spacy",
       "versions": [
-        "3.8.18"
+        "3.8.21"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -5246,7 +5260,7 @@
       "kind": "sidecar-package",
       "name": "sqlalchemy",
       "versions": [
-        "2.1.9"
+        "2.1.10"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5335,7 +5349,8 @@
       "kind": "sidecar-package",
       "name": "termcolor",
       "versions": [
-        "3.3.0"
+        "3.3.0",
+        "3.4.0"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5353,7 +5368,7 @@
       "kind": "sidecar-package",
       "name": "thinc",
       "versions": [
-        "8.3.14"
+        "10.0.0"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -5490,8 +5505,8 @@
       "versions": [
         "2.6.0",
         "2.14.1",
-        "2.15.0",
-        "2.15.0+cu132"
+        "2.16.0",
+        "2.16.0+cu132"
       ],
       "license": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND MIT AND Zlib",
       "licenseFrom": "License-Expression",
@@ -5639,7 +5654,7 @@
       "kind": "sidecar-package",
       "name": "tqdm",
       "versions": [
-        "4.70.1"
+        "4.70.2"
       ],
       "license": "MPL-2.0 AND MIT",
       "licenseFrom": "License",
@@ -5678,7 +5693,7 @@
         "5.2.0",
         "5.14.1",
         "5.20.2",
-        "5.25.1"
+        "5.27.1"
       ],
       "license": "Apache-2.0",
       "licenseFrom": "License",
@@ -5745,7 +5760,8 @@
       "usedBy": [
         "asr",
         "diarize",
-        "image"
+        "image",
+        "tts"
       ],
       "install": "uv installs it from PyPI into the sidecar's Python environment when the sidecar first starts",
       "copyleftOnly": false,
@@ -5754,6 +5770,7 @@
         "diffusers",
         "faster-whisper",
         "huggingface-hub",
+        "misaki",
         "mlx-whisper",
         "pyannote-audio",
         "transformers"
@@ -5764,7 +5781,7 @@
       "name": "typer",
       "versions": [
         "0.29.1",
-        "0.29.3"
+        "0.29.5"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5913,7 +5930,7 @@
       "kind": "sidecar-package",
       "name": "urllib3",
       "versions": [
-        "2.8.0"
+        "2.8.1"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5944,7 +5961,7 @@
       "name": "uvicorn",
       "versions": [
         "0.54.0",
-        "0.55.0"
+        "0.58.0"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "License-Expression",
@@ -5962,7 +5979,7 @@
       "kind": "sidecar-package",
       "name": "virtualenv",
       "versions": [
-        "21.15.14"
+        "21.19.0"
       ],
       "license": "MIT",
       "licenseFrom": "License-Expression",
@@ -5998,7 +6015,7 @@
       "kind": "sidecar-package",
       "name": "weasel",
       "versions": [
-        "1.0.1"
+        "1.1.0"
       ],
       "license": "MIT",
       "licenseFrom": "License",
@@ -6076,7 +6093,7 @@
       "kind": "bundled-binary",
       "name": "ALSA library",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6086,12 +6103,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libasound-c7818c60.so.2.0.0",
         "av 18.1.1: av.libs/libasound-fb561f36.so.2.0.0",
-        "av 19.0.2: av.libs/libasound-c7818c60.so.2.0.0"
+        "av 19.1.0: av.libs/libasound-fb561f36.so.2.0.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -6131,7 +6148,7 @@
       "kind": "bundled-binary",
       "name": "dav1d",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "BSD-2-Clause",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6141,15 +6158,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libdav1d-f4b27961.so.7.0.0",
         "av 17.1.0: av/.dylibs/libdav1d.7.dylib",
         "av 18.1.1: av.libs/libdav1d-89961af5.so.7.0.0",
         "av 18.1.1: av/.dylibs/libdav1d.7.dylib",
-        "av 19.0.2: av.libs/libdav1d-0fe430b9.so.7.0.0",
-        "av 19.0.2: av/.dylibs/libdav1d.7.dylib"
+        "av 19.1.0: av.libs/libdav1d-7a1d7e67.so.7.0.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -6225,17 +6241,17 @@
       "versions": [
         "8.1.1",
         "8.1.3",
-        "9.0.2"
+        "9.1"
       ],
       "license": "LGPL-3.0-or-later",
-      "licenseFrom": "the build's own license string, read from av 17.1.0: av.libs/libavutil-04440b0f.so.60.26.101; av 17.1.0: av/.dylibs/libavutil.60.26.101.dylib; av 18.1.1: av.libs/libavutil-cba138de.so.60.26.103; av 18.1.1: av/.dylibs/libavutil.60.26.103.dylib; av 19.0.2: av.libs/libavutil-8f0ab4ee.so.61.1.102; av 19.0.2: av/.dylibs/libavutil.61.1.102.dylib",
+      "licenseFrom": "the build's own license string, read from av 17.1.0: av.libs/libavutil-04440b0f.so.60.26.101; av 17.1.0: av/.dylibs/libavutil.60.26.101.dylib; av 18.1.1: av.libs/libavutil-cba138de.so.60.26.103; av 18.1.1: av/.dylibs/libavutil.60.26.103.dylib; av 19.1.0: av.libs/libavutil-f373a09a.so.61.19.100",
       "source": "https://ffmpeg.org",
       "usedBy": [
         "asr",
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libavcodec-c3f15378.so.62.28.101",
@@ -6266,20 +6282,13 @@
         "av 18.1.1: av/.dylibs/libavutil.60.26.103.dylib",
         "av 18.1.1: av/.dylibs/libswresample.6.3.103.dylib",
         "av 18.1.1: av/.dylibs/libswscale.9.5.103.dylib",
-        "av 19.0.2: av.libs/libavcodec-d61378e8.so.63.1.102",
-        "av 19.0.2: av.libs/libavdevice-c9c4901c.so.63.1.102",
-        "av 19.0.2: av.libs/libavfilter-6a4661f8.so.12.1.102",
-        "av 19.0.2: av.libs/libavformat-7f5186bf.so.63.1.102",
-        "av 19.0.2: av.libs/libavutil-8f0ab4ee.so.61.1.102",
-        "av 19.0.2: av.libs/libswresample-d0a74e06.so.7.1.102",
-        "av 19.0.2: av.libs/libswscale-cd7831fd.so.10.1.102",
-        "av 19.0.2: av/.dylibs/libavcodec.63.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libavdevice.63.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libavfilter.12.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libavformat.63.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libavutil.61.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libswresample.7.1.102.dylib",
-        "av 19.0.2: av/.dylibs/libswscale.10.1.102.dylib"
+        "av 19.1.0: av.libs/libavcodec-a0a69d2e.so.63.24.100",
+        "av 19.1.0: av.libs/libavdevice-8f0ca63f.so.63.5.100",
+        "av 19.1.0: av.libs/libavfilter-39e7f163.so.12.8.100",
+        "av 19.1.0: av.libs/libavformat-dd41c818.so.63.16.100",
+        "av 19.1.0: av.libs/libavutil-f373a09a.so.61.19.100",
+        "av 19.1.0: av.libs/libswresample-a97c6256.so.7.6.100",
+        "av 19.1.0: av.libs/libswscale-a0da2bde.so.10.5.100"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true,
@@ -6289,27 +6298,31 @@
       "kind": "bundled-binary",
       "name": "FreeType",
       "versions": [
+        "as bundled in av 19.1.0",
         "as bundled in pillow 12.3.0, 13.0.0"
       ],
       "license": "FTL OR GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
       "source": "https://freetype.org",
       "usedBy": [
+        "asr",
         "diarize",
         "image",
         "tts",
         "video"
       ],
       "bundledIn": [
+        "av 19.1.0",
         "pillow 12.3.0, 13.0.0"
       ],
       "files": [
+        "av 19.1.0: av.libs/libfreetype-2b4d9d8b.so.6.20.7",
         "pillow 12.3.0: PIL/.dylibs/libfreetype.6.dylib",
         "pillow 12.3.0: pillow.libs/libfreetype-9fc94c80.so.6.20.6",
         "pillow 13.0.0: PIL/.dylibs/libfreetype.6.dylib",
         "pillow 13.0.0: pillow.libs/libfreetype-57f805ba.so.6.20.6"
       ],
-      "install": "Inside the pillow wheel, which uv installs into the sidecar's Python environment",
+      "install": "Inside the av and pillow wheels, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
     },
     {
@@ -6351,12 +6364,12 @@
       "kind": "bundled-binary",
       "name": "GCC runtime libraries",
       "versions": [
-        "as bundled in ctranslate2 4.9.1",
+        "as bundled in ctranslate2 4.9.5",
         "as bundled in numpy 1.26.4, 2.2.6, 2.4.6",
-        "as bundled in scikit-learn 1.7.2, 1.9.1",
+        "as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0",
         "as bundled in scipy 1.15.3, 1.17.1, 1.18.1",
         "as bundled in sentencepiece 0.2.3",
-        "as bundled in torch 2.6.0, 2.15.0, 2.15.0+cu132"
+        "as bundled in torch 2.6.0, 2.16.0, 2.16.0+cu132"
       ],
       "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "licenseFrom": "numpy's wheel names this license for its copy in dist-info/licenses/LICENSE.txt",
@@ -6369,15 +6382,15 @@
         "video"
       ],
       "bundledIn": [
-        "ctranslate2 4.9.1",
+        "ctranslate2 4.9.5",
         "numpy 1.26.4, 2.2.6, 2.4.6",
-        "scikit-learn 1.7.2, 1.9.1",
+        "scikit-learn 1.7.2, 1.9.1, 1.10.0",
         "scipy 1.15.3, 1.17.1, 1.18.1",
         "sentencepiece 0.2.3",
-        "torch 2.6.0, 2.15.0, 2.15.0+cu132"
+        "torch 2.6.0, 2.16.0, 2.16.0+cu132"
       ],
       "files": [
-        "ctranslate2 4.9.1: ctranslate2.libs/libgomp-e985bcbb.so.1.0.0",
+        "ctranslate2 4.9.5: ctranslate2.libs/libgomp-e985bcbb.so.1.0.0",
         "numpy 1.26.4: numpy.libs/libgfortran-040039e1.so.5.0.0",
         "numpy 1.26.4: numpy/.dylibs/libgcc_s.1.1.dylib",
         "numpy 1.26.4: numpy/.dylibs/libgfortran.5.dylib",
@@ -6387,6 +6400,7 @@
         "numpy 2.4.6: numpy.libs/libgfortran-040039e1-0352e75f.so.5.0.0",
         "numpy 2.4.6: numpy/.dylibs/libgcc_s.1.1.dylib",
         "numpy 2.4.6: numpy/.dylibs/libgfortran.5.dylib",
+        "scikit-learn 1.10.0: scikit_learn.libs/libgomp-6a29c32d.so.1.0.0",
         "scikit-learn 1.7.2: scikit_learn.libs/libgomp-a34b3233.so.1.0.0",
         "scikit-learn 1.9.1: scikit_learn.libs/libgomp-e985bcbb.so.1.0.0",
         "scipy 1.15.3: scipy/.dylibs/libgcc_s.1.1.dylib",
@@ -6396,10 +6410,10 @@
         "scipy 1.18.1: scipy/.dylibs/libgcc_s.1.1.dylib",
         "scipy 1.18.1: scipy/.dylibs/libgfortran.5.dylib",
         "sentencepiece 0.2.3: sentencepiece.libs/libgomp-6a29c32d.so.1.0.0",
-        "torch 2.15.0+cu132: torch/lib/libgfortran.so.5",
-        "torch 2.15.0+cu132: torch/lib/libgomp.so.1",
-        "torch 2.15.0: torch/lib/libgfortran.so.5",
-        "torch 2.15.0: torch/lib/libgomp.so.1",
+        "torch 2.16.0+cu132: torch/lib/libgfortran.so.5",
+        "torch 2.16.0+cu132: torch/lib/libgomp.so.1",
+        "torch 2.16.0: torch/lib/libgfortran.so.5",
+        "torch 2.16.0: torch/lib/libgomp.so.1",
         "torch 2.6.0: torch/lib/libgomp-a34b3233.so.1"
       ],
       "install": "Inside the ctranslate2, numpy, scikit-learn, scipy, sentencepiece and torch wheels, which uv installs into the sidecar's Python environment",
@@ -6407,9 +6421,54 @@
     },
     {
       "kind": "bundled-binary",
+      "name": "GNU FriBidi",
+      "versions": [
+        "as bundled in av 19.1.0"
+      ],
+      "license": "LGPL-2.1-or-later",
+      "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
+      "source": "https://github.com/fribidi/fribidi",
+      "usedBy": [
+        "asr",
+        "video"
+      ],
+      "bundledIn": [
+        "av 19.1.0"
+      ],
+      "files": [
+        "av 19.1.0: av.libs/libfribidi-fcf9b7b7.so.0.4.0"
+      ],
+      "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
+      "copyleftOnly": true
+    },
+    {
+      "kind": "bundled-binary",
+      "name": "GNU Libtasn1",
+      "versions": [
+        "as bundled in av 19.1.0"
+      ],
+      "license": "LGPL-2.1-or-later",
+      "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
+      "source": "https://www.gnu.org/software/libtasn1/",
+      "usedBy": [
+        "asr",
+        "video"
+      ],
+      "bundledIn": [
+        "av 19.1.0"
+      ],
+      "files": [
+        "av 19.1.0: av.libs/libtasn1-3c196f01.so.6.6.5"
+      ],
+      "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
+      "copyleftOnly": true,
+      "note": "the library's license; its tools, which the wheel does not carry, are GPL-3.0-or-later"
+    },
+    {
+      "kind": "bundled-binary",
       "name": "GNU libunistring",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6419,12 +6478,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libunistring-9e529e5a.so.5.2.1",
         "av 18.1.1: av.libs/libunistring-b7e520e1.so.5.2.2",
-        "av 19.0.2: av.libs/libunistring-09f6121d.so.5.2.1"
+        "av 19.1.0: av.libs/libunistring-b7e520e1.so.5.2.2"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -6433,7 +6492,7 @@
       "kind": "bundled-binary",
       "name": "GNU MP",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6443,12 +6502,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libgmp-8c6c054f.so.10.5.0",
         "av 18.1.1: av.libs/libgmp-8c6c054f.so.10.5.0",
-        "av 19.0.2: av.libs/libgmp-8c6c054f.so.10.5.0"
+        "av 19.1.0: av.libs/libgmp-8c6c054f.so.10.5.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -6457,7 +6516,7 @@
       "kind": "bundled-binary",
       "name": "GnuTLS",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "LGPL-2.1-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6467,12 +6526,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libgnutls-71454fd1.so.30.42.0",
         "av 18.1.1: av.libs/libgnutls-e2125fb5.so.30.42.0",
-        "av 19.0.2: av.libs/libgnutls-e2125fb5.so.30.42.0"
+        "av 19.1.0: av.libs/libgnutls-516e24db.so.30.43.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -6481,34 +6540,38 @@
       "kind": "bundled-binary",
       "name": "HarfBuzz",
       "versions": [
+        "as bundled in av 19.1.0",
         "as bundled in pillow 12.3.0, 13.0.0"
       ],
       "license": "MIT-Modern-Variant",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
       "source": "https://harfbuzz.github.io",
       "usedBy": [
+        "asr",
         "diarize",
         "image",
         "tts",
         "video"
       ],
       "bundledIn": [
+        "av 19.1.0",
         "pillow 12.3.0, 13.0.0"
       ],
       "files": [
+        "av 19.1.0: av.libs/libharfbuzz-620bc32c.so.0.61520.0",
         "pillow 12.3.0: PIL/.dylibs/libharfbuzz.0.dylib",
         "pillow 12.3.0: pillow.libs/libharfbuzz-172d1f63.so.0.61421.0",
         "pillow 13.0.0: PIL/.dylibs/libharfbuzz.0.dylib",
         "pillow 13.0.0: pillow.libs/libharfbuzz-fb49c9fc.so.0.61450.0"
       ],
-      "install": "Inside the pillow wheel, which uv installs into the sidecar's Python environment",
+      "install": "Inside the av and pillow wheels, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
     },
     {
       "kind": "bundled-binary",
       "name": "Intel VPL",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "MIT",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6518,12 +6581,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libvpl-e4e9cae8.so.2.16",
         "av 18.1.1: av.libs/libvpl-89202086.so.2.17",
-        "av 19.0.2: av.libs/libvpl-e4e9cae8.so.2.16"
+        "av 19.1.0: av.libs/libvpl-89202086.so.2.17"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -6586,7 +6649,7 @@
       "kind": "bundled-binary",
       "name": "libdrm",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "MIT",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6596,12 +6659,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libdrm-b0291a67.so.2.4.0",
         "av 18.1.1: av.libs/libdrm-b0291a67.so.2.4.0",
-        "av 19.0.2: av.libs/libdrm-b0291a67.so.2.4.0"
+        "av 19.1.0: av.libs/libdrm-b0291a67.so.2.4.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -6732,9 +6795,31 @@
     },
     {
       "kind": "bundled-binary",
+      "name": "libunibreak",
+      "versions": [
+        "as bundled in av 19.1.0"
+      ],
+      "license": "Zlib",
+      "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
+      "source": "https://github.com/adah1972/libunibreak",
+      "usedBy": [
+        "asr",
+        "video"
+      ],
+      "bundledIn": [
+        "av 19.1.0"
+      ],
+      "files": [
+        "av 19.1.0: av.libs/libunibreak-62b6b57a.so.8.0.1"
+      ],
+      "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
+      "copyleftOnly": false
+    },
+    {
+      "kind": "bundled-binary",
       "name": "libvmaf",
       "versions": [
-        "as bundled in av 18.1.1, 19.0.2"
+        "as bundled in av 18.1.1, 19.1.0"
       ],
       "license": "BSD-2-Clause-Patent",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6744,13 +6829,12 @@
         "video"
       ],
       "bundledIn": [
-        "av 18.1.1, 19.0.2"
+        "av 18.1.1, 19.1.0"
       ],
       "files": [
         "av 18.1.1: av.libs/libvmaf-258f7447.so.3.2.0",
         "av 18.1.1: av/.dylibs/libvmaf.3.dylib",
-        "av 19.0.2: av.libs/libvmaf-258f7447.so.3.2.0",
-        "av 19.0.2: av/.dylibs/libvmaf.3.dylib"
+        "av 19.1.0: av.libs/libvmaf-3a2fd62d.so.3.2.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -6759,7 +6843,7 @@
       "kind": "bundled-binary",
       "name": "libvpx",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -6769,15 +6853,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libvpx-edb6de90.so.12.0.0",
         "av 17.1.0: av/.dylibs/libvpx.12.dylib",
         "av 18.1.1: av.libs/libvpx-e67815b1.so.12.1.0",
         "av 18.1.1: av/.dylibs/libvpx.12.dylib",
-        "av 19.0.2: av.libs/libvpx-e67815b1.so.12.1.0",
-        "av 19.0.2: av/.dylibs/libvpx.12.dylib"
+        "av 19.1.0: av.libs/libvpx-e67815b1.so.12.1.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -6786,7 +6869,7 @@
       "kind": "bundled-binary",
       "name": "libwebp",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2",
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0",
         "as bundled in pillow 12.3.0, 13.0.0",
         "as bundled in torchcodec 1.0.0",
         "as bundled in torchvision 0.29.2, 0.29.2+cu132"
@@ -6802,7 +6885,7 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2",
+        "av 17.1.0, 18.1.1, 19.1.0",
         "pillow 12.3.0, 13.0.0",
         "torchcodec 1.0.0",
         "torchvision 0.29.2, 0.29.2+cu132"
@@ -6820,12 +6903,9 @@
         "av 18.1.1: av/.dylibs/libsharpyuv.0.1.2.dylib",
         "av 18.1.1: av/.dylibs/libwebp.7.2.0.dylib",
         "av 18.1.1: av/.dylibs/libwebpmux.3.1.2.dylib",
-        "av 19.0.2: av.libs/libsharpyuv-48a062bd.so.0.1.2",
-        "av 19.0.2: av.libs/libwebp-0c5118d0.so.7.2.0",
-        "av 19.0.2: av.libs/libwebpmux-e1880640.so.3.1.2",
-        "av 19.0.2: av/.dylibs/libsharpyuv.0.1.2.dylib",
-        "av 19.0.2: av/.dylibs/libwebp.7.2.0.dylib",
-        "av 19.0.2: av/.dylibs/libwebpmux.3.1.2.dylib",
+        "av 19.1.0: av.libs/libsharpyuv-48a062bd.so.0.1.2",
+        "av 19.1.0: av.libs/libwebp-0c5118d0.so.7.2.0",
+        "av 19.1.0: av.libs/libwebpmux-e1880640.so.3.1.2",
         "pillow 12.3.0: PIL/.dylibs/libsharpyuv.0.dylib",
         "pillow 12.3.0: PIL/.dylibs/libwebp.7.dylib",
         "pillow 12.3.0: PIL/.dylibs/libwebpdemux.2.dylib",
@@ -6862,7 +6942,7 @@
       "kind": "bundled-binary",
       "name": "libxcb and libXau",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2",
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0",
         "as bundled in pillow 12.3.0, 13.0.0"
       ],
       "license": "MIT",
@@ -6876,7 +6956,7 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2",
+        "av 17.1.0, 18.1.1, 19.1.0",
         "pillow 12.3.0, 13.0.0"
       ],
       "files": [
@@ -6890,11 +6970,11 @@
         "av 18.1.1: av.libs/libxcb-shape-7716c890.so.0.0.0",
         "av 18.1.1: av.libs/libxcb-shm-0be6dfbf.so.0.0.0",
         "av 18.1.1: av.libs/libxcb-xfixes-6de855b8.so.0.0.0",
-        "av 19.0.2: av.libs/libXau-154567c4.so.6.0.0",
-        "av 19.0.2: av.libs/libxcb-5ddf6756.so.1.1.0",
-        "av 19.0.2: av.libs/libxcb-shape-7716c890.so.0.0.0",
-        "av 19.0.2: av.libs/libxcb-shm-0be6dfbf.so.0.0.0",
-        "av 19.0.2: av.libs/libxcb-xfixes-6de855b8.so.0.0.0",
+        "av 19.1.0: av.libs/libXau-154567c4.so.6.0.0",
+        "av 19.1.0: av.libs/libxcb-5ddf6756.so.1.1.0",
+        "av 19.1.0: av.libs/libxcb-shape-7716c890.so.0.0.0",
+        "av 19.1.0: av.libs/libxcb-shm-0be6dfbf.so.0.0.0",
+        "av 19.1.0: av.libs/libxcb-xfixes-6de855b8.so.0.0.0",
         "pillow 12.3.0: PIL/.dylibs/libXau.6.dylib",
         "pillow 12.3.0: PIL/.dylibs/libxcb.1.1.0.dylib",
         "pillow 12.3.0: pillow.libs/libXau-154567c4.so.6.0.0",
@@ -6996,8 +7076,8 @@
       "kind": "bundled-binary",
       "name": "LLVM OpenMP runtime",
       "versions": [
-        "as bundled in scikit-learn 1.7.2, 1.9.1",
-        "as bundled in torch 2.6.0, 2.14.1, 2.15.0"
+        "as bundled in scikit-learn 1.7.2, 1.9.1, 1.10.0",
+        "as bundled in torch 2.6.0, 2.14.1, 2.16.0"
       ],
       "license": "Apache-2.0 WITH LLVM-exception",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7010,14 +7090,15 @@
         "video"
       ],
       "bundledIn": [
-        "scikit-learn 1.7.2, 1.9.1",
-        "torch 2.6.0, 2.14.1, 2.15.0"
+        "scikit-learn 1.7.2, 1.9.1, 1.10.0",
+        "torch 2.6.0, 2.14.1, 2.16.0"
       ],
       "files": [
+        "scikit-learn 1.10.0: sklearn/.dylibs/libomp.dylib",
         "scikit-learn 1.7.2: sklearn/.dylibs/libomp.dylib",
         "scikit-learn 1.9.1: sklearn/.dylibs/libomp.dylib",
         "torch 2.14.1: torch/lib/libomp.dylib",
-        "torch 2.15.0: torch/lib/libomp.dylib",
+        "torch 2.16.0: torch/lib/libomp.dylib",
         "torch 2.6.0: torch/lib/libomp.dylib"
       ],
       "install": "Inside the scikit-learn and torch wheels, which uv installs into the sidecar's Python environment",
@@ -7027,7 +7108,7 @@
       "kind": "bundled-binary",
       "name": "Nettle",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "LGPL-3.0-or-later OR GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7037,15 +7118,15 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libhogweed-006f41d4.so.6.11",
         "av 17.1.0: av.libs/libnettle-71a806b4.so.8.11",
         "av 18.1.1: av.libs/libhogweed-e2118ea2.so.7.0",
         "av 18.1.1: av.libs/libnettle-6eb03162.so.9.0",
-        "av 19.0.2: av.libs/libhogweed-e2118ea2.so.7.0",
-        "av 19.0.2: av.libs/libnettle-6eb03162.so.9.0"
+        "av 19.1.0: av.libs/libhogweed-e2118ea2.so.7.0",
+        "av 19.1.0: av.libs/libnettle-6eb03162.so.9.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -7243,7 +7324,7 @@
       "kind": "bundled-binary",
       "name": "Opus",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7253,15 +7334,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libopus-114e2b1a.so.0.11.1",
         "av 17.1.0: av/.dylibs/libopus.0.dylib",
         "av 18.1.1: av.libs/libopus-114e2b1a.so.0.11.1",
         "av 18.1.1: av/.dylibs/libopus.0.dylib",
-        "av 19.0.2: av.libs/libopus-114e2b1a.so.0.11.1",
-        "av 19.0.2: av/.dylibs/libopus.0.dylib"
+        "av 19.1.0: av.libs/libopus-114e2b1a.so.0.11.1"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -7291,7 +7371,7 @@
       "kind": "bundled-binary",
       "name": "Protocol Buffers compiler",
       "versions": [
-        "as bundled in torch 2.6.0, 2.14.1, 2.15.0, 2.15.0+cu132"
+        "as bundled in torch 2.6.0, 2.14.1, 2.16.0, 2.16.0+cu132"
       ],
       "license": "BSD-3-Clause",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7304,15 +7384,15 @@
         "video"
       ],
       "bundledIn": [
-        "torch 2.6.0, 2.14.1, 2.15.0, 2.15.0+cu132"
+        "torch 2.6.0, 2.14.1, 2.16.0, 2.16.0+cu132"
       ],
       "files": [
         "torch 2.14.1: torch/bin/protoc",
         "torch 2.14.1: torch/bin/protoc-3.21.12.0",
-        "torch 2.15.0+cu132: torch/bin/protoc",
-        "torch 2.15.0+cu132: torch/bin/protoc-3.21.12.0",
-        "torch 2.15.0: torch/bin/protoc",
-        "torch 2.15.0: torch/bin/protoc-3.21.12.0",
+        "torch 2.16.0+cu132: torch/bin/protoc",
+        "torch 2.16.0+cu132: torch/bin/protoc-3.21.12.0",
+        "torch 2.16.0: torch/bin/protoc",
+        "torch 2.16.0: torch/bin/protoc-3.21.12.0",
         "torch 2.6.0: torch/bin/protoc",
         "torch 2.6.0: torch/bin/protoc-3.13.0.0"
       ],
@@ -7323,7 +7403,7 @@
       "kind": "bundled-binary",
       "name": "SVT-AV1",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "BSD-3-Clause-Clear",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7333,15 +7413,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libSvtAv1Enc-9393c086.so.4.1.0",
         "av 17.1.0: av/.dylibs/libSvtAv1Enc.4.1.0.dylib",
         "av 18.1.1: av.libs/libSvtAv1Enc-b0deee5a.so.4.3.0",
         "av 18.1.1: av/.dylibs/libSvtAv1Enc.4.3.0.dylib",
-        "av 19.0.2: av.libs/libSvtAv1Enc-cc8e453e.so.4.2.0",
-        "av 19.0.2: av/.dylibs/libSvtAv1Enc.4.2.0.dylib"
+        "av 19.1.0: av.libs/libSvtAv1Enc-b0deee5a.so.4.3.0"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": false
@@ -7350,7 +7429,7 @@
       "kind": "bundled-binary",
       "name": "x264",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7360,15 +7439,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libx264-d6533a8d.so.165",
         "av 17.1.0: av/.dylibs/libx264.165.dylib",
         "av 18.1.1: av.libs/libx264-3d1f6fe9.so.165",
         "av 18.1.1: av/.dylibs/libx264.165.dylib",
-        "av 19.0.2: av.libs/libx264-d6533a8d.so.165",
-        "av 19.0.2: av/.dylibs/libx264.165.dylib"
+        "av 19.1.0: av.libs/libx264-3d1f6fe9.so.165"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true
@@ -7377,7 +7455,7 @@
       "kind": "bundled-binary",
       "name": "x265",
       "versions": [
-        "as bundled in av 17.1.0, 18.1.1, 19.0.2"
+        "as bundled in av 17.1.0, 18.1.1, 19.1.0"
       ],
       "license": "GPL-2.0-or-later",
       "licenseFrom": "the upstream project's license; the wheel carries the library without a license file of its own",
@@ -7387,15 +7465,14 @@
         "video"
       ],
       "bundledIn": [
-        "av 17.1.0, 18.1.1, 19.0.2"
+        "av 17.1.0, 18.1.1, 19.1.0"
       ],
       "files": [
         "av 17.1.0: av.libs/libx265-f5385bb8.so.216",
         "av 17.1.0: av/.dylibs/libx265.216.dylib",
         "av 18.1.1: av.libs/libx265-8033038c.so.217",
         "av 18.1.1: av/.dylibs/libx265.217.dylib",
-        "av 19.0.2: av.libs/libx265-eebb7db1.so.217",
-        "av 19.0.2: av/.dylibs/libx265.217.dylib"
+        "av 19.1.0: av.libs/libx265-8033038c.so.217"
       ],
       "install": "Inside the av wheel, which uv installs into the sidecar's Python environment",
       "copyleftOnly": true

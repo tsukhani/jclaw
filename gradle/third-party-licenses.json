@@ -110,13 +110,15 @@
         "Nettle",
         "GNU MP",
         "GNU libunistring",
-        "ALSA library"
+        "ALSA library",
+        "GNU FriBidi",
+        "GNU Libtasn1"
       ],
       "usedBy": [
         "the asr sidecar",
         "the video sidecar"
       ],
-      "reason": "PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP and libunistring (TLS), and the ALSA library (Linux sound). They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP."
+      "reason": "PyAV (the av package) is a dependency of faster-whisper, which the asr sidecar declares, and of ltx-pipelines, which the video sidecar declares off macOS. Its wheel carries its own FFmpeg libraries and what they link: x264 and x265 (H.264 and H.265), LAME (MP3), GnuTLS with Nettle, GNU MP, libunistring and GNU Libtasn1 (TLS), the ALSA library (Linux sound), and GNU FriBidi (right-to-left text in FFmpeg's text filters); PyAV 19.1 added Libtasn1 and FriBidi. They load in the sidecar's own Python process, never in JClaw's, which talks to the sidecar over HTTP."
     },
     "gcc-runtime": {
       "names": [
