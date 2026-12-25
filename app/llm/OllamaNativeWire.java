@@ -56,7 +56,6 @@ import java.util.function.Consumer;
  */
 public final class OllamaNativeWire implements ChatWire {
 
-    public static final String NAME = "ollama-native";
     public static final String CHAT_PATH = "/api/chat";
     /** The nanosecond timings the daemon reports; the two counts fill {@link Usage} instead. */
     public static final List<String> DURATION_FIELDS = List.of(
@@ -80,7 +79,7 @@ public final class OllamaNativeWire implements ChatWire {
 
     @Override
     public String name() {
-        return NAME;
+        return "ollama-native";
     }
 
     /** {@code <baseUrl minus /v1>/api/chat} — the root the discovery flow's {@code /api/tags} already lives under. */

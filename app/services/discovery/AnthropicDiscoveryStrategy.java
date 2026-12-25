@@ -50,16 +50,9 @@ public final class AnthropicDiscoveryStrategy implements DiscoveryStrategy {
                 var url = root.newBuilder().addQueryParameter("limit", String.valueOf(PAGE_SIZE));
                 if (after != null) url.addQueryParameter("after_id", after);
                 var json = page(providerName, url.build(), apiKey);
-                var data = json.has("data") && json.get("data").isJsonArray() ? json.getAsJsonArray("data") : null;
-                if (data == null) break;
-                for (var el : data) {
-                    if (!el.isJsonObject()) continue;
-                    var model = modelOf(el.getAsJsonObject());
-                    if (model != null) models.add(model);
-                }
-                var hasMore = json.has("has_more") && json.get("has_more").getAsBoolean();
-                after = json.has("last_id") && json.get("last_id").isJsonPrimitive() ? json.get("last_id").getAsString() : null;
-                if (!hasMore || after == null) break;
+                if (!addModels(json, models)) break;
+                after = nextPageAfter(json);
+                if (after == null) break;
             }
         } catch (RefusedPage e) {
             // JCLAW-778: status only, since the base URL an agent can set decides who writes the body.
@@ -73,6 +66,23 @@ public final class AnthropicDiscoveryStrategy implements DiscoveryStrategy {
         }
         LeaderboardRanker.applyLeaderboardAndSort(providerName, models);
         return new DiscoveryResult.Ok(models);
+    }
+
+    /** Adds the models {@code page} lists to {@code models}; false when it lists none at all, which ends the catalog. */
+    private static boolean addModels(JsonObject page, List<Map<String, Object>> models) {
+        if (!page.has("data") || !page.get("data").isJsonArray()) return false;
+        for (var el : page.getAsJsonArray("data")) {
+            if (!el.isJsonObject()) continue;
+            var model = modelOf(el.getAsJsonObject());
+            if (model != null) models.add(model);
+        }
+        return true;
+    }
+
+    /** The id the next page starts after, or null when {@code page} is the last. */
+    private static @Nullable String nextPageAfter(JsonObject page) {
+        var hasMore = page.has("has_more") && page.get("has_more").getAsBoolean();
+        return hasMore ? string(page, "last_id") : null;
     }
 
     /** A catalog page the provider answered with a status other than 200. */

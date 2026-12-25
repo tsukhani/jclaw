@@ -73,6 +73,7 @@ interface LlmStreamCarriers {
                 new ReentrantLock();
         volatile @Nullable Usage usage;
         /** The reply as its provider returned it, for a provider that needs it back unchanged (JF-1464); null else. */
+        @SuppressWarnings("java:S3077") // an immutable record replaced whole
         volatile @Nullable ProviderContent providerContent;
         /**
          * The provider and model the call was last sent to, which a failover moves to its fallback; null on a fixture

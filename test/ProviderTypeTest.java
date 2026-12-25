@@ -161,7 +161,7 @@ class ProviderTypeTest extends UnitTest {
     }
 
     @Test
-    void ofTwoCreatesOfOneNameAtOnceExactlyOneStoresItsRows() throws Exception {
+    void ofTwoCreatesOfOneNameAtOnceExactlyOneStoresItsRows() {
         var name = mint("jf1463-race");
         var prefix = "provider." + name + ".";
         var start = new CountDownLatch(1);

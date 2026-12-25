@@ -291,7 +291,7 @@ const rail = (page: Page) => page.locator('#chat-rail-panel')
 /** The saved rows the transcript shows, by id, top to bottom. */
 async function rowIds(page: Page): Promise<number[]> {
   const ids = await transcript(page).locator('[data-message-id]')
-    .evaluateAll(els => els.map(el => Number(el.getAttribute('data-message-id'))))
+    .evaluateAll(els => els.map(el => Number(el.dataset.messageId)))
   return [...new Set(ids)]
 }
 

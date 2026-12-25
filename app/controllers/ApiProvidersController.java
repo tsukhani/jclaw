@@ -211,7 +211,8 @@ public class ApiProvidersController extends Controller {
             ApiResponses.error(403, ApiResponses.FORBIDDEN, rejection);
         }
         var prefix = PROVIDER_CONFIG_PREFIX + name + ".";
-        if (!ProviderModelLists.locked(name, () -> ConfigService.setAllIfNoneUnder(prefix, rows))) {
+        boolean created = ProviderModelLists.locked(name, () -> ConfigService.setAllIfNoneUnder(prefix, rows));
+        if (!created) {
             ApiResponses.error(409, ApiResponses.CONFLICT,
                     "Provider '%s' already exists; change it in Settings > LLM Providers".formatted(name));
         }

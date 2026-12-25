@@ -53,7 +53,6 @@ import java.util.function.Consumer;
  */
 public final class AnthropicMessagesWire implements ChatWire {
 
-    public static final String NAME = "anthropic-messages";
     public static final String MESSAGES_PATH = "/messages";
     /**
      * The output cap sent when neither the request nor the model names one, the API requiring {@code max_tokens}: at or
@@ -80,7 +79,7 @@ public final class AnthropicMessagesWire implements ChatWire {
 
     @Override
     public String name() {
-        return NAME;
+        return "anthropic-messages";
     }
 
     @Override
@@ -629,14 +628,14 @@ public final class AnthropicMessagesWire implements ChatWire {
         private ChatCompletionChunk chunkOf(ChunkDelta delta) {
             return new ChatCompletionChunk(id, model, List.of(new ChunkChoice(0, delta, null)), null);
         }
+
+        private static JsonObject objectOf(JsonObject obj, String key) {
+            var v = obj.get(key);
+            return v != null && v.isJsonObject() ? v.getAsJsonObject() : new JsonObject();
+        }
     }
 
     // ─── JSON helpers ────────────────────────────────────────────────────
-
-    private static JsonObject objectOf(JsonObject obj, String key) {
-        var v = obj.get(key);
-        return v != null && v.isJsonObject() ? v.getAsJsonObject() : new JsonObject();
-    }
 
     private static int intOf(JsonObject obj, String key) {
         var v = obj.get(key);
