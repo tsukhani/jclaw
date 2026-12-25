@@ -40,7 +40,7 @@ acquire whose `release()` is not in an `@AfterEach`/`@AfterAll` hook or a `final
 release at the end of a test body never runs once an assertion above it fails. **Prefer the
 lease** for any new Lucene test whose window fits in one method.
 
-**Suppressions.** `@SuppressWarnings("MustBeClosed")` with a short reason, and rare — fifteen
+**Suppressions.** `@SuppressWarnings("MustBeClosed")` with a short reason, and rare — sixteen
 sites today. `McpConnectionManager.newClient` and `McpServerService.testClient` build a
 transport that a longer-lived owner closes, and
 `PlaywrightBrowserTool.launchSession` is the same shape with the owner written down: the

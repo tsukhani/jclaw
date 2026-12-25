@@ -2077,6 +2077,161 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         assertNull(current.get());
     }
 
+    // --- a subagent's completion ready before a stop has ended the overlay's turn (JF-1234) ---
+
+    @ParameterizedTest
+    @ValueSource(strings = {"flush", "turn_complete"})
+    void aCompletionReadyBeforeAQueueClearHasEndedTheOverlaysTurnIsSpokenOnlyOnceItHas(String held) throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, RESUMED);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var ending = overlay.hold("flush".equals(held) ? FLUSH : turnComplete(VOICE_TURN));
+        var resume = resumeInBackground(convo);
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            var turn = startVoiceTurn(convo, cancel, current, overlay);
+            awaitQueueSize(convo.id, 1);
+            assertEquals(1, ConversationQueue.clearWaiting(convo.id, null, null));
+            ending.awaitReached();
+            turn.awaitEnd();
+            int sent = overlay.frames().size();
+            release.countDown();
+            assertNoCompletionIsSpokenYet(convo, 2, overlay, sent);
+        } finally {
+            release.countDown();
+            ending.release();
+        }
+        resume.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
+                overlay.frames(), "a flush behind the completion's frames would cut its playback");
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertEquals(1, calls.get());
+    }
+
+    @Test
+    void aCompletionThatRunsAfterAStopFromChatDroppedTheWaitingUtteranceIsSpokenOnlyOnceTheOverlaysTurnHasEnded()
+            throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldReply(reached, release, REPLY);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var flush = overlay.hold(FLUSH);
+        var stopped = resumeInBackground(convo);
+        VoiceTurn next;
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the completion asked the model");
+            var turn = startVoiceTurn(convo, cancel, current, overlay);
+            awaitQueueSize(convo.id, 1);
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            flush.awaitReached();
+            turn.awaitEnd();
+            // The stopped completion's own model call is still open, and says nothing once it answers.
+            int sent = overlay.frames().size();
+            next = resumeAnsweredAtOnce(convo);
+            assertNoCompletionIsSpokenYet(convo, 4, overlay, sent);
+        } finally {
+            release.countDown();
+            flush.release();
+        }
+        stopped.awaitEnd();
+        next.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
+                overlay.frames());
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                "user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aCompletionThatRunsAfterAStopOfTheOverlaysTurnIsSpokenOnlyOnceThatTurnHasEnded() throws Exception {
+        var convo = seedConversation("voice");
+        var reached = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        first = reachedThenHeldAfterFirstToken(reached, release);
+        var cancel = new AtomicBoolean();
+        var current = new AtomicReference<>(cancel);
+        var overlay = new RecordingOverlay();
+        var flush = overlay.hold(FLUSH);
+        var turn = startVoiceTurn(convo, cancel, current, overlay);
+        VoiceTurn completion;
+        try {
+            assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: the turn asked the model");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            flush.awaitReached();
+            turn.awaitEnd();
+            int sent = overlay.frames().size();
+            completion = resumeAnsweredAtOnce(convo);
+            assertNoCompletionIsSpokenYet(convo, 4, overlay, sent);
+        } finally {
+            release.countDown();
+            flush.release();
+        }
+        completion.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(heard(ASK), FLUSH, turnComplete(VOICE_TURN)), completionSpoken(NEXT_TURN)),
+                overlay.frames());
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ASK, "assistant " + ConversationService.STOP_MARKER_CONTENT,
+                "user " + ANNOUNCE, "assistant " + RESUMED), rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void aCompletionThatRunsAfterAStopOfTheOneBeingSpokenIsSpokenOnlyOnceThatOnesTurnHasEnded() throws Exception {
+        var convo = seedConversation("voice");
+        seedAnnounce(convo);
+        var synthStarted = new CountDownLatch(1);
+        var synthRelease = new CountDownLatch(1);
+        var current = new AtomicReference<AtomicBoolean>();
+        var overlay = new RecordingOverlay();
+        overlay.openOn(convo, current, _ -> {
+            synthStarted.countDown();
+            await(synthRelease);
+            return SPOKEN;
+        });
+        var flush = overlay.hold(FLUSH);
+        var spoken = resumeInBackground(convo);
+        VoiceTurn next;
+        try {
+            assertTrue(synthStarted.await(30, TimeUnit.SECONDS), "test precondition: the overlay speaks a completion");
+            assertEquals(ConversationQueue.OperatorStop.STOPPED, stopFromTheChatPage(convo.id, "voice"));
+            flush.awaitReached();
+            synthRelease.countDown();
+            spoken.awaitEnd();
+            int sent = overlay.frames().size();
+            next = resumeAnsweredAtOnce(convo);
+            assertNoCompletionIsSpokenYet(convo, 4, overlay, sent);
+        } finally {
+            synthRelease.countDown();
+            flush.release();
+        }
+        next.awaitEnd();
+        AwaitFixture.awaitIdle(convo.id);
+
+        assertEquals(wireOf(List.of(THINKING, replied(VOICE_TURN), FLUSH, turnComplete(VOICE_TURN)),
+                completionSpoken(NEXT_TURN)), overlay.frames());
+        assertTheOverlayListensAgain(overlay.frames());
+        assertEquals(List.of("user " + ANNOUNCE, "assistant " + REPLY, "user " + ANNOUNCE, "assistant " + RESUMED),
+                rows(convo.id));
+        assertEquals(2, calls.get());
+    }
+
     // --- a web turn's Stop keeps the queue (JF-227) ---
 
     @Test
@@ -3536,6 +3691,25 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
     }
 
+    /** The turn a further subagent's end resumes, whose completion {@link #RESUMED} the model answers at once. */
+    private VoiceTurn resumeAnsweredAtOnce(Conversation convo) {
+        seedAnnounce(convo);
+        first = exchange -> LlmReplyFixture.send(exchange, completion(RESUMED));
+        firstTaken.set(false);
+        return resumeInBackground(convo);
+    }
+
+    /**
+     * Wait until the conversation holds {@code rows} rows, the last a completion's reply, which is saved before it is
+     * spoken, then fail if half a second brings {@code overlay} a frame past its first {@code sent}.
+     */
+    private static void assertNoCompletionIsSpokenYet(Conversation convo, int rows, RecordingOverlay overlay, int sent)
+            throws InterruptedException {
+        awaitRows(convo.id, rows);
+        assertFalse(overlay.heardMoreThan(sent, 500), "the completion was spoken ahead of the stop's frames: "
+                + overlay.frames());
+    }
+
     /** The frames turn {@code turn} sends as it speaks {@link #REPLY}. */
     private static List<Map<String, Object>> answered(int turn) {
         return List.of(replied(turn), spoke(turn), turnComplete(turn));
@@ -3811,6 +3985,7 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         private volatile boolean closesAtNextFrame;
         private volatile @Nullable SpeakingFloor floor;
         private final AtomicReference<@Nullable Executable> whileAlone = new AtomicReference<>();
+        private final AtomicReference<@Nullable HeldFrame> held = new AtomicReference<>();
 
         /**
          * The controller's overlay on this socket, open on {@code convo} with {@code current} as its in-flight turn,
@@ -3897,10 +4072,58 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
                 throw new IllegalStateException("The outbound channel is closed");
             }
             boolean locked = Thread.holdsLock(writeLock);
+            var frame = JsonParser.parseString(data);
+            var hold = held.get();
+            if (hold != null && hold.frame.equals(frame)) hold.awaitRelease();
             synchronized (this) {
-                frames.add(JsonParser.parseString(data));
+                frames.add(frame);
                 if (!locked) unlocked.add(data);
                 notifyAll();
+            }
+        }
+
+        /** Keeps {@code frame} from this socket until the hold is {@link HeldFrame#release released}. */
+        HeldFrame hold(Map<String, Object> frame) {
+            var hold = new HeldFrame(wire(frame).getFirst());
+            held.set(hold);
+            return hold;
+        }
+
+        /**
+         * A frame whose thread is kept from sending it with the socket's write lock free, as if it had yet to take the
+         * lock: were it held, no other turn could send a frame either, and none would show up ahead of this one.
+         */
+        final class HeldFrame {
+            private final JsonElement frame;
+            private final CountDownLatch reached = new CountDownLatch(1);
+            private boolean released; // guarded by writeLock
+
+            private HeldFrame(JsonElement frame) {
+                this.frame = frame;
+            }
+
+            private void awaitRelease() {
+                reached.countDown();
+                synchronized (writeLock) {
+                    try {
+                        while (!released) writeLock.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+
+            /** Waits until a thread is about to send the frame. */
+            void awaitReached() throws InterruptedException {
+                assertTrue(reached.await(30, TimeUnit.SECONDS), "test precondition: " + frame + " is about to be sent");
+            }
+
+            void release() {
+                synchronized (writeLock) {
+                    released = true;
+                    writeLock.notifyAll();
+                }
             }
         }
 

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Who speaks on one voice overlay (JF-704). {@code ChannelTurnStopTest} drives the floor through the overlay; here each
@@ -118,6 +119,23 @@ class SpeakingFloorTest extends UnitTest {
         }
 
         assertEquals(List.of("first reply", "turn", "second reply"), spoken);
+    }
+
+    @Test
+    void aPlaceHeldForAStopAsAReplyIsSpokenKeepsTheNextReplyWaitingUntilItIsGivenBack() throws Exception {
+        var held = new AtomicReference<Runnable>();
+        join(Thread.ofVirtual().start(() -> floor.alone(() -> {
+            spoken.add("first reply");
+            held.set(floor.hold());
+        })));
+        var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
+        second.join(SETTLE);
+        assertTrue(second.isAlive(), "the reply went ahead of the stop: " + spoken);
+        spoken.add("stop");
+        held.get().run();
+        join(second);
+
+        assertEquals(List.of("first reply", "stop", "second reply"), spoken);
     }
 
     private static void join(Thread thread) throws InterruptedException {

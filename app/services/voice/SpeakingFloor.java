@@ -80,6 +80,17 @@ public final class SpeakingFloor {
         return new Turn();
     }
 
+    /**
+     * Hold a place at once, from any thread, until what this returns is run. Never waits: a stop's cancel holds one for
+     * the frames its action has yet to send.
+     */
+    @SuppressWarnings("MustBeClosed") // what it returns closes it
+    public Runnable hold() {
+        var place = turn();
+        place.claim();
+        return place::close;
+    }
+
     /** Whether a reply nobody asked for holds the floor now. */
     public boolean heldAlone() {
         return alone;

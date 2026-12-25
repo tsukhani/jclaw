@@ -60,15 +60,19 @@ public final class VoiceTurnSpeaker {
      * JF-197b: the operator's Stop, from Chat in another tab, cancels {@code cancel} while it is still the overlay's
      * {@code current} turn: flush the playback and end the turn, so the overlay listens again. A barge-in, a close and
      * {@code bye} take the turn from {@code current} before they cancel it, and send their own frames.
+     *
+     * <p>From the cancel until both frames are sent the stop holds a place of its own on {@code floor}, so no reply none
+     * of the overlay's utterances asked for is spoken ahead of them, where the flush would cut it (JF-1234). The turn's
+     * own place would not do: the turn may end first, and gave its place back if its utterance queued.
      */
     @MustBeClosed
-    public static TurnCancellation.Registration endOnStop(AtomicReference<AtomicBoolean> current, AtomicBoolean cancel,
-                                                          int turnId, Sink sink) {
+    public static TurnCancellation.Registration endOnStop(SpeakingFloor floor, AtomicReference<AtomicBoolean> current,
+                                                          AtomicBoolean cancel, int turnId, Sink sink) {
         return TurnCancellation.register(cancel, () -> {
             if (!current.compareAndSet(cancel, null)) return;
             sink.send(Map.of("type", "flush"));
             sink.send(Map.of("type", "turn_complete", "turn", turnId));
-        });
+        }, floor::hold);
     }
 
     /** Turns one utterance into audio. Production binds

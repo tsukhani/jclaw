@@ -3,6 +3,8 @@ import agents.TurnCancellation;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -145,6 +147,117 @@ class TurnCancellationTest extends UnitTest {
              var _ = TurnCancellation.register(flag, waitForTheOthers)) {
             TurnCancellation.cancel(flag);
             assertTrue(met.await(10, TimeUnit.SECONDS), "all three actions were running at the same time");
+        }
+    }
+
+    /** What an action holds from its cancel, and each step of it in the order it came. */
+    private static final class Hold {
+        final List<String> steps = new CopyOnWriteArrayList<>();
+        final CountDownLatch givenBack = new CountDownLatch(1);
+
+        Runnable take() {
+            steps.add("taken on " + Thread.currentThread().getName());
+            return () -> {
+                steps.add("given back");
+                givenBack.countDown();
+            };
+        }
+
+        void awaitGivenBack() throws InterruptedException {
+            assertTrue(givenBack.await(10, TimeUnit.SECONDS), "the hold was never given back: " + steps);
+        }
+    }
+
+    @Test
+    void anActionsHoldIsTakenOnTheCancelingThreadAndGivenBackOnlyOnceTheActionHasEndedThoughItsScopeClosedFirst()
+            throws Exception {
+        var flag = new AtomicBoolean(false);
+        var hold = new Hold();
+        var release = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        try (var _ = TurnCancellation.register(flag, () -> {
+            started.countDown();
+            await(release);
+            hold.steps.add("ended");
+        }, hold::take)) {
+            assertEquals(List.of(), hold.steps, "nothing is held before a cancel");
+            TurnCancellation.cancel(flag);
+            assertEquals(List.of(takenHere()), hold.steps, "held as the cancel returns");
+        }
+        assertTrue(started.await(10, TimeUnit.SECONDS), "the scope closed without waiting for its action");
+        assertEquals(List.of(takenHere()), hold.steps, "still held while the action runs");
+        release.countDown();
+        hold.awaitGivenBack();
+
+        assertEquals(List.of(takenHere(), "ended", "given back"), hold.steps);
+    }
+
+    @Test
+    void anActionRegisteredAfterTheCancelTakesItsHoldBeforeItsScopeGoesOn() throws Exception {
+        var hold = new Hold();
+        var release = new CountDownLatch(1);
+        try (var _ = TurnCancellation.register(new AtomicBoolean(true), () -> await(release), hold::take)) {
+            assertEquals(List.of(takenHere()), hold.steps);
+        } finally {
+            release.countDown();
+        }
+        hold.awaitGivenBack();
+
+        assertEquals(List.of(takenHere(), "given back"), hold.steps);
+    }
+
+    @Test
+    void aThrowingActionGivesBackWhatItHolds() throws Exception {
+        var flag = new AtomicBoolean(false);
+        var hold = new Hold();
+        try (var _ = TurnCancellation.register(flag, () -> { throw new IllegalStateException("boom"); }, hold::take)) {
+            TurnCancellation.cancel(flag);
+            hold.awaitGivenBack();
+        }
+
+        assertEquals(List.of(takenHere(), "given back"), hold.steps);
+    }
+
+    @Test
+    void aCancelWhoseThreadsAreRefusedGivesBackWhatEveryActionHoldsAndRunsNone() {
+        var flag = new AtomicBoolean(false);
+        var ran = new AtomicInteger();
+        var first = new Hold();
+        var second = new Hold();
+        try (var _ = TurnCancellation.register(flag, ran::incrementAndGet, first::take);
+             var _ = TurnCancellation.register(flag, ran::incrementAndGet, second::take)) {
+            assertThrows(OutOfMemoryError.class, () -> TurnCancellation.callWithThreadsRefusedForTest(() -> {
+                TurnCancellation.cancel(flag);
+                return null;
+            }));
+        }
+
+        assertEquals(List.of(takenHere(), "given back"), first.steps);
+        assertEquals(List.of(takenHere(), "given back"), second.steps);
+        assertEquals(0, ran.get());
+    }
+
+    @Test
+    void anActionWhoseScopeClosedBeforeTheCancelHoldsNothing() {
+        var flag = new AtomicBoolean(false);
+        var hold = new Hold();
+        try (var _ = TurnCancellation.register(flag, () -> hold.steps.add("ran"), hold::take)) {
+            // closed before any cancel
+        }
+        TurnCancellation.cancel(flag);
+
+        assertEquals(List.of(), hold.steps);
+    }
+
+    private static String takenHere() {
+        return "taken on " + Thread.currentThread().getName();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
         }
     }
 }

@@ -546,8 +546,8 @@ public class VoiceController extends WebSocketController {
         var sink = sinkFor(out, lock);
         var engines = SpeechEngines.orStubs(
                 new SpeechEngines(utterance -> transcribe(asr, utterance), TtsRouter::synthesizeForVoice));
-        // The floor first: closed even if endOnStop throws, and only once no stop of this turn can send a frame.
-        try (floor; var _ = VoiceTurnSpeaker.endOnStop(overlay.current, cancel, turnId, sink)) {
+        // The floor first: closed even if endOnStop throws, and only once a stop yet to send its frames holds a place.
+        try (floor; var _ = VoiceTurnSpeaker.endOnStop(overlay.floor, overlay.current, cancel, turnId, sink)) {
             long t0 = System.nanoTime(); // ≈ endpoint: the utterance is now in hand
             // Per-stage voice latency (JCLAW-800): STT, first-chunk TTS synth, and the
             // two voice-to-voice numbers, recorded under channel "voice" alongside the
@@ -918,7 +918,7 @@ public class VoiceController extends WebSocketController {
                 int turnId = turnSeq.incrementAndGet();
                 var sink = openingSink(turnCancel);
                 boolean spoken = false;
-                try (var _ = VoiceTurnSpeaker.endOnStop(unasked, turnCancel, turnId, sink)) {
+                try (var _ = VoiceTurnSpeaker.endOnStop(floor, unasked, turnCancel, turnId, sink)) {
                     var speaker = new VoiceTurnSpeaker(sink, turnId, turnCancel, tts);
                     if (!speaker.speakAll(sentences, _ -> { }) || turnCancel.get()) return;
                     sink.send(Map.of("type", "turn_complete", "turn", turnId));
