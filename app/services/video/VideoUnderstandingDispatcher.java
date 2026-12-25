@@ -80,7 +80,8 @@ public final class VideoUnderstandingDispatcher {
         // Rule 1 — the chat model the user picked is video-capable, so IT interprets the video. Send
         // the whole clip as a video_url part (the format video-capable models accept; validated live),
         // when it's small enough to inline. An over-cap clip would blow past provider body limits, so
-        // it degrades to frames-as-images, which an agent with its vision switched off is not sent (JF-1160).
+        // it degrades to frames-as-images, which a model without vision, or an agent with its vision switched off, is
+        // not sent (JF-1160).
         if (supportsVideo) {
             if (VideoUrlAdapter.isWithinInlineCap(video)) return nativeVideo(video);
             return supportsVision ? multiImageOrTextSummary(video, agent) : withoutVideo(video, false, agent);

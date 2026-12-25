@@ -1326,6 +1326,25 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals(turnAfter(question), betweenPromptAndClock(bodies.getFirst()));
     }
 
+    @Test
+    void aStreamedTurnPickedToAModelWithVideoButNoVisionGetsAClipTooLargeToSendWholeAsItsSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var convo = pickedFrom(registered("-watching", VISION + VIDEO), registered("-video-only", VIDEO));
+        var picture = seedPicture(convo);
+        // A clip frames can be sampled from: one they cannot would be sent as this summary to a model with vision too.
+        var clip = addClip(convo, CLIP_SUMMARY);
+        Tx.run(() -> {
+            MessageAttachment att = MessageAttachment.findById(clip);
+            att.sizeBytes = 1024L * 1024 + 1;
+            att.save();
+        });
+
+        var outcome = withConfig("video.maxInlineMb", "1", () -> streamed(convo));
+
+        assertEquals(replied(convo, "A bicycle, then a test pattern."), outcome);
+        assertSentAsItsSummary(picture);
+    }
+
     /**
      * A conversation of an agent on {@code agentProvider} picked with {@code /model} to {@code pickedProvider}'s model,
      * saved and as the test holds it; its one call is answered with a reply.

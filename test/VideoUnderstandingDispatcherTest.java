@@ -20,6 +20,8 @@ import services.AgentService;
 import services.AttachmentService;
 import services.ConfigService;
 import services.transcription.FfmpegProbe;
+import services.video.FrameSampler;
+import services.video.MultiImageVideoAdapter;
 import services.video.VideoAdapterException;
 import services.video.VideoUnderstandingDispatcher;
 import services.video.VideoUnderstandingDispatcher.Strategy;
@@ -27,6 +29,7 @@ import services.video.VideoUnderstandingDispatcher.Strategy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -51,9 +54,11 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         ConfigService.set("provider.test.apiKey", "sk-test");
         ConfigService.set("provider.test.models",
                 // gemini-pro: any video-capable model (supportsVideo from input_modalities) → native
-                // video_url. vis: vision-only → frames. txt: text-only → captioned summary.
+                // video_url. vis: vision-only → frames. txt: text-only → captioned summary. watch: video
+                // without vision, which Settings lists as separate switches.
                 "[{\"id\":\"gemini-pro\",\"name\":\"Gemini Pro\",\"contextWindow\":1000000,\"maxTokens\":4096,\"supportsVision\":true,\"supportsVideo\":true},"
                         + "{\"id\":\"vis\",\"name\":\"Vis\",\"contextWindow\":128000,\"maxTokens\":4096,\"supportsVision\":true},"
+                        + "{\"id\":\"watch\",\"name\":\"Watch\",\"contextWindow\":128000,\"maxTokens\":4096,\"supportsVideo\":true},"
                         + "{\"id\":\"txt\",\"name\":\"Txt\",\"contextWindow\":8000,\"maxTokens\":4096}]");
         ConfigService.clearCache();
         ProviderRegistry.refresh();
@@ -111,20 +116,88 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
     void dispatchOversizeVideoFallsBackToImages() throws Exception {
         // A video-capable model but a clip over the inline cap → frames-as-images (it has vision too).
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
-        ConfigService.set("video.maxInlineMb", "1"); // 1 MiB cap
-        ConfigService.clearCache();
-        try {
-            var agent = agent("gemini-pro");
-            var att = videoAttachmentWithFile(agent, "web", 40);
-            att.sizeBytes = 2L * 1024 * 1024; // mark it over the cap (the real file stays small for sampling)
-            att.save();
-            var parts = VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent);
-            assertTrue(parts.size() >= 2, "over-cap clip degrades to leading text + image parts");
-            assertEquals("image_url", parts.get(1).get("type"));
-        } finally {
-            ConfigService.set("video.maxInlineMb", "");
-            ConfigService.clearCache();
-        }
+        var agent = agent("gemini-pro");
+        var att = oversized(videoAttachmentWithFile(agent, "web", 4));
+
+        var parts = overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent));
+
+        var sampled = FrameSampler.sample(att);
+        assertEquals(2, sampled.frames().size(), "a 4-second clip gives two frames");
+        assertEquals(MultiImageVideoAdapter.contentParts(sampled.frames(), sampled.durationSeconds()), parts);
+    }
+
+    // --- a clip too large to send whole, on a model listed with video but without vision (JF-947) ---
+
+    @Test
+    void aClipOneByteOverTheCapReachesAModelWithVideoButNoVisionAsItsStoredSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("watch");
+        var att = summarized(sized(videoAttachmentWithFile(agent, "web", 4), CAP_BYTES + 1));
+
+        assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
+                overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent)));
+    }
+
+    @Test
+    void aClipExactlyAtTheCapReachesAModelWithVideoButNoVisionWhole() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("watch");
+        var att = summarized(sized(videoAttachmentWithFile(agent, "web", 4), CAP_BYTES));
+        var clip = Files.readAllBytes(AgentService.workspaceRoot().resolve(att.storagePath));
+
+        assertEquals(List.of(Map.of("type", "video_url", "video_url",
+                        Map.of("url", "data:video/mp4;base64," + Base64.getEncoder().encodeToString(clip)))),
+                overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent)));
+    }
+
+    @Test
+    void aClipTooLargeToSendWholeWithNoSummaryReachesAModelWithVideoButNoVisionAsItsFramesCaptioned() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        captioning(server -> {
+            var agent = agent("watch");
+            var att = oversized(videoAttachmentWithFile(agent, "web", 4));
+
+            assertEquals(List.of(Map.of("type", "text", "text", CAPTIONED_SUMMARY)),
+                    overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent)));
+            assertEquals(3, server.getRequestCount(), "two frames captioned, then the overview");
+        });
+    }
+
+    @Test
+    void aClipTooLargeToSendWholeReachesAModelWithVideoButNoVisionAsTheVideoModelsStoredDescription() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("watch");
+            var att = described(oversized(videoAttachmentWithFile(agent, "web", 4)), WATERFALL, DESCRIBER);
+
+            assertEquals(List.of(Map.of("type", "text", "text", INTERPRETED)),
+                    overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent)));
+            assertEquals(0, server.getRequestCount(), "the stored description is reused");
+        });
+    }
+
+    @Test
+    void aClipTooLargeForTheVideoModelTooReachesAModelWithVideoButNoVisionAsItsStoredSummary() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        interpreting(server -> {
+            var agent = agent("watch");
+            var att = summarized(oversized(videoAttachmentWithFile(agent, "web", 4)));
+
+            assertEquals(List.of(Map.of("type", "text", "text", SUMMARY)),
+                    overCap(() -> VideoUnderstandingDispatcher.dispatch(att, listed(agent), agent)));
+            assertEquals(0, server.getRequestCount(), "OpenRouter is sent the whole clip, so the cap holds for it too");
+        });
+    }
+
+    @Test
+    void aClipTooLargeToSendWholeThatNothingCanInterpretReachesAModelWithVideoButNoVisionAsANote() throws Exception {
+        assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required");
+        var agent = agent("watch");
+        var att = oversized(videoAttachmentWithFile(agent, "web", 4));
+
+        var request = overCap(() -> assembledAs(att, agent));
+
+        assertEquals(withQuestion(request, ChatMessage.user(QUESTION + "\n\n" + UNINTERPRETED)), request);
     }
 
     @Test
@@ -805,10 +878,17 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
     /** {@code att} marked as larger than the 1 MiB inline cap {@link #overCap} sets; its file stays small to sample. */
     private static MessageAttachment oversized(MessageAttachment att) {
-        att.sizeBytes = 2L * 1024 * 1024;
+        return sized(att, 2 * CAP_BYTES);
+    }
+
+    private static MessageAttachment sized(MessageAttachment att, long bytes) {
+        att.sizeBytes = bytes;
         att.save();
         return att;
     }
+
+    /** The inline cap {@link #overCap} sets. */
+    private static final long CAP_BYTES = 1024 * 1024;
 
     private static <T> T overCap(java.util.function.Supplier<T> body) {
         ConfigService.set("video.maxInlineMb", "1");

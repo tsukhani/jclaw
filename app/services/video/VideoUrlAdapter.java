@@ -19,7 +19,7 @@ import java.util.Map;
  * <p>Because the whole clip is inlined as base64 (which inflates bytes ~1.33×), this is bounded by a
  * size cap ({@code video.maxInlineMb}, default {@value #DEFAULT_MAX_INLINE_MB}). Over the cap the
  * request body would blow past provider limits, so {@link VideoUnderstandingDispatcher} falls back to
- * frames-as-images. {@link #isWithinInlineCap} exposes that gate.
+ * frames-as-images, or to text for a model without vision. {@link #isWithinInlineCap} exposes that gate.
  */
 public final class VideoUrlAdapter {
 

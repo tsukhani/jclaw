@@ -15,8 +15,9 @@ import java.util.stream.Collectors;
  * stills from one video (timestamps + duration). This is the OpenClaw approach — a vision
  * model reasons over the timeline of stills rather than receiving a native video stream.
  *
- * <p>This is the degraded fallback for a video-capable model whose clip is too large to inline as a
- * {@code video_url} ({@link VideoUrlAdapter}), and the primary path for a vision-but-not-video model.
+ * <p>This is the degraded fallback for a video-capable model with vision whose clip is too large to
+ * inline as a {@code video_url} ({@link VideoUrlAdapter}), and the primary path for a
+ * vision-but-not-video model.
  * Frames are {@link FrameSampler} output at JPEG quality ~90 (its {@code -q:v}).
  *
  * <p>The number of frames is decided upstream by {@link FrameSampler} (duration-aware,

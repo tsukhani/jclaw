@@ -68,7 +68,7 @@ const defaultVideoModel = computed<ProviderModelDef | null>(() => {
 // Mirror of VideoUnderstandingDispatcher.strategyFor: a video-capable model (supportsVideo, from the
 // provider's input_modalities) watches the clip natively via a video_url part; else vision → frames;
 // else a captioned text summary. (Does not model the inline size cap — an over-cap clip degrades to
-// frames at dispatch time.)
+// frames at dispatch time, or to the text summary without vision.)
 const defaultVideoStrategy = computed(() => {
   const m = defaultVideoModel.value
   if (m?.supportsVideo === true) return 'native'
