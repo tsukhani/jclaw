@@ -10,15 +10,20 @@ import services.discovery.DiscoveryResult;
 import services.discovery.DiscoveryStrategy;
 import services.discovery.LlamaCppDiscoveryStrategy;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
  * JF-746: a llama-server publishes the reasoning-effort levels its chat template accepts in
  * {@code GET /props}, and discovery from a {@code llama-cpp} provider records them as the model's
  * {@code thinkingLevels}, so JClaw offers only levels the server takes. The server is a
- * {@link MockWebServer} answering {@code /v1/models} and {@code /props} as llama-server does.
+ * {@link MockWebServer} answering {@code /v1/models} and {@code /props} as llama-server does, and, for
+ * router mode (JF-931), as build b11960 answered with two models installed.
  */
 class LlamaCppDiscoveryTest extends UnitTest {
 
@@ -178,8 +183,8 @@ class LlamaCppDiscoveryTest extends UnitTest {
     }
 
     @Test
-    void aServerListingSeveralModelsIsNotAskedForProps() throws Exception {
-        // One /props describes one loaded model; a router serving several would answer for none of them in particular.
+    void aServerListingSeveralModelsWithNoStatusIsNotAskedForProps() throws Exception {
+        // No status on the entries, so nothing says which of them is loaded.
         var seen = new CopyOnWriteArrayList<Seen>();
         try (var server = llamaServer(TWO_MODELS, json(200, QWEN4_PROPS), seen)) {
             var models = discoveredModels("llama-cpp", v1BaseUrl(server));
@@ -187,6 +192,234 @@ class LlamaCppDiscoveryTest extends UnitTest {
             assertEquals(List.of(new Seen("/v1/models", "Bearer " + KEY)), seen);
             assertEquals(List.of("gemma-4-12b", "qwen4-35b-a3b"), models.stream().map(m -> m.get("id")).toList());
             assertTrue(models.stream().noneMatch(m -> m.containsKey("thinkingLevels")));
+        }
+    }
+
+    /** A model a router lists: its {@code status.value}, and the levels its template takes. */
+    record Routed(String id, String status, List<String> levels) {
+
+        String entry() {
+            return """
+                    {"id":"%s","object":"model","owned_by":"llamacpp","status":{"value":"%s"}}""".formatted(id, status);
+        }
+
+        MockResponse props() {
+            var quoted = levels.stream().map(l -> '"' + l + '"').collect(Collectors.joining(","));
+            return json(200, """
+                    {"model_alias":"%s","chat_template_caps":{"supports_reasoning_effort":%s,"reasoning_effort_levels":[%s]}}
+                    """.formatted(id, !levels.isEmpty(), quoted));
+        }
+
+        boolean isRunning() {
+            return List.of("loaded", "sleeping", "loading").contains(status);
+        }
+    }
+
+    /** What a router was asked for and which models that made it load. */
+    record RouterLog(List<String> props, List<String> loads) {
+        RouterLog() {
+            this(new CopyOnWriteArrayList<>(), new CopyOnWriteArrayList<>());
+        }
+    }
+
+    private static MockWebServer router(RouterLog log, Routed... models) throws Exception {
+        var server = new MockWebServer();
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                return switch (request.getUrl().encodedPath()) {
+                    case "/v1/models" -> json(200, Arrays.stream(models).map(Routed::entry)
+                            .collect(Collectors.joining(",", "{\"object\":\"list\",\"data\":[", "]}")));
+                    case "/props" -> routerProps(log, request, models);
+                    default -> json(404, "{\"error\":{\"code\":404,\"message\":\"File Not Found\"}}");
+                };
+            }
+        });
+        server.start();
+        return server;
+    }
+
+    /** A router describes itself on a plain {@code /props}, and loads the named model unless {@code autoload=false}. */
+    private static MockResponse routerProps(RouterLog log, RecordedRequest request, Routed... models) {
+        var name = request.getUrl().queryParameter("model");
+        log.props().add(String.valueOf(name));
+        if (name == null) return json(200, "{\"role\":\"router\",\"models_autoload\":true,\"model_alias\":\"llama-server\"}");
+        var model = Arrays.stream(models).filter(m -> m.id().equals(name)).findFirst();
+        if (model.isEmpty()) return json(400, "{\"error\":{\"code\":400,\"message\":\"model '%s' not found\"}}".formatted(name));
+        if (!model.get().isRunning()) {
+            if ("false".equals(request.getUrl().queryParameter("autoload"))) {
+                return json(400, "{\"error\":{\"code\":400,\"message\":\"model is not loaded\"}}");
+            }
+            log.loads().add(name);
+        }
+        return model.get().props();
+    }
+
+    /** Each discovered model's {@code thinkingLevels}, {@code "none"} for a model stored without any. */
+    private static Map<Object, Object> levelsById(List<Map<String, Object>> models) {
+        return models.stream().collect(Collectors.toMap(m -> m.get("id"), m -> m.getOrDefault("thinkingLevels", "none")));
+    }
+
+    @Test
+    void eachLoadedModelOfARouterGetsTheLevelsItsOwnPropsReports() throws Exception {
+        var log = new RouterLog();
+        try (var server = router(log, new Routed("qwen4-35b-a3b", "loaded", List.of("low", "high", "xhigh")),
+                new Routed("gpt-oss-120b", "loaded", List.of("low", "medium", "high")),
+                new Routed("smollm2", "loaded", List.of()))) {
+            var before = withoutProps(server);
+            var models = discoveredModels("llama-cpp", v1BaseUrl(server));
+
+            assertEquals(Map.of("qwen4-35b-a3b", List.of("low", "high", "xhigh"),
+                    "gpt-oss-120b", List.of("low", "medium", "high"), "smollm2", "none"), levelsById(models));
+            for (var model : models) {
+                if ("smollm2".equals(model.get("id"))) {
+                    assertTrue(before.contains(model), "a model whose /props names no levels is stored as before: " + model);
+                } else {
+                    assertEquals(true, model.get("supportsThinking"));
+                    assertEquals(true, model.get("thinkingDetectedFromProvider"));
+                }
+            }
+            assertEquals(List.of(), log.loads());
+        }
+    }
+
+    @Test
+    void aModelTheRouterHasNotLoadedIsNeitherAskedNorLoaded() throws Exception {
+        for (var status : List.of("unloaded", "loading", "downloading", "downloaded", "incomplete", "a-later-status")) {
+            var log = new RouterLog();
+            try (var server = router(log, new Routed("qwen4-35b-a3b", status, List.of("low", "high")),
+                    new Routed("gpt-oss-120b", "loaded", List.of("low", "medium", "high")))) {
+                var models = discoveredModels("llama-cpp", v1BaseUrl(server));
+
+                assertEquals(Map.of("qwen4-35b-a3b", "none", "gpt-oss-120b", List.of("low", "medium", "high")),
+                        levelsById(models), status);
+                assertEquals(new RouterLog(List.of("gpt-oss-120b"), List.of()), log, status);
+            }
+        }
+    }
+
+    @Test
+    void aSleepingModelIsAskedSinceItAnswersPropsWithoutWaking() throws Exception {
+        var log = new RouterLog();
+        try (var server = router(log, new Routed("qwen4-35b-a3b", "sleeping", List.of("low", "high")),
+                new Routed("smollm2", "unloaded", List.of()))) {
+            assertEquals(Map.of("qwen4-35b-a3b", List.of("low", "high"), "smollm2", "none"),
+                    levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+            assertEquals(new RouterLog(List.of("qwen4-35b-a3b"), List.of()), log);
+        }
+    }
+
+    @Test
+    void aRouterListingOneModelIsAskedForThatModelByName() throws Exception {
+        var log = new RouterLog();
+        try (var server = router(log, new Routed("qwen4-35b-a3b", "loaded", List.of("low", "high")))) {
+            assertEquals(Map.of("qwen4-35b-a3b", List.of("low", "high")),
+                    levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+            assertEquals(new RouterLog(List.of("qwen4-35b-a3b"), List.of()), log);
+        }
+    }
+
+    @Test
+    void aRoutersOneModelIsNotLoadedToReadItsLevels() throws Exception {
+        var log = new RouterLog();
+        try (var server = router(log, new Routed("qwen4-35b-a3b", "unloaded", List.of("low", "high")))) {
+            assertEquals(withoutProps(server), discoveredModels("llama-cpp", v1BaseUrl(server)));
+            assertEquals(new RouterLog(List.of(), List.of()), log);
+        }
+    }
+
+    @Test
+    void theChatModelBesideAnEmbeddingModelIsAskedByNameAndTheEmbeddingModelIsNot() throws Exception {
+        var log = new RouterLog();
+        try (var server = router(log, new Routed("nomic-embed-text", "loaded", List.of("max")),
+                new Routed("qwen4-35b-a3b", "loaded", List.of("low", "high")))) {
+            assertEquals(Map.of("qwen4-35b-a3b", List.of("low", "high")),
+                    levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+            assertEquals(new RouterLog(List.of("qwen4-35b-a3b"), List.of()), log);
+        }
+    }
+
+    @Test
+    void aServerThatListsAnEmbeddingModelAndGivesNoStatusIsNotAskedForProps() throws Exception {
+        var seen = new CopyOnWriteArrayList<Seen>();
+        var chatAndEmbedding = """
+                {"object":"list","data":[{"id":"nomic-embed-text","object":"model"},{"id":"qwen4-35b-a3b","object":"model"}]}
+                """;
+        try (var server = llamaServer(chatAndEmbedding, json(200, QWEN4_PROPS), seen)) {
+            assertEquals(Map.of("qwen4-35b-a3b", "none"), levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+            assertEquals(List.of(new Seen("/v1/models", "Bearer " + KEY)), seen);
+        }
+    }
+
+    @Test
+    void aStatusOfAnUnknownShapeIsNotTakenForLoaded() throws Exception {
+        for (var status : List.of("\"loaded\"", "null", "{}", "{\"value\":true}", "[\"loaded\"]")) {
+            var seen = new CopyOnWriteArrayList<Seen>();
+            var models = "{\"data\":[{\"id\":\"qwen4-35b-a3b\",\"status\":%s}]}".formatted(status);
+            try (var server = llamaServer(models, json(200, QWEN4_PROPS), seen)) {
+                assertEquals(Map.of("qwen4-35b-a3b", "none"),
+                        levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))), status);
+                assertEquals(List.of(new Seen("/v1/models", "Bearer " + KEY)), seen, status);
+            }
+        }
+    }
+
+    @Test
+    void aModelEvictedOrUnreachableStoresNoLevelsAndLeavesTheOthersTheirs() throws Exception {
+        var catalog = """
+                {"data":[{"id":"evicted","status":{"value":"loaded"}},{"id":"dropped","status":{"value":"loaded"}},
+                         {"id":"qwen4-35b-a3b","status":{"value":"loaded"}}]}
+                """;
+        try (var server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    var name = request.getUrl().queryParameter("model");
+                    if (name == null) return json(200, catalog);
+                    return switch (name) {
+                        // Unloaded since the list was read, so a request that does not forbid it would load it again.
+                        case "evicted" -> "false".equals(request.getUrl().queryParameter("autoload"))
+                                ? json(400, "{\"error\":{\"code\":400,\"message\":\"model is not loaded\"}}")
+                                : json(200, QWEN4_PROPS);
+                        case "dropped" -> new MockResponse.Builder().onResponseStart(new SocketEffect.CloseSocket()).build();
+                        default -> json(200, QWEN4_PROPS);
+                    };
+                }
+            });
+            server.start();
+
+            assertEquals(Map.of("evicted", "none", "dropped", "none", "qwen4-35b-a3b", List.of("low", "high", "xhigh")),
+                    levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+        }
+    }
+
+    @Test
+    void aModelIdReachesTheRouterWhole() throws Exception {
+        var id = "ggml-org/gemma-4+12b&it GGUF:Q4_K_M#1";
+        var log = new RouterLog();
+        try (var server = router(log, new Routed(id, "loaded", List.of("low", "high")))) {
+            assertEquals(Map.of(id, List.of("low", "high")), levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
+            assertEquals(List.of(id), log.props());
+        }
+    }
+
+    @Test
+    void aRouterIsAskedForItsModelsAtOnceSoOneSlowModelDoesNotDelayTheRest() throws Exception {
+        var bothAsked = new CountDownLatch(2);
+        var catalog = "{\"data\":[{\"id\":\"a\",\"status\":{\"value\":\"loaded\"}},{\"id\":\"b\",\"status\":{\"value\":\"loaded\"}}]}";
+        try (var server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (request.getUrl().queryParameter("model") == null) return json(200, catalog);
+                    bothAsked.countDown();
+                    return bothAsked.await(5, TimeUnit.SECONDS) ? json(200, QWEN4_PROPS) : json(500, "{}");
+                }
+            });
+            server.start();
+
+            var levels = List.of("low", "high", "xhigh");
+            assertEquals(Map.of("a", levels, "b", levels), levelsById(discoveredModels("llama-cpp", v1BaseUrl(server))));
         }
     }
 

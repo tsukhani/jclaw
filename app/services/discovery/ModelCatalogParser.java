@@ -124,8 +124,8 @@ public final class ModelCatalogParser {
 
     // --- Model parsing ---
 
-    public static List<Map<String, Object>> parseModels(JsonElement body) {
-        var result = new ArrayList<Map<String, Object>>();
+    /** The entries of a {@code /models} body as the server sent them, before any filter; empty when it lists none. */
+    static List<JsonObject> entries(@Nullable JsonElement body) {
         JsonArray dataArray = null;
 
         // Three response shapes seen in the wild:
@@ -134,7 +134,7 @@ public final class ModelCatalogParser {
         //   3. {models: [...]}              — Ollama-shaped responses
         // Anything else returns an empty list (graceful degradation: caller
         // sees "0 models" rather than a 502).
-        if (body == null || body.isJsonNull()) return result;
+        if (body == null || body.isJsonNull()) return List.of();
         if (body.isJsonArray()) {
             dataArray = body.getAsJsonArray();
         } else if (body.isJsonObject()) {
@@ -146,12 +146,14 @@ public final class ModelCatalogParser {
             }
         }
 
-        if (dataArray == null) return result;
+        if (dataArray == null) return List.of();
+        return dataArray.asList().stream().filter(JsonElement::isJsonObject).map(JsonElement::getAsJsonObject).toList();
+    }
 
-        for (var el : dataArray) {
-            if (!el.isJsonObject()) continue;
-            var obj = el.getAsJsonObject();
+    public static List<Map<String, Object>> parseModels(JsonElement body) {
+        var result = new ArrayList<Map<String, Object>>();
 
+        for (var obj : entries(body)) {
             var thinking = detectThinkingSupport(obj);
             var alwaysThinks = detectAlwaysThinks(obj);
             var vision = detectVisionSupport(obj);

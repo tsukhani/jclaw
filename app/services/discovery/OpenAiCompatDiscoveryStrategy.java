@@ -1,5 +1,6 @@
 package services.discovery;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSyntaxException;
 import okhttp3.Request;
@@ -10,6 +11,7 @@ import utils.HttpFactories;
 import utils.HttpKeys;
 import utils.Strings;
 
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -24,10 +26,22 @@ public final class OpenAiCompatDiscoveryStrategy implements DiscoveryStrategy {
     private static final String MODELS_PATH = "models";
     private static final String KEY_ID = "id";
 
+    /** A discovery, and the entries the server listed before the non-chat filter; none when it failed. */
+    record Catalog(DiscoveryResult result, List<JsonObject> entries) {
+
+        private static Catalog error(int statusCode, String message) {
+            return new Catalog(new DiscoveryResult.Error(statusCode, message), List.of());
+        }
+    }
+
     @Override
     public DiscoveryResult discover(String providerName, String baseUrl, String apiKey) {
+        return fetchCatalog(providerName, baseUrl, apiKey).result();
+    }
+
+    static Catalog fetchCatalog(String providerName, String baseUrl, String apiKey) {
         if (baseUrl == null || baseUrl.isBlank()) {
-            return new DiscoveryResult.Error(400, "Provider base URL is required for discovery");
+            return Catalog.error(400, "Provider base URL is required for discovery");
         }
         try {
             var url = baseUrl.endsWith("/") ? baseUrl + MODELS_PATH : baseUrl + "/" + MODELS_PATH;
@@ -53,7 +67,7 @@ public final class OpenAiCompatDiscoveryStrategy implements DiscoveryStrategy {
                         .formatted(providerName, statusCode, Strings.redactAndTruncate(responseBody, apiKey)));
                 // JCLAW-778: status only — the upstream body is attacker-influenced
                 // (agent-settable base URL) and must not be reflected to the caller.
-                return new DiscoveryResult.Error(502, "Provider returned HTTP %d".formatted(statusCode));
+                return Catalog.error(502, "Provider returned HTTP %d".formatted(statusCode));
             }
 
             // Together returns a bare JSON array `[{id, ...}, ...]` here,
@@ -70,14 +84,14 @@ public final class OpenAiCompatDiscoveryStrategy implements DiscoveryStrategy {
 
             LeaderboardRanker.applyLeaderboardAndSort(providerName, models);
 
-            return new DiscoveryResult.Ok(models);
+            return new Catalog(new DiscoveryResult.Ok(models), ModelCatalogParser.entries(body));
 
         } catch (JsonSyntaxException e) {
             Logger.warn("[discover/%s] invalid JSON: %s", providerName, e.getMessage());
-            return new DiscoveryResult.Error(502, "Invalid JSON response from provider");
+            return Catalog.error(502, "Invalid JSON response from provider");
         } catch (Exception e) {
             Logger.warn("[discover/%s] connect/parse failed: %s", providerName, e.getMessage());
-            return new DiscoveryResult.Error(502, "Failed to connect to provider: %s".formatted(e.getMessage()));
+            return Catalog.error(502, "Failed to connect to provider: %s".formatted(e.getMessage()));
         }
     }
 }

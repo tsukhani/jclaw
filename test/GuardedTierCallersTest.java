@@ -31,7 +31,7 @@ class GuardedTierCallersTest extends UnitTest {
             "services.discovery.LmStudioDiscoveryStrategy.fetchNative",
             "services.discovery.OllamaDiscoveryStrategy.fetchTags",
             "services.discovery.OllamaDiscoveryStrategy.fetchShow",
-            "services.discovery.OpenAiCompatDiscoveryStrategy.discover",
+            "services.discovery.OpenAiCompatDiscoveryStrategy.fetchCatalog",
             "services.discovery.AnthropicDiscoveryStrategy.page",
             "services.discovery.LeaderboardRanker.fetchLeaderboard",
             "services.decision.JevApi.send",
