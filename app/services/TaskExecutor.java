@@ -134,7 +134,7 @@ public final class TaskExecutor {
         // The finally below clears the slot on every terminal outcome —
         // normal completion, failure (rethrown), or cancel.
         if (RUN_CHECK_HOOKS_FOR_TEST.isBound()) RUN_CHECK_HOOKS_FOR_TEST.get().beforeRegister().run();
-        TaskRunRegistry.register(run.id);
+        TaskRunRegistry.register(run.id, task.id, run.task.agent != null ? run.task.agent.id : null);
         // JCLAW-803: bound this fire so a wedged agent loop can't run forever
         // (db-scheduler can't see a hung-but-heartbeating fire). On an idle limit
         // or the ceiling the watchdog flips the same cooperative-cancel flag the

@@ -9,7 +9,10 @@ import play.db.jpa.JPA;
 import services.search.LuceneIndexer;
 import utils.AppClock;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * JCLAW-676: pure create/update entity-mapping and the FK-cascade delete for
@@ -261,9 +264,9 @@ public final class TaskWriteService {
 
         var em = JPA.em();
         if (callerRunId != null && TaskRun.count("id = ?1 AND task.id = ?2", callerRunId, taskId) > 0) {
-            spareFireDeletingItsOwnTask(callerRunId, task.agent.id);
+            spareFireDeletingItsOwnTask(callerRunId);
         }
-        cancelFiresAfterCommit();
+        cancelFiresAfterCommit(() -> TaskRunRegistry.runsOfTask(taskId));
         ToolImageDeletion.deleteForTaskRunsAfterCommit("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         SubagentRegistry.deleteRunsStartedBy("r.task.id = :taskId", q -> q.setParameter(taskIdParam, taskId));
         // JCLAW-994: collect before the bulk DELETE — it never fires @PostRemove.
@@ -297,15 +300,18 @@ public final class TaskWriteService {
      * It looks once the delete has committed, not before: a fire can open its run while the delete is at work, and a
      * delete that rolls back leaves its fires running. A fire that is not in flight yet by then finds its run gone
      * itself, in {@link TaskExecutor#runTask}.
+     *
+     * @param ofWhatIsDeleted the fires in flight the registry knows to be of what the caller deletes, asked for once it
+     *                        has committed: those it cancels when it cannot read whose run is gone
      */
-    public static void cancelFiresAfterCommit() {
-        Tx.afterCommit(TaskWriteService::cancelFiresWhoseRunIsGone);
+    static void cancelFiresAfterCommit(Supplier<Set<Long>> ofWhatIsDeleted) {
+        Tx.afterCommit(() -> cancelFiresWhoseRunIsGone(ofWhatIsDeleted));
     }
 
-    private static void cancelFiresWhoseRunIsGone() {
+    private static void cancelFiresWhoseRunIsGone(Supplier<Set<Long>> ifUnreadable) {
         var active = TaskRunRegistry.activeRunIds();
         if (active.isEmpty()) return;
-        List<Long> gone;
+        Collection<Long> gone;
         try {
             gone = Tx.inOwnTransaction(() -> {
                 if (fireChecksFailForTest) {
@@ -317,9 +323,10 @@ public final class TaskWriteService {
             });
         } catch (RuntimeException e) {
             // Thrown on, it would end the caller's later after-commit work, such as removing a deleted agent's workspace.
-            EventLogger.warn("task", null, null, ("Could not read which running task fires lost their run to a delete, "
-                    + "so none was canceled: %s").formatted(e.getMessage()));
-            return;
+            // Not every fire either: that would stop other agents' work.
+            gone = ifUnreadable.get();
+            EventLogger.warn("task", null, null, ("Could not read which running task fires lost their run to a delete; "
+                    + "canceled the %d known to be of what it deleted: %s").formatted(gone.size(), e.getMessage()));
         }
         for (var runId : gone) TaskRunRegistry.requestCancel(runId);
     }
@@ -333,13 +340,14 @@ public final class TaskWriteService {
         return agentId != null && Agent.count("id = ?1", agentId) > 0;
     }
 
-    private static void spareFireDeletingItsOwnTask(Long runId, Long agentId) {
-        TaskRunRegistry.noteOwnTaskDelete(runId, agentId);
+    private static void spareFireDeletingItsOwnTask(Long runId) {
+        TaskRunRegistry.noteOwnTaskDelete(runId, true);
         Tx.afterCompletion(committed -> {
             if (committed) return;
-            TaskRunRegistry.noteOwnTaskDelete(runId, null);
+            TaskRunRegistry.noteOwnTaskDelete(runId, false);
             // What fails this delete can be another of the same task, which passed this fire over when it committed.
-            cancelFiresWhoseRunIsGone();
+            // When that cannot be read the fire goes on, as it would had its own delete committed.
+            cancelFiresWhoseRunIsGone(Set::of);
         });
     }
 }

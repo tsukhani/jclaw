@@ -16,6 +16,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -60,7 +62,8 @@ import java.util.regex.Pattern;
  * unless the fire deleted its own task, and no picture the fire saves after the delete stays in the agent's workspace,
  * even one its tool was already taking. JF-885: deleting the task's agent, or an agent above it, stops the fire too.
  * JF-944: nor does such a picture make the deleted agent's workspace again. JF-945: a fire that opens its run while the
- * delete is under way stops as well, whether the delete commits before or after the fire can be found and canceled.
+ * delete is under way stops as well, whether the delete commits before or after the fire can be found and canceled,
+ * and so does each of the deleted task's or agent's fires when the delete cannot read which lost their run.
  */
 class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
@@ -323,17 +326,8 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
 
     @Test
     void anAgentsDeleteCancelsItsOwnAndItsSubagentsFiresOnceItCommitsAndNoOtherAgentsFire() {
-        var child = Tx.run(() -> {
-            var made = AgentService.create("jf885-child-" + suffix(), provider, MODEL);
-            made.parentAgent = Agent.findById(agent.id);
-            made.save();
-            return made;
-        });
-        otherAgents.add(child.name);
-        var other = Tx.run(() -> AgentService.create("jf885-other-" + suffix(), provider, MODEL));
-        otherAgents.add(other.name);
-        var runs = List.of(runningRunOf(agent.id), runningRunOf(child.id), runningRunOf(other.id));
-        runs.forEach(TaskRunRegistry::register);
+        var runs = List.of(runningRunOf(agent.id), runningRunOf(subagent().id), runningRunOf(otherAgent().id));
+        runs.forEach(TaskDeletedDuringItsFireTest::register);
         try {
             var duringTheDelete = Tx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
@@ -350,7 +344,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     @Test
     void anAgentsDeleteThatRollsBackCancelsNoneOfItsFires() {
         var run = runningRunOf(agent.id);
-        TaskRunRegistry.register(run);
+        register(run);
         try {
             var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
                 AgentService.delete(Agent.findById(agent.id));
@@ -472,14 +466,15 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         assertFalse(TaskRunRegistry.activeRunIds().contains(run.get()), "the fire is still listed as running");
     }
 
-    @Test
-    void aFireThatDeletedItsOwnTaskIsCanceledByNoOtherDeleteButItsAgents() {
-        var other = Tx.run(() -> AgentService.create("jf945-other-" + suffix(), provider, MODEL));
-        otherAgents.add(other.name);
+    @ParameterizedTest(name = "{displayName} [the check unreadable: {0}]")
+    @ValueSource(booleans = {false, true})
+    void aFireThatDeletedItsOwnTaskIsCanceledByNoOtherDeleteButItsAgents(boolean unreadable) {
+        TaskWriteService.failFireChecksForTest(unreadable);
+        var other = otherAgent();
         var run = runningRunOf(agent.id);
         var task = taskOf(run);
         var otherTask = taskOf(runningRunOf(agent.id));
-        TaskRunRegistry.register(run);
+        register(run);
         try {
             var cancelled = new ArrayList<Boolean>();
             Tx.run(() -> TaskWriteService.deleteWithHistory(Task.findById(task), run));
@@ -497,12 +492,14 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         }
     }
 
-    @Test
-    void aFireThatDeletedAnotherTaskIsCanceledWhenItsOwnIsDeleted() {
+    @ParameterizedTest(name = "{displayName} [the check unreadable: {0}]")
+    @ValueSource(booleans = {false, true})
+    void aFireThatDeletedAnotherTaskIsCanceledWhenItsOwnIsDeleted(boolean unreadable) {
+        TaskWriteService.failFireChecksForTest(unreadable);
         var run = runningRunOf(agent.id);
         var task = taskOf(run);
         var otherTask = taskOf(runningRunOf(agent.id));
-        TaskRunRegistry.register(run);
+        register(run);
         try {
             Tx.run(() -> TaskWriteService.deleteWithHistory(Task.findById(otherTask), run));
             assertFalse(TaskRunRegistry.isCancelled(run), "canceled by the other task's delete");
@@ -514,11 +511,13 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         }
     }
 
-    @Test
-    void aFireWhoseDeleteOfItsOwnTaskRolledBackIsCanceledByTheNextDeleteOfIt() {
+    @ParameterizedTest(name = "{displayName} [the check unreadable: {0}]")
+    @ValueSource(booleans = {false, true})
+    void aFireWhoseDeleteOfItsOwnTaskRolledBackIsCanceledByTheNextDeleteOfIt(boolean unreadable) {
+        TaskWriteService.failFireChecksForTest(unreadable);
         var run = runningRunOf(agent.id);
         var task = taskOf(run);
-        TaskRunRegistry.register(run);
+        register(run);
         try {
             var thrown = assertThrows(IllegalStateException.class, () -> Tx.run(() -> {
                 TaskWriteService.deleteWithHistory(Task.findById(task), run);
@@ -540,7 +539,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         var task = taskOf(run);
         var ownDelete = new AtomicReference<@Nullable Thread>();
         var failure = new AtomicReference<@Nullable Throwable>();
-        TaskRunRegistry.register(run);
+        register(run);
         TaskSchedulingServiceTestHooks.setSchedulerClient(schedulerRunningOnCancel(() -> {
             if (ownDelete.get() != null) return;
             ownDelete.set(Thread.ofVirtual().start(() -> {
@@ -564,23 +563,69 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
-    void anAgentsDeleteThatCannotReadWhichFiresLostTheirRunSaysSoCancelsNoneAndStillRemovesTheWorkspace() {
-        var run = runningRunOf(agent.id);
+    void anAgentsDeleteThatCannotReadWhichFiresLostTheirRunStillCancelsItsAgentsAndRemovesTheWorkspace() {
+        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        var child = subagent();
+        var other = otherAgent();
+        var childsRun = runningRunOf(child.id);
+        var othersRun = runningRunOf(other.id);
+        var runs = List.of(childsRun, othersRun);
+        var task = task();
         var workspace = AgentService.workspacePath(agent.name);
-        TaskRunRegistry.register(run);
+        var opened = new AtomicReference<@Nullable OpenedFire>();
+        // A fire that opens its run during the delete, which no list of the agent's runs taken by then holds.
+        MemoryStoreFactory.setForTest(new JpaMemoryStore(false, false) {
+            @Override public int deleteAll(String agentId) {
+                if (opened.get() == null) opened.set(openedFire(task));
+                return super.deleteAll(agentId);
+            }
+        });
+        runs.forEach(TaskDeletedDuringItsFireTest::register);
+        TaskWriteService.failFireChecksForTest(true);
         try {
-            TaskWriteService.failFireChecksForTest(true);
+            var logged = new AtomicReference<List<String>>(List.of());
+            var warned = unreadChecksLogged(() -> logged.set(cancelsLogged(() -> opened.get().run(), () -> {
+                assertIsOk(DELETE("/api/agents/" + agent.id));
+                released.countDown();
+                opened.get().fire().finish();
+            })));
 
-            var logged = EventLogger.captureMatchingForTest(
-                    e -> e.message().startsWith("Could not read which running task fires lost their run"),
-                    _ -> assertIsOk(DELETE("/api/agents/" + agent.id)));
-
-            assertEquals(1, logged.size(), logged.toString());
-            assertEquals("WARN", logged.getFirst().level());
-            assertFalse(TaskRunRegistry.isCancelled(run));
+            assertEquals(1, requests.size(), "a request after the delete");
+            assertEquals(0, snaps.get(), "a picture taken after the delete");
+            assertEquals(List.of("canceled: its task was deleted"), logged.get());
+            assertEquals(List.of(true, false), cancelled(runs), "its subagent's fire, another agent's fire");
             assertFalse(Files.exists(workspace), "the delete left the workspace");
+            assertUnreadCheckCanceled(2, warned);
         } finally {
-            TaskRunRegistry.unregister(run);
+            runs.forEach(TaskRunRegistry::unregister);
+        }
+    }
+
+    @Test
+    void aTasksDeleteThatCannotReadWhichFiresLostTheirRunStillCancelsItsOwnAndNoOtherTasks() {
+        script = n -> n == 1 ? toolCall(n, WAIT, "{}") : toolCall(n, SNAP, "{}");
+        var otherTasksRun = runningRunOf(agent.id);
+        var task = task();
+        var fire = fire(task);
+        var run = new AtomicReference<@Nullable Long>();
+        register(otherTasksRun);
+        TaskWriteService.failFireChecksForTest(true);
+        try {
+            var logged = new AtomicReference<List<String>>(List.of());
+            var warned = unreadChecksLogged(() -> logged.set(cancelsLogged(run::get, () -> {
+                run.set(runOnceTheToolIsWaiting(task));
+                assertIsOk(DELETE("/api/tasks/" + task));
+                released.countDown();
+                fire.finish();
+            })));
+
+            assertEquals(1, requests.size(), "a request after the delete");
+            assertEquals(0, snaps.get(), "a picture taken after the delete");
+            assertEquals(List.of("canceled: its task was deleted"), logged.get());
+            assertFalse(TaskRunRegistry.isCancelled(otherTasksRun), "canceled the same agent's other fire");
+            assertUnreadCheckCanceled(1, warned);
+        } finally {
+            TaskRunRegistry.unregister(otherTasksRun);
         }
     }
 
@@ -638,6 +683,18 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         var begins = cancelLine(run.get());
         return logged.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith(begins))
                 .map(m -> m.substring(begins.length())).toList();
+    }
+
+    /** What a delete that could not read which fires lost their run logs of it while {@code body} runs. */
+    private static List<EventLogger.Captured> unreadChecksLogged(Runnable body) {
+        return EventLogger.captureMatchingForTest(
+                e -> e.message().startsWith("Could not read which running task fires lost their run"), _ -> body.run());
+    }
+
+    private static void assertUnreadCheckCanceled(int fires, List<EventLogger.Captured> logged) {
+        assertEquals(List.of("WARN"), logged.stream().map(EventLogger.Captured::level).toList(), logged.toString());
+        assertTrue(logged.getFirst().message().startsWith("Could not read which running task fires lost their run to a "
+                + "delete; canceled the " + fires + " known to be of what it deleted: "), logged.toString());
     }
 
     private static void awaitUnchecked(CountDownLatch latch) {
@@ -745,6 +802,25 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
         };
     }
 
+    /** A new subagent of {@link #agent}. */
+    private Agent subagent() {
+        var made = Tx.run(() -> {
+            var child = AgentService.create("jf885-child-" + suffix(), provider, MODEL);
+            child.parentAgent = Agent.findById(agent.id);
+            child.save();
+            return child;
+        });
+        otherAgents.add(made.name);
+        return made;
+    }
+
+    /** A new agent that is neither above nor below {@link #agent}. */
+    private Agent otherAgent() {
+        var made = Tx.run(() -> AgentService.create("jf885-other-" + suffix(), provider, MODEL));
+        otherAgents.add(made.name);
+        return made;
+    }
+
     private void awaitRelease() {
         awaitUnchecked(released);
     }
@@ -820,6 +896,12 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
             run.save();
             return run.id;
         });
+    }
+
+    /** Puts {@code runId} in flight, as its fire does. */
+    private static void register(Long runId) {
+        var task = Tx.run(() -> TaskRun.<TaskRun>findById(runId).task);
+        TaskRunRegistry.register(runId, task.id, task.agent.id);
     }
 
     private static List<Boolean> cancelled(List<Long> runs) {
