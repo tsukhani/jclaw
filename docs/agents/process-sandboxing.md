@@ -919,7 +919,9 @@ read-only tmpfs, since bwrap resolves every bind's source before it makes anythi
 host, empty, where the process could have made it: an empty `.npmrc` in JClaw's working folder's parents, which sets
 nothing, a missing `PATH` folder ahead of a server's program, with an empty file of the program's name in it, and a
 missing folder uv's `--directory` or `--project` or npm's `--prefix` names, plus the empty cache and settings folders of
-a runner never run. A pinned folder is a mount point, so a rename between it
+a runner never run. `mainFenceLinuxArgv` binds a locked path outside the workspaces, as a pin, ahead of the folders it
+empties (`mainFenceServiceMounts`), so each of those is empty whatever the lock binds in it or above it; one in the
+workspaces goes after their bind, wherever they lie. A pinned folder is a mount point, so a rename between it
 and any other folder fails with `EXDEV`, as across file systems (rename(2); not measured here): `mv` falls back to copy
 and delete, while a tool that only renames fails. On macOS a missing `PATH` folder ahead is pinned, so the process
 cannot make it: `mkdir` and a rename into place both check `file-write-create` on the folder (measured), so no rule

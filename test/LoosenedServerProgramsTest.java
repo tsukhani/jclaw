@@ -2280,14 +2280,18 @@ class LoosenedServerProgramsTest extends UnitTest {
     /**
      * On Linux each pinned folder is bound onto itself, the kernel renaming and removing no mount point: one outside
      * the workspaces right after the root bind, one inside right after theirs, since a later bind of a folder above
-     * would hide it. Each locked path is bound read-only last but for the X cookies and the attach socket: a missing
-     * file as an empty one, a missing folder as an empty tmpfs, and a link not at all, since a mount lands where it leads.
+     * would hide it. Each locked path is bound read-only after the pins on its side, one in the workspaces last but for
+     * the X cookies and the attach socket: a missing file as an empty one, a missing folder as an empty tmpfs, and a link
+     * not at all, since a mount lands where it leads.
      */
     @Test
-    void theLinuxArgvPinsFoldersBeforeTheBindsAboveThemAndLocksPathsLast() {
+    void theLinuxArgvPinsFoldersBeforeTheBindsAboveThemAndLocksPathsAfterThePins() {
         assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
                         "--bind", "/home/op/.local", "/home/op/.local",
                         "--bind", "/home/op/.local/bin", "/home/op/.local/bin",
+                        "--ro-bind", "/home/op/.nvm/versions/node/v24", "/home/op/.nvm/versions/node/v24",
+                        "--ro-bind", "/dev/null", "/home/op/.local/bin/npx",
+                        "--tmpfs", "/home/op/.npm", "--remount-ro", "/home/op/.npm",
                         "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
                         "--ro-bind-try", "/opt/play1", "/opt/play1",
                         "--ro-bind-try", "/home/op/.gradle", "/home/op/.gradle",
@@ -2295,15 +2299,59 @@ class LoosenedServerProgramsTest extends UnitTest {
                         "--bind", "/srv/jclaw/workspace/main", "/srv/jclaw/workspace/main",
                         "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/certs", "--tmpfs", "/srv/jclaw/logs",
                         "--ro-bind", "/srv/jclaw/data/backups", "/srv/jclaw/data/backups",
-                        "--ro-bind", "/home/op/.nvm/versions/node/v24", "/home/op/.nvm/versions/node/v24",
-                        "--ro-bind", "/dev/null", "/home/op/.local/bin/npx",
-                        "--tmpfs", "/home/op/.npm", "--remount-ro", "/home/op/.npm",
                         "--ro-bind", "/srv/jclaw/workspace/main/server.js", "/srv/jclaw/workspace/main/server.js",
                         "--ro-bind", "/dev/null", "/home/op/.Xauthority",
                         "--ro-bind", "/dev/null", "/tmp/.java_pid4242"),
                 mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE),
                         Path.of("/tmp/.java_pid4242"), false, List.of(), List.of(Path.of("/home/op/.Xauthority")),
                         List.of())));
+    }
+
+    /**
+     * The fence empties its folders over what the lock binds outside the workspaces, so each is empty to the command
+     * whether a locked path is in it, there or not, or holds it.
+     */
+    @Test
+    void theLinuxArgvEmptiesTheServicesFoldersOverThePathsItLocks() {
+        var services = List.of("--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000",
+                "--perms", "0700", "--tmpfs", "/tmp/tmux-1000");
+        var fence = new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), Path.of("/srv/jclaw/workspace"),
+                List.of(Path.of("/srv/jclaw/data")), List.of(), 4242L);
+        var lock = new ProgramLock(List.of(present(Path.of("/run/user/1000/gdm/Xauthority")), present(Path.of("/tmp")),
+                new LockedPath(Path.of("/run/user/1000/bin/npx"), Shape.MISSING_FILE),
+                present(Path.of("/home/op/bin/server.js")), present(WORKSPACE.resolve("server.js"))),
+                List.of(Path.of("/run/user/1000/bin")), false);
+
+        assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
+                        "--bind", "/run/user/1000/bin", "/run/user/1000/bin",
+                        "--ro-bind", "/run/user/1000/gdm/Xauthority", "/run/user/1000/gdm/Xauthority",
+                        "--ro-bind", "/tmp", "/tmp",
+                        "--ro-bind", "/dev/null", "/run/user/1000/bin/npx",
+                        "--ro-bind", "/home/op/bin/server.js", "/home/op/bin/server.js",
+                        "--tmpfs", "/run/user", "--perms", "0700", "--dir", "/run/user/1000",
+                        "--perms", "0700", "--tmpfs", "/tmp/tmux-1000",
+                        "--ro-bind-try", "/srv/jclaw", "/srv/jclaw",
+                        "--bind", "/srv/jclaw/workspace", "/srv/jclaw/workspace",
+                        "--tmpfs", "/srv/jclaw/data",
+                        "--ro-bind", "/srv/jclaw/workspace/main/server.js", "/srv/jclaw/workspace/main/server.js"),
+                mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence.withPrograms(lock), null, false, services,
+                        List.of(), List.of())));
+    }
+
+    /** Workspaces in a folder the fence empties are bound back over it, and what the lock holds in them after that. */
+    @Test
+    void theLinuxArgvLocksAPathInWorkspacesThatAreInAFolderItEmpties() {
+        var workspaces = Path.of("/run/user/1000/jclaw/workspace");
+        var server = workspaces.resolve("main/server.js");
+        var fence = new HarnessSandbox.MainFence(List.of(), workspaces, List.of(), List.of(), 4242L);
+        var lock = new ProgramLock(List.of(present(server)), List.of(workspaces.resolve("main")), false);
+
+        assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "--tmpfs", "/run/user",
+                        "--bind", workspaces.toString(), workspaces.toString(),
+                        "--bind", workspaces + "/main", workspaces + "/main",
+                        "--ro-bind", server.toString(), server.toString()),
+                mounts(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), fence.withPrograms(lock), null, false,
+                        List.of("--tmpfs", "/run/user"), List.of(), List.of())));
     }
 
     /** What {@code argv} asks bwrap for: what comes ahead of the check of its mounts, which the command follows. */
@@ -2318,7 +2366,8 @@ class LoosenedServerProgramsTest extends UnitTest {
      */
     @Test
     void pinnedFoldersAndCookieFoldersAreBoundOutermostFirstTogether() {
-        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(SAMPLE), null, false,
+        var pins = new ProgramLock(List.of(), SAMPLE.pinned(), true);
+        var argv = HarnessSandbox.mainFenceLinuxArgv(List.of("true"), FENCE.withPrograms(pins), null, false,
                 List.of(), List.of(), List.of(Path.of("/home/op/.local/share"), Path.of("/srv/jclaw/workspace/main/.x")));
         assertEquals(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/",
                         "--bind", "/home/op/.local", "/home/op/.local",

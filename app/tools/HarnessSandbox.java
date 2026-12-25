@@ -2032,16 +2032,17 @@ public final class HarnessSandbox {
      * point: right after the root bind, or for one in the workspaces right after theirs, in one run with the folders
      * above the cookies, each ahead of those inside it, as a later bind of a folder above one would hide it; each must
      * be there already ({@link #makeMissingPinnedFolders}). A sealed one is bound read-only there, with each folder in it
-     * bound back writable right after ({@link SealedFolder}). Its locked paths are bound read-only after the readable
-     * paths, before the cookies and the attach socket: a missing file as {@code /dev/null}, and a missing folder as an
-     * empty read-only tmpfs, since bwrap resolves every bind's source before it makes anything (measured on bubblewrap
-     * 0.11.1).
+     * bound back writable right after ({@link SealedFolder}). Its locked paths are bound read-only, one outside the
+     * workspaces right after the pins there, so the services' folders are emptied over it, and one in the workspaces
+     * after the readable paths, before the cookies and the attach socket: a missing file as {@code /dev/null}, and a
+     * missing folder as an empty read-only tmpfs, since bwrap resolves every bind's source before it makes anything
+     * (measured on bubblewrap 0.11.1).
      *
      * @param attachSocket   JClaw's attach socket, with a listener holding it ({@link OwnAttachListener#own()}), or
      *                       null when this JVM has none: over a missing path bwrap would leave an empty file in the
      *                       shared {@code /tmp}
      * @param serviceMounts  {@link #mainFenceServiceMounts}, before the fence's own binds, so a JClaw folder beneath
-     *                       one is bound back
+     *                       one is bound back, and after what the lock binds outside the workspaces
      * @param displayCookies {@link #displayCookies}, files that exist, as for {@code attachSocket}
      * @param cookieFolders  {@link #renamableFolders} of {@code displayCookies}, outermost first
      */
@@ -2054,6 +2055,8 @@ public final class HarnessSandbox {
         var programs = fence.programs();
         refuseUnusableSeals(programs);
         pinOutermostFirst(out, cookieFolders, programs, p -> !p.startsWith(fence.writable()));
+        lock(out, programs, p -> !p.startsWith(fence.writable()));
+        // After the lock's binds, so each folder emptied here is empty whatever the lock binds in it or above it.
         out.addAll(serviceMounts);
         for (var p : fence.readOnly()) out.addAll(List.of("--ro-bind-try", p.toString(), p.toString()));
         out.addAll(List.of("--bind", fence.writable().toString(), fence.writable().toString()));
@@ -2070,12 +2073,17 @@ public final class HarnessSandbox {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) out.addAll(List.of("--bind", reopened.toString(), reopened.toString()));
         }
-        for (var l : programs.locked()) out.addAll(lockedMount(l));
+        lock(out, programs, p -> p.startsWith(fence.writable()));
         for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
         out.addAll(LockedMountCheck.ahead(out, programs, serviceMounts));
         out.addAll(argv);
         return inOwnUserNamespace(out);
+    }
+
+    /** Binds each path {@code programs} locks that is {@code among} those wanted here ({@link #lockedMount}). */
+    private static void lock(List<String> out, ProgramLock programs, Predicate<Path> among) {
+        for (var l : programs.locked()) if (among.test(l.path())) out.addAll(lockedMount(l));
     }
 
     /**

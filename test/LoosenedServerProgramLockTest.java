@@ -688,6 +688,76 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * A file in the runtime folder, which the fence empties, stays out of reach of the Main Agent's command where a
+     * loosened server's arguments name it, the display's cookie and any other file alike: the command starts and finds
+     * neither, and the server's program outside that folder is locked.
+     */
+    @Test
+    void aRuntimeFolderFileALoosenedServersArgumentNamesStaysHiddenFromTheMainAgentsCommand() throws Exception {
+        assumeLinuxSandbox();
+        var folder = inRuntimeFolder();
+        var cookie = Files.writeString(folder.resolve("Xauthority"), "cookie\n");
+        var notes = Files.writeString(folder.resolve("notes.txt"), "notes\n");
+        seed(Loosening.RUN_UNFENCED, script.toString(), List.of("-auth", cookie.toString(), "--config=" + notes), Map.of());
+
+        var out = HarnessSandbox.callWithDisplayEnvironmentForTest(Map.of("XAUTHORITY", cookie.toString()), "",
+                () -> run("echo started; (cat " + cookie + " || echo no cookie; cat " + notes + " || echo no notes; "
+                        + step("echo changed >> " + script) + ") 2>/dev/null"));
+
+        assertEquals("started\nno cookie\nno notes\nrefused", out.get("output").getAsString().strip(), out.toString());
+        assertEquals(ORIGINAL, Files.readString(script));
+        assertEquals("cookie\nnotes\n", Files.readString(cookie) + Files.readString(notes));
+    }
+
+    /**
+     * A loosened server kept in the runtime folder starts from there, while the Main Agent's command finds nothing at its
+     * path, and what the command writes there stays in a folder of its own.
+     */
+    @Test
+    void aLoosenedServerInTheRuntimeFolderStartsAndTheMainAgentsCommandReachesNoneOfIt() throws Exception {
+        assumeLinuxSandbox();
+        var server = executable(inRuntimeFolder().resolve("tool/bin/server"));
+        var row = seed(Loosening.RUN_UNFENCED, server.toString(), List.of(), Map.of());
+
+        var out = run("echo started; (cat " + server + " || echo no server; mkdir -p " + server.getParent()
+                + "; echo planted > " + server + "; cat " + server + ") 2>/dev/null");
+
+        assertEquals("started\nno server\nplanted", out.get("output").getAsString().strip(), out.toString());
+        assertEquals(ORIGINAL, Files.readString(server));
+        assumeTrue(Files.isExecutable(server), "the runtime folder is mounted noexec here, so no server starts from it");
+        assumeFalse(Files.isWritable(Path.of("/")), "a process that writes any folder, as root does, replaces every link");
+        assertEquals("serving", started(startOf(row)));
+    }
+
+    /**
+     * The runtime folder is empty to the Main Agent's command where a loosened server has the folder above it locked, as
+     * one whose cache that is does.
+     */
+    @Test
+    void theRuntimeFolderStaysEmptyToTheMainAgentsCommandWhereTheLockHoldsTheFolderAboveIt() throws Exception {
+        assumeLinuxSandbox();
+        var notes = Files.writeString(inRuntimeFolder().resolve("notes.txt"), "notes\n");
+        executable(root.resolve("uv/bin/uvx"));
+        seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp", script.toString()), Map.of("PATH",
+                root.resolve("uv/bin").toString(), "UV_CACHE_DIR", "/run", "XDG_DATA_HOME", root.resolve("data").toString(),
+                "XDG_CONFIG_HOME", root.resolve("config").toString()));
+        assertTrue(LoosenedServerPrograms.current().covers(Path.of("/run")), "the lock holds /run");
+
+        var out = run("echo started; (cat " + notes + " || echo no notes; " + step("echo changed >> " + script)
+                + ") 2>/dev/null");
+
+        assertEquals("started\nno notes\nrefused", out.get("output").getAsString().strip(), out.toString());
+        assertEquals("notes\n", Files.readString(notes));
+    }
+
+    /** A folder of the test's own in the runtime folder the fence empties for JClaw's user: for root, {@code /run} itself. */
+    private Path inRuntimeFolder() throws IOException {
+        var runtime = Path.of(HarnessSandbox.uid() == 0 ? "/run" : "/run/user/" + HarnessSandbox.uid());
+        assumeTrue(Files.isWritable(runtime), "this user has no runtime folder here: " + runtime);
+        return remember(Files.createTempDirectory(runtime, "jf1495-"));
+    }
+
+    /**
      * A home folder reached through a relative link, as {@code /home} is where it leads to {@code var/home}, leaves a
      * confined command starting while a server's program in its workspace is locked, and the home it sees empty.
      */
