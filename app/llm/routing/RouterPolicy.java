@@ -120,6 +120,12 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
                 DEFAULT_JEV_MIN_CONFIDENCE);
     }
 
+    /** Whether {@code target} is on any class's list, so the router could pick it. */
+    public boolean lists(RouteDecision.Target target) {
+        var candidate = new Candidate(target.provider(), target.modelId());
+        return classes.values().stream().anyMatch(listed -> listed.contains(candidate));
+    }
+
     public static String modelsKey(TaskClass taskClass) {
         return PREFIX + taskClass.id() + MODELS_SUFFIX;
     }

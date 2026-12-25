@@ -116,7 +116,7 @@ public final class TurnRouting {
 
     public static ModelRouter.RouteRequest routeRequest(PriorTurn prior, String userMessage,
                                                         @Nullable List<AttachmentService.Input> attachments) {
-        // A turn cannot switch models part way, so pictures a tool took last turn ask for vision for this one.
+        // A turn leaves its model only when that model fails, so pictures a tool took last turn ask for vision for this one.
         var needsVision = hasKind(attachments, MessageAttachment.KIND_IMAGE) || prior.toolImages();
         return new ModelRouter.RouteRequest(userMessage, prior.taskClass(), prior.target(),
                 prior.toolCalls(), prior.promptTokens() + userMessage.length() / 4,

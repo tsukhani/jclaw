@@ -1,4 +1,6 @@
 import agents.AgentRunner;
+import agents.CompactionGate;
+import agents.ContextWindowManager;
 import agents.CurrentTimeInjector;
 import agents.ToolImages;
 import agents.ToolRegistry;
@@ -13,8 +15,14 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import llm.LlmProvider;
 import llm.LlmResilience;
+import llm.LlmTypes;
 import llm.ProviderRegistry;
+import llm.ReportedWindows;
+import llm.TokenUsageEstimator;
+import llm.routing.ModelRouter;
+import llm.routing.RouterPolicy;
 import llm.routing.SubscriptionUsage;
+import llm.routing.TaskClass;
 import mcp.CallToolResult;
 import mcp.McpAllowlist;
 import mcp.McpGrants;
@@ -105,6 +113,11 @@ class ToolImageTurnTest extends UnitTest {
     private static final String CONTEXT_REFUSAL = """
             {"error":{"message":"This model's maximum context length is 100000 tokens. However, your messages \
             resulted in 100500 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}""";
+    /** llama.cpp's refusal, whose counts leave the request a small share of itself: too little for a large picture. */
+    private static final String SMALL_WINDOW_REFUSAL = """
+            {"error":{"code":400,"message":"the request exceeds the available context size, try increasing it",\
+            "type":"exceed_context_size_error","n_prompt_tokens":20000,"n_ctx":8000}}""";
+    private static final String AUDIO_REFUSAL = "invalid audio format, only mp3/flac/m4a/wav/ogg are supported";
     private static final String PROVIDER_ERROR_REPLY =
             "I'm sorry, I encountered an error communicating with the AI provider. Please try again.";
     private static final String CLOSING = "Took one picture; nothing is left.";
@@ -151,6 +164,7 @@ class ToolImageTurnTest extends UnitTest {
     private byte[] png;
     /** What the MCP tool returns: one text part and one PNG unless a test sets another result. */
     private volatile String mcpResult;
+    private volatile String textResult = "ok";
     private String priorCaptionProvider;
 
     @BeforeEach
@@ -201,7 +215,9 @@ class ToolImageTurnTest extends UnitTest {
                 }
                 CircuitBreakers.remove(LlmResilience.breakerName(name));
                 SubscriptionUsage.clearForTest(name);
+                ReportedWindows.forget(name);
             }
+            for (var taskClass : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(taskClass));
             ProviderRegistry.refresh();
             conversations.forEach(ConversationQueue::forgetForTest);
             Tx.run(() -> McpAllowlist.unregister(server));
@@ -1230,6 +1246,98 @@ class ToolImageTurnTest extends UnitTest {
 
     @ParameterizedTest
     @EnumSource(Engine.class)
+    void aRoutersNextModelWithVisionAskedAfterAToolRoundGetsTheUploadAndTheToolImageAsPixels(Engine engine) {
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), json(reply("Both seen."))));
+        var convo = seedRoutedConversation(blindProvider, provider);
+        var picture = seedPicture(convo);
+
+        assertEquals("Both seen.", engine.reply(this, convo));
+
+        assertEquals(3, bodies.size());
+        assertEquals(0, imageParts(bodies.get(1)), "precondition: the first model got both as text");
+        assertBothAsPixels(convo, picture, bodies.get(2));
+        assertEquals(roles(bodies.get(1)), roles(bodies.get(2)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aFallbackWithVisionGetsTheUploadOfAnAgentWithVisionOffAsItsCaption(Engine engine) {
+        assertAModelWithVisionTakingOverGetsTheCaption(engine, seedConversation(blindProvider, provider));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRoutersNextModelWithVisionGetsTheUploadOfAnAgentWithVisionOffAsItsCaption(Engine engine) {
+        assertAModelWithVisionTakingOverGetsTheCaption(engine, seedRoutedConversation(blindProvider, provider));
+    }
+
+    private void assertAModelWithVisionTakingOverGetsTheCaption(Engine engine, Conversation seeded) {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(reply("A bicycle."))));
+        var convo = switched(seeded, false, true);
+        var picture = seedPicture(convo);
+
+        assertEquals("A bicycle.", engine.reply(this, convo));
+
+        assertEquals(2, bodies.size());
+        var sent = messages(bodies.get(1));
+        assertEquals(pictureAsCaption(picture), sent.get(pictureIndex(sent)));
+        assertEquals(0, imageParts(bodies.get(1)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRecordingOnlyTheFallbackHeardAndRefusedGoesToBothAsItsTranscriptFromThenOn(Engine engine) {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), status(400, AUDIO_REFUSAL), status(400, PRIMARY_DOWN),
+                json(reply("At noon."))));
+        var convo = seedConversation(blindProvider, registered("-hearing", AUDIO));
+        var recording = seedRecording(convo, TRANSCRIPT);
+
+        assertEquals("At noon.", engine.reply(this, convo));
+
+        assertEquals(List.of(false, true, false, false), bodies.stream().map(b -> b.contains("input_audio")).toList(),
+                "the primary, the fallback with the audio it refused, then both again without it");
+        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
+        var last = messages(bodies.get(3));
+        assertEquals(recordingAsTranscript(recording), last.get(questionIndex(last, RECORDING_QUESTION)));
+    }
+
+    /** The primary was sent a note in the recording's place, so its missing transcript ends no turn. */
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRecordingWithNoTranscriptOnlyTheFallbackHeardAndRefusedGoesToBothAsItsNote(Engine engine) {
+        script.addAll(List.of(status(400, PRIMARY_DOWN), status(400, AUDIO_REFUSAL), status(400, PRIMARY_DOWN),
+                json(reply("I could not hear it."))));
+        var convo = seedConversation(blindProvider, registered("-hearing", AUDIO));
+        seedRecording(convo, null);
+
+        assertEquals("I could not hear it.", engine.reply(this, convo));
+
+        assertEquals(List.of(false, true, false, false), bodies.stream().map(b -> b.contains("input_audio")).toList());
+        assertEquals(messages(bodies.get(0)), messages(bodies.get(2)));
+        assertEquals(messages(bodies.get(0)), messages(bodies.get(3)));
+    }
+
+    /**
+     * After the fallback refused the request for its length, it is sent the turn's 3,136-token picture as text. That says
+     * nothing of the turn's own model, whose request had room for it.
+     */
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aPictureTheFallbackHasNoRoomForStaysPixelsForTheTurnsOwnModel(Engine engine) throws IOException {
+        mcpResult = imageResult(png(1568, 1568));
+        script.addAll(List.of(json(snapCall()), status(400, PRIMARY_DOWN), rawStatus(400, SMALL_WINDOW_REFUSAL),
+                status(400, PRIMARY_DOWN), json(toolCall(TEXT_TOOL, "{}")), json(reply("Something square."))));
+        var convo = seedConversation(provider, registered("-fallback", VISION));
+        seedExchange(convo);
+
+        assertEquals("Something square.", engine.reply(this, convo));
+
+        assertEquals(List.of(0, 1, 1, 1, 0, 1), bodies.stream().map(ToolImageTurnTest::imageParts).toList(),
+                "the snap; the primary, then the fallback; both again, the fallback with the caption; then the primary");
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
     void aPictureOnlyTheFallbackTookAndRefusedGoesToBothAsItsCaptionFromThenOn(Engine engine) {
         script.addAll(List.of(status(400, PRIMARY_DOWN), status(400, IMAGE_REFUSAL), status(400, PRIMARY_DOWN),
                 json(reply("A bicycle."))));
@@ -1312,6 +1420,60 @@ class ToolImageTurnTest extends UnitTest {
 
         assertEquals(List.of(true, false), bodies.stream().map(b -> b.contains("An earlier answer.")).toList());
         assertEquals(List.of(true, true), bodies.stream().map(b -> b.contains(ASK)).toList());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aSmallerFallbacksWindowLeavesRoomForWhatTheTurnsToolsReturned(Engine engine) {
+        textResult = "The harbor log for the week. ".repeat(200);
+        assertTheEarlierExchangeIsLeftOutOnce(engine, toolCall(TEXT_TOOL, "{}"));
+    }
+
+    /** The nudge after a cut-off call follows the request, so it takes room the history would have. */
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aSmallerFallbacksWindowLeavesRoomForTheNudgeAfterItsRequest(Engine engine) {
+        assertTheEarlierExchangeIsLeftOutOnce(engine,
+                toolCall(TEXT_TOOL, "{}").replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"length\""));
+    }
+
+    /**
+     * The fallback's window just holds the conversation and the turn's question, so its first request carries them all
+     * and, once {@code first}, its reply to it, has added to the turn, its second leaves the earlier exchange out.
+     */
+    private void assertTheEarlierExchangeIsLeftOutOnce(Engine engine, String first) {
+        var small = provider + "-small";
+        script.addAll(List.of(status(400, PRIMARY_DOWN), json(first), status(400, PRIMARY_DOWN), json(reply("Seen."))));
+        var convo = seedConversation(provider, small);
+        seedExchange(convo);
+        register(small, windowJustHolding(convo, small), 1000, "");
+
+        assertEquals("Seen.", withoutCompaction(() -> engine.reply(this, convo)));
+
+        assertEquals(4, bodies.size());
+        assertEquals(messages(bodies.get(0)), messages(bodies.get(1)), "the whole conversation");
+        var expected = messages(bodies.get(2)).deepCopy();
+        for (var earlier : List.of(EARLIER_ANSWER, EARLIER_QUESTION)) {
+            var message = expected.remove(earlier.equals(EARLIER_ANSWER) ? 2 : 1).getAsJsonObject();
+            assertEquals(earlier.strip(), message.get("content").getAsString().strip());
+        }
+        var system = expected.get(0).getAsJsonObject();
+        system.addProperty("content", system.get("content").getAsString() + "\n\n[2 earlier messages of this conversation "
+                + "are left out of this request to fit the model's context window. They are still stored.]");
+        assertEquals(expected, messages(bodies.get(3)));
+    }
+
+    /**
+     * A context window that holds {@code convo} and the turn's question on {@code name}'s model with 20 tokens to spare,
+     * beside the 4,096 the trim keeps for the reply.
+     */
+    private static int windowJustHolding(Conversation convo, String name) {
+        var next = CompactionGate.nextTurnRequest(convo.agent, convo.id);
+        assertNotNull(next);
+        var asked = new ArrayList<>(next.messages());
+        asked.add(LlmTypes.ChatMessage.user(ASK));
+        return ContextWindowManager.adjustedPromptTokens(name, MODEL,
+                TokenUsageEstimator.estimateChatRequest(MODEL, asked, next.tools())) + 20 + 4096;
     }
 
     /** {@code body} with no history long enough to be worth a summary, so only the trim shortens a request. */
@@ -1609,11 +1771,15 @@ class ToolImageTurnTest extends UnitTest {
         var index = questionIndex(primary, RECORDING_QUESTION);
         assertEquals(recordingAsAudio(recording), primary.get(index));
         var expected = primary.deepCopy();
-        expected.set(index, userParts(RECORDING_QUESTION + "\n\n[Voice note transcription: " + TRANSCRIPT
-                + " (the audio file \"note.mp3\" is in your workspace at \"" + recording.path() + "\" — manage it with "
-                + "the documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]", null));
+        expected.set(index, recordingAsTranscript(recording));
         assertEquals(expected, messages(bodies.get(1)));
         assertFalse(bodies.get(1).contains("input_audio"), bodies.get(1));
+    }
+
+    private static JsonObject recordingAsTranscript(Recording recording) {
+        return userParts(RECORDING_QUESTION + "\n\n[Voice note transcription: " + TRANSCRIPT
+                + " (the audio file \"note.mp3\" is in your workspace at \"" + recording.path() + "\" — manage it with "
+                + "the documents/filesystem tools, or use diarize_audio to identify speakers or enroll this voice)]", null);
     }
 
     private static JsonObject recordingAsAudio(Recording recording) {
@@ -1901,11 +2067,22 @@ class ToolImageTurnTest extends UnitTest {
         return seedConversation(agentProvider, fallbackProvider, null);
     }
 
+    /** A conversation of a router agent whose router lists {@code first}, then {@code next}, for every class of task. */
+    private Conversation seedRoutedConversation(String first, String next) {
+        for (var taskClass : TaskClass.values()) {
+            ConfigService.set(RouterPolicy.modelsKey(taskClass),
+                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
+                            .formatted(first, MODEL, next, MODEL));
+        }
+        return seedConversation(ModelRouter.PROVIDER);
+    }
+
     private Conversation seedConversation(String agentProvider, String fallbackProvider, @Nullable String thinkingMode) {
         var agentName = "jf828-" + UUID.randomUUID().toString().substring(0, 8);
         agentNames.add(agentName);
         var convo = Tx.run(() -> {
-            var agent = AgentService.create(agentName, agentProvider, MODEL, null, null, false);
+            var agent = AgentService.create(agentName, agentProvider,
+                    ModelRouter.PROVIDER.equals(agentProvider) ? ModelRouter.MODEL_ID : MODEL, null, null, false);
             agentIds.add(agent.id);
             agent.thinkingMode = thinkingMode;
             if (fallbackProvider != null) {
@@ -2209,7 +2386,7 @@ class ToolImageTurnTest extends UnitTest {
         });
     }
 
-    private static ToolRegistry.Tool textTool() {
+    private ToolRegistry.Tool textTool() {
         return new ToolRegistry.Tool() {
             @Override public String name() { return TEXT_TOOL; }
             @Override public String description() { return "Answers with text."; }
@@ -2217,7 +2394,7 @@ class ToolImageTurnTest extends UnitTest {
                 return Map.of("type", "object", "properties", Map.of());
             }
             @Override public String execute(String argsJson, Agent agent) {
-                return "ok";
+                return textResult;
             }
         };
     }

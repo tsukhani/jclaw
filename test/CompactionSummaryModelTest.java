@@ -5,8 +5,10 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
+import llm.LlmProvider;
 import llm.LlmResilience;
 import llm.LlmTypes.ChatMessage;
+import llm.LlmTypes.Usage;
 import llm.ProviderRegistry;
 import llm.TokenUsageEstimator;
 import llm.routing.ModelRouter;
@@ -42,6 +44,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -217,6 +220,38 @@ class CompactionSummaryModelTest extends TransactionalUnitTest {
         assertEquals("turn 0", content(sent, 1));
         assertEquals("user", roles(sent).getLast());
         assertTrue(content(sent, sent.size() - 1).contains(SUMMARY_SECTION), "the instruction comes last");
+    }
+
+    // ─── After a routed turn's reply ────────────────────────────────────
+
+    /** The agent's own compaction model fails, so the summary goes to the turn's: the one it ended on, not began on. */
+    @Test
+    void theSummaryAfterARoutedTurnHandedToItsNextModelIsWrittenByThatModel() {
+        configure(1_000_000);
+        ConfigService.set(SessionCompactor.TRIGGER_TOKENS_KEY, "1000");
+        statuses.put(b, 400);
+        var agent = routerAgent();
+        agent.compactionProvider = b;
+        agent.compactionModel = b + "-model";
+        agent.save();
+        var conv = ConversationService.create(agent, "web", "u-jf946-after");
+        seed(conv, 25, i -> "turn " + i + bigText(200));
+        commit();
+        var usage = new LlmProvider.TurnUsage();
+        usage.addRound(LlmProvider.StreamAccumulator.builder().usage(new Usage(6_000, 10, 6_010, 0, 0, 0)).build());
+        var decision = new RouteDecision(TaskClass.CODING, TaskClass.CODING.defaultEffort(), new Target(a, a + "-model"),
+                new Target(c, c + "-model"), List.of("test"), List.of(), false, false, false, null);
+
+        RoutedTurn.callWith(decision, conv, () -> {
+            Objects.requireNonNull(RoutedTurn.current(conv)).promoteTo(new Target(c, c + "-model"));
+            CompactionGate.afterReply(agent, conv, ProviderRegistry.get(c), usage);
+            return null;
+        });
+
+        AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(c + "/" + c + "-model"), storedModels(conv.id)));
+        assertEquals(List.of(b + "-model"), models(b));
+        assertEquals(List.of(c + "-model"), models(c));
+        assertEquals(List.of(), models(a));
     }
 
     // ─── /compact ────────────────────────────────────────────────────────

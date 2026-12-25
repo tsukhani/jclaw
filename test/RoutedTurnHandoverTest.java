@@ -1,5 +1,7 @@
 import agents.AgentRunner;
+import agents.RunCancelledException;
 import agents.ToolRegistry;
+import agents.TurnCancellation;
 import agents.TurnOutcome;
 import agents.TurnOwnership;
 import com.google.gson.JsonElement;
@@ -20,17 +22,22 @@ import models.Agent;
 import models.Conversation;
 import models.Message;
 import models.MessageRole;
+import models.SubagentRun;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 import utils.CircuitBreakers;
 import utils.HttpFactories;
@@ -44,8 +51,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -55,6 +64,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -70,16 +80,22 @@ class RoutedTurnHandoverTest extends UnitTest {
     private static final String ASK = "hello there";
     private static final String REFUSAL = "{\"error\":{\"message\":\"this model uses extra usage only\"}}";
 
-    /** A model of these tests: its output limit and the one reasoning effort it offers. */
+    /** A model of these tests: its output limit, the one reasoning effort it offers, its window and its prices. */
     private enum Who {
-        FIRST(4096, "low"), NEXT(3000, "medium"), OWN(2000, "high");
+        FIRST(4096, "low", 100_000, 1, 2), NEXT(3000, "medium", 90_000, 3, 4), OWN(2000, "high", 80_000, 5, 6);
 
         private final int maxTokens;
         private final String effort;
+        private final int contextWindow;
+        private final double promptPrice;
+        private final double completionPrice;
 
-        Who(int maxTokens, String effort) {
+        Who(int maxTokens, String effort, int contextWindow, double promptPrice, double completionPrice) {
             this.maxTokens = maxTokens;
             this.effort = effort;
+            this.contextWindow = contextWindow;
+            this.promptPrice = promptPrice;
+            this.completionPrice = completionPrice;
         }
 
         /** What a call to this model looks like in {@link #calls}. */
@@ -119,10 +135,14 @@ class RoutedTurnHandoverTest extends UnitTest {
         }
 
         static TurnOutcome outcome(Conversation convo, boolean reader) {
-            var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { }, _ -> { },
+            return outcome(convo, reader, new AtomicBoolean(), _ -> { });
+        }
+
+        static TurnOutcome outcome(Conversation convo, boolean reader, AtomicBoolean stop, Consumer<String> onStatus) {
+            var callbacks = new AgentRunner.StreamingCallbacks(_ -> { }, _ -> { }, _ -> { }, onStatus, _ -> { }, _ -> { },
                     _ -> { }, () -> { });
             return AgentRunner.runStreamingOnCallerThread(convo.agent, convo, ASK, null,
-                    new TurnOwnership.Acquire(new AtomicBoolean(), false), callbacks, reader, null);
+                    new TurnOwnership.Acquire(stop, false), callbacks, reader, null);
         }
 
         /** What {@link #ask} returns for a turn that ended in a provider's {@link #REFUSAL}. */
@@ -157,11 +177,7 @@ class RoutedTurnHandoverTest extends UnitTest {
             server.createContext("/" + who, exchange -> answer(who, exchange));
             register(who, "");
         }
-        for (var taskClass : TaskClass.values()) {
-            ConfigService.set(RouterPolicy.modelsKey(taskClass),
-                    "[{\"provider\":\"%s\",\"model\":\"%s\"},{\"provider\":\"%s\",\"model\":\"%s\"}]"
-                            .formatted(provider(Who.FIRST), MODEL, provider(Who.NEXT), MODEL));
-        }
+        routeTo(Who.FIRST, Who.NEXT);
         server.start();
         refreshProviders();
     }
@@ -172,6 +188,7 @@ class RoutedTurnHandoverTest extends UnitTest {
             server.stop(0);
             serverThreads.shutdownNow();
             for (var taskClass : TaskClass.values()) ConfigService.delete(RouterPolicy.modelsKey(taskClass));
+            ConfigService.delete(RouterPolicy.SPECULATE);
             for (var who : Who.values()) {
                 for (var suffix : List.of(".baseUrl", ".apiKey", ".models", ProviderType.KEY_SUFFIX)) {
                     ConfigService.delete("provider." + provider(who) + suffix);
@@ -201,7 +218,23 @@ class RoutedTurnHandoverTest extends UnitTest {
         assertEquals(provider(Who.OWN), usage.get("modelProvider").getAsString(), usage::toString);
         assertEquals(1, usage.get("calls").getAsInt(), usage::toString);
         assertFalse(usage.has("failover"), usage::toString);
+        assertPricedAs(Who.OWN, usage);
+        assertEquals(Who.OWN.contextWindow, usage.get("contextWindow").getAsInt(), usage::toString);
         assertRouteEndedOn(Who.OWN, usage);
+        assertBenched(Who.FIRST, Who.NEXT);
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aTurnWhoseRouterListsOneModelIsHandedStraightToTheAgentsOwnFallback(Engine engine) {
+        routeTo(Who.FIRST);
+        scripts.get(Who.FIRST).add(refused());
+        var convo = seedConversation(Who.OWN, MODEL);
+
+        assertEquals("from OWN", engine.ask(convo));
+
+        assertEquals(List.of(Who.FIRST.call(), Who.OWN.call()), calls);
+        assertRouteEndedOn(Who.OWN, lastUsage(convo));
     }
 
     @ParameterizedTest
@@ -221,7 +254,11 @@ class RoutedTurnHandoverTest extends UnitTest {
         var failover = usage.getAsJsonObject("failover");
         assertEquals(provider(Who.OWN), failover.get("provider").getAsString(), usage::toString);
         assertEquals(2, failover.get("calls").getAsInt(), usage::toString);
+        assertPricedAs(Who.FIRST, usage);
+        assertEquals(Who.FIRST.contextWindow, usage.get("contextWindow").getAsInt(), usage::toString);
+        assertPricedAs(Who.OWN, failover);
         assertRouteEndedOn(Who.OWN, usage);
+        assertBenched(Who.FIRST, Who.NEXT);
     }
 
     @ParameterizedTest
@@ -355,6 +392,43 @@ class RoutedTurnHandoverTest extends UnitTest {
                 providersOf(Engine.outcome(convo, reader).failure()));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theChatHearsOfEachModelAStreamedTurnIsHandedTo(boolean reader) {
+        scripts.get(Who.FIRST).add(refused());
+        scripts.get(Who.NEXT).add(refused());
+        var convo = seedConversation(Who.OWN, MODEL);
+        var frames = new CopyOnWriteArrayList<JsonObject>();
+
+        Engine.outcome(convo, reader, new AtomicBoolean(), frame -> {
+            if (frame.startsWith("{")) frames.add(json(frame).getAsJsonObject());
+        });
+
+        assertEquals(List.of(provider(Who.FIRST) + " low false", provider(Who.NEXT) + " medium true",
+                        provider(Who.OWN) + " high true"),
+                frames.stream().filter(f -> f.has("route")).map(f -> f.getAsJsonObject("route"))
+                        .map(r -> r.get("provider").getAsString() + " " + r.get("thinkingMode").getAsString() + " "
+                                + (r.has("failover") && r.get("failover").getAsBoolean()))
+                        .toList());
+    }
+
+    /** A turn after one the agent's own fallback answered: the router lists that model for nothing. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theTurnAfterOneOnTheAgentsOwnFallbackStartsNoCallOnIt(boolean reader) {
+        ConfigService.set(RouterPolicy.SPECULATE, RouterPolicy.Speculation.ALL.id());
+        scripts.get(Who.FIRST).add(unavailable());
+        scripts.get(Who.NEXT).add(unavailable());
+        var convo = seedConversation(Who.OWN, MODEL);
+        assertEquals("from OWN", Engine.outcome(convo, reader).reply(), "test precondition: the fallback answered");
+        calls.clear();
+
+        assertEquals("from FIRST", Engine.outcome(convo, reader).reply());
+
+        assertEquals(List.of(Who.FIRST.call()), calls);
+        assertFalse(lastUsage(convo).has("discarded"));
+    }
+
     /** The provider of {@code failure} and of each failure it carries, one behind the other. */
     private static List<String> providersOf(@Nullable Throwable failure) {
         var providers = new ArrayList<String>();
@@ -383,10 +457,172 @@ class RoutedTurnHandoverTest extends UnitTest {
                 + " could not be built, so it is not asked: no history"), handoverWarnings(events));
     }
 
-    /** {@code body} with every build of a request for {@code who} failing. */
+    // --- a request refused as longer than the context window ---
+
+    @ParameterizedTest
+    @MethodSource("enginesInTheFirstRoundAndAfterAToolRound")
+    void aRequestRefusedForItsLengthGoesToTheNextModelWithNothingLeftOut(Engine engine, int toolRounds) {
+        scripts.get(Who.FIRST).addAll(afterToolRounds(toolRounds, refusedForLength()));
+        var convo = withHistory(seedConversation(null, null));
+
+        assertEquals("from NEXT", engine.ask(convo));
+
+        assertEquals(afterToolRounds(toolRounds, Who.FIRST.call(), Who.FIRST.call(), Who.NEXT.call()), calls);
+        assertEquals(messages(bodies.get(Who.FIRST).getLast()), messages(bodies.get(Who.NEXT).getFirst()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("enginesInTheFirstRoundAndAfterAToolRound")
+    void aRequestRefusedForItsLengthIsResentShorterWhenTheNextModelsCannotBeBuilt(Engine engine, int toolRounds) {
+        scripts.get(Who.FIRST).addAll(afterToolRounds(toolRounds, refusedForLength()));
+        var convo = withHistory(seedConversation(null, null));
+
+        assertEquals("from FIRST", failingBuildsFor(Who.NEXT, () -> engine.ask(convo)));
+
+        assertEquals(afterToolRounds(toolRounds, Who.FIRST.call(), Who.FIRST.call(), Who.FIRST.call()), calls);
+        assertResentShorter(bodies.get(Who.FIRST));
+    }
+
+    @ParameterizedTest
+    @MethodSource("enginesInTheFirstRoundAndAfterAToolRound")
+    void aRequestRefusedForItsLengthWithNothingToLeaveOutIsOfferedToTheNextModelOnce(Engine engine, int toolRounds) {
+        scripts.get(Who.FIRST).addAll(afterToolRounds(toolRounds, refusedForLength()));
+        var convo = seedConversation(null, null);
+
+        var events = failingBuildsFor(Who.NEXT, () -> EventLogger.captureForTest(() -> engine.ask(convo)));
+
+        assertEquals(afterToolRounds(toolRounds, Who.FIRST.call(), Who.FIRST.call()), calls);
+        assertEquals(2, handoverWarnings(events).size(), () -> handoverWarnings(events).toString());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aModelTheTurnIsHandedToGetsAShorterResendOfItsOwn(Engine engine) {
+        scripts.get(Who.FIRST).addAll(List.of(refusedForLength(), toolCall(), refused()));
+        scripts.get(Who.NEXT).add(refusedForLength());
+        var convo = withHistory(seedConversation(null, null));
+
+        assertEquals("from NEXT", failingBuildsFor(Who.NEXT, 1, () -> engine.ask(convo)));
+
+        assertEquals(List.of(Who.FIRST.call(), Who.FIRST.call(), Who.FIRST.call(), Who.NEXT.call(), Who.NEXT.call()), calls,
+                "the first model used its own resend before the turn was handed on");
+        assertResentShorter(bodies.get(Who.NEXT));
+    }
+
+    /** The last two of {@code requests}: the second is the first with its oldest messages left out, and says so. */
+    private static void assertResentShorter(List<JsonObject> requests) {
+        var refused = messages(requests.get(requests.size() - 2));
+        var resent = messages(requests.getLast());
+        int leftOut = refused.size() - resent.size();
+        assertTrue(leftOut > 0, () -> resent.size() + " of " + refused.size() + " messages resent");
+        assertEquals(refused.subList(1 + leftOut, refused.size()), resent.subList(1, resent.size()));
+        assertEquals(refused.getFirst().getAsJsonObject().get("content").getAsString() + "\n\n[" + leftOut
+                + (leftOut == 1 ? " earlier message of this conversation is" : " earlier messages of this conversation are")
+                + " left out of this request to fit the model's context window. "
+                + (leftOut == 1 ? "It is" : "They are") + " still stored.]",
+                resent.getFirst().getAsJsonObject().get("content").getAsString());
+    }
+
+    private static Stream<Arguments> enginesInTheFirstRoundAndAfterAToolRound() {
+        return Arrays.stream(Engine.values()).flatMap(e -> Stream.of(Arguments.of(e, 0), Arguments.of(e, 1)));
+    }
+
+    /** The first model's script: {@code toolRounds} tool calls, then {@code failure}. */
+    private static List<Responder> afterToolRounds(int toolRounds, Responder failure) {
+        return Stream.concat(Stream.generate(RoutedTurnHandoverTest::toolCall).limit(toolRounds), Stream.of(failure)).toList();
+    }
+
+    /** The calls of a turn: {@code toolCall} once for each of its {@code toolRounds}, then {@code rest}. */
+    private static List<String> afterToolRounds(int toolRounds, String toolCall, String... rest) {
+        return Stream.concat(Stream.generate(() -> toolCall).limit(toolRounds), Arrays.stream(rest)).toList();
+    }
+
+    // --- a stop or a kill while the next model's request is built ---
+
+    @ParameterizedTest
+    @MethodSource("whereAStreamedTurnIsHandedOn")
+    void aStopWhileTheNextModelsRequestIsBuiltSendsItNothing(boolean reader, List<Responder> first) {
+        scripts.get(Who.FIRST).addAll(first);
+        var convo = seedConversation(null, null);
+        var stop = new AtomicBoolean();
+
+        var outcome = duringTheBuildFor(Who.NEXT, () -> TurnCancellation.cancel(stop),
+                () -> Engine.outcome(convo, reader, stop, _ -> { }));
+
+        assertEquals(TurnOutcome.Status.STOPPED, outcome.status());
+        assertEquals(first.size(), bodies.get(Who.FIRST).size());
+        assertNeverAsked(Who.NEXT);
+    }
+
+    private static Stream<Arguments> whereAStreamedTurnIsHandedOn() {
+        return Stream.of(Named.of("in the first round", List.of(refused())),
+                        Named.of("after a tool round", List.of(toolCall(), refused())),
+                        Named.of("for an empty reply after a tool round", List.of(toolCall(), reply(""), reply(""))))
+                .flatMap(place -> Stream.of(Arguments.of(true, place), Arguments.of(false, place)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRunKilledWhileTheNextModelsRequestIsBuiltEndsThere(Engine engine) {
+        assertARunKilledDuringTheBuildEndsThere(engine, refused());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Engine.class)
+    void aRunKilledWhileTheRequestTheFirstModelFoundTooLongIsBuiltForTheNextEndsThere(Engine engine) {
+        assertARunKilledDuringTheBuildEndsThere(engine, refusedForLength());
+    }
+
+    private void assertARunKilledDuringTheBuildEndsThere(Engine engine, Responder failure) {
+        scripts.get(Who.FIRST).add(failure);
+        var convo = seedConversation(null, null);
+        var runId = seedRunningRunIn(convo);
+        SubagentRegistry.register(runId, new CompletableFuture<Void>());
+        try {
+            var end = duringTheBuildFor(Who.NEXT, () -> SubagentRegistry.requestStop(runId),
+                    () -> SubagentRegistry.callAsRun(runId, () -> endOf(engine, convo)));
+
+            assertEquals("failed: Subagent run " + runId + " canceled by operator", end);
+            assertNeverAsked(Who.NEXT);
+        } finally {
+            SubagentRegistry.unregister(runId);
+        }
+    }
+
+    /** {@link Engine#ask}'s answer, a kill the sync engine throws told as the streamed one tells it. */
+    private static String endOf(Engine engine, Conversation convo) {
+        try {
+            return engine.ask(convo);
+        } catch (RunCancelledException kill) {
+            return "failed: " + kill.getMessage();
+        }
+    }
+
+    /**
+     * No call on {@code who} was started. A provider's breaker is made as its first call begins, on the turn's thread,
+     * while the server may miss a call a stop ends at once.
+     */
+    private void assertNeverAsked(Who who) {
+        assertEquals(Optional.empty(), CircuitBreakers.find(LlmResilience.breakerName(provider(who))));
+        assertEquals(List.of(), bodies.get(who));
+    }
+
     private <T> T failingBuildsFor(Who who, Supplier<T> body) {
+        return failingBuildsFor(who, Integer.MAX_VALUE, body);
+    }
+
+    /** {@code body} with the first {@code failing} builds of a request for {@code who} failing. */
+    private <T> T failingBuildsFor(Who who, int failing, Supplier<T> body) {
+        var builds = new AtomicInteger();
+        return duringTheBuildFor(who, () -> {
+            if (builds.getAndIncrement() < failing) throw new IllegalStateException("no history");
+        }, body);
+    }
+
+    /** {@code body} with {@code event} run as each request for {@code who} is about to be built. */
+    private <T> T duringTheBuildFor(Who who, Runnable event, Supplier<T> body) {
         var removal = LlmProvider.Fallback.observeRequestBuildsForTest(fallback -> {
-            if (fallback.provider().config().name().equals(provider(who))) throw new IllegalStateException("no history");
+            if (fallback.provider().config().name().equals(provider(who))) event.run();
         });
         try {
             return body.get();
@@ -444,6 +680,56 @@ class RoutedTurnHandoverTest extends UnitTest {
         refreshProviders();
     }
 
+    /** Every task class's list: {@code models}, in that order. */
+    private void routeTo(Who... models) {
+        var listed = Arrays.stream(models)
+                .map(who -> "{\"provider\":\"%s\",\"model\":\"%s\"}".formatted(provider(who), MODEL))
+                .collect(Collectors.joining(",", "[", "]"));
+        for (var taskClass : TaskClass.values()) ConfigService.set(RouterPolicy.modelsKey(taskClass), listed);
+    }
+
+    /** {@code convo} with six earlier exchanges, far more than a refusal for length needs left out. */
+    private static Conversation withHistory(Conversation convo) {
+        Tx.run(() -> {
+            Conversation stored = Conversation.findById(convo.id);
+            for (var number : List.of("one", "two", "three", "four", "five", "six")) {
+                ConversationService.appendUserMessage(stored, "question " + number + " " + "word ".repeat(400));
+                ConversationService.appendAssistantMessage(stored, "answer " + number + " " + "word ".repeat(400), null);
+            }
+        });
+        return convo;
+    }
+
+    private Long seedRunningRunIn(Conversation child) {
+        return Tx.run(() -> {
+            var parent = AgentService.create(prefix + "-parent", provider(Who.FIRST), MODEL, null, null, false);
+            var run = new SubagentRun();
+            run.parentAgent = parent;
+            run.childAgent = Agent.findById(child.agent.id);
+            run.parentConversation = ConversationService.create(parent, "web", prefix + "-parent");
+            run.childConversation = Conversation.findById(child.id);
+            run.status = SubagentRun.Status.RUNNING;
+            run.save();
+            return run.id;
+        });
+    }
+
+    private static List<JsonElement> messages(JsonObject request) {
+        return request.getAsJsonArray("messages").asList();
+    }
+
+    /** {@code counts}, a usage record or its failover part, carries {@code who}'s prices. */
+    private static void assertPricedAs(Who who, JsonObject counts) {
+        assertEquals(who.promptPrice, counts.get("promptPrice").getAsDouble(), counts::toString);
+        assertEquals(who.completionPrice, counts.get("completionPrice").getAsDouble(), counts::toString);
+    }
+
+    /** The router passes over each of {@code models}, whose provider answered that it is out of credit. */
+    private void assertBenched(Who... models) {
+        assertEquals(List.of(models), Arrays.stream(Who.values())
+                .filter(who -> SubscriptionUsage.isMarkedUnavailable(provider(who), MODEL)).toList());
+    }
+
     private void assertRouteEndedOn(Who who, JsonObject usage) {
         var route = usage.getAsJsonObject("route");
         assertEquals(provider(who), route.get("provider").getAsString(), usage::toString);
@@ -490,8 +776,9 @@ class RoutedTurnHandoverTest extends UnitTest {
         ConfigService.set(key + ".baseUrl", "http://127.0.0.1:" + server.getAddress().getPort() + "/" + who);
         ConfigService.set(key + ".apiKey", "sk-test");
         ConfigService.set(key + ".models", """
-                [{"id":"%s","name":"Handover","contextWindow":100000,"maxTokens":%d,"supportsThinking":true,\
-                "thinkingLevels":["%s"]%s}]""".formatted(MODEL, who.maxTokens, who.effort, capabilities));
+                [{"id":"%s","name":"Handover","contextWindow":%d,"maxTokens":%d,"supportsThinking":true,\
+                "thinkingLevels":["%s"],"promptPrice":%s,"completionPrice":%s%s}]""".formatted(MODEL, who.contextWindow,
+                who.maxTokens, who.effort, who.promptPrice, who.completionPrice, capabilities));
     }
 
     private void refreshProviders() {
@@ -518,6 +805,17 @@ class RoutedTurnHandoverTest extends UnitTest {
 
     private static Responder refused() {
         return exchange -> send(exchange, 402, "application/json", REFUSAL);
+    }
+
+    private static Responder refusedForLength() {
+        return exchange -> send(exchange, 400, "application/json", """
+                {"error":{"message":"This model's maximum context length is 100000 tokens. However, your messages \
+                resulted in 100500 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}""");
+    }
+
+    /** A failure that says nothing of credit, so the router still picks the model next turn. */
+    private static Responder unavailable() {
+        return exchange -> send(exchange, 400, "application/json", "{\"error\":{\"message\":\"The model is unavailable\"}}");
     }
 
     private static void send(HttpExchange exchange, int status, String contentType, String body) throws IOException {

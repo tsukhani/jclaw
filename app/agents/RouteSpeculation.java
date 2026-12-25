@@ -86,12 +86,15 @@ final class RouteSpeculation {
     /**
      * The previous turn's model, when this turn may start on it: the turn brings no attachment, whose handling the
      * prompt build takes from the model and the router routes on; the model is still registered; nothing would make the
-     * router pass it over at once; and {@link RouterPolicy#SPECULATE} allows its provider.
+     * router pass it over at once, as it does a model on none of its lists, such as the agent's own fallback, which can
+     * have ended the turn before; and {@link RouterPolicy#SPECULATE} allows its provider.
      */
     static @Nullable Target speculativeTarget(TurnRouting.PriorTurn prior,
                                               @Nullable List<AttachmentService.Input> attachments) {
         var target = prior.target();
-        if (target == null || (attachments != null && !attachments.isEmpty())) return null;
+        if (target == null || (attachments != null && !attachments.isEmpty()) || !RouterPolicy.load().lists(target)) {
+            return null;
+        }
         var provider = ProviderRegistry.get(target.provider());
         if (provider == null || provider.config().models().stream().noneMatch(m -> m.id().equals(target.modelId()))) {
             return null;

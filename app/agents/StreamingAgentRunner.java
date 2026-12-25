@@ -1359,8 +1359,11 @@ final class StreamingAgentRunner {
             var failure = sent.accumulator().error();
             if (failure == null) return sent;
             SubscriptionUsage.noteFailure(failure);
-            var rebuilt = model.handsOver(sent.accumulator())
-                    ? model.promote(sent.messages(), failure, turn.cb().onStatus()) : null;
+            if (!model.handsOver(sent.accumulator())) return sent;
+            var rebuilt = model.promote(sent.messages(), failure, turn.cb().onStatus());
+            // The build can wait a minute on a transcript, and a stop since sends nothing more.
+            if (CancellationManager.checkCancelled(turn.isCancelled(), turn.agent(), turn.channelType(),
+                    turn.cb())) return null;
             if (rebuilt == null) return sent;
             messages = rebuilt;
             maxTokens = ContextWindowManager.effectiveMaxTokens(turn.agent(), turn.conversation(), model.provider(),
