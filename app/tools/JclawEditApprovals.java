@@ -307,7 +307,7 @@ public final class JclawEditApprovals {
                 return new Failure("JClaw's folder is no longer a git checkout, so git cannot show the operator what the"
                         + " run changed.", "JClaw's folder is no longer a Git checkout");
             }
-            var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
+            var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(), harnessAllowances());
             if (unconfined != null) {
                 return new Failure("its sandbox cannot start here: " + unconfined + ".",
                         "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
@@ -385,7 +385,7 @@ public final class JclawEditApprovals {
             notAsked(conversationId, spawning, task, JclawEditRecords.OUTSIDE_CONTENT, null, null);
             return unasked(spawning, "this conversation has read outside content, which could have written the request");
         }
-        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand());
+        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(), harnessAllowances());
         if (unconfined != null) {
             notAsked(conversationId, spawning, task, JclawEditRecords.SANDBOX, null, unconfined);
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,

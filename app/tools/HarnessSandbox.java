@@ -633,6 +633,10 @@ public final class HarnessSandbox {
             throw new SandboxUnavailableException(
                     "sandboxing requires a session working directory, but none was resolved");
         }
+        if (configKey.equals(ACP_SANDBOX_KEY)) {
+            var linked = linkedStateRejection(allowances, System.getProperty("user.home", ""), SandboxHiddenRoots.confined());
+            if (linked != null) throw new SandboxUnavailableException(linked);
+        }
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("mac") || os.contains("darwin")) {
             requireBinary(SANDBOX_EXEC, configKey);
@@ -1580,18 +1584,22 @@ public final class HarnessSandbox {
 
     /**
      * Why a coding run the operator would approve to edit JClaw's own files could not be confined here, or null when it
-     * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's, or {@link JclawEditFence#current}
-     * would. The request is refused before the operator is asked then (D18). On macOS it checks the run's folders can be
-     * named and made, short of making them.
+     * can: what {@link #wrapJclawEdit} would throw for {@code command}, the harness's, and the {@code allowances} it
+     * declares, or {@link JclawEditFence#current} would. The request is refused before the operator is asked then (D18).
+     * On macOS it checks the run's folders can be named and made, short of making them.
      */
-    public static @Nullable String jclawEditUnavailable(List<String> command) {
+    public static @Nullable String jclawEditUnavailable(List<String> command, List<String> allowances) {
         var override = Objects.requireNonNull(CUSTOM_AGENT_OVERRIDE.get());
         if (override == CustomAgentOverride.PASSTHROUGH) return null;
         if (override.unavailableReason() != null) return override.unavailableReason();
         var ready = availability();
         if (!ready.available()) return ready.reason();
         try {
-            JclawEditFence.current();
+            var fence = JclawEditFence.current();
+            // A developer's run starts behind the coding-run fence, which opens no allowance.
+            var linked = fence.developer() ? null
+                    : linkedStateRejection(allowances, System.getProperty("user.home", ""), fence.hidden());
+            if (linked != null) return linked;
             if (ready.mechanism().equals(BWRAP)) {
                 confinedRunPids();
                 return null;
@@ -1693,6 +1701,8 @@ public final class HarnessSandbox {
         var ready = availability();
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var home = System.getProperty("user.home", "");
+        var linked = linkedStateRejection(allowances, home, fence.hidden());
+        if (linked != null) throw new SandboxUnavailableException(linked);
         if (ready.mechanism().equals(BWRAP)) {
             // The tmpfs over each needs its mount point, and one missing would let the run make it on the host. One
             // whose folder is missing, frontend/.nuxt on a bundle, is left out: nothing outside the run reads it there.
@@ -3359,7 +3369,7 @@ public final class HarnessSandbox {
         sb.append(writeAllow("/dev"));
         var grants = new ArrayList<String>();
         grants.add(writeRoot.getAbsolutePath());
-        for (var a : allowances) {
+        for (var a : shownAllowances(allowances, home, hidden)) {
             var abs = absHome(home, a);
             sb.append(writeAllow(abs));
             grants.add(abs);
@@ -3857,7 +3867,8 @@ public final class HarnessSandbox {
         addBind(out, reopened, "--bind", writeRoot.getAbsolutePath(), hidden);
         var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden) != null ? reopened : out;
         for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin, lock));
-        for (var a : allowances) {
+        var shown = shownAllowances(allowances, home, hidden);
+        for (var a : shown) {
             addBind(out, reopened, "--ro-bind-try", absHome(home, a), hidden);
         }
         for (var root : hidden) {
@@ -3866,7 +3877,7 @@ public final class HarnessSandbox {
         }
         out.addAll(reopened);
         for (var l : lock.locked()) out.addAll(lockedMount(l));
-        out.addAll(homeSecretMasks(allowances, home));
+        out.addAll(homeSecretMasks(shown, home));
         out.addAll(LockedMountCheck.ahead(out, lock, ownRuntime));
         out.addAll(argv);
         return List.copyOf(out);
@@ -3889,7 +3900,8 @@ public final class HarnessSandbox {
             return new ProgramLock(List.of(), List.of(), lock.ownCaches());
         }
         var hiddenInside = hidden.stream().filter(h -> h.startsWith(root)).toList();
-        var readOnly = allowances.stream().map(a -> SandboxHiddenRoots.canonical(absHome(home, a))).toList();
+        var readOnly = shownAllowances(allowances, home, hidden).stream()
+                .map(a -> SandboxHiddenRoots.canonical(absHome(home, a))).toList();
         return lock.keeping(p -> p.startsWith(root)
                         && hiddenInside.stream().noneMatch(h -> p.startsWith(h) || h.startsWith(p))
                         && readOnly.stream().noneMatch(p::startsWith),
@@ -3988,6 +4000,45 @@ public final class HarnessSandbox {
         var out = new ArrayList<>(bwrapArgv);
         out.add(1, UNSHARE_USER);
         return List.copyOf(out);
+    }
+
+    /** The {@code allowances} opened to a run: all but one that {@link #hiddenFolderLinkedTo} finds a folder for. */
+    private static List<String> shownAllowances(List<String> allowances, String home, List<Path> hidden) {
+        return allowances.stream().filter(a -> hiddenFolderLinkedTo(a, home, hidden) == null).toList();
+    }
+
+    /**
+     * The folder of {@code hidden}, or the {@link #DENY_READ_HOME} secret, that {@code allowance} leads to or into through
+     * a link, or null (JF-1515). One whose path as written is its real path stays open below such a folder too, as the
+     * state in a home folder that itself lies below a hidden one does. A link in the home folder's own path does not
+     * count.
+     */
+    private static @Nullable Path hiddenFolderLinkedTo(String allowance, String home, List<Path> hidden) {
+        var path = SandboxHiddenRoots.lexical(absHome(home, allowance));
+        var homePath = SandboxHiddenRoots.lexical(home);
+        if (path == null || homePath == null) return null;
+        var written = path.startsWith(homePath)
+                ? SandboxHiddenRoots.canonical(home).resolve(homePath.relativize(path)) : path;
+        var real = SandboxHiddenRoots.canonical(path);
+        if (real.equals(written)) return null;
+        var secrets = DENY_READ_HOME.stream().map(s -> SandboxHiddenRoots.canonical(absHome(home, s)));
+        return Stream.concat(hidden.stream(), secrets).filter(real::startsWith).findFirst().orElse(null);
+    }
+
+    /**
+     * Why a coding run whose harness declares {@code allowances} is refused, or null when it is not: one of them leads
+     * through a link into a folder the run may not read, where the harness would start without its sign-in or settings
+     * and not say why (JF-1515).
+     */
+    private static @Nullable String linkedStateRejection(List<String> allowances, String home, List<Path> hidden) {
+        for (var a : allowances) {
+            var folder = hiddenFolderLinkedTo(a, home, hidden);
+            if (folder == null) continue;
+            return ("sandbox: %s, where the coding harness keeps its state, leads through a link into %s, which a confined"
+                    + " run may not read. Make it a real file or folder, or link it to one elsewhere, and start the run"
+                    + " again").formatted(absHome(home, a), folder);
+        }
+        return null;
     }
 
     private static void addBind(List<String> out, List<String> reopened, String flag, String path,

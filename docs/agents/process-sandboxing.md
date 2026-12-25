@@ -13,7 +13,7 @@ coding-harness boundary and the native-tool boundary cannot drift apart:
   directories and of the workspace root's `.skill-staging/`, where JClaw builds an agent's copy of a
   skill before renaming it into place (JF-406), and `.mcp-runner-files/`, a loosened MCP server's own
   runner files (JF-731), and of JClaw's own `.git` and `.claude` (`utils.SandboxHiddenRoots`),
-  reopening a write root or allowance beneath one.
+  reopening a write root or allowance beneath one, but no allowance a link leads there (JF-1515, below).
 - **Linux** — `bwrap --ro-bind / / --tmpfs $HOME --bind <writeRoot> <writeRoot>`, then a tmpfs
   over each of those JClaw directories: the visible
   filesystem is built from nothing, so secrets are *absent* rather than merely denied. Mount
@@ -45,6 +45,17 @@ model: a coding harness gets JClaw's environment and the names `HarnessModelBind
 into which dyld loads no `DYLD_` library and to which it passes none on, and the `/bin/sh` every `exec` starts drops
 them unconfined too (measured on macOS 27.2.1 with SIP on). `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox`
 and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the route, each with an unconfined control.
+
+**An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden folder only
+where its path as written lies there, as a harness's `~/.claude` does in a home folder kept inside one; a link in the
+home folder's own path does not count. One that leads through a link to or into a hidden folder, or a `DENY_READ_HOME`
+secret, is left out of the bwrap argv and of the Seatbelt profile alike (`HarnessSandbox.shownAllowances`), and
+`confinedLinuxLock` and `homeSecretMasks` count only what is opened. A coding run whose harness declares such a path is
+refused before it starts, and an approved edit of JClaw before the operator is asked, with the path and what to change
+(`linkedStateRejection`): started without its sign-in or settings, a harness would not say why. State linked to any
+other folder, as a dotfile manager keeps it, is opened at the folder's real path: on macOS the run reads it through the
+link too, while on Linux its home folder is an empty one that does not hold the link. `HarnessStateLinkTest` runs each
+case confined on both platforms.
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the

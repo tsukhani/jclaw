@@ -900,6 +900,49 @@ class JclawEditSpawnTest extends UnitTest {
         reply.get(10, TimeUnit.SECONDS);
     }
 
+    /**
+     * JF-1515: the start would refuse a harness whose state is linked into a hidden folder, so the operator is not asked.
+     * A developer's run, with the coding sandbox off, opens no state path, so there the operator is asked as ever.
+     */
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void aHarnessWhoseStateIsLinkedIntoAFolderTheFenceHidesIsRefusedBeforeAskingAndTheRecordNamesTheLink()
+            throws Exception {
+        confineCodingRuns();
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
+        var checkout = Files.createDirectories(dir.resolve("checkout"));
+        gitInit(checkout);
+        var logs = Files.createDirectories(Play.applicationPath.toPath().resolve("logs")).toRealPath();
+        var home = Files.createDirectories(dir.resolve("home"));
+        var state = Files.createSymbolicLink(home.resolve(".claude"), logs);
+        var why = "sandbox: " + state + ", where the coding harness keeps its state, leads through a link into " + logs
+                + ", which a confined run may not read. Make it a real file or folder, or link it to one elsewhere, and"
+                + " start the run again";
+        var chat = chat("web");
+        var savedHome = System.getProperty("user.home");
+        try {
+            System.setProperty("user.home", home.toString());
+            assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start"
+                            + " on this computer: " + why + ". The operator was not asked, and no coding run started.",
+                    spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean()))).get(30, TimeUnit.SECONDS));
+
+            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+            var asked = chat("web");
+            var reply = spawn(asked, EDIT, inFolder(checkout, turn(asked, new AtomicBoolean())));
+            var request = awaitRequest(asked.conversationId());
+            assertTrue(request.developer());
+            answer(request.id(), "decline");
+            reply.get(10, TimeUnit.SECONDS);
+        } finally {
+            System.setProperty("user.home", savedHome);
+        }
+        assertNothingStarted(chat);
+        var record = records(chat.conversationId()).getFirst();
+        assertEquals(List.of(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
+                "reason", "sandbox", "detail", why, "harness", "claude", "harnessName", "Claude Code")),
+                records(chat.conversationId()));
+    }
+
     /** The one line that states what git ignores counts as git does, where an ignored link leads to an ignored path too. */
     @Test
     void theRequestCountsAnIgnoredLinkAndTheIgnoredPathItLeadsToAsGitListsThem() throws Exception {
