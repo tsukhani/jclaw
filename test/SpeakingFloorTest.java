@@ -4,6 +4,7 @@ import services.voice.SpeakingFloor;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +17,8 @@ import java.util.concurrent.atomic.AtomicReference;
 class SpeakingFloorTest extends UnitTest {
 
     private static final Duration SETTLE = Duration.ofMillis(300);
+    private static final Set<Thread.State> PARKED_OR_ENDED =
+            Set.of(Thread.State.WAITING, Thread.State.TIMED_WAITING, Thread.State.TERMINATED);
 
     private final SpeakingFloor floor = new SpeakingFloor();
     private final List<String> spoken = new CopyOnWriteArrayList<>();
@@ -25,8 +28,7 @@ class SpeakingFloorTest extends UnitTest {
         try (var turn = floor.turn()) {
             join(Thread.ofVirtual().start(turn::claim));
             var reply = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("reply")));
-            reply.join(SETTLE);
-            assertTrue(reply.isAlive(), "the reply went ahead of the turn: " + spoken);
+            assertHeldOff(reply, "the turn");
             spoken.add("turn");
             turn.close();
             join(reply);
@@ -61,15 +63,13 @@ class SpeakingFloorTest extends UnitTest {
         try (var turn = floor.turn()) {
             turn.claim();
             var first = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("first reply")));
-            first.join(SETTLE);
-            assertTrue(first.isAlive(), "the reply went ahead of the turn: " + spoken);
+            assertHeldOff(first, "the turn");
 
             join(Thread.ofVirtual().start(turn::release));
             join(first);
             join(Thread.ofVirtual().start(turn::claim));
             var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
-            second.join(SETTLE);
-            assertTrue(second.isAlive(), "the reply went ahead of the turn that claimed its place again: " + spoken);
+            assertHeldOff(second, "the turn that claimed its place again");
             spoken.add("turn");
             turn.close();
             join(second);
@@ -84,8 +84,7 @@ class SpeakingFloorTest extends UnitTest {
             holding.claim();
             queued.release();
             var reply = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("reply")));
-            reply.join(SETTLE);
-            assertTrue(reply.isAlive(), "the reply went ahead of the turn holding its place: " + spoken);
+            assertHeldOff(reply, "the turn holding its place");
             spoken.add("turn");
             holding.close();
             join(reply);
@@ -110,8 +109,7 @@ class SpeakingFloorTest extends UnitTest {
             var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
             release.countDown();
             join(first);
-            second.join(SETTLE);
-            assertTrue(second.isAlive(), "the second reply went ahead of the turn: " + spoken);
+            assertHeldOff(second, "the turn");
             assertFalse(floor.heldAlone());
             spoken.add("turn");
             turn.close();
@@ -129,13 +127,23 @@ class SpeakingFloorTest extends UnitTest {
             held.set(floor.hold());
         })));
         var second = Thread.ofVirtual().start(() -> floor.alone(() -> spoken.add("second reply")));
-        second.join(SETTLE);
-        assertTrue(second.isAlive(), "the reply went ahead of the stop: " + spoken);
+        assertHeldOff(second, "the stop");
         spoken.add("stop");
         held.get().run();
         join(second);
 
         assertEquals(List.of("first reply", "stop", "second reply"), spoken);
+    }
+
+    /**
+     * After {@link #SETTLE}, {@code reply} has not spoken and is parked with no timeout. Still being held off is not
+     * enough: a reply that gives up after longer than {@link #SETTLE}, and speaks over the operator, is too.
+     */
+    private void assertHeldOff(Thread reply, String holder) throws InterruptedException {
+        reply.join(SETTLE);
+        var state = AwaitFixture.await().until(reply::getState, PARKED_OR_ENDED::contains);
+        assertEquals(Thread.State.WAITING, state,
+                () -> "the reply does not wait for as long as " + holder + " holds the floor; spoken: " + spoken);
     }
 
     private static void join(Thread thread) throws InterruptedException {

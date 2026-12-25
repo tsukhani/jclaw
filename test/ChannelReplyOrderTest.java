@@ -70,8 +70,10 @@ class ChannelReplyOrderTest extends UnitTest {
     /**
      * How long each of a slow channel's sends and uploads takes while the turn keeps its conversation. A turn that gives
      * it up hands the waiting message on at once, and the send then stays open until the chat shows it: {@link #holdTheSend}.
+     * A turn that gave it up on a timer would pass unless its sends outlast the timer: over a second in all in the file
+     * and picture tests, whose turns stream, and in the reaction test, whose turn does not.
      */
-    private static final Duration SEND_WINDOW = Duration.ofMillis(250);
+    private volatile Duration sendWindow = Duration.ofMillis(250);
 
     private HttpServer llmServer;
     private String provider;
@@ -162,6 +164,7 @@ class ChannelReplyOrderTest extends UnitTest {
     @Test
     void aTelegramReactionsReplyReachesTheChatWholeBeforeTheWaitingMessagesReply() throws Exception {
         // The reaction notifier's turn: run in full, its reply sent with the bot's own send.
+        sendWindow = Duration.ofMillis(600);
         assertEquals(List.of("(1/2)", "(2/2)", REPLY), chatWithAMessageWaitingBehind((token, _) ->
                 AgentRunner.processInboundForAgent(agent(), "telegram", PEER, ASK,
                         (peer, text) -> TelegramChannel.forToken(token).sendText(peer, text, agent()))));
@@ -816,11 +819,11 @@ class ChannelReplyOrderTest extends UnitTest {
     }
 
     /**
-     * Holds a send open for {@link #SEND_WINDOW}, as a slow channel does. If in that time a turn takes a message that
+     * Holds a send open for {@link #sendWindow}, as a slow channel does. If in that time a turn takes a message that
      * should still be {@link #waiting}, the send stays open until {@code overtaken}, so what the test reads shows it.
      */
     private void holdTheSend(Long conversationId, Callable<Boolean> overtaken) {
-        long end = System.nanoTime() + SEND_WINDOW.toNanos();
+        long end = System.nanoTime() + sendWindow.toNanos();
         BooleanSupplier taken = () -> ConversationQueue.getQueueSize(conversationId) < waiting;
         AwaitFixture.await().until(() -> taken.getAsBoolean() || System.nanoTime() >= end);
         if (taken.getAsBoolean()) AwaitFixture.await().atMost(Duration.ofSeconds(10)).until(overtaken);

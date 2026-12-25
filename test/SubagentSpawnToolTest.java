@@ -1756,6 +1756,14 @@ class SubagentSpawnToolTest extends TransactionalUnitTest {
         SubagentRegistry.register(run.id, future);
         Thread.ofPlatform().daemon().start(() -> {
             AwaitFixture.await().until(() -> SubagentRegistry.isCancelled(run.id));
+            try {
+                // The grace runs on the wall clock: a child a second from its next checkpoint makes the shipped 3 s, and
+                // would miss one cut to less than that second.
+                SimulatedDelay.of(1_000);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                return;
+            }
             Tx.run(() -> ConversationService.appendAssistantMessage(
                     ConversationService.findById(run.childConversation.id), "as far as I got", null));
             future.completeExceptionally(new agents.RunCancelledException(run.id));
