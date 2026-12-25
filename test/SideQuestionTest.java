@@ -31,7 +31,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.test.UnitTest;
 import services.AgentService;
@@ -728,21 +730,111 @@ class SideQuestionTest extends UnitTest {
     void aSideQuestionIsAskedAtTheConversationsThinkingLevelAndWithThinkingOffWhenItHasNone() {
         var thinking = seedAgentOn(model.provider, HeldModel.THINKING_MODEL, "web", "Plan the migration.",
                 "Step one backs up the database.");
-        thinking.thinkingModeOverride = "high";
-        Tx.run(() -> {
-            Conversation row = Conversation.findById(thinking.id);
-            row.thinkingModeOverride = "high";
-            row.save();
-        });
+        conversationThinksAt(thinking, "high");
         var off = seedAgentOn(model.provider, HeldModel.THINKING_MODEL, "web", "Plan the migration.",
                 "Step one backs up the database.");
 
         btw(thinking, ASK);
         btw(off, ASK);
 
-        assertEquals(List.of("high", "none"),
-                requests.stream().map(r -> r.get("reasoning_effort").getAsString()).toList(),
+        assertEquals(List.of("high", "none"), efforts(),
                 "the level /think chose, then the explicit off a thinking model needs");
+    }
+
+    @Test
+    void anAgentWhoseProviderIsGoneHasItsSideQuestionAskedAtTheEffortItsNextTurnReasonsAt() throws Exception {
+        var convo = seedOnAMissingProvider("telegram", HeldModel.THINKING_MODEL);
+        agentThinksAt(convo, "high");
+
+        assertEquals(Commands.SIDE_ANSWER_LABEL + SIDE, btw(convo, ASK).responseText());
+        onTelegram(convo, "And after that?");
+
+        assertEquals(List.of(HeldModel.THINKING_MODEL, HeldModel.THINKING_MODEL), models(requests));
+        assertEquals(List.of("high", "high"), efforts(), "the side question's, then the turn's");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "medium")
+    void aSideQuestionAnsweredByAFallbackHasThinkingOffWhenTheAgentHasNoLevelTheFallbackOffers(@Nullable String level) {
+        var convo = seedOnAMissingProvider("web", HeldModel.THINKING_MODEL);
+        agentThinksAt(convo, level);
+
+        btw(convo, ASK);
+
+        assertEquals(List.of("none"), efforts(), "the explicit off a thinking model needs");
+    }
+
+    @Test
+    void aSideQuestionAnsweredByAFallbackThatDoesNotThinkIsSentNoEffort() {
+        var convo = seedOnAMissingProvider("web", HeldModel.MODEL);
+        agentThinksAt(convo, "high");
+
+        btw(convo, ASK);
+
+        assertEquals(1, requests.size());
+        assertFalse(requests.getFirst().has("reasoning_effort"));
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionIsAskedAtTheChatClassEffortWhateverTheAgentsOwnThinkingMode() {
+        routeChatTo(model.provider, HeldModel.THINKING_MODEL);
+        var unset = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+        var high = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+        agentThinksAt(high, "high");
+
+        btw(unset, ASK);
+        btw(high, ASK);
+
+        assertEquals(List.of(HeldModel.THINKING_MODEL, HeldModel.THINKING_MODEL), models(requests));
+        assertEquals(List.of("low", "low"), efforts());
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionIsAskedAtTheLowestLevelOfAPickWithoutTheChatClassEffort() {
+        model.thinkingAt("medium", "high", "max");
+        routeChatTo(model.provider, HeldModel.THINKING_MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+
+        btw(convo, ASK);
+
+        assertEquals(List.of("medium"), efforts());
+    }
+
+    @Test
+    void aRouterAgentsSideQuestionToAPickThatDoesNotThinkIsSentNoEffort() {
+        routeChatTo(model.provider, HeldModel.MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+
+        btw(convo, ASK);
+
+        assertEquals(List.of(HeldModel.MODEL), models(requests));
+        assertFalse(requests.getFirst().has("reasoning_effort"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"high, high", Conversation.THINKING_OFF + ", none", "medium, none"})
+    void aThinkingLevelChosenInARouterAgentsConversationDecidesItsSideQuestionsEffort(String chosen, String sent) {
+        routeChatTo(model.provider, HeldModel.THINKING_MODEL);
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+        conversationThinksAt(convo, chosen);
+
+        btw(convo, ASK);
+
+        assertEquals(List.of(sent), efforts());
+    }
+
+    @Test
+    void aRouterAgentAnsweredByItsFallbackHasItsSideQuestionAskedAtTheAgentsThinkingMode() {
+        // No model is listed for the router, so it has none to pick and the turn too runs on the agent's fallback.
+        var convo = seedAgentOn(ModelRouter.PROVIDER, ModelRouter.MODEL_ID, "web", "Plan the migration.", "Done.");
+        withFallback(convo, model.provider, HeldModel.THINKING_MODEL);
+        agentThinksAt(convo, "high");
+
+        btw(convo, ASK);
+
+        assertEquals(List.of(HeldModel.THINKING_MODEL), models(requests));
+        assertEquals(List.of("high"), efforts());
     }
 
     // --- telling open pages, which re-read the thread and what the side answers cost ---
@@ -1639,6 +1731,39 @@ class SideQuestionTest extends UnitTest {
             agent.fallbackModelId = modelId;
             agent.save();
         });
+    }
+
+    /** The agent's provider is not configured, and it falls back to {@code fallbackModelId} of {@link #model}. */
+    private Conversation seedOnAMissingProvider(String channelType, String fallbackModelId) {
+        var convo = seedAgentOn("no-such-provider-" + UUID.randomUUID().toString().substring(0, 8), "gone-model",
+                channelType, "Plan the migration.", "Step one backs up the database.");
+        withFallback(convo, model.provider, fallbackModelId);
+        return convo;
+    }
+
+    /** The thinking mode of {@code convo}'s agent, saved and as the test holds it; null leaves thinking off. */
+    private static void agentThinksAt(Conversation convo, @Nullable String level) {
+        convo.agent.thinkingMode = level;
+        Tx.run(() -> {
+            Agent agent = Agent.findById(convo.agent.id);
+            agent.thinkingMode = level;
+            agent.save();
+        });
+    }
+
+    /** The level {@code /think} chose in {@code convo}, saved and as the test holds it. */
+    private static void conversationThinksAt(Conversation convo, String level) {
+        convo.thinkingModeOverride = level;
+        Tx.run(() -> {
+            Conversation row = Conversation.findById(convo.id);
+            row.thinkingModeOverride = level;
+            row.save();
+        });
+    }
+
+    /** The reasoning effort of each call {@link #model} received. */
+    private List<String> efforts() {
+        return requests.stream().map(r -> r.get("reasoning_effort").getAsString()).toList();
     }
 
     /** The router sends each chat-class call outside a turn to {@code modelId}; {@link #tearDown} drops the policy. */

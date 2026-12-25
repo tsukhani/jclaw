@@ -5,6 +5,7 @@ import llm.LlmProvider;
 import llm.LlmTypes.ModelInfo;
 import llm.ProviderRegistry;
 import llm.ReportedWindows;
+import llm.routing.ReasoningEffort;
 import llm.routing.RoutedTurn;
 import models.Agent;
 import models.Conversation;
@@ -142,14 +143,24 @@ public final class ModelResolver {
      */
     public static @Nullable String resolveThinkingMode(Agent agent, Conversation conv,
                                                        LlmProvider provider) {
-        // The router agent's own thinkingMode belongs to no real model, so a routed turn reasons at the
-        // effort the router chose for the prompt unless the conversation chose a level (or off) itself.
         var routed = RoutedTurn.current(conv);
-        if (routed != null && !ModelOverrideResolver.hasThinkingOverride(conv)) {
-            var effort = routed.decision().effort();
+        return resolveThinkingMode(agent, conv, provider, routed != null ? routed.decision().effort() : null);
+    }
+
+    /**
+     * {@link #resolveThinkingMode(Agent, Conversation, LlmProvider)} for a call whose model the router may have picked
+     * with no {@link RoutedTurn} bound, as a side question's is.
+     *
+     * @param routedEffort the effort to reason at on a router's pick; null on any other model
+     */
+    static @Nullable String resolveThinkingMode(Agent agent, Conversation conv, LlmProvider provider,
+                                                @Nullable ReasoningEffort routedEffort) {
+        // The router agent's own thinkingMode belongs to no real model, so a router's pick reasons at the
+        // effort chosen for the prompt unless the conversation chose a level (or off) itself.
+        if (routedEffort != null && !ModelOverrideResolver.hasThinkingOverride(conv)) {
             return resolveModelInfo(agent, conv, provider)
                     .filter(ModelInfo::supportsThinking)
-                    .map(m -> effort.fit(m.effectiveThinkingLevels()))
+                    .map(m -> routedEffort.fit(m.effectiveThinkingLevels()))
                     .orElse(null);
         }
         var mode = ModelOverrideResolver.thinkingMode(conv, agent);

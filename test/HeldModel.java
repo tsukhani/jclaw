@@ -12,6 +12,7 @@ import utils.CircuitBreakers;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -35,7 +36,7 @@ public final class HeldModel implements AutoCloseable {
     /** The model every agent on this provider names; {@link #OTHER_MODEL} is there to be picked instead. */
     public static final String MODEL = "turn-model";
     public static final String OTHER_MODEL = "other-model";
-    /** A model to pick that thinks, at {@code low} or {@code high}; the other two do not. */
+    /** A model to pick that thinks, at {@code low} or {@code high} until {@link #thinkingAt}; the other two do not. */
     public static final String THINKING_MODEL = "thinking-model";
     public static final String REPLY = "It is now.";
     private static final int DEFAULT_WINDOW = 100_000;
@@ -63,6 +64,7 @@ public final class HeldModel implements AutoCloseable {
     private final CountDownLatch release = new CountDownLatch(1);
     private final HttpServer server;
     private final String pricing;
+    private volatile List<String> thinkingLevels = List.of("low", "high");
     // Two turns may call at once, and a held call must not hold the other.
     private final ExecutorService handlers = Executors.newCachedThreadPool();
 
@@ -154,6 +156,21 @@ public final class HeldModel implements AutoCloseable {
                 "test precondition: the provider lists " + MODEL + " with " + takes);
     }
 
+    /**
+     * Lists {@link #THINKING_MODEL} as thinking at {@code levels}, the other models as the constructor lists them, and
+     * returns once the provider registry serves that listing.
+     */
+    public void thinkingAt(String... levels) {
+        thinkingLevels = List.of(levels);
+        Tx.run(() -> {
+            ConfigService.set("provider." + provider + ".models", models(DEFAULT_WINDOW, Set.of()));
+            return null;
+        });
+        refreshUntil(() -> ModelRouter.findModel(provider, THINKING_MODEL)
+                .filter(m -> m.effectiveThinkingLevels().equals(thinkingLevels)).isPresent(),
+                "test precondition: the provider lists " + THINKING_MODEL + " as thinking at " + thinkingLevels);
+    }
+
     private String models(int contextWindow, Set<Capability> capabilities) {
         var fields = new StringBuilder();
         for (var capability : capabilities) fields.append(",\"").append(capability.field).append("\":true");
@@ -161,7 +178,8 @@ public final class HeldModel implements AutoCloseable {
                 + ",\"maxTokens\":4096" + fields + pricing + "},{\"id\":\"" + OTHER_MODEL
                 + "\",\"name\":\"Other\",\"contextWindow\":100000,\"maxTokens\":4096" + pricing
                 + "},{\"id\":\"" + THINKING_MODEL + "\",\"name\":\"Thinker\",\"contextWindow\":100000,"
-                + "\"maxTokens\":4096,\"supportsThinking\":true,\"thinkingLevels\":[\"low\",\"high\"]" + pricing + "}]";
+                + "\"maxTokens\":4096,\"supportsThinking\":true,\"thinkingLevels\":[\""
+                + String.join("\",\"", thinkingLevels) + "\"]" + pricing + "}]";
     }
 
     /** Refreshes the registry until {@code ready} holds, failing with {@code unmet} if it never does. */

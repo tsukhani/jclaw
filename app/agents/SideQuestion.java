@@ -6,6 +6,8 @@ import llm.LlmTypes.ChatMessage;
 import llm.LlmTypes.ChatResponse;
 import llm.ProviderRegistry;
 import llm.routing.ModelRouter;
+import llm.routing.ReasoningEffort;
+import llm.routing.TaskClass;
 import models.Agent;
 import models.ChannelType;
 import models.Conversation;
@@ -84,7 +86,9 @@ public final class SideQuestion {
         }
     }
 
-    private record Target(LlmProvider provider, String modelId, LlmProvider.@Nullable Fallback fallback) {
+    /** @param routedEffort the effort a router's pick reasons at; null when the model is no router's pick */
+    private record Target(LlmProvider provider, String modelId, @Nullable ReasoningEffort routedEffort,
+                          LlmProvider.@Nullable Fallback fallback) {
 
         /** {@code body} sized for this model, not the configured one, as a router agent or a gone provider needs. */
         <R extends @Nullable Object> R sized(Conversation conversation, Supplier<R> body) {
@@ -170,7 +174,8 @@ public final class SideQuestion {
     private static ChatResponse send(Agent agent, Conversation conversation, Target target, List<ChatMessage> fitted,
                                      StreamedMediaRetry refusals, String channelType, AtomicBoolean failedOver) {
         var model = ModelResolver.modelInfo(agent, target.provider(), target.modelId());
-        var thinking = ModelResolver.resolveThinkingMode(agent, conversation, target.provider());
+        var thinking = target.sized(conversation, () -> ModelResolver.resolveThinkingMode(agent, conversation,
+                target.provider(), target.routedEffort()));
         var request = fitted;
         while (true) {
             // A clip too large to send whole goes as frames, which a model listed with video but no vision cannot take.
@@ -228,8 +233,13 @@ public final class SideQuestion {
         var concrete = ModelRouter.concrete(configured.provider(), configured.modelId());
         var fallback = ModelResolver.fallbackFor(agent, conversation);
         var provider = concrete != null ? ProviderRegistry.get(concrete.provider()) : null;
-        if (concrete != null && provider != null) return new Target(provider, concrete.modelId(), fallback);
-        return fallback != null ? new Target(fallback.provider(), fallback.modelId(), null) : null;
+        if (concrete == null || provider == null) {
+            return fallback != null ? new Target(fallback.provider(), fallback.modelId(), null, null) : null;
+        }
+        // ModelRouter.concrete picks from the chat class and hands back no effort with its pick.
+        var routedEffort = ModelRouter.isRouter(configured.provider(), configured.modelId())
+                ? TaskClass.CHAT.defaultEffort() : null;
+        return new Target(provider, concrete.modelId(), routedEffort, fallback);
     }
 
     /** Saved while the conversation is still there, so its deletion takes the usage with it; false once it is gone. */
