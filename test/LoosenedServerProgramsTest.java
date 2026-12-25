@@ -26,11 +26,14 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -437,6 +440,17 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("env", "-S", "-S node"), true);
         cases.put(List.of("env", "-f", "/srv/.env", "node"), true);
         cases.put(List.of("env", "--default-signal=PIPE", "-v", "node", "-c", "x.js"), false);
+        cases.put(List.of("genv", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "--", "-", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "--sp=node", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "--split=node", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "-iS", "node", "bash", "-c", "x"), true);
+        cases.put(List.of("env", "-", "-S", "node", "x.js"), true);
+        cases.put(List.of("env", "-u", "-S", "node", "x.js"), true);
+        cases.put(List.of("env", "-S", "bash", "-S", "--norc -c x"), true);
+        cases.put(List.of("env", "-", "node", "-c", "x.js"), false);
+        cases.put(List.of("env", "-vS", "node -c x.js"), false);
+        cases.put(List.of("env", "--split-string=node -c x.js"), false);
         cases.put(List.of("env", "JF799_TOOL=" + bash, "env", "-S", "${JF799_TOOL} -c x"), true);
         cases.put(List.of("env", "-u", "JF799_PREFIX", "-S", "${JF799_PREFIX}sh -c x"), true);
         cases.put(List.of("env", "-i", "-S", "${JF799_PREFIX}sh -c x"), true);
@@ -448,6 +462,8 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("bash", "-e", "/srv/x.sh"), false);
         cases.put(List.of("bash", "--", "-c"), false);
         cases.put(List.of("sh"), false);
+        cases.put(List.of("env"), false);
+        cases.put(List.of("env", "A=1"), false);
         cases.put(List.of("node", "-c", "x.js"), false);
         cases.put(List.of("env", "node", "-c", "x.js"), false);
         var told = new LinkedHashMap<List<String>, Boolean>();
@@ -900,25 +916,25 @@ class LoosenedServerProgramsTest extends UnitTest {
         var env = "#!/usr/bin/env ";
         for (var mac : List.of(true, false)) {
             var on = "mac=" + mac;
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "-S PATH=/t node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t:${PATH}", null, false),
-                    shebang(env + "-S PATH=/t:${PATH} node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true), shebang(env + "-S -i node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "-S -i PATH=/t node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
-                    shebang(env + "-S -u PATH node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
-                    shebang(env + "-S --unset=PATH node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "node", null, null, true), shebang(env + "-S -u HOME node\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c", true), shebang(env + "-S -C /c sub/tool\n", mac), on);
-            assertEquals(new Shebang("/usr/bin/env", "sub/tool", null, "/c", true),
-                    shebang(env + "-S --chdir=/c sub/tool\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + "-S PATH=/t node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t:${PATH}", null, false),
+                    envLine(env + "-S PATH=/t:${PATH} node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/usr/bin:/bin", null, true), envLine(env + "-S -i node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + "-S -i PATH=/t node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
+                    envLine(env + "-S -u PATH node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
+                    envLine(env + "-S --unset=PATH node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", null, null, true), envLine(env + "-S -u HOME node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "sub/tool", null, "/c", true), envLine(env + "-S -C /c sub/tool\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "sub/tool", null, "/c", true),
+                    envLine(env + "-S --chdir=/c sub/tool\n", mac), on);
         }
-        assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + "PATH=/t node\n", true));
+        assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + "PATH=/t node\n", true));
         for (var words : List.of("-P /t node", "-P /t PATH=/u node", "-P /t -i node", "-i -P /t node")) {
-            assertEquals(new Shebang("/usr/bin/env", "node", "/t", null, true), shebang(env + words + "\n", true), words);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + words + "\n", true), words);
         }
-        assertEquals(new Shebang("/usr/bin/env", null, null, null, false), shebang(env + "PATH=/t node\n", false));
+        assertEquals(new EnvLine("/usr/bin/env", null, "/t node", null, false), envLine(env + "PATH=/t node\n", false));
     }
 
     /**
@@ -952,13 +968,14 @@ class LoosenedServerProgramsTest extends UnitTest {
     void anEnvLinesProgramIsToldOnlyWhereEveryEnvStartsTheSameOne() {
         var cases = new LinkedHashMap<String, List<String>>();
         for (var line : List.of("-S python3 -u", "-Spython3 -u", "-S'python3' -u", "-S \"py\"thon3", "-S python3\\_-u",
-                "-S python3\\c -u", "-S \\_python3", "-vS python3", "--split-string=python3 -u", "-S -- python3 -u",
-                "-S A=1 python3", "-S A='$x' python3", "-S -v --debug --default-signal=PIPE --ch /c python3",
+                "-S python3\\c -u", "-S \\_python3", "-vS python3", "-vvS python3", "-S python3 -S", "--split-string=python3 -u", "-S -- python3 -u",
+                "-S - python3", "-S A=1 python3", "-S A='$x' python3", "-S -v --debug --default-signal=PIPE --ch /c python3",
                 "-S python3\r")) {
             cases.put(line, List.of("python3", "python3"));
         }
         for (var line : List.of("-S ${T} serve", "-S \"${T}\" serve", "-S $T", "-S \\python3", "-S \"python3", "-S 'python3",
                 "-S python3\\", "-S python3\\ -u", "-S -S python3", "-S A=1 -u B python3", "-S -Z python3",
+                "-S -- - python3", "-S - - python3", "-S - -- python3", "-S - -u B python3", "-iS python3", "-vvvS python3", "--split=python3", "-S --ig python3",
                 "-S --jf859 python3", "-S -f /srv/env python3", "-S --file=/srv/env python3", "-S env python3",
                 "-S /bin/env python3", "-S A=1", "-S", "-u", "", "-S \"\\c\" python3")) {
             cases.put(line, List.of("?", "?"));
@@ -978,7 +995,7 @@ class LoosenedServerProgramsTest extends UnitTest {
         var told = new LinkedHashMap<String, List<String>>();
         for (var line : cases.keySet()) {
             told.put(line, Stream.of(true, false).map(mac -> shebang("#!/usr/bin/env " + line + "\n", mac))
-                    .map(s -> s != null && s.exact() ? String.valueOf(s.program()) : "?").toList());
+                    .map(s -> s != null && s.exact() ? s.words().getFirst() : "?").toList());
         }
         assertEquals(cases, told);
     }
@@ -1032,18 +1049,229 @@ class LoosenedServerProgramsTest extends UnitTest {
                 .toList());
         assertEquals(List.of(present(variable), present(root.resolve("sys")), missingFile(root.resolve("own/node")),
                 present(node)), lockedHere(lock(variable.toString(), List.of(), path)));
+
+        var dash = executable(root.resolve("srv/dash"), "#!" + env + " -S -- - PATH=" + node.getParent() + " node\n");
+        assertEquals(List.of(dash), LoosenedServerPrograms.unreadScripts(new Start(dash.toString(), List.of(), Map.of(),
+                false), host()));
+        assertEquals(List.of(present(dash), present(root.resolve("sys")), present(node)),
+                lockedHere(lock(dash.toString(), List.of(), Map.of())));
+    }
+
+    /**
+     * JF-859: what a script's {@code #!} line runs is told as the same words are as the server's own command: a shell
+     * given a command line, one a link names or the line's own {@code PATH} finds too, and a uv run whose Python no
+     * absolute path names. The words the server gives the script stay the script's. It is told alike where the script is
+     * the server's command, where it is the interpreter another script names, and behind an env the server's command is.
+     */
+    @Test
+    void whatAScriptsLineRunsIsToldAsTheServersOwnCommandIs() throws IOException {
+        var bin = root.resolve("bin");
+        for (var name : List.of("bash", "env", "fish", "node", "python3", "uv", "uvx")) executable(bin.resolve(name), ELF);
+        Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("run"), bin.resolve("bash"));
+        var py = "/opt/jf859/bin/python3";
+        var cases = new LinkedHashMap<String, String>();
+        cases.put("bash -c", COMMAND_LINE);
+        cases.put("bash -ec", COMMAND_LINE);
+        cases.put("bash -e", NEITHER);
+        cases.put("bash", NEITHER);
+        cases.put("../links/run -c", COMMAND_LINE);
+        cases.put("env bash", NEITHER);
+        cases.put("env -S bash -e", NEITHER);
+        cases.put("env -S bash -c \"node /srv/x.js\"", COMMAND_LINE);
+        cases.put("env -S PATH=" + root.resolve("links") + " run -c x", COMMAND_LINE);
+        cases.put("env -S run -c x", NEITHER);
+        cases.put("env -S fish --command", COMMAND_LINE);
+        cases.put("env python3", NEITHER);
+        cases.put("env -S node --flag", NEITHER);
+        cases.put("uv run", REFUSED);
+        cases.put("env -S uv run --script", REFUSED);
+        cases.put("env -S uv run --python 3.13 --script", REFUSED);
+        cases.put("env -S uvx --from pkg tool", REFUSED);
+        cases.put("env -S uv run --jf859-flag --script", "unknown --jf859-flag");
+        cases.put("env -S uv run --python " + py + " --script", py);
+        cases.put("env -S uv run -qp" + py, py);
+        cases.put("env -S uv tool install tool", NEITHER);
+        var script = root.resolve("srv/server");
+        var through = executable(root.resolve("srv/through"), "#!" + script + "\n");
+        var given = List.of("-c", "settings", "--python", py);
+        var path = Map.of("PATH", bin.toString());
+        var starts = List.of(new Start(script.toString(), given, path, false),
+                new Start(through.toString(), given, path, false),
+                new Start("env", Stream.concat(Stream.of("LANG=C", script.toString()), given.stream()).toList(), path,
+                        false));
+
+        var expected = new LinkedHashMap<String, List<String>>();
+        var told = new LinkedHashMap<String, List<String>>();
+        for (var line : cases.keySet()) {
+            executable(script, "#!" + bin + "/" + line + "\n");
+            expected.put(line, Collections.nCopies(starts.size(), cases.get(line)));
+            told.put(line, starts.stream().map(this::toldOf).toList());
+        }
+        assertEquals(expected, told);
+
+        var setting = Map.of("PATH", bin.toString(), "UV_PYTHON", py);
+        executable(script, "#!" + bin + "/uv run\n");
+        assertEquals(py, toldOf(new Start(script.toString(), given, setting, false)), "UV_PYTHON names it for the line's uv");
+        executable(script, "#!" + bin + "/env -S uv run\n");
+        assertEquals(REFUSED, toldOf(new Start(script.toString(), given, setting, false)), "but not past env");
+        var shim = executable(root.resolve("shims/uv"), "#!" + bin + "/env -S uvx tool\n");
+        assertEquals(REFUSED, toldOf(new Start(shim.toString(), List.of("run", "--python", py), path, false)),
+                "a uv run whose Python is named, by a script whose line is one whose Python is not");
+    }
+
+    /** JF-859: a line is told on the fourth interpreter a start leads to, as deep as they are locked, and not past it. */
+    @Test
+    void whatALineRunsIsToldAsDeepAsInterpretersAreFollowed() throws IOException {
+        var bash = executable(root.resolve("bin/bash"), ELF);
+        var scripts = IntStream.rangeClosed(0, 5).mapToObj(i -> root.resolve("c" + i + "/s" + i)).toList();
+        executable(scripts.get(5), "#!" + bash + " -c\n");
+        for (int i = 4; i >= 0; i--) executable(scripts.get(i), "#!" + scripts.get(i + 1) + "\n");
+
+        assertEquals(List.of(COMMAND_LINE, NEITHER), Stream.of(scripts.get(1), scripts.getFirst())
+                .map(first -> toldOf(new Start(first.toString(), List.of(), Map.of(), false))).toList());
+    }
+
+    private static final String COMMAND_LINE = "a shell given a command line";
+    private static final String NEITHER = "no uv run";
+
+    private String toldOf(Start start) {
+        return LoosenedServerPrograms.startsACommandLine(start, host()) ? COMMAND_LINE
+                : reading(LoosenedServerPrograms.uvPython(start, host()));
+    }
+
+    /**
+     * JF-859: what a script's {@code #!} line has its program read is locked as it is where the same words are the
+     * server's own command and arguments: a file an argument names, npm's and uv's caches, settings and project files,
+     * where the line's own assignments and {@code -C} put them, and the Python a uv run names, for a folder its
+     * {@code bin/python3}.
+     */
+    @Test
+    void whatAScriptsLineNamesIsLockedAsTheServersOwnArgumentsAre() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        for (var name : List.of("node", "npx", "uv")) executable(root.resolve("tools").resolve(name), ELF);
+        var module = Files.writeString(Files.createDirectories(root.resolve("lib")).resolve("x.js"), "");
+        var app = Files.createDirectories(root.resolve("app"));
+        Files.writeString(app.resolve("near.js"), "");
+        var base = executable(root.resolve("base/bin/python3.13"), ELF);
+        Files.createDirectories(root.resolve("venv/bin"));
+        Files.createSymbolicLink(root.resolve("venv/bin/python3"), base);
+        var cache = root.resolve("line-cache").toString();
+        var script = root.resolve("srv/server");
+        var path = Map.of("PATH", root.resolve("tools").toString());
+        var atRoot = host();
+        var inApp = new Host(home, "/nonexistent-jf731", app);
+
+        var lines = new LinkedHashMap<String, ProgramLock>();
+        lines.put("-S node --require " + module, commandLock(atRoot, path, "node", "--require", module.toString()));
+        lines.put("-S -C " + app + " node --require=near.js", commandLock(inApp, path, "node", "--require=near.js"));
+        lines.put("-S npm_config_cache=" + cache + " npx -y pkg", commandLock(atRoot,
+                Map.of("PATH", path.get("PATH"), "npm_config_cache", cache), "npx", "-y", "pkg"));
+        lines.put("-S UV_CACHE_DIR=" + cache + " uv run --python " + root.resolve("venv") + " --script", commandLock(atRoot,
+                Map.of("PATH", path.get("PATH"), "UV_CACHE_DIR", cache), "uv", "run", "--python",
+                root.resolve("venv").toString(), "--script"));
+        lines.put("-S -C " + app + " uv run -p" + base, commandLock(inApp, path, "uv", "run", "-p" + base));
+
+        var expected = new LinkedHashMap<String, Set<LockedPath>>();
+        var locked = new LinkedHashMap<String, Set<LockedPath>>();
+        lines.forEach((line, command) -> {
+            var paths = new HashSet<>(command.locked());
+            paths.addAll(List.of(present(script), present(root.resolve("sys"))));
+            expected.put(line, paths);
+        });
+        for (var line : lines.keySet()) {
+            executable(script, "#!" + env + " " + line + "\n");
+            locked.put(line, Set.copyOf(lock(script.toString(), List.of(), path).locked()));
+        }
+        assertEquals(expected, locked);
+        assertEquals(List.of(present(module)), lockedIn(lines.values().iterator().next(), module.getParent()),
+                "a control: the same words as a command lock the module");
+
+        executable(script, "#!" + env + " -S -C " + app + " node\n");
+        assertEquals(List.of(present(app.resolve("near.js"))), lockedIn(lock(script.toString(), List.of("near.js"), path),
+                app), "a file the server's own argument names is read from the line's folder");
+    }
+
+    private static ProgramLock commandLock(Host host, Map<String, String> env, String... words) {
+        return LoosenedServerPrograms.lockFor(List.of(new Start(words[0], List.of(words).subList(1, words.length), env,
+                false)), host);
+    }
+
+    /**
+     * JF-859: env under another name is env on a {@code #!} line as in a server's own command: a link to it, and
+     * {@code genv}, the name GNU's takes where the system has its own. Its {@code -S} string's interpreter is locked, a
+     * string it cannot be read from is named, and so is a line whose env runs such an env again.
+     */
+    @Test
+    void anEnvUnderAnotherNameIsReadAsEnvOnAShebangLine() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var link = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("runner"), env);
+        var genv = executable(root.resolve("gnu/genv"), ELF);
+        var python = executable(root.resolve("py/python3"), ELF);
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var script = root.resolve("srv/server");
+        var path = Map.of("PATH", ahead + ":" + python.getParent() + ":" + link.getParent());
+        var start = new Start(script.toString(), List.of(), path, false);
+        var unread = new LinkedHashMap<String, List<Path>>();
+        for (var line : List.of(link + " -S ${TOOL} x", genv + " -S ${TOOL} x", env + " -S runner -S ${TOOL}",
+                link + " -S python3 -u", genv + " -S python3 -u")) {
+            executable(script, "#!" + line + "\n");
+            unread.put(line, LoosenedServerPrograms.unreadScripts(start, host()));
+        }
+        executable(script, "#!" + link + " -S python3 -u\n");
+        var throughLink = lockedHere(lock(script.toString(), List.of(), path));
+        executable(script, "#!" + genv + " -S python3 -u\n");
+        var throughGenv = lockedHere(lock(script.toString(), List.of(), path));
+
+        assertEquals(List.of(List.of(script), List.of(script), List.of(script), List.of(), List.of()),
+                List.copyOf(unread.values()));
+        assertEquals(List.of(present(script), new LockedPath(link, Shape.LINK), present(root.resolve("sys")),
+                missingFile(ahead.resolve("python3")), present(python)), throughLink);
+        assertEquals(List.of(present(script), present(genv), missingFile(ahead.resolve("python3")), present(python)),
+                throughGenv);
+    }
+
+    /**
+     * JF-859: a script that names itself as its interpreter, and a {@code python3} on the server's {@code PATH} whose own
+     * line has uv run it, lead back to themselves: each is followed only as deep as any interpreter is.
+     */
+    @Test
+    void aLineThatLeadsBackToItsOwnScriptIsFollowedOnlySoDeep() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        executable(root.resolve("tools/uv"), ELF);
+        var itself = executable(root.resolve("srv/itself"), "#!" + root.resolve("srv/itself") + "\n");
+        var python = executable(root.resolve("tools/python3"), "#!" + env + " -S uv run --python "
+                + root.resolve("tools/python3") + " --script\n");
+        var path = Map.of("PATH", root.resolve("tools").toString());
+
+        var locked = assertTimeoutPreemptively(Duration.ofSeconds(20), () -> List.of(
+                lockedHere(lock(itself.toString(), List.of(), path)),
+                lockedIn(lock(python.toString(), List.of(), path), python.getParent())));
+
+        assertEquals(List.of(List.of(present(itself)), List.of(present(python), present(root.resolve("tools/uv")),
+                missingFile(root.resolve("tools/python")))), locked);
     }
 
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
     private static List<String> interpreter(String head, boolean mac) {
         var shebang = shebang(head, mac);
         if (shebang == null) return List.of();
-        return shebang.program() == null ? List.of(shebang.interpreter())
-                : List.of(shebang.interpreter(), shebang.program());
+        return shebang.env() == null ? List.of(shebang.interpreter())
+                : Stream.concat(Stream.of(shebang.interpreter()), shebang.words().stream().limit(1)).toList();
+    }
+
+    /** What an env line runs: env's name, the program, the PATH and the folder the line has it found from, read exactly or not. */
+    private record EnvLine(String env, @Nullable String program, @Nullable String path, @Nullable String folder,
+            boolean exact) {}
+
+    private static EnvLine envLine(String head, boolean mac) {
+        var shebang = Objects.requireNonNull(shebang(head, mac));
+        var env = Objects.requireNonNull(shebang.env());
+        return new EnvLine(shebang.interpreter(), shebang.words().isEmpty() ? null : shebang.words().getFirst(), env.path(),
+                env.folder(), shebang.exact());
     }
 
     private static @Nullable Shebang shebang(String head, boolean mac) {
-        return LoosenedServerPrograms.shebang(head.getBytes(StandardCharsets.UTF_8), mac);
+        return LoosenedServerPrograms.shebang(head.getBytes(StandardCharsets.UTF_8), mac, Map.of(), "/usr/bin/env"::equals);
     }
 
     /**

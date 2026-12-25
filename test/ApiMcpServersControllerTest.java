@@ -2226,6 +2226,74 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         }
     }
 
+    private static final String SHELL_LINE_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
+            + " read files in JClaw's own folders or open apps while the #! line of %s gives a shell a command line, as with"
+            + " -c: JClaw keeps what such a server starts from changing, and cannot tell what that line starts. Write the #!"
+            + " line to name the program that command line starts, or make that program the server's command, with its"
+            + " arguments.";
+
+    private static final String UV_LINE_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence, read"
+            + " files in JClaw's own folders or open apps while uv picks the Python the #! line of %s has it run: JClaw"
+            + " keeps what such a server starts from changing, and cannot tell which Python uv will find. Name the Python"
+            + " interpreter by its full path with --python on that line, as in uv run --python /full/path/to/python3"
+            + " --script.";
+
+    private static final String UV_LINE_OPTION_REFUSAL = "400 invalid_request MCP server '%s' cannot run without the fence,"
+            + " read files in JClaw's own folders or open apps while the #! line of %s gives uv an option JClaw does not"
+            + " know, %s: JClaw keeps what such a server starts from changing, and cannot tell which Python uv will run."
+            + " Name the Python interpreter by its full path with --python on that line, ahead of that option.";
+
+    /**
+     * JF-859: a server that starts through a script whose {@code #!} line gives a shell a command line, or has uv run
+     * the script with a Python it picks, is not loosened, as one whose own command does so is not: a save that would
+     * loosen it, or point a loosened server at such a script, is refused naming the script, and changes nothing. A line
+     * that names uv's Python by its full path saves, and so does one whose interpreter runs the script itself.
+     */
+    @Test
+    void aSaveThatWouldLoosenAServerWhoseScriptsLineRunsWhatJclawCannotTellIsRefused() throws Exception {
+        login();
+        var tree = utils.SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
+        try {
+            var refusals = new java.util.LinkedHashMap<Path, String>();
+            for (var line : List.of("/bin/sh -c", "/usr/bin/env -S bash -c \"node /srv/x.js\"")) {
+                var file = script(tree.resolve("shell" + refusals.size()), "#!" + line);
+                refusals.put(file, SHELL_LINE_REFUSAL.formatted("line", file));
+            }
+            for (var line : List.of("/usr/bin/env -S uv run --script", "/usr/bin/env -S uvx --python 3.13 tool")) {
+                var file = script(tree.resolve("uv" + refusals.size()), "#!" + line);
+                refusals.put(file, UV_LINE_REFUSAL.formatted("line", file));
+            }
+            var option = script(tree.resolve("option"), "#!/usr/bin/env -S uv run --jf859-flag --script");
+            refusals.put(option, UV_LINE_OPTION_REFUSAL.formatted("line", option, "--jf859-flag"));
+
+            for (var refusal : refusals.entrySet()) {
+                assertRefused(refusal.getValue(), POST("/api/mcp-servers", "application/json", lineServer("line",
+                        refusal.getKey(), true)));
+            }
+            assertNull(Tx.run(() -> McpServer.findByName("line")), "a refused save adds nothing");
+
+            var fenced = created(lineServer("line", option, false)).get("id").getAsLong();
+            assertRefused(UV_LINE_OPTION_REFUSAL.formatted("line", option, "--jf859-flag"), PUT("/api/mcp-servers/" + fenced,
+                    "application/json", "{\"runUnfenced\":true}"));
+            assertFalse(Tx.run(() -> McpServer.<McpServer>findById(fenced).runUnfenced), "a refused save changes nothing");
+
+            var saved = List.of("/bin/sh -e", "/usr/bin/env sh", "/usr/bin/env -S sh -u",
+                    "/usr/bin/env -S uv run --python /usr/bin/python3 --script");
+            for (var line : saved) {
+                var name = "line" + saved.indexOf(line);
+                created(lineServer(name, script(tree.resolve(name), "#!" + line), true));
+                assertTrue(Tx.run(() -> McpServer.findByName(name).mayOpenApps), line);
+            }
+        } finally {
+            services.SkillPromotionService.deleteRecursive(tree);
+        }
+    }
+
+    private static String lineServer(String name, Path script, boolean mayOpenApps) {
+        return "{\"name\":\"" + name + "\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"" + script
+                + "\",\"mayOpenApps\":" + mayOpenApps + "}";
+    }
+
     private static Path script(Path file, String shebang) throws java.io.IOException {
         Files.writeString(file, shebang + "\n");
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));

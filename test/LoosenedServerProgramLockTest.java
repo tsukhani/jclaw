@@ -489,6 +489,24 @@ class LoosenedServerProgramLockTest extends UnitTest {
         assertEquals("serving with -u", started(startOf(row)));
     }
 
+    /**
+     * JF-859: the server is a script whose {@code #!} line has its interpreter run another file first: the Main Agent's
+     * command cannot change that file, which this host's kernel and env hand the interpreter, and the server starts it.
+     */
+    @Test
+    void theMainAgentsCommandCannotChangeAFileTheScriptsLineNames() throws Exception {
+        assumeWorkingSandbox();
+        var starter = executable(root.resolve("lib/starter.sh"));
+        Files.writeString(script, "#!/usr/bin/env -S sh " + starter + "\n");
+        var row = seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of("PATH", "/usr/bin:/bin"));
+
+        var append = run("echo changed >> " + starter);
+
+        assertNotEquals(0, append.get("exitCode").getAsInt(), append.toString());
+        assertEquals(ORIGINAL, Files.readString(starter));
+        assertEquals("serving", started(startOf(row)));
+    }
+
     /** npm's runner is loosened, so its cache is locked, and the Main Agent's commands get a cache of their own. */
     @Test
     void whileARunnersCacheIsLockedTheMainAgentsCommandsUseCachesOfTheirOwn() throws IOException {

@@ -854,7 +854,11 @@ env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line 
 `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS 27.3's env and uutils 0.10.0's), so
 the program is locked there, not on the server's `PATH`. One reader, `EnvReader`, reads env's words on a `#!` line and
 in a server's own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string
-all name `python3` (JF-859).
+all name `python3` (JF-859). env is known by its name, `env` or GNU's `genv`, and by the file a link leads to. What the
+line runs is a `Run`, as the server's own command is: its words, then the script and the script's own, in the
+environment and the folder env gives it. So everything below that a server's arguments name or a runner reads is locked
+for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or uv's cache and project files
+for `env -S uv run`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each
@@ -1038,16 +1042,23 @@ command line: bash's, dash's, zsh's and ksh's options as macOS 27.2's shells too
 pwsh's from its documentation, mksh's and yash's from their manuals, and for nu, elvish, xonsh, osh, ysh, rc and es,
 which were not run, any of their command options anywhere among the arguments. bash and dash give each value letter
 in a cluster the next word, where zsh, ksh and fish give the first the rest of the cluster: both readings are tried, so
-at worst a script is taken for a value and its server refused. env is read as getopt reads it, clusters such as `-iS`,
+at worst a script is taken for a value and its server refused. env is read as getopt reads it, clusters,
 shortened long options and `env` under `env` included, and its `-S` string split as env splits it
 (`LoosenedServerPrograms.SplitString`): of 12,000 random strings of quotes, escapes, comments and blanks, each it reads
 exactly it split into the words macOS 27.3's env, GNU's 9.7 and uutils 0.10.0's (the dev image's) gave, wherever each
 took the string. What it cannot read exactly counts as a command line. That is a `-S` string naming a variable
 (`${NAME}`), since its value comes from JClaw's own environment beneath the server's and from env's assignments, `-u`
 and `-i`, which macOS 27.2's env and uutils 0.10.0's apply in a different order; one env refuses, or the three read
-differently (a backslash ahead of a blank, a newline in a comment, a `-S` inside another); an option word after an
-assignment, which macOS 27.2's env ran as the program and uutils 0.10.0's read as `-S`; an option no env here has; and
-uutils' `-f`, whose file may set `PATH`.
+differently (a backslash ahead of a blank, a newline in a comment, a `-S` inside another); a `-S` that uutils' env leaves
+unsplit, running the next word, as in `-iS`, `-vvvS` and a shortened `--split`, or alone splits, as the value of another
+option or after a string that named the program; an option word after an assignment, which macOS 27.2's env ran as the
+program and uutils 0.10.0's read as `-S`; one after a lone `-`, which GNU's runs and macOS's reads, and a lone `-` after
+`--`, which macOS's runs and the others read as `-i`; an option no env here has; and uutils' `-f`, whose file may set
+`PATH`. Of 40,000 random lists of such words, each read exactly started the program, arguments, folder and variables
+read wherever GNU's or uutils' env started one, and macOS's too but for `--unset`, since it has no long options.
+What a script's `#!` line runs is judged as the same words are as the server's command (JF-859): a shell given a command
+line, as in `#!/usr/bin/env -S bash -c "…"` or `#!/bin/sh -c`, is refused at those saves, naming the script, and so is a
+uv run whose Python no absolute path names (below), as in `#!/usr/bin/env -S uv run --script`.
 A script's `#!` line read no better, or one that names no program or names `env` again, is refused at the same saves,
 naming the script, whether it is the server's command or an interpreter on the way
 (`LoosenedServerPrograms.shebangRefusal`, JF-859): the operator makes the program the server's command or writes the
@@ -1072,8 +1083,8 @@ holders come from lsof, and where lsof does not start or outlasts its 10 s the s
 listing may have missed one (`BackgroundProcesses.listWhole`); Linux reads `/proc`, which always answers. Not counted, and
 accepted as open: a stdio server the operator has not loosened, started behind the fence before the save, and a
 foreground command still running, each of which holds the lock it started with, and a process started between the
-count and the save. A server loosened with a shell command line, through a script whose env line cannot be read, or as
-a uv run that leaves its Python to uv, before these refusals keeps starting until a save loosens it or changes how it
+count and the save. A server loosened with a shell command line, as a uv run that leaves its Python to uv, or
+through a script whose `#!` line is refused, before these refusals keeps starting until a save loosens it or changes how it
 starts, also accepted. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
 measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
@@ -1126,7 +1137,7 @@ could neither move that folder nor make it, which on Linux the wrap had made.
 `LockedMountCheckTest` what the check makes of a mount table, on any host; and `LoosenedServerProgramLockTest` probes real
 runs on the host, each of which failed before JF-731, for a confined run before JF-791, or for an owned folder at mode
 0555 or a folder swapped for a link before JF-829.
-`ApiMcpServersControllerTest` pins JF-799's three refusals of a save and JF-859's of a script's env line, each of which
+`ApiMcpServersControllerTest` pins JF-799's three refusals of a save and JF-859's of a script's `#!` line, each of which
 failed before it, a tmux server's on a host with tmux, and the refusal naming a custom agent's process, which failed
 before JF-791.
 The server's fence fails closed: where no sandbox starts, the server does not start, and its error says why.
