@@ -844,21 +844,23 @@ a bind over their tmpfs), so no other process behind the fence fills it with a p
 from it, and `startFor` removes a link at either name before making it; two loosened
 servers sharing one uv project cannot move it, so a fenced one cannot sync the other's `.venv`. Locked, as the
 server's `PATH` finds them (for one run unfenced, JClaw's own `PATH` too, which the JDK searches for the command): the
-command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`shebang(byte[], boolean)`,
-measured on macOS 27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs, ends it at a `#` as at a newline
-(measured on 27.3) and starts no script whose first 512 bytes hold neither; Linux passes the rest of the line to the
-interpreter as one argument, so `env` runs a program
-only when that argument is one word (`env python3 -u` names `python3 -u`, which env then looks up whole), and a line
-with no newline in its first 256 bytes keeps 255 of them and starts only if the interpreter's name ends inside them.
+command and each interpreter a `#!` line names, four deep, read as each kernel reads it (`shebang`, measured on macOS
+27.2 and Linux 7.0.14): macOS splits the line at spaces and tabs, ends it at a `#` as at a newline (measured on 27.3)
+and starts no script whose first 512 bytes hold neither; Linux passes the rest of the line to the interpreter as one
+argument, so `env` runs a program only when that argument is one word (`env python3 -u` names `python3 -u`, which env
+then looks up whole), and a line with no newline in its first 256 bytes keeps 255 of them and starts only if the
+interpreter's name ends inside them.
 env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line assigns, else on execvp's default once
 `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS 27.3's env and uutils 0.10.0's), so
 the program is locked there, not on the server's `PATH`. One reader, `EnvReader`, reads env's words on a `#!` line and
 in a server's own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string
-all name `python3` (JF-859). env is known by its name, `env` or GNU's `genv`, and by the file a link leads to. What the
-line runs is a `Run`, as the server's own command is: its words, then the script and the script's own, in the
-environment and the folder env gives it. So everything below that a server's arguments name or a runner reads is locked
-for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or uv's cache and project files
-for `env -S uv run`.
+all name `python3` (JF-859). env is known by the file a link leads to and by its name: `env`, or the name a package
+gives it beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev
+image's), uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other
+name is not known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and
+the script's own, in the environment and the folder env gives it. So everything below that a server's arguments name or
+a runner reads is locked for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or
+uv's cache and project files for `env -S uv run`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each
@@ -970,9 +972,10 @@ both the operator ruled (JF-797, 2026-12-08) that on Linux the loosened server's
 message reaching the operator as the server's connection error. A start through a link the lock keeps (`mayLock`) in a
 folder JClaw's user could write, one it owns at any mode among them, since a command could have repointed the link and
 then made the folder read-only (JF-829), is refused, naming the link and where it leads, until the server's command,
-arguments or environment name the real path or the link is replaced by what it leads to: the operator accepted that a
-`uv tool install` or Linuxbrew setup stops there until then, and a runner's settings linked by a dotfile manager, such
-as `~/.npmrc`, stop the same way. A link the check lets through cannot move before the start runs it: it sits in a
+arguments or environment, or the script's `#!` line that names the link, name the real path, or the link is replaced by
+what it leads to: the operator accepted that a `uv tool install` or Linuxbrew setup stops there until then, and a
+runner's settings linked by a dotfile manager, such as `~/.npmrc`, stop the same way. A link the check lets through
+cannot move before the start runs it: it sits in a
 folder no process of JClaw's user could write, or one the fence keeps read-only or hidden, or inside a folder the lock
 binds read-only, and each folder above it a process could rename is pinned; so the start runs the path as configured rather
 than the real one, which a program reading its own name, such as a venv's `python`, depends on. On Linux the
@@ -1084,8 +1087,13 @@ listing may have missed one (`BackgroundProcesses.listWhole`); Linux reads `/pro
 accepted as open: a stdio server the operator has not loosened, started behind the fence before the save, and a
 foreground command still running, each of which holds the lock it started with, and a process started between the
 count and the save. A server loosened with a shell command line, as a uv run that leaves its Python to uv, or
-through a script whose `#!` line is refused, before these refusals keeps starting until a save loosens it or changes how it
-starts, also accepted. A folder uv's `--directory` or
+through a script whose `#!` line is refused, before these refusals keeps starting until a save loosens it or changes how
+it starts, also accepted. On Linux JF-797's refusals of a start still apply to it, and since JF-859 to what a script's
+`#!` line names, refused at a save or not. So a server loosened before then can stop at its next start: where a file the
+line names or its runner reads goes through a link a fenced process could repoint, such as a `current` folder or a
+linked `~/.npmrc`, until the real path is named or the link replaced, which no save does; and where the line runs npm's
+or uv's runner and the server has no record, or one that lacks a project file already there, until the operator saves
+it. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
 measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
 `-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`

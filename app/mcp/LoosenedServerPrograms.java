@@ -164,8 +164,12 @@ public final class LoosenedServerPrograms {
      */
     private static final String CONDA_META = "conda-meta";
 
-    /** The names env is installed under: GNU's is {@code genv} where the system has an env of its own. */
-    private static final Set<String> ENV_NAMES = Set.of("env", "genv");
+    /**
+     * The names env is installed under, and beside a system env of another make: GNU's is {@code genv} from Homebrew and
+     * MacPorts and {@code gnuenv} on Ubuntu 26.04, uutils' {@code uu-env} from Homebrew, MacPorts and Arch, and
+     * {@code uenv} from Homebrew before 2026.
+     */
+    private static final Set<String> ENV_NAMES = Set.of("env", "genv", "gnuenv", "uu-env", "uenv");
 
     /**
      * env's one-letter options that take a value, the rest of their cluster or the next word, GNU's, uutils' and macOS's
@@ -410,12 +414,12 @@ public final class LoosenedServerPrograms {
      * Why loosened server {@code name} does not start as {@code start} on Linux, or null where it may: there a mount
      * neither holds a link in place nor keeps a missing file from being made, so the operator's ruling (JF-797,
      * 2026-12-08) refuses the start where what it runs goes through a link in a folder a fenced process could write, until
-     * the server's settings name the real path, and where one of npm's or uv's project files, or npm's global program for
-     * the package, was made after the operator's save recorded each there by its {@link #identity} ({@code saved}, null
-     * where there is no record, which is refused too where the start looks for any), until the operator saves the
-     * server again. A link in a folder of JClaw's user's own counts at any mode, since a command could have pointed it
-     * elsewhere and then made the folder read-only (JF-829). Only a path {@code mayLock} keeps counts, as the fence locks
-     * only those. Public so a test can pin it on any host.
+     * the server's settings, or the {@code #!} line that names the link, name the real path, and where one of npm's or
+     * uv's project files, or npm's global program for the package, was made after the operator's save recorded each there
+     * by its {@link #identity} ({@code saved}, null where there is no record, which is refused too where the start looks
+     * for any), until the operator saves the server again. A link in a folder of JClaw's user's own counts at any mode,
+     * since a command could have pointed it elsewhere and then made the folder read-only (JF-829). Only a path
+     * {@code mayLock} keeps counts, as the fence locks only those. Public so a test can pin it on any host.
      */
     public static @Nullable String startRefusal(String name, Start start, @Nullable Map<String, String> saved, Host host,
                                                 Predicate<Path> mayLock) {
@@ -434,7 +438,8 @@ public final class LoosenedServerPrograms {
         if (links.isEmpty()) return null;
         return ("MCP server '%s' is not started: what it starts goes through a link the Main Agent's commands could"
                 + " replace, and on Linux the fence cannot hold a link in place: %s. Name the real path in the server's"
-                + " command, arguments or environment instead, or put what the link leads to in place of the link.")
+                + " command, arguments or environment, or on the #! line of a script it starts through, instead, or put"
+                + " what the link leads to in place of the link.")
                 .formatted(name, String.join("; ", links));
     }
 

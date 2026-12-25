@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -441,6 +442,11 @@ class LoosenedServerProgramsTest extends UnitTest {
         cases.put(List.of("env", "-f", "/srv/.env", "node"), true);
         cases.put(List.of("env", "--default-signal=PIPE", "-v", "node", "-c", "x.js"), false);
         cases.put(List.of("genv", "bash", "-c", "x"), true);
+        cases.put(List.of("/usr/bin/gnuenv", "bash", "-c", "x"), true);
+        cases.put(List.of("gnuenv", "-S", "${JF799_SHELL} -c x"), true);
+        cases.put(List.of("uu-env", "bash", "-c", "x"), true);
+        cases.put(List.of("uenv", "bash", "-c", "x"), true);
+        cases.put(List.of("gnuenv", "node", "-c", "x.js"), false);
         cases.put(List.of("env", "--", "-", "bash", "-c", "x"), true);
         cases.put(List.of("env", "--sp=node", "bash", "-c", "x"), true);
         cases.put(List.of("env", "--split=node", "bash", "-c", "x"), true);
@@ -1197,37 +1203,45 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
-     * JF-859: env under another name is env on a {@code #!} line as in a server's own command: a link to it, and
-     * {@code genv}, the name GNU's takes where the system has its own. Its {@code -S} string's interpreter is locked, a
-     * string it cannot be read from is named, and so is a line whose env runs such an env again.
+     * JF-859: env under another name is env on a {@code #!} line as in a server's own command: a link to it, and each name
+     * packages install it under where the system has an env of its own. Its {@code -S} string's interpreter is locked, a
+     * string it cannot be read from is named, and so is a line whose env runs such an env again; a shell given a command
+     * line and a uv run are told past it.
      */
     @Test
     void anEnvUnderAnotherNameIsReadAsEnvOnAShebangLine() throws IOException {
         var env = executable(root.resolve("sys/bin/env"), ELF);
         var link = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("runner"), env);
-        var genv = executable(root.resolve("gnu/genv"), ELF);
         var python = executable(root.resolve("py/python3"), ELF);
+        for (var name : List.of("bash", "uv")) executable(python.resolveSibling(name), ELF);
         var ahead = Files.createDirectories(root.resolve("ahead"));
         var script = root.resolve("srv/server");
         var path = Map.of("PATH", ahead + ":" + python.getParent() + ":" + link.getParent());
         var start = new Start(script.toString(), List.of(), path, false);
-        var unread = new LinkedHashMap<String, List<Path>>();
-        for (var line : List.of(link + " -S ${TOOL} x", genv + " -S ${TOOL} x", env + " -S runner -S ${TOOL}",
-                link + " -S python3 -u", genv + " -S python3 -u")) {
-            executable(script, "#!" + line + "\n");
-            unread.put(line, LoosenedServerPrograms.unreadScripts(start, host()));
+        var behind = List.of(missingFile(ahead.resolve("python3")), present(python));
+        var envs = new LinkedHashMap<Path, List<LockedPath>>();
+        envs.put(link, List.of(new LockedPath(link, Shape.LINK), present(root.resolve("sys"))));
+        for (var name : List.of("genv", "gnuenv", "uu-env", "uenv")) {
+            var other = executable(root.resolve("other").resolve(name), ELF);
+            envs.put(other, List.of(present(other)));
         }
-        executable(script, "#!" + link + " -S python3 -u\n");
-        var throughLink = lockedHere(lock(script.toString(), List.of(), path));
-        executable(script, "#!" + genv + " -S python3 -u\n");
-        var throughGenv = lockedHere(lock(script.toString(), List.of(), path));
 
-        assertEquals(List.of(List.of(script), List.of(script), List.of(script), List.of(), List.of()),
-                List.copyOf(unread.values()));
-        assertEquals(List.of(present(script), new LockedPath(link, Shape.LINK), present(root.resolve("sys")),
-                missingFile(ahead.resolve("python3")), present(python)), throughLink);
-        assertEquals(List.of(present(script), present(genv), missingFile(ahead.resolve("python3")), present(python)),
-                throughGenv);
+        for (var other : envs.entrySet()) {
+            var name = other.getKey();
+            executable(script, "#!" + name + " -S ${TOOL} x\n");
+            assertEquals(List.of(script), LoosenedServerPrograms.unreadScripts(start, host()), name + " given a variable");
+            executable(script, "#!" + env + " -S " + name + " -S ${TOOL}\n");
+            assertEquals(List.of(script), LoosenedServerPrograms.unreadScripts(start, host()), name + " run by env");
+            executable(script, "#!" + name + " -S bash -c x\n");
+            assertEquals(COMMAND_LINE, toldOf(start), name + " given a shell's command line");
+            executable(script, "#!" + name + " -S uv run --script\n");
+            assertEquals(REFUSED, toldOf(start), name + " given a uv run");
+
+            executable(script, "#!" + name + " -S python3 -u\n");
+            assertEquals(List.of(), LoosenedServerPrograms.unreadScripts(start, host()), name + " given python3");
+            assertEquals(concat(concat(List.of(present(script)), other.getValue()), behind),
+                    lockedHere(lock(script.toString(), List.of(), path)), name + " given python3");
+        }
     }
 
     /**
@@ -1754,8 +1768,8 @@ class LoosenedServerProgramsTest extends UnitTest {
     private static String linkRefusal(String links) {
         return "MCP server 'jf797' is not started: what it starts goes through a link the Main Agent's commands could"
                 + " replace, and on Linux the fence cannot hold a link in place: " + links + ". Name the real path in"
-                + " the server's command, arguments or environment instead, or put what the link leads to in place of"
-                + " the link.";
+                + " the server's command, arguments or environment, or on the #! line of a script it starts through,"
+                + " instead, or put what the link leads to in place of the link.";
     }
 
     private static String madeRefusal(String files, String pronoun) {
@@ -1833,6 +1847,34 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(linkRefusal(current + " leads to " + release + "; " + other + " leads to " + release),
                 refusal(start, saved(start)));
+    }
+
+    /**
+     * JF-859: a link only a script's {@code #!} line names, or that its line's runner reads its settings through, refuses
+     * the start as the same words in the server's command do. A save does not clear it, for the project files are the only
+     * thing a save records; the line naming the real path does.
+     */
+    @Test
+    void aLinkAScriptsLineGoesThroughRefusesTheStartUntilTheLineNamesTheRealPath() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        for (var name : List.of("node", "npx")) executable(root.resolve("tools").resolve(name), ELF);
+        var release = Files.createDirectories(root.resolve("srv/v2"));
+        Files.writeString(release.resolve("hook.js"), "");
+        var current = Files.createSymbolicLink(root.resolve("srv/current"), Path.of("v2"));
+        var dotfile = Files.writeString(Files.createDirectories(home.resolve("dotfiles")).resolve("npmrc"), "");
+        var npmrc = Files.createSymbolicLink(home.resolve(".npmrc"), dotfile);
+        var script = root.resolve("app/server");
+        var start = new Start(script.toString(), List.of(), Map.of("PATH", root.resolve("tools").toString()), true);
+
+        executable(script, "#!" + env + " -S node --require " + current.resolve("hook.js") + "\n");
+        assertEquals(linkRefusal(current + " leads to " + release), refusal(start, saved(start)));
+        executable(script, "#!" + env + " -S node --require " + release.resolve("hook.js") + "\n");
+        assertNull(refusal(start, saved(start)));
+
+        executable(script, "#!" + env + " -S npx -y tsx\n");
+        assertEquals(linkRefusal(npmrc + " leads to " + dotfile), refusal(start, saved(start)));
+        executable(script, "#!" + env + " -S npm_config_userconfig=" + dotfile + " npx -y tsx\n");
+        assertNull(refusal(start, saved(start)));
     }
 
     /**
@@ -2004,7 +2046,7 @@ class LoosenedServerProgramsTest extends UnitTest {
         var project = Files.createDirectories(root.resolve("project"));
         var start = new Start("uvx", List.of("--directory", project.toString(), "server"),
                 Map.of("PATH", root.resolve("uv/bin").toString()), false);
-        var here = (java.util.function.Predicate<Path>) p -> p.startsWith(root);
+        Predicate<Path> here = p -> p.startsWith(root);
 
         assertEquals(NO_RECORD + " Save the server again.",
                 LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here));
@@ -2012,6 +2054,36 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(NO_RECORD + " Check " + pyproject + ", then save the server again.",
                 LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here));
         assertNull(LoosenedServerPrograms.startRefusal("jf797", start, saved(start), host(), here), "once saved");
+    }
+
+    /**
+     * JF-859: a server whose script's {@code #!} line runs npm's or uv's runner is held to the project files its save
+     * recorded, as one whose command is that runner is: refused with no record, starting once saved, refused naming a file
+     * made since, and starting once a save records that. A line that runs no runner needs no record.
+     */
+    @Test
+    void aServerWhoseScriptsLineRunsARunnerIsHeldToTheProjectFilesItsSaveRecorded() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        for (var name : List.of("node", "npx", "uv")) executable(root.resolve("tools").resolve(name), ELF);
+        var python = executable(root.resolve("py/python3"), ELF);
+        var script = root.resolve("app/server");
+        var start = new Start(script.toString(), List.of(), Map.of("PATH", root.resolve("tools").toString()), true);
+        Predicate<Path> here = p -> p.startsWith(root);
+        var lines = Map.of("uv run --python " + python + " --script", "pyproject.toml", "npx -y tsx", "package.json");
+
+        for (var line : lines.entrySet()) {
+            executable(script, "#!" + env + " -S " + line.getKey() + "\n");
+            assertEquals(NO_RECORD + " Save the server again.",
+                    LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here), line.getKey());
+            var atSave = saved(start);
+            assertNull(refusal(start, atSave), line.getKey() + " once saved");
+
+            var made = Files.writeString(root.resolve(line.getValue()), "");
+            assertEquals(madeRefusal(made.toString(), "it"), refusal(start, atSave), line.getKey());
+            assertNull(refusal(start, saved(start)), line.getKey() + " saved again");
+        }
+        executable(script, "#!" + env + " -S node --flag\n");
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here), "a line that runs no runner");
     }
 
     /**

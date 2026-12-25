@@ -2199,9 +2199,11 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var plain = script(tree.resolve("plain"), "#!/usr/bin/env -S sh -u");
             var variable = script(tree.resolve("variable"), "#!/usr/bin/env -S PATH=/opt/jf859:${PATH} sh");
             var through = script(tree.resolve("through"), "#!" + variable);
+            var gnus = script(tree.resolve("gnus"), "#!/usr/bin/gnuenv -S ${TOOL} x");
 
-            for (var server : List.of(variable, through)) {
-                assertRefused(ENV_LINE_REFUSAL.formatted("env-line", variable), POST("/api/mcp-servers", "application/json",
+            for (var server : List.of(variable, through, gnus)) {
+                var unread = server.equals(through) ? variable : server;
+                assertRefused(ENV_LINE_REFUSAL.formatted("env-line", unread), POST("/api/mcp-servers", "application/json",
                         "{\"name\":\"env-line\",\"enabled\":false,\"transport\":\"STDIO\",\"command\":\"" + server
                                 + "\",\"mayOpenApps\":true}"));
             }
@@ -2255,11 +2257,13 @@ class ApiMcpServersControllerTest extends FunctionalTest {
         var tree = utils.SandboxHiddenRoots.canonical(Files.createTempDirectory("jf859-"));
         try {
             var refusals = new java.util.LinkedHashMap<Path, String>();
-            for (var line : List.of("/bin/sh -c", "/usr/bin/env -S bash -c \"node /srv/x.js\"")) {
+            for (var line : List.of("/bin/sh -c", "/usr/bin/env -S bash -c \"node /srv/x.js\"",
+                    "/usr/bin/gnuenv -S bash -c x")) {
                 var file = script(tree.resolve("shell" + refusals.size()), "#!" + line);
                 refusals.put(file, SHELL_LINE_REFUSAL.formatted("line", file));
             }
-            for (var line : List.of("/usr/bin/env -S uv run --script", "/usr/bin/env -S uvx --python 3.13 tool")) {
+            for (var line : List.of("/usr/bin/env -S uv run --script", "/usr/bin/env -S uvx --python 3.13 tool",
+                    "/usr/bin/gnuenv -S uv run --script")) {
                 var file = script(tree.resolve("uv" + refusals.size()), "#!" + line);
                 refusals.put(file, UV_LINE_REFUSAL.formatted("line", file));
             }
@@ -2595,7 +2599,8 @@ class ApiMcpServersControllerTest extends FunctionalTest {
             var linkRefused = "transport build failed: MCP server 'linked' is not started: what it starts goes through a"
                     + " link the Main Agent's commands could replace, and on Linux the fence cannot hold a link in place: "
                     + link + " leads to " + real + ". Name the real path in the server's command, arguments or"
-                    + " environment instead, or put what the link leads to in place of the link.";
+                    + " environment, or on the #! line of a script it starts through, instead, or put what the link leads"
+                    + " to in place of the link.";
             awaitCommitted(() -> linkRefused.equals(McpConnectionManager.lastError("linked")),
                     () -> "lastError: " + McpConnectionManager.lastError("linked"));
 

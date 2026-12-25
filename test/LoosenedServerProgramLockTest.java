@@ -1042,8 +1042,8 @@ class LoosenedServerProgramLockTest extends UnitTest {
     private static String linkRefusal(McpServer row, String links) {
         return "MCP server '" + row.name + "' is not started: what it starts goes through a link the Main Agent's"
                 + " commands could replace, and on Linux the fence cannot hold a link in place: " + links + ". Name the"
-                + " real path in the server's command, arguments or environment instead, or put what the link leads to"
-                + " in place of the link.";
+                + " real path in the server's command, arguments or environment, or on the #! line of a script it starts"
+                + " through, instead, or put what the link leads to in place of the link.";
     }
 
     /**
