@@ -1271,7 +1271,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
      * JF-686: the fence's seccomp filter on this kernel, one syscall for each check it makes. A SIGQUIT at JClaw's
      * pid by kill, tkill, tgkill or a pidfd is refused, as are SIGQUIT as a descriptor's I/O signal and typed terminal
      * input, while another I/O signal and a SIGQUIT to another process go through. Unfenced, each goes through or
-     * fails for its own reason: a pipe is no terminal. The SIGQUITs the control sends this JVM print thread dumps.
+     * fails for its own reason: a pipe is no terminal. The SIGQUITs the control sends this JVM print thread dumps. The
+     * fence runs without Landlock's signal scope, which would refuse the SIGQUIT to the other process too (JF-793).
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -1285,7 +1286,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
             var pid = ProcessHandle.current().pid();
             var other = new ProcessBuilder("/bin/sleep", "120").start();
             try {
-                var fenced = run(main(), "python3 %s %d %d".formatted(script, pid, other.pid()));
+                var fenced = MainFenceLandlockFixture.withoutScopes(
+                        () -> run(main(), "python3 %s %d %d".formatted(script, pid, other.pid())));
                 assertEquals(List.of("kill=EPERM", "tkill=EPERM", "tgkill=EPERM", "pidfd=EPERM", "io-signal-quit=EPERM",
                         "io-signal-term=ok", "typed-input=EPERM", "kill-other=ok"),
                         fenced.get("output").getAsString().lines().toList(), fenced.toString());

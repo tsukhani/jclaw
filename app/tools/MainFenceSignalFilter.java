@@ -7,35 +7,32 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * The seccomp program bwrap loads into the Main Agent's fence on Linux (JF-686), as the classic BPF its
  * {@code --seccomp} reads. Once the socket the fence covers is removed, a SIGQUIT has HotSpot bind a new one, so the
  * program refuses with EPERM a SIGQUIT to JClaw's pid, its process group, the caller's group (JClaw's: nothing starts
  * the fence in a session of its own) or every process. A SIGQUIT to any other process by {@code kill}, {@code tgkill},
- * {@code rt_sigqueueinfo} or {@code rt_tgsigqueueinfo} goes through, so the fenced command still attaches to every
- * other JVM, which jcmd signals by {@code kill}. Where the program cannot tell JClaw's target from another's, a
- * SIGQUIT is refused whoever it targets: {@code tkill} names a thread, and HotSpot's VM Thread, whose id is not the
- * pid, starts the listener on one (JF-706); a pidfd or a descriptor's I/O signal names it where the program cannot
- * see. So musl's {@code raise()} and {@code pthread_kill()}, which call {@code tkill}, fail with EPERM for a SIGQUIT a
- * fenced program sends itself (inferred from musl's source). Every {@code TIOCSTI} is refused, whatever it types: the
- * character, which a terminal turns into a SIGQUIT for its foreground group, sits behind a pointer the program cannot
- * read.
+ * {@code rt_sigqueueinfo} or {@code rt_tgsigqueueinfo} goes through this program, jcmd's {@code kill} at another JVM
+ * among them; {@link MainFenceLandlock} refuses it where the kernel can. Where the program cannot tell JClaw's target
+ * from another's, a SIGQUIT is refused whoever it targets: {@code tkill} names a thread, and HotSpot's VM Thread, whose
+ * id is not the pid, starts the listener on one (JF-706); a pidfd or a descriptor's I/O signal names it where the
+ * program cannot see. So musl's {@code raise()} and {@code pthread_kill()}, which call {@code tkill}, fail with EPERM
+ * for a SIGQUIT a fenced program sends itself (inferred from musl's source). Every {@code TIOCSTI} is refused, whatever
+ * it types: the character, which a terminal turns into a SIGQUIT for its foreground group, sits behind a pointer the
+ * program cannot read.
  *
- * <p>Left open by the operator's ruling (JF-706): {@code kill} and {@code rt_sigqueueinfo} take the id of any of
- * JClaw's threads and signal the whole process, while the program knows only the pid, and JClaw's threads come and go
- * after it is loaded (measured on Linux 7.0 through this program).
+ * <p>{@code kill} and {@code rt_sigqueueinfo} take the id of any of JClaw's threads and signal the whole process,
+ * while the program knows only the pid, and JClaw's threads come and go after it is loaded (measured on Linux 7.0
+ * through this program, JF-706). Landlock's signal scope refuses both where the kernel has it
+ * ({@link MainFenceLandlock}); on a kernel without it they stay open, by the operator's ruling.
  */
 public final class MainFenceSignalFilter {
 
@@ -113,17 +110,8 @@ public final class MainFenceSignalFilter {
 
     private static final ScopedValue<Source> SOURCE_FOR_TEST = ScopedValue.newInstance();
 
-    private static final String FILE_PREFIX = "main-fence-signals-";
-
-    /** A program file and the copies being written beside it, by the pid whose program each holds. */
-    private static final Pattern OWN_FILE = Pattern.compile(Pattern.quote(FILE_PREFIX) + "(\\d+)\\.bpf(?:\\..+\\.tmp)?");
-
     /**
-     * This JVM's program, in a file under {@code data/}, which the fence hides, so no fenced command can put another
-     * in its place for the next one. The file is named by this JVM's pid, so another JVM started from the same folder,
-     * a test JVM or a second JClaw, writes its own, and the one left by a JVM no longer running is removed when this
-     * one is written. It is rewritten only when it differs, and through a rename, so a fence starting meanwhile reads
-     * the old program or the new one whole.
+     * This JVM's program, in a file under {@code data/} ({@link MainFenceFiles#keep}).
      *
      * @throws IOException              when the file cannot be read or written, or this process's group read
      * @throws IllegalArgumentException when there is no program for this architecture
@@ -134,32 +122,7 @@ public final class MainFenceSignalFilter {
         var abis = abis(source.osArch());
         var pid = ProcessHandle.current().pid();
         var program = compile(abis, pid, processGroup(Files.readString(Path.of("/proc/self/stat"))));
-        var file = source.dir().resolve(FILE_PREFIX + pid + ".bpf");
-        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Arrays.equals(Files.readAllBytes(file), program)) {
-            return file;
-        }
-        Files.createDirectories(source.dir());
-        removeLeftovers(source.dir());
-        var written = Files.createTempFile(source.dir(), file.getFileName() + ".", ".tmp");
-        try {
-            Files.write(written, program);
-            Files.move(written, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(written);
-        }
-        return file;
-    }
-
-    /** Removes the program files, and copies being written, of every pid no process holds now. */
-    private static void removeLeftovers(Path dir) throws IOException {
-        try (var entries = Files.list(dir)) {
-            for (var entry : (Iterable<Path>) entries::iterator) {
-                var matched = OWN_FILE.matcher(entry.getFileName().toString());
-                if (matched.matches() && ProcessHandle.of(Long.parseLong(matched.group(1))).isEmpty()) {
-                    Files.deleteIfExists(entry);
-                }
-            }
-        }
+        return MainFenceFiles.keep(source.dir(), "main-fence-signals-", ".bpf", program);
     }
 
     /**

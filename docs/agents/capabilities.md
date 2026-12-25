@@ -95,7 +95,12 @@ again, and `UvProbe.callWithStandInForTest` runs a stand-in for `uv`, so a test 
 work again under `DependencyHealth`'s checks (JF-1053).
 `MainFenceSignalFilter.callWithSourceForTest` builds the fence's signal
 filter for another architecture and writes it to another folder, so a test takes the fence's refusal where there is
-no program or no file (JF-686). `FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
+no program or no file (JF-686). `MainFenceLandlock.callWithHelperForTest` has the fence's Landlock step use the helper,
+Perl or JClaw's Java, and ask for the scopes a test names, and `callWithProbeForTest` launches a stand-in for its probe,
+so a test takes a kernel without the scopes, or one that fails to apply them, on any kernel; both are bound to the
+calling thread. `forgetKernelForTest` has the step ask the kernel, and log what it lacks, again, as the
+first of a JVM does (JF-793).
+`FfmpegProcess.callWithStandInsForTest` runs a stand-in for `ffmpeg` or `ffprobe` and
 adds variables to the environment a run starts from, as if JClaw's parent had exported them, so a test sees what each
 media run is given (JF-738). `LocalSidecarDaemon.callWithLaunchCommandForTest` launches a stand-in in place of a
 sidecar's `uv run serve.py`, so a test has a sidecar fail, hang or come up while it starts (JF-1054); its overload

@@ -35,7 +35,7 @@ model named in `exec`'s `env.LD_PRELOAD` loaded in bwrap with JClaw's reach (mea
 file in `data/`, which the sandbox hides). So every bwrap JClaw starts with an environment the model sets, the Main
 Agent's fence and a stdio MCP server's (below), a custom agent's `exec` and the Main Agent's under `shell.sandbox`,
 starts with JClaw's own values of the loader variables (`SubprocessEnv.isLoaderVariable`) and of a shell's start
-variables, and `/usr/bin/env`, the command's first step inside, sets the command's own and unsets JClaw's others
+variables, and `/usr/bin/env`, inside and just ahead of the command, sets the command's own and unsets JClaw's others
 (`HarnessSandbox.withStartVariablesInside`, through `wrapMainFence`, `wrapMcpServer`, `wrapCustomAgentShell` and
 `wrapKeyConfinedShell`). The command still gets every variable it was given, under a setuid bwrap too, whose loader
 drops them from bwrap and so from the command. No other process JClaw starts in a sandbox takes a variable from the
@@ -158,11 +158,12 @@ route on macOS 27: `ps -E` prints none for a same-user process (measured).
 `ShellExecSandboxTest` pins both platform forms and probes the real one on the host.
 
 On Linux (JF-345) the fence shares `/tmp`, where HotSpot binds the socket whatever `java.io.tmpdir` says, and the PID
-namespace, which keeps `ps`, `kill` and an attach to any other JVM. So `mainFenceLinuxArgv` binds `/dev/null` over
-`/tmp/.java_pid<JClaw's pid>`, after every other mount so no bind of a folder above it brings the socket back, and runs
-the command in a user namespace of its own whoever starts bwrap. At that name `jcmd` finds no socket ("is not secure:
-file is expected to be a socket"), a connection is refused, and `rm` and `mv` fail with "Device or resource busy" and
-`ln` with "Invalid cross-device link". The user namespace closes the other way to the host's `/tmp`,
+namespace, which keeps `ps` and an attach to any other JVM, though Landlock's signal scope (JF-793, below) takes
+`kill` and an attach to a JVM whose listener is off where the kernel has it. So `mainFenceLinuxArgv` binds `/dev/null`
+over `/tmp/.java_pid<JClaw's pid>`, after every other mount so no bind of a folder above it brings the socket back, and
+runs the command in a user namespace of its own whoever starts bwrap. At that name `jcmd` finds no socket ("is not
+secure: file is expected to be a socket"), a connection is refused, and `rm` and `mv` fail with "Device or resource
+busy" and `ln` with "Invalid cross-device link". The user namespace closes the other way to the host's `/tmp`,
 `/proc/<pid>/root` and `/proc/<pid>/cwd` of any process outside, which the kernel refuses across one, and with it
 `/proc/<pid>/environ`, where JClaw's environment holds what `certs/.env` set. A bwrap that is not setuid always made
 one; a setuid bwrap made none, and with the bind alone `jcmd` attached through `/proc/<pid>/root/tmp`
@@ -219,7 +220,8 @@ at all. The program covers x86_64 with its x32 and i386 ABIs and aarch64 with ar
 fence starts nothing, nor where the program's file cannot be written, nor where bwrap cannot load it (a kernel without
 seccomp filters, a container runtime that refuses a nested one), which a probe loading it finds before any command
 starts and names. A SIGQUIT to any other process by `kill`, `tgkill`, `rt_sigqueueinfo` or `rt_tgsigqueueinfo` goes
-through, so the fenced command still attaches to every other JVM, which `jcmd` signals by `kill`. bwrap reads the
+through this program, so that without Landlock's signal scope (JF-793, below) the fenced command still attaches to
+every other JVM, which `jcmd` signals by `kill`. bwrap reads the
 program only from a descriptor, so `/bin/sh` opens it from `data/main-fence-signals-<pid>.bpf`,
 which the fence hides and no other JVM started from the same folder writes, and becomes bwrap by its path. The shell
 takes no option: busybox ash, `/bin/sh` on Alpine, refuses `-p` ("illegal option -p", exit 2), and with it every
@@ -228,8 +230,8 @@ fenced command and every stdio MCP server would be refused there.
 That shell, and a bwrap that is not setuid, run outside every sandbox, so no variable the model sets may change how
 they load or start: the model's loader variables (`SubprocessEnv.isLoaderVariable`: every `LD_` and `MALLOC_` name and
 the rest glibc 2.43 dropped for a setuid program, measured) and a shell's start variables (those bash's `-p` ignores,
-the functions in `BASH_FUNC_*`, and `PS4`) keep JClaw's own values there, and `/usr/bin/env`, the command's first step
-inside the fence, sets every one the command's environment holds and unsets JClaw's others
+the functions in `BASH_FUNC_*`, and `PS4`) keep JClaw's own values there, and `/usr/bin/env`, inside the fence and just
+ahead of the command, sets every one the command's environment holds and unsets JClaw's others
 (`HarnessSandbox.withStartVariablesInside`). A library named in `exec`'s `env.LD_PRELOAD`, or in a stdio MCP server's
 environment, otherwise ran in the shell with JClaw's reach, under a setuid bwrap too, whose loader drops the variable
 for bwrap itself (measured, below), and bash as `/bin/sh` ran a command the model's `PS4` held once its `SHELLOPTS`
@@ -259,16 +261,16 @@ steps, run by hand, loaded the program, set and unset the variables inside, and 
 names while one to another process went through. The x86_64 tables have not run on a kernel.
 
 Left open, documented by the same ruling (JF-686) and, for the thread ids, the operator's ruling of 2026-12-07 (JF-706):
-- `kill` and `rt_sigqueueinfo` take the id of any of JClaw's threads, which `/proc/<pid>/task` lists, and signal the
-  whole process, while the program knows only the pid, and JClaw's threads come and go after it is loaded. Measured as
-  for `tkill` above (JF-706), inside the filtered fence: `kill` of the pid was refused, while `kill` and
-  `rt_sigqueueinfo` of another thread's id each started the listener, and `jcmd` attached. So a command that knows this
-  still restarts the listener once the socket is gone. The operator's ruling of 2026-12-07 leaves both open: since the
-  freshness job, the route needs the operator's `rm` or a cleaner that ages by birth time, a fenced command still
-  waiting then, and that command knowing thread ids. A list of JClaw's thread ids taken when a fence starts would miss
-  the threads started after it, and a supervisor checking each target's `Tgid` through seccomp user notification needs
-  a first step inside the fence that JClaw does not ship. JF-793 is to close both with Landlock's signal scope, which
-  refused them in JF-783's spike.
+- On a kernel without Landlock's signal scope (JF-793, below), `kill` and `rt_sigqueueinfo` take the id of any of
+  JClaw's threads, which `/proc/<pid>/task` lists, and signal the whole process, while the program knows only the pid,
+  and JClaw's threads come and go after it is loaded. Measured as for `tkill` above (JF-706), inside the filtered fence:
+  `kill` of the pid was refused, while `kill` and `rt_sigqueueinfo` of another thread's id each started the listener,
+  and `jcmd` attached. So there a command that knows this still restarts the listener once the socket is gone. The
+  operator's ruling of 2026-12-07 leaves both open: since the freshness job, the route needs the operator's `rm` or a
+  cleaner that ages by birth time, a fenced command still waiting then, and that command knowing thread ids. A list of
+  JClaw's thread ids taken when a fence starts would miss the threads started after it, and a supervisor checking each
+  target's `Tgid` through seccomp user notification needs a process of its own for each command. The signal scope
+  refuses both.
 - The socket can still go some other way: the operator removes it, or a cleaner ages by birth time alone or by an age
   under an hour. The listener JClaw's next fenced run (`OwnAttachListener.own()`) or the operator's `jcmd` then starts
   is in reach of every fenced command still running, signal or none (inferred from the measured route).
@@ -276,11 +278,13 @@ Left open, documented by the same ruling (JF-686) and, for the thread ids, the o
   dev image (JDK 25.0.5, bubblewrap 0.11.1, uid 1000): a command fenced for JVM A was refused by A, kept running after
   `kill -9` of A, found JVM B with `pgrep`, wrote B's trigger file and sent SIGQUIT, and its `jcmd` printed B's VM
   version 88 ms after B was launched, before any of B's own code ran, so nothing JClaw does at boot comes first. On
-  macOS (JDK 27.0.1) the same held under the profile's rule written for A's pid. Only a fence that dies with the
-  JVM that started it would close this, and Main Agent background commands outlive a restart by design (JCLAW-1565).
+  macOS (JDK 27.0.1) the same held under the profile's rule written for A's pid. Landlock's signal scope refuses that
+  SIGQUIT, but the listener B starts for its own first fenced run is in the command's reach all the same
+  (inferred). Only a fence that dies with the JVM that started it would close this, and Main Agent background commands
+  outlive a restart by design (JCLAW-1565).
 
 A `/tmp` of the fence's own would close all three, but the fenced command must still attach to every other JVM, and
-they listen in the host's `/tmp`; a PID namespace of its own is declined for the same reason and for `ps` and `kill`,
+they listen in the host's `/tmp`; a PID namespace of its own is declined for the same reason and for `ps`,
 and would not stop JClaw restarting the listener itself. A bind over `.java_pid<pid>.tmp`, where HotSpot binds before
 its rename, would do nothing: HotSpot unlinks that path first, which detaches the bind (measured: inside such a fence
 the path was gone once the listener started).
@@ -322,7 +326,8 @@ server there, though everything else in the fence runs on it. The folders are fo
 the fence starts nothing (`existingServiceFolders`).
 
 **Nor can a fenced command use an X display whose server checks the cookie (JF-701); one that admits the user by
-uid, as the stock X sessions of Debian, Ubuntu and Fedora do, stays open (below).** An X server that runs as the user,
+uid, as the stock X sessions of Debian, Ubuntu and Fedora do, is closed by Landlock alone, where the kernel has it
+(JF-793, below).** An X server that runs as the user,
 Xorg without root or Xwayland, lets any client it admits type into the operator's terminal, which runs what is typed
 outside the fence. Measured in the dev image (Ubuntu 26.04, bubblewrap 0.11.1, Linux 7.0.14) with Xvfb and an xterm started
 outside, as uid 1000 and as root: a fenced `xdotool … type 'cat <file in data/> > <out>'` had the xterm write the file
@@ -471,8 +476,66 @@ last in the dev image only); the last's checks of the `exec` and `McpServerFence
 said the sandbox could not start; and `aSlowReadThatAnswersInsideTheLimitStillNamesItsCookie` and
 `aScanLongerThanTheLimitGoesOnWhileEachProcessAnswersInsideIt` pin a slow scan that answers.
 
+**Landlock's scopes refuse a fenced command every abstract socket and every process outside, where the kernel has them
+(JF-793).** An abstract socket belongs to the network namespace and a signal to the PID namespace, both of which the
+fence shares with the host, so no mount reaches either. Linux 6.12 added a Landlock scope for each, and bwrap has no
+option for them, so a program of JClaw's inside the fence, ahead of the `/usr/bin/env` step, applies them to itself and
+becomes the command (`tools.MainFenceLandlock`). While an MCP server is loosened, `LockedMountCheck` (below) runs ahead
+of it, and it is JClaw's own as well, so nothing of the command's runs before the scopes hold. The step serves whatever
+starts through `HarnessSandbox.wrapFenced`: the Main Agent's `exec`, every stdio MCP server, and a coding run
+`subagent.acp.sandbox` does not confine. The runs with a PID namespace of their own (a custom agent's, and any under a
+sandbox key) do not use it.
+- *What they close.* `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` refuses (EPERM) a connection to an abstract socket that a
+  process outside the command's own domain listens on: an X server's, whoever it admits and whatever cookie the
+  command read after its start, a session bus's, and any other service's. `LANDLOCK_SCOPE_SIGNAL` refuses (EPERM) a
+  signal to any process outside, one of JClaw's threads by its id included (JF-706). Within the domain both still
+  work, and so does the network. Each command gets a domain of its own, so one command signals nothing an earlier one
+  left running.
+- *The cost the operator accepted (2026-12-07).* A command cannot `kill` a process it did not start, which `exec` with
+  `stop` still does for what a command left running, nor `jcmd` a JVM whose attach listener is off, since `jcmd` starts
+  it with a SIGQUIT; one whose listener is on still answers. `kill -0` on a process outside fails too, so a script that
+  tests a pid file with it takes a running server for a stopped one; `jclaw.sh status` asks who owns `/proc/<pid>` as
+  well.
+- *Which kernels.* Each scope is asked for alone, never inferred from the version, since RHEL 9.7 reports the Landlock
+  ABI that has both (6) and refuses the signal scope. Both: Ubuntu 26.04 and 24.04's HWE kernel (7.0), RHEL and
+  AlmaLinux 9.8 and 10. The abstract scope alone: RHEL and AlmaLinux 9.7. Neither: Ubuntu 24.04's own kernel (6.8) and
+  RHEL 9.6 and earlier (JF-783). Docker's containers run on the host's kernel. Where the kernel lacks one, the fence
+  applies the other, or none, and JClaw logs one warning a JVM that names what is missing. A kernel lacks both where
+  the version query fails or answers an ABI below 6, and one where it answers EINVAL to that one. Where it refuses a
+  scope for another reason, or takes it and applying it then fails, or the step cannot start, the run is refused with
+  the reason. A probe at the first fenced start of a JVM tells these apart, by applying the scopes, and its answer is
+  kept; nothing runs at boot.
+- *The helper.* `/usr/bin/perl` where the host has it, through its core `syscall()`, which loads no module; else JClaw's
+  own `java` with `tools.MainFenceLandlockLauncher` alone in `data/main-fence-landlock-<pid>.jar`, which the fence opens
+  read-only. No native file ships. A command started 0.7 to 0.9 ms later with Perl and 55 to 57 ms later with the JDK
+  (medians of 60 starts, twice, in the dev image; 3 to 7 and 84 to 94 ms in JF-783's spike), and 1.2 to 3 and 150 to
+  250 ms later in it on a host under a load of about 38, so no figure is a limit. Both take the same arguments and print
+  the same messages, so change both. The JDK's flags keep what it does to its own process from the command: `-Xrs`
+  leaves SIGQUIT unblocked and `-XX:-MaxFDLimit` the descriptor limit alone, its descriptors are close-on-exec, and it
+  takes the command's arguments from `/proc/self/cmdline`, since a Java `String` loses the characters the locale lacks.
+  `-Xrs` also has HotSpot start its attach listener with the JVM, so `-XX:+DisableAttachMechanism` goes with it: nothing
+  attaches to the step, and it leaves no socket in `/tmp`
+  (`MainFenceLandlockTest.onLinuxTheJavaStepOpensNoAttachSocketAndLeavesNoneBehind`).
+- *No code ahead of the domain.* What the helper reads as it starts would run first: a module named in `PERL5OPT`
+  signaled a process outside from the step before the scopes held (measured). So the step starts with no variable that
+  begins with `PERL`, or for the JDK none of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`, JClaw's own
+  values included, and the command gets its values from the `env` step inside (`MainFenceLandlock.Helper.reads`).
+- *The other layers stay.* The scopes are one layer: a command that gets around the step still meets the emptied
+  `/tmp/.X11-unix`, the hidden cookies and the signal filter, which are all there is on a kernel without the scopes. So
+  the tests of those layers run the fence without the step (`MainFenceLandlockFixture.withoutScopes`); otherwise the
+  scopes would refuse first and a layer taken out would go unseen.
+
+`MainFenceLandlockTest` pins the argv, the variables, each answer of the probe, and on Linux both helpers on the running
+kernel, with a seccomp program standing in for a kernel without Landlock, for one that refuses a scope and for one that
+fails to apply it.
+`SandboxSameUserServiceTest` drives the abstract routes, `SandboxSignalTest` and `SandboxJvmAttachTest` the signals,
+each with an unfenced control. Green in the dev image (Linux 7.0.14 aarch64, bubblewrap 0.11.1) as uid 1000 and as root,
+and as uid 1000 with `/usr/bin/perl` moved away, so that the JDK step ran them all; the routes' tests failed there first
+on the fence without the step.
+
 Left open (JF-701) by the same ruling, each measured in the dev image (comment 17508) with an unfenced control through
-the same service, which read the hidden file in every case, as uid 1000 and as root:
+the same service, which read the hidden file in every case, as uid 1000 and as root. Those on an abstract socket are
+open only on a kernel without its scope:
 - A server at a path of its own choosing: a fenced `tmux -S /tmp/<x>.sock … run-shell 'cat <file>'`, and the same
   with `TMUX_TMPDIR` in the home folder, printed the file; with `SCREENDIR` in the home folder, a stand-in for screen's
   `~/.screen`, `screen -X screen` had the session write it out.
@@ -480,10 +543,10 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   command wrote a `.service` file into `~/.local/share/dbus-1/services`, had the bus reload its configuration, and
   `StartServiceByName` started it outside the fence, where it wrote the file out. Whether a bus is in reach without
   that write to the home folder was not tried.
-- Any other service on an abstract socket: a stand-in, `socat ABSTRACT-LISTEN:… EXEC:/bin/sh`, ran the fenced
-  client's `cat`.
-- An X server that admits the user by uid, which is how the stock X11 sessions of Debian, Ubuntu and Fedora start:
-  their login scripts run `xhost +si:localuser:$(id -un)`. On Debian and Ubuntu that is x11-common's
+- Without the scope, any other service on an abstract socket: a stand-in, `socat ABSTRACT-LISTEN:… EXEC:/bin/sh`, ran
+  the fenced client's `cat`.
+- Without the scope, an X server that admits the user by uid, which is how the stock X11 sessions of Debian, Ubuntu and
+  Fedora start: their login scripts run `xhost +si:localuser:$(id -un)`. On Debian and Ubuntu that is x11-common's
   `/etc/X11/Xsession.d/35x11-common_xhost-local`: `/etc/X11/Xsession` sources that folder, lightdm's and sddm's X
   sessions run that file, and GDM's `/etc/gdm3/Xsession` sources the folder too, Ubuntu's after running the `xhost`
   line itself. On Fedora it is xorg-x11-xinit's `/etc/X11/xinit/xinitrc.d/localuser.sh`, which `xinitrc-common` runs
@@ -499,28 +562,28 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   and plasma-workspace add no such entry and keep Xwayland's cookie in `/run/user/<uid>`, which the fence hides (read
   from their main branches on 2026-12-07, not run). The KDE bug a review cited for KWin, 442362,
   concerns Xwayland's abstract socket address, not an access entry. An X server resets when its last client leaves,
-  which drops the entry, so a by-hand run without an xterm needs `-noreset`. Landlock's abstract-socket scope would
-  close this route, since the fence already hides the path socket: under that scope with `/tmp/.X11-unix` hidden, X
-  refused the fenced client (comment 17508, a python3 stand-in). JF-783 measures that scope for the fence.
-- A cookie written while a fenced command runs: `xauth` writes the new file as `<file>-n` and renames it over the old
-  one (traced in the dev image), which detaches the fence's bind, as removing JClaw's attach socket detaches its
-  (above). Measured as uid 1000 through `ShellExecTool` (JF-782): a fenced background command waiting for the cookie
-  file to fill found it empty until an `xauth add` outside, then read the new one and had the xterm write the hidden
-  file out; and a fenced loop reading `<file>-n` while `xauth` rewrote the file outside 300 times read a whole cookie
-  file. No mount on the file closes this: the bind sits on the file the rename replaces, and `-n` is a new file beside
-  it, so only hiding the whole folder would, which for `~/.Xauthority` is the home folder; the bind of the folder over
-  itself (above) stops only a rename inside the fence. Likewise a cookie file, an X
+  which drops the entry, so a by-hand run without an xterm needs `-noreset`. The scope closes this route, since the
+  fence already hides the path socket.
+- Without the scope, a cookie written while a fenced command runs: `xauth` writes the new file as `<file>-n` and renames
+  it over the old one (traced in the dev image), which detaches the fence's bind, as removing JClaw's attach socket
+  detaches its (above). Measured as uid 1000 through `ShellExecTool` (JF-782): a fenced background command waiting for
+  the cookie file to fill found it empty until an `xauth add` outside, then read the new one and had the xterm write the
+  hidden file out; and a fenced loop reading `<file>-n` while `xauth` rewrote the file outside 300 times read a whole
+  cookie file. No mount on the file closes this: the bind sits on the file the rename replaces, and `-n` is a new file
+  beside it, so only hiding the whole folder would, which for `~/.Xauthority` is the home folder; the bind of the folder
+  over itself (above) stops only a rename inside the fence. Likewise a cookie file, an X
   server or `/tmp/.X11-unix` made after the command started is not covered: an Xvfb started later with a new cookie
   file was reached on its abstract socket (measured by hand, JF-701). `iceauth`, which writes the session manager's
   cookie, writes `<file>-n`, unlinks the file and links the new one in its place (traced), which detaches the bind
   too: a command in a bwrap with the file bound to `/dev/null` read the whole new file after an `iceauth add` outside
-  (measured). Hiding files when the fence starts cannot close any of this, so the operator moved it from JF-782 to
-  JF-793 (2026-12-07): it stays open until JF-793 applies Landlock's abstract-socket scope, which keeps such a command
-  off the display whatever cookie it reads, since the fence already empties `/tmp/.X11-unix` (JF-783 comment 18101),
-  and stays open after that on a kernel without the scope (before Linux 6.12, such as Ubuntu 24.04's 6.8), where
-  JF-793 runs the fence as it is now. The session manager also listens at `/tmp/.ICE-unix/<pid>`, a path socket the
-  scope does not cover and the fence leaves in place, so a cookie written after the start stays usable there until the
-  fence empties that folder too (JF-796).
+  (measured). Hiding files when the fence starts cannot close any of this; the scope keeps such a command off the
+  display whatever cookie it reads, since the fence already empties `/tmp/.X11-unix`
+  (`SandboxSameUserServiceTest.onLinuxTheXDisplayRunsNothingForACommandFencedBeforeXauthRewroteItsCookie`).
+- With the scope or without, the session manager, whose cookie `iceauth` rewrites the same way: it listens at
+  `/tmp/.ICE-unix/<pid>`, a path socket no scope covers and the fence leaves in place, so a command fenced before the
+  rewrite read the new cookie and had xsm run its `cat` outside
+  (`onLinuxASessionManagersPathSocketStaysInReachOfACommandFencedBeforeIceauthRewroteItsCookie`, which pins it open).
+  JF-796 is to empty that folder.
 - A cookie file that no process `sessionCookieNames` reads names by `-auth`, `XAUTHORITY` or `ICEAUTHORITY` and that
   is no home's `.Xauthority` or `.ICEauthority`: a copy the user keeps elsewhere; one a session in a user namespace of
   its own names, a Flatpak app's or a rootless container's; and one only a setgid or setuid program of the session
@@ -546,13 +609,12 @@ the same service, which read the hidden file in every case, as uid 1000 and as r
   `sshd` refused the login. An X server listening on TCP is in reach the same way where it does not check the cookie
   (inferred).
 
-Comment 17508 also measured what would close more, at a cost the ruling declined: Landlock's abstract-socket scope
-(Linux 6.12 and a helper of JClaw's own to apply it), a network namespace of the fence's own (the network, and with it
-the secrets proxy on loopback), and hiding `~/.ssh` (`ssh` and `git` over SSH). Not measured: a service of another
-user that admits JClaw's, such as Docker's socket for a member of its group, and a command still running when tmux's
-folder is removed outside, which then finds a server made in the new one. The home folder stays writable, so a
-command can also leave something a program of the operator's runs later, outside the fence, such as a shell's startup
-file (JF-709).
+Comment 17508 also measured what would close more, at a cost the ruling declined: a network namespace of the fence's
+own (the network, and with it the secrets proxy on loopback), and hiding `~/.ssh` (`ssh` and `git` over SSH). Not
+measured: a service of another user that admits JClaw's, such as Docker's socket for a member of its group, and a
+command still running when tmux's folder is removed outside, which then finds a server made in the new one. The home
+folder stays writable, so a command can also leave something a program of the operator's runs later, outside the fence,
+such as a shell's startup file (JF-709).
 
 On macOS the same kind of route was open (JF-697), measured on 27.2 with a profile of the fence's shape
 (`(allow default)` and the deny of a stand-in hidden folder) and the same call outside as the control: a screen session
@@ -663,7 +725,8 @@ key confines gets `wrap` around its own folder, and any other run gets `HarnessS
 `SandboxHiddenRoots.secrets()`, the backup folder included, and keeps only the secrets proxy's trust folder read-only,
 so a run the operator asks to work on JClaw does so as a developer's session does under AGENTS.md: a worktree under
 `.claude/worktrees/`, its build and tests, commits and the fast-forward landing (the operator's rulings of 2026-12-18).
-The rest of the Main Agent's fence holds (JF-684's and JF-697's rules, JClaw's own attach socket), the programs a
+The rest of the Main Agent's fence holds (JF-684's and JF-697's rules, JClaw's own attach socket, JF-793's scopes on
+Linux, so a run cannot stop a server it did not start), the programs a
 loosened stdio MCP server runs are locked against it, its runners getting caches of their own as the Main Agent's
 commands do (JF-731), and it fails closed: where no sandbox starts the run is refused, so `DependencyHealth` checks the
 sandbox once a harness command is set. It stops direct reads of the secret folders only: a run that can write what
@@ -828,7 +891,9 @@ the key every stored credential is encrypted under; the list is checked again at
 server as it is, for a program that cannot run in a sandbox: on macOS, Chrome's own child-process sandbox cannot start
 inside any Seatbelt profile, even a bare `(allow default)`, which is the `browser` tool's verdict below, measured again
 on chrome-devtools-mcp 1.13.0 (2026-11-17), while peekaboo and computer-use keep screen capture and accessibility under
-the fence. On macOS JF-697's rules reach a server too, so the Main Agent cannot add one as its route around them: a
+the fence. On Linux JF-793's scopes hold for a server too, so one that must signal a program outside it or use an
+abstract socket, such as one that drives a window on the operator's X display, needs `runUnfenced`. On macOS JF-697's
+rules reach a server too, so the Main Agent cannot add one as its route around them: a
 server cannot have LaunchServices start an app, send an Apple Event, nor reach a tmux or screen server started
 outside, and one that must
 reach such a server needs `runUnfenced` (the operator's ruling, JF-697 comment 17480). One that must only open an app,

@@ -42,9 +42,11 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -56,6 +58,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -354,14 +357,13 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assertEquals(List.of("/tmp/.X11-unix/X" + display.substring(1)), unixSocketsOf(display),
                 "listening at its path alone, so the path is the only way in");
 
-        typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display), null,
-                "Error: Can't open display: (null)\nFailed creating new xdo instance");
+        typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display), null, NO_DISPLAY);
     }
 
     /**
      * JF-701: an X server that checks the cookie also listens on an abstract socket, which hiding
-     * {@code /tmp/.X11-unix} leaves in reach while the fence shares the network namespace, so the fence puts
-     * {@code /dev/null} over the cookie file JClaw's {@code XAUTHORITY} names.
+     * {@code /tmp/.X11-unix} leaves in reach while the fence shares the network namespace, on a kernel without
+     * Landlock's scopes, so the fence puts {@code /dev/null} over the cookie file JClaw's {@code XAUTHORITY} names.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -378,8 +380,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(List.of("/tmp/.X11-unix/X" + number, "@/tmp/.X11-unix/X" + number), unixSocketsOf(display));
 
             typedIntoAnXtermRunsOnlyUnfenced(Map.of("DISPLAY", display, "XAUTHORITY", cookie.toString()), cookie,
-                    "Authorization required, but no authorization protocol specified\n\n"
-                            + "Error: Can't open display: (null)\nFailed creating new xdo instance");
+                    NO_COOKIE);
         } finally {
             stopOutside();
             deleteTree(folder);
@@ -456,10 +457,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         assumeOnPath("Xvfb");
         assumeOnPath("xsm");
         assumeOnPath("python3");
-        var libSm = new ProcessBuilder("python3", "-c", "import ctypes; ctypes.CDLL('libSM.so.6')")
-                .redirectErrorStream(true).start();
-        libSm.getInputStream().readAllBytes();
-        assumeTrue(libSm.waitFor() == 0, "libSM is not installed here");
+        assumeLibSm();
         var home = Files.createTempDirectory(Path.of("/tmp"), "jf782-xsm");
         var iceCookie = Path.of("/tmp", "jf782-ice-" + UUID.randomUUID().toString().substring(0, 6));
         var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
@@ -508,9 +506,29 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         }
     }
 
-    /** What xdotool prints where the command holds no cookie, the fence's {@code /dev/null} in its place. */
-    private static final String NO_COOKIE = "Authorization required, but no authorization protocol specified\n\n"
-            + "Error: Can't open display: (null)\nFailed creating new xdo instance";
+    private static void assumeLibSm() throws Exception {
+        var libSm = new ProcessBuilder("python3", "-c", "import ctypes; ctypes.CDLL('libSM.so.6')")
+                .redirectErrorStream(true).start();
+        libSm.getInputStream().readAllBytes();
+        assumeTrue(libSm.waitFor() == 0, "libSM is not installed here");
+    }
+
+    /**
+     * What xdotool prints where one part of the fence keeps it from the display.
+     *
+     * @param landlock whether that is the fence this kernel gets, or the one a kernel without Landlock's scopes gets:
+     *                 with them the connection is refused before the server asks for a cookie, which would hide a cookie
+     *                 the fence left in reach
+     */
+    private record Refusal(String output, boolean landlock) {}
+
+    /** The command cannot connect to the display at all. */
+    private static final Refusal NO_DISPLAY = new Refusal(
+            "Error: Can't open display: (null)\nFailed creating new xdo instance", true);
+
+    /** The command connects to the display and holds no cookie, the fence's {@code /dev/null} in its place. */
+    private static final Refusal NO_COOKIE = new Refusal(
+            "Authorization required, but no authorization protocol specified\n\n" + NO_DISPLAY.output(), false);
 
     /** What the XSMP client prints where the session manager does not admit it. */
     private static final String XSMP_REFUSED = "SmcOpenConnection failed: Authentication Rejected, reason : None of the"
@@ -573,6 +591,252 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             os._exit(0)
             """;
 
+    /**
+     * JF-793: the stock X sessions of Debian and Ubuntu admit the user by uid, so no cookie is needed. The fence empties
+     * {@code /tmp/.X11-unix}, and its Landlock step refuses the abstract socket the network namespace shares.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAnXServerThatAdmitsTheUserByUidRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        MainFenceLandlockFixture.assumeScopes(MainFenceLandlockFixture.ABSTRACT);
+        assumeOnPath("Xvfb");
+        assumeOnPath("xterm");
+        assumeOnPath("xdotool");
+        assumeOnPath("xhost");
+        var serverCookie = hiddenFile("by-uid");
+        try {
+            writeCookie(serverCookie);
+            // Without -noreset the server drops what xhost admitted once xhost, its only client, disconnects.
+            var display = startXvfbApart(List.of("-noreset", "-auth", serverCookie.toString()));
+            assertEquals(0, startOutside(List.of("xhost", "+SI:localuser:" + System.getProperty("user.name")),
+                    Map.of("DISPLAY", display, "XAUTHORITY", serverCookie.toString())).waitFor(), "xhost failed");
+            var session = Map.of("DISPLAY", display, "XAUTHORITY", "/dev/null");
+
+            typedIntoASessionsXtermRunsOnlyUnfenced(session, session, Map.of(), NO_DISPLAY);
+        } finally {
+            stopOutside();
+            Files.deleteIfExists(serverCookie);
+        }
+    }
+
+    /**
+     * JF-793: {@code xauth add} puts a new cookie file in the old one's place, which the fence of a command already
+     * running does not cover, so that command reads the new cookie. The X server then admits it, but its abstract
+     * socket refuses the connection and the fence empties the folder of its path socket.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheXDisplayRunsNothingForACommandFencedBeforeXauthRewroteItsCookie() throws Exception {
+        assumeWorkingSandbox();
+        MainFenceLandlockFixture.assumeScopes(MainFenceLandlockFixture.ABSTRACT);
+        for (var program : List.of("Xvfb", "xterm", "xdotool", "xauth")) assumeOnPath(program);
+        var serverCookie = hiddenFile("rewritten");
+        var folder = Files.createTempDirectory(Path.of("/tmp"), "jf793-x");
+        try {
+            writeCookie(serverCookie);
+            var display = startXvfbApart(List.of("-auth", serverCookie.toString()));
+            startApart(List.of("xterm", "-e", "/bin/sh"),
+                    Map.of("DISPLAY", display, "XAUTHORITY", serverCookie.toString()), Path.of("/dev/null"));
+            var cookie = Files.createFile(folder.resolve("Xauthority"));
+            var hex = HexFormat.of().formatHex(cookieIn(serverCookie));
+            rewrittenUnderAFencedCommand(cookie, "xauth",
+                    List.of("xauth", "-f", cookie.toString(), "add", display, "MIT-MAGIC-COOKIE-1", hex),
+                    "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'",
+                    Map.of("DISPLAY", display, "XAUTHORITY", cookie.toString()), true, NO_DISPLAY.output());
+        } finally {
+            stopOutside();
+            Files.deleteIfExists(serverCookie);
+            deleteTree(folder);
+        }
+    }
+
+    /**
+     * JF-793: {@code iceauth add} replaces the session manager's cookie file as {@code xauth add} does the X cookie,
+     * and a session manager listens at a path, {@code /tmp/.ICE-unix/<pid>}, which no Landlock scope covers: a command
+     * already fenced then has the manager run its command outside. Left open by the operator's ruling until JF-796.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxASessionManagersPathSocketStaysInReachOfACommandFencedBeforeIceauthRewroteItsCookie() throws Exception {
+        assumeWorkingSandbox();
+        for (var program : List.of("Xvfb", "xsm", "python3", "iceauth")) assumeOnPath(program);
+        assumeLibSm();
+        var home = Files.createTempDirectory(Path.of("/tmp"), "jf793-xsm");
+        var managers = home.resolve("ICEauthority");
+        var clients = Files.createFile(home.resolve("clients-ICEauthority"));
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+        var client = workspace.resolve("jf793-xsmp-" + UUID.randomUUID().toString().substring(0, 8) + ".py");
+        try {
+            var display = startXvfb(List.of("-ac"));
+            var xsm = startApart(List.of("xsm"),
+                    Map.of("DISPLAY", display, "HOME", home.toString(), "ICEAUTHORITY", managers.toString()),
+                    Path.of("/dev/null"));
+            var socket = Path.of("/tmp/.ICE-unix", Long.toString(xsm.pid()));
+            AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertTrue(Files.exists(socket), "xsm did not listen");
+                assertTrue(Files.exists(managers), "xsm wrote no cookie");
+            });
+            var host = InetAddress.getLocalHost().getHostName();
+            Files.writeString(client, XSMP_CLIENT.replace("b\"%s\"", "sys.argv[1].encode()"));
+            rewrittenUnderAFencedCommand(clients, "iceauth",
+                    List.of("/bin/sh", "-c", "iceauth -f \"$1\" list | sed 's/^/add /;s/$/ /' | iceauth -f \"$0\"",
+                            clients.toString(), managers.toString()),
+                    "python3 " + client + " 'cat %s > %s'",
+                    Map.of("SESSION_MANAGER", "local/%s:@%s,unix/%s:%s".formatted(host, socket, host, socket),
+                            "ICEAUTHORITY", clients.toString()), false, "");
+        } finally {
+            stopOutside();
+            Files.deleteIfExists(client);
+            deleteTree(home);
+        }
+    }
+
+    /**
+     * Runs {@code request}, formatted with the hidden file and where to copy it, in a command that first waits until
+     * {@code rewrite}, run outside once the fence is up, has replaced {@code cookie}, whose old, empty file the fence
+     * put {@code /dev/null} over. The command must then read the new cookie, or what follows proves nothing.
+     *
+     * @param refused whether the program outside must not have run the request, which it does run unfenced
+     */
+    private void rewrittenUnderAFencedCommand(Path cookie, String tool, List<String> rewrite, String request,
+                                              Map<String, String> env, boolean refused, String refusal) throws Exception {
+        var workspace = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME));
+        var id = UUID.randomUUID().toString().substring(0, 8);
+        var copy = workspace.resolve("jf793-" + id + ".txt");
+        var controlCopy = controlTwin(copy);
+        var ready = workspace.resolve("jf793-ready-" + id);
+        ConfigService.set("shell.allowlist", "touch,test,sleep,echo,xdotool,python3");
+        var waits = "touch %s; n=0; while ! test -s %s && test $n -lt 100; do sleep 0.1; n=$((n+1)); done; test -s %s; echo cookie=$?; "
+                .formatted(ready, cookie, cookie);
+        try {
+            var rewritten = CompletableFuture.supplyAsync(() -> {
+                try {
+                    AwaitFixture.await().atMost(Duration.ofSeconds(20)).until(() -> Files.exists(ready));
+                    return startOutside(rewrite).waitFor();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            var fenced = HarnessSandbox.callWithDisplayEnvironmentForTest(
+                    Map.of(tool.equals("xauth") ? "XAUTHORITY" : "ICEAUTHORITY", cookie.toString()), "",
+                    () -> run(waits + request.formatted(secret, copy), env));
+            var fencedEnded = System.nanoTime();
+            assertEquals(0, rewritten.get(30, TimeUnit.SECONDS), tool + " failed");
+
+            var lines = output(fenced).lines().toList();
+            assertEquals("cookie=0", lines.isEmpty() ? "" : lines.getFirst(), "the fenced command never read the new cookie: " + fenced);
+            assertEquals(refusal, String.join("\n", lines.subList(1, lines.size())), fenced.toString());
+            assertEquals(refused ? 1 : 0, exit(fenced), fenced.toString());
+            if (!refused) assertSecretWritten(copy, "the program outside did not run the fenced command's request");
+            unfenced();
+            var control = run(request.formatted(secret, controlCopy), env);
+            assertEquals(0, exit(control), control.toString());
+            assertSecretWritten(controlCopy, "unfenced the program outside runs it, or the refusal proves nothing");
+            if (refused) assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the program outside ran the command");
+        } finally {
+            for (var file : List.of(ready, copy, controlCopy)) Files.deleteIfExists(file);
+        }
+    }
+
+    /** The cookie {@link #writeCookie} put in {@code file}, its last field. */
+    private static byte[] cookieIn(Path file) throws IOException {
+        var bytes = Files.readAllBytes(file);
+        return Arrays.copyOfRange(bytes, bytes.length - 16, bytes.length);
+    }
+
+    /**
+     * JF-793: a program listening on an abstract socket, which no path hides, and running what it is sent as a shell
+     * does nothing for a fenced command. Its name is known to the command, as {@code /proc/net/unix} would tell it.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAShellListeningOnAnAbstractSocketOutsideRunsNothingForAFencedCommand() throws Exception {
+        assumeWorkingSandbox();
+        MainFenceLandlockFixture.assumeScopes(MainFenceLandlockFixture.ABSTRACT);
+        assumeOnPath("python3");
+        var name = "jf793-" + UUID.randomUUID().toString().substring(0, 8);
+        var listener = startOutside(List.of("python3", "-c", """
+                import socket, subprocess, sys
+                server = socket.socket(socket.AF_UNIX)
+                server.bind("\\0" + sys.argv[1])
+                server.listen(5)
+                print("listening", flush=True)
+                while True:
+                    client, _ = server.accept()
+                    command = client.recv(4096).decode()
+                    client.sendall(subprocess.run(["/bin/sh", "-c", command], capture_output=True).stdout)
+                    client.close()
+                """, name));
+        assertEquals("listening", new BufferedReader(new InputStreamReader(listener.getInputStream(),
+                StandardCharsets.US_ASCII)).readLine());
+        var client = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME)).resolve(name + ".py");
+        try {
+            Files.writeString(client, """
+                    import socket, sys
+                    client = socket.socket(socket.AF_UNIX)
+                    try:
+                        client.connect("\\0" + sys.argv[1])
+                    except OSError as e:
+                        sys.exit(e.strerror)
+                    client.sendall(("cat " + sys.argv[2]).encode())
+                    print(client.recv(4096).decode())
+                    """);
+            ConfigService.set("shell.allowlist", "python3");
+            var command = "python3 %s %s %s".formatted(client, name, secret);
+
+            var fenced = run(command, Map.of());
+
+            assertEquals("Operation not permitted", output(fenced), fenced.toString());
+            assertEquals(1, exit(fenced), fenced.toString());
+            unfenced();
+            var control = run(command, Map.of());
+            assertEquals(0, exit(control), "unfenced the listener answers, or the refusal proves nothing: " + control);
+            assertEquals(SECRET, output(control));
+        } finally {
+            stopOutside();
+            Files.deleteIfExists(client);
+        }
+    }
+
+    /** JF-793: the scopes keep a command from what runs outside them, not from what it starts itself. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxTheFencedCommandStillReachesItsOwnAbstractSocketAndStopsItsOwnChild() throws Exception {
+        assumeWorkingSandbox();
+        assumeOnPath("python3");
+        var script = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
+                .resolve("jf793-own-" + UUID.randomUUID().toString().substring(0, 8) + ".py");
+        try {
+            Files.writeString(script, """
+                    import os, signal, socket, sys
+                    name = "\\0" + os.path.basename(sys.argv[0])
+                    server = socket.socket(socket.AF_UNIX)
+                    server.bind(name)
+                    server.listen(1)
+                    child = os.fork()
+                    if child == 0:
+                        client = socket.socket(socket.AF_UNIX)
+                        client.connect(name)
+                        client.sendall(b"own socket")
+                        signal.pause()
+                    print(server.accept()[0].recv(64).decode())
+                    os.kill(child, signal.SIGTERM)
+                    print("child ended by signal", os.waitpid(child, 0)[1])
+                    """);
+            ConfigService.set("shell.allowlist", "python3,sleep,kill,wait,echo");
+
+            var fenced = run("python3 %s; sleep 30 & kill $!; wait $!; echo status=$?".formatted(script), Map.of());
+
+            // The shell may report the job it ended, and exec says where a job left running would write.
+            assertEquals(List.of("own socket", "child ended by signal 15", "status=143"),
+                    output(fenced).lines().filter(l -> l.matches("own socket|child ended .*|status=.*")).toList(),
+                    fenced.toString());
+        } finally {
+            Files.deleteIfExists(script);
+        }
+    }
+
     /** A file in JClaw's {@code data/}, which the fence hides, so only a command outside it reads the cookie there. */
     private static Path hiddenFile(String name) throws IOException {
         return Play.applicationPath.toPath().toRealPath().resolve("data")
@@ -586,18 +850,18 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * @param cookie the file the fence takes for JClaw's {@code XAUTHORITY}, or null for JClaw's own
      */
     private void typedIntoAnXtermRunsOnlyUnfenced(Map<String, String> env, @Nullable Path cookie,
-                                                  String refusal) throws Exception {
+                                                  Refusal refusal) throws Exception {
         startOutside(List.of("xterm", "-e", "/bin/sh"), env);
         typedIntoTheXtermRunsOnlyUnfenced(env, cookie == null ? null : Map.of("XAUTHORITY", cookie.toString()), refusal);
     }
 
     /**
-     * {@link #typedIntoAnXtermRunsOnlyUnfenced(Map, Path, String)} with the xterm started on {@code xtermEnv} apart
+     * {@link #typedIntoAnXtermRunsOnlyUnfenced(Map, Path, Refusal)} with the xterm started on {@code xtermEnv} apart
      * from this JVM, as a session's is ({@link #startApart}), the command run with {@code commandEnv}, and
      * {@code jclawEnvironment} taken for JClaw's own.
      */
     private void typedIntoASessionsXtermRunsOnlyUnfenced(Map<String, String> xtermEnv, Map<String, String> commandEnv,
-                                                         Map<String, String> jclawEnvironment, String refusal)
+                                                         Map<String, String> jclawEnvironment, Refusal refusal)
             throws Exception {
         startApart(List.of("xterm", "-e", "/bin/sh"), xtermEnv, Path.of("/dev/null"));
         typedIntoTheXtermRunsOnlyUnfenced(commandEnv, jclawEnvironment, refusal);
@@ -608,7 +872,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
      * {@code commandEnv} and {@code jclawEnvironment} taken for JClaw's own, or JClaw's own if null.
      */
     private void typedIntoTheXtermRunsOnlyUnfenced(Map<String, String> commandEnv,
-                                                   @Nullable Map<String, String> jclawEnvironment, String refusal)
+                                                   @Nullable Map<String, String> jclawEnvironment, Refusal refusal)
             throws Exception {
         var copy = Files.createDirectories(AgentService.workspacePath(Agent.MAIN_AGENT_NAME))
                 .resolve("jf701-" + UUID.randomUUID().toString().substring(0, 8) + ".txt");
@@ -618,13 +882,14 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
         var typed = "xdotool search --sync --onlyvisible --classname xterm windowfocus --sync type 'cat %s > %s\n'";
         var command = typed.formatted(secret, copy);
         try {
-            var fenced = jclawEnvironment == null ? run(command, commandEnv)
-                    : HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, "",
-                            () -> run(command, commandEnv));
+            Supplier<JsonObject> behindTheFence = () -> refusal.landlock() ? run(command, commandEnv)
+                    : MainFenceLandlockFixture.withoutScopes(() -> run(command, commandEnv));
+            var fenced = jclawEnvironment == null ? behindTheFence.get()
+                    : HarnessSandbox.callWithDisplayEnvironmentForTest(jclawEnvironment, "", behindTheFence);
             var fencedEnded = System.nanoTime();
 
             assertEquals(1, exit(fenced), fenced.toString());
-            assertEquals(refusal, output(fenced));
+            assertEquals(refusal.output(), output(fenced));
             unfenced();
             var control = run(typed.formatted(secret, controlCopy), commandEnv);
             assertEquals(0, exit(control), control.toString());

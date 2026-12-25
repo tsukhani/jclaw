@@ -30,9 +30,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * JF-303: a signal from a custom agent's {@code exec} reaches only the processes of that same run. A process
  * outside its sandbox, and one an earlier run of its own left in the background, refuse it; {@code exec}
- * stops the second for the agent from outside the sandbox. {@code main}'s fenced {@code exec} sends the same
- * signals as the control. A coding run and {@code main}'s {@code exec} confined under their keys are held to the same
- * rule (JF-682). Every process signaled here is a throwaway the test starts: a signal aimed at a
+ * stops the second for the agent from outside the sandbox. The same signal sent unconfined is the control. A coding
+ * run and {@code main}'s {@code exec} confined under their keys are held to the same rule (JF-682), and so is
+ * {@code main}'s fenced {@code exec} on a Linux kernel with Landlock's signal scope (JF-793). Every process signaled
+ * here is a throwaway the test starts: a signal aimed at a
  * whole process group is sent only inside a session the test starts for it, never in the test JVM's own.
  */
 class SandboxSignalTest extends TransactionalUnitTest {
@@ -92,6 +93,16 @@ class SandboxSignalTest extends TransactionalUnitTest {
         return ToolContext.withScope(null, null, () -> tool.execute(args.toString(), who));
     }
 
+    /** {@code main}'s command with no fence around it: the control where the fence refuses the signal too. */
+    private JsonObject runUnfenced(String command) {
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            return run(main(), command);
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
     private static List<String> lines(JsonObject result) {
         return result.get("output").getAsString().lines().toList();
     }
@@ -116,7 +127,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
         return command.toString();
     }
 
-    /** No signal from a custom agent's run reaches a process outside its sandbox, and main's unconfined exec ends that same process. */
+    /** No signal from a custom agent's run reaches a process outside its sandbox, and unconfined the same kill ends that process. */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void aCustomAgentCannotSignalAProcessOutsideItsSandbox() throws Exception {
@@ -136,7 +147,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
         }
         assertTrue(outside.isAlive(), why.toString());
 
-        var control = run(main(), "kill %d; echo term=$?".formatted(outside.pid()));
+        var control = runUnfenced("kill %d; echo term=$?".formatted(outside.pid()));
         assertEquals(List.of("term=0"), lines(control), "unconfined, the same kill must land or the test proves nothing");
         assertTrue(outside.waitFor(10, TimeUnit.SECONDS), control.toString());
         assertEquals(143, outside.exitValue());
@@ -251,18 +262,26 @@ class SandboxSignalTest extends TransactionalUnitTest {
     }
 
     /**
-     * main's fenced exec signals a process outside it as before, while confined under shell.sandbox=true it signals
-     * none, as a custom agent's run (JF-682).
+     * main's fenced exec signals a process outside it as before, but on a Linux kernel with Landlock's signal scope
+     * (JF-793), while confined under shell.sandbox=true it signals none anywhere, as a custom agent's run (JF-682).
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
-    void mainsFencedExecStillSignalsAProcessOutsideItButNotUnderTheKey() throws Exception {
+    void mainsFencedExecSignalsAProcessOutsideItOnlyWithoutLandlocksScopeAndNeverUnderTheKey() throws Exception {
         assumeWorkingSandbox();
         var first = startSleep();
         assertEquals(ShellExecTool.Confinement.FENCE, ShellExecTool.confinement(main(), true));
-        var fenced = run(main(), "kill %d; echo term=$?".formatted(first.pid()));
-        assertEquals(List.of("term=0"), lines(fenced));
-        assertTrue(first.waitFor(10, TimeUnit.SECONDS), fenced.toString());
+        if (OS.LINUX.isCurrentOs() && MainFenceLandlockFixture.takes(MainFenceLandlockFixture.SIGNAL)) {
+            var refused = run(main(), everySignalAt(first.pid()));
+            assertEquals(SIGNALS.stream().map(signal -> signal + "=1").toList(), lines(refused), refused.toString());
+            assertTrue(first.isAlive(), "no signal may have reached the process outside the fence");
+            var control = runUnfenced("kill %d; echo term=$?".formatted(first.pid()));
+            assertEquals(List.of("term=0"), lines(control), "unfenced, the same kill must land or the refusal proves nothing");
+        } else {
+            var fenced = run(main(), "kill %d; echo term=$?".formatted(first.pid()));
+            assertEquals(List.of("term=0"), lines(fenced));
+        }
+        assertTrue(first.waitFor(10, TimeUnit.SECONDS), "the kill ended it");
         assertEquals(143, first.exitValue());
 
         var second = startSleep();
@@ -271,6 +290,36 @@ class SandboxSignalTest extends TransactionalUnitTest {
         var confined = run(main(), everySignalAt(second.pid()));
         assertEquals(SIGNALS.stream().map(signal -> signal + "=1").toList(), lines(confined), confined.toString());
         assertTrue(second.isAlive(), "no signal may have reached the process outside the sandbox");
+    }
+
+    /**
+     * JF-793: with Landlock's signal scope main's later command cannot stop what an earlier one left in the background
+     * either, as each command gets a domain of its own, and {@code exec} stops it from outside the fence. Inside one
+     * command a job it started still takes its signal.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxMainsLaterCommandCannotSignalWhatAnEarlierOneLeftAndExecStopsIt() throws Exception {
+        assumeWorkingSandbox();
+        MainFenceLandlockFixture.assumeScopes(MainFenceLandlockFixture.SIGNAL);
+        assertEquals(ShellExecTool.Confinement.FENCE, ShellExecTool.confinement(main(), true));
+        var background = new JsonObject();
+        background.addProperty("command", "sleep 4802");
+        background.addProperty("background", true);
+        exec(main(), background);
+        long pid = awaitSleeper("sleep 4802").pid();
+
+        var later = run(main(), everySignalAt(pid));
+
+        assertEquals(SIGNALS.stream().map(signal -> signal + "=1").toList(), lines(later), later.toString());
+        assertEquals(1, sleepers("sleep 4802").size(), "the earlier command's process is still running");
+        var stop = new JsonObject();
+        stop.addProperty("stop", pid);
+        assertEquals("Stopped background process %d and every process it started.".formatted(pid), exec(main(), stop));
+        awaitGone("sleep 4802");
+
+        var own = run(main(), "sleep 4803 & kill $!; wait $!; echo status=$?");
+        assertTrue(lines(own).contains("status=143"), "the job took the TERM its own command sent: " + own);
     }
 
     /**

@@ -266,6 +266,12 @@ Use bubblewrap 0.5.0 or later (`bwrap --version`). Rocky Linux, RHEL and AlmaLin
 with one difference: a Main Agent command cannot start a tmux or screen session of its own, because 0.4.0 cannot
 give the folders those programs use the permissions they need. JClaw logs this once, in the `tool` category.
 
+On Linux 6.12 or later, or an earlier kernel to which your distribution added them, JClaw also uses the kernel's
+Landlock to keep the Main Agent's commands from sending a signal to a program outside them and from connecting to an
+abstract socket. It needs nothing installed. It uses `/usr/bin/perl` where the host has it, and its own Java otherwise,
+which starts each command later: on one test machine by about 55 ms, against under 1 ms with Perl, and by more when the
+machine was busy. On a kernel without one of these limits the commands run without it, and JClaw logs that once.
+
 ### Check the sandbox on Linux
 
 Run this as the account JClaw runs as. It is the check JClaw makes before it runs a command:

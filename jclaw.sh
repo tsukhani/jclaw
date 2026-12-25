@@ -4679,6 +4679,13 @@ do_stop_dev() {
 
 # ─── Status ───
 
+# pid_runs <pid> — kill -0, or the owner of its /proc folder where the kernel refuses that signal: behind the Main
+# Agent's fence, Landlock's signal scope does (JF-793). The owner tells a stale pid another user's process now has.
+pid_runs() {
+    [[ -n "$1" ]] || return 1
+    kill -0 "$1" 2>/dev/null || [[ -O "/proc/$1" ]]
+}
+
 do_status() {
     cd "$SCRIPT_DIR"
 
@@ -4689,7 +4696,7 @@ do_status() {
     echo ""
 
     # Backend
-    if [[ -f "server.pid" ]] && kill -0 "$(cat server.pid)" 2>/dev/null; then
+    if [[ -f "server.pid" ]] && pid_runs "$(cat server.pid)"; then
         echo "  Backend:  running (pid: $(cat server.pid))"
     else
         echo "  Backend:  stopped"
@@ -4697,7 +4704,7 @@ do_status() {
 
     # Frontend (dev mode only — production serves SPA from Play)
     if [[ "$DEV_MODE" == true ]]; then
-        if [[ -f "$FRONTEND_PID_FILE" ]] && kill -0 "$(cat "$FRONTEND_PID_FILE")" 2>/dev/null; then
+        if [[ -f "$FRONTEND_PID_FILE" ]] && pid_runs "$(cat "$FRONTEND_PID_FILE")"; then
             echo "  Frontend: running (pid: $(cat "$FRONTEND_PID_FILE"))"
         else
             echo "  Frontend: stopped"

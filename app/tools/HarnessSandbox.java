@@ -991,8 +991,10 @@ public final class HarnessSandbox {
      * files ({@link MainFence}), the services that run as JClaw's own user and would start a process for it outside
      * the fence (on Linux {@link #mainFenceServiceMounts} and the cookies of the X display and its session manager,
      * {@link #displayCookies}, on macOS a tmux server, a screen session, LaunchServices and an app's Apple Events,
-     * {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}). It fails
-     * closed: where no sandbox starts the run is refused, never launched unfenced.
+     * {@link #mainFenceMacosProfile}) and, on Linux, a SIGQUIT to JClaw ({@link MainFenceSignalFilter}) and, where the
+     * kernel can refuse them, a signal to any process outside and an abstract socket's service
+     * ({@link MainFenceLandlock}). It fails closed: where no sandbox starts, or the kernel offers one of the last two
+     * and it cannot be applied, the run is refused, never launched unfenced.
      * The {@link #setCustomAgentOverrideForTest} override applies here as it does to a custom agent's run.
      *
      * @param environment the command's whole environment, which on Linux the processes outside the sandbox get only in
@@ -1119,6 +1121,7 @@ public final class HarnessSandbox {
             var filter = mainFenceSignalFilter();
             var perms = mainFenceTakesPerms();
             requireMainFenceFilterLoads(bwrap, filter);
+            var landlock = MainFenceLandlock.step(mainFenceLandlockProbe(RUNS_AS_ROOT));
             makeMissingPinnedFolders(fence.programs());
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden.
@@ -1131,8 +1134,9 @@ public final class HarnessSandbox {
                     : new DisplayEnvironment(System.getenv(), System.getProperty("user.home", ""), null);
             var session = Objects.requireNonNullElse(display.scan(), SessionCookieScan.RUNNING).names(UID);
             var cookies = displayCookies(display.variables(), display.userHome(), session, services);
-            var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
-            return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), present, ownAttachSocket(),
+            var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv(), landlock);
+            var opened = landlock == null ? present : present.withReadable(landlock.files());
+            return new FencedStart(withSignalFilter(mainFenceLinuxArgv(inside.argv(), opened, ownAttachSocket(),
                     RUNS_AS_ROOT, services, cookies, renamableFolders(cookies, UID)), bwrap, filter),
                     inside.environment());
         }
@@ -2261,7 +2265,7 @@ public final class HarnessSandbox {
 
     private static final String BASH_FUNCTION_PREFIX = "BASH_FUNC_";
 
-    /** The command's first step inside the fence, coreutils' or busybox's, both of which take {@code -u}. */
+    /** What sets the command's variables inside a sandbox, coreutils' or busybox's, both of which take {@code -u}. */
     private static final String INSIDE_ENV = "/usr/bin/env";
 
     /**
@@ -2284,10 +2288,32 @@ public final class HarnessSandbox {
      */
     public static FencedStart withStartVariablesInside(List<String> command, Map<String, String> environment,
                                                        Map<String, String> jclawEnvironment) {
+        return startVariablesInside(command, environment, jclawEnvironment, _ -> false);
+    }
+
+    /**
+     * As {@link #withStartVariablesInside(List, Map, Map)}, with {@code landlock}'s step first, ahead of {@code env},
+     * unless null (JF-793). What its helper {@linkplain MainFenceLandlock.Helper#reads reads} would run or change the
+     * step before its scopes hold, so the step starts with none of it, JClaw's own values included, and the command
+     * gets its values from {@code env}.
+     */
+    public static FencedStart withStartVariablesInside(List<String> command, Map<String, String> environment,
+                                                       Map<String, String> jclawEnvironment,
+                                                       MainFenceLandlock.@Nullable Step landlock) {
+        if (landlock == null) return withStartVariablesInside(command, environment, jclawEnvironment);
+        var inside = startVariablesInside(command, environment, jclawEnvironment, landlock.helper()::reads);
+        var outside = new LinkedHashMap<>(inside.environment());
+        outside.putAll(landlock.helper().environment());
+        return new FencedStart(landlock.before(inside.argv()), Collections.unmodifiableMap(outside));
+    }
+
+    private static FencedStart startVariablesInside(List<String> command, Map<String, String> environment,
+                                                    Map<String, String> jclawEnvironment,
+                                                    Predicate<String> onlyInside) {
         var outside = new LinkedHashMap<String, String>();
         var set = new TreeMap<String, String>();
         environment.forEach((name, value) -> {
-            if (setInside(name)) set.put(name, value);
+            if (setInside(name) || onlyInside.test(name)) set.put(name, value);
             else outside.put(name, value);
         });
         var unset = new TreeSet<String>();
@@ -2345,8 +2371,9 @@ public final class HarnessSandbox {
      * every service under {@code /run} runs as JClaw's user, the system's systemd included, so {@code rootRuntime}
      * replaces the user's folders. tmux listens in {@code /tmp}, which the fence keeps, and so does an X server, whose
      * folder stays writable by all as on the host, so the command's own Xvfb still listens there. The X server's
-     * abstract socket stays in reach while the fence shares the network namespace: {@link #displayCookies} closes it
-     * where the server checks the cookie, and only for the cookie files that method names.
+     * abstract socket is no mount's to hide while the fence shares the network namespace: {@link MainFenceLandlock}
+     * closes it where the kernel can, and elsewhere {@link #displayCookies} does where the server checks the cookie,
+     * for the cookie files that method names.
      *
      * @param existing    which of {@link #LINUX_SAME_USER_SERVICE_DIRS}, {@link #tmuxFolder} and {@code /tmp/.X11-unix}
      *                    are directories here: a tmpfs needs its mount point, and bwrap would make a missing one,
@@ -2418,10 +2445,11 @@ public final class HarnessSandbox {
      * {@code .ICEauthority} in that environment's {@code HOME}, which JClaw's commands inherit, and in
      * {@code userHome}, the user's home from the password database, then {@code sessionNamed}
      * ({@link #sessionCookieNames}), each at its real path and once. Without the cookie an X server that checks it
-     * refuses a fenced client on its abstract socket too, which {@link #mainFenceServiceMounts} leaves in reach, and
-     * xsm, a session manager, refuses one on its socket in {@code /tmp/.ICE-unix} (both measured). Only a regular file
-     * named by an absolute path is covered: over a missing one bwrap would leave an empty file in its folder, over a
-     * folder it would start nothing. One beneath a folder {@code serviceMounts} empties is out of reach already.
+     * refuses a fenced client on its abstract socket too, which only {@link MainFenceLandlock} closes otherwise, and
+     * xsm, a session manager, refuses one on its socket in {@code /tmp/.ICE-unix}, which stays in reach (both
+     * measured). Only a regular file named by an absolute path is covered: over a missing one bwrap would leave an
+     * empty file in its folder, over a folder it would start nothing. One beneath a folder {@code serviceMounts}
+     * empties is out of reach already.
      */
     public static List<Path> displayCookies(Map<String, String> jclawEnvironment, String userHome,
                                             List<String> sessionNamed, List<String> serviceMounts) {
@@ -2837,7 +2865,7 @@ public final class HarnessSandbox {
     }
 
     /** What a failed probe printed first, cut to {@link #PROBE_LINE_LIMIT}, or the probe's own reason when it printed nothing. */
-    private static String failureLine(ExecutableProbeSupport.CapturedResult probe) {
+    static String failureLine(ExecutableProbeSupport.CapturedResult probe) {
         var raw = probe.output();
         var firstLine = (raw == null ? "" : raw.strip()).lines().findFirst().orElse("").strip();
         return firstLine.isEmpty() ? probe.reason()
@@ -2992,6 +3020,17 @@ public final class HarnessSandbox {
     /** {@link #mainFenceProbe} loading the signal filter as the fence does. Public so a test can pin it. */
     public static List<String> mainFenceFilterProbe(boolean asRoot, Path bwrap, Path filter) {
         return withSignalFilter(mainFenceProbe(asRoot), bwrap, filter);
+    }
+
+    /**
+     * bwrap as the Main Agent's fence starts it, for {@link MainFenceLandlock} to probe its step in: the whole
+     * filesystem as it is, since the step may be a file under {@code data/}. Public so a test can pin it.
+     */
+    public static List<String> mainFenceLandlockProbe(boolean asRoot) {
+        var out = new ArrayList<String>(List.of(BWRAP));
+        if (asRoot) out.addAll(ROOT_FLAGS);
+        out.addAll(List.of("--dev-bind", "/", "/"));
+        return inOwnUserNamespace(out);
     }
 
     /** {@link #BWRAP_PROBE} as the Main Agent's fence starts it, in a user namespace of its own. Public so a test can pin it. */

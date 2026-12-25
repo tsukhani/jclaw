@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * JF-290: a custom agent's {@code exec} can neither attach to a JVM outside its sandbox nor signal one into
- * starting its attach listener, while {@code main}'s unconfined {@code exec} does both against the same JVM.
+ * starting its attach listener, while an unconfined {@code exec} does both against the same JVM.
  * Every JVM attached to here, JClaw's own aside, is a throwaway the test starts and stops.
  */
 class SandboxJvmAttachTest extends TransactionalUnitTest {
@@ -132,6 +132,16 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         return JsonParser.parseString(tool.execute(args.toString(), who)).getAsJsonObject();
     }
 
+    /** {@code main}'s command with no fence around it, the control on a kernel whose Landlock refuses the fence's too. */
+    private JsonObject runUnfenced(String command) {
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            return run(main(), command);
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
     private static List<String> lines(JsonObject result) {
         return result.get("output").getAsString().lines().toList();
     }
@@ -210,7 +220,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         }
         assertFalse(Files.exists(jvm.socket()), "the JVM must not have started its attach listener: " + jvm.socket());
 
-        var control = run(main(), attachTo(jvm));
+        var control = runUnfenced(attachTo(jvm));
         assertEquals(0, exit(control), "unconfined, the same attempt must attach or the test proves nothing: " + control);
         assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
         assertTrue(Files.exists(jvm.socket()), "the listener's socket is where the test looked for it: " + jvm.socket());
@@ -223,7 +233,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assumeAnAttachCanBeTried();
         var jvm = startJvm();
 
-        var control = run(main(), attachTo(jvm));
+        var control = runUnfenced(attachTo(jvm));
         assertEquals(0, exit(control), "unconfined, the attempt must attach or the test proves nothing: " + control);
         assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
         assertTrue(Files.exists(jvm.socket()), "the JVM is listening: " + jvm.socket());
@@ -316,7 +326,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     /**
      * JF-325, and JF-345 on Linux: the Main Agent's fenced shell attaches to any JVM but JClaw's own, whose memory
      * holds what the fence hides on disk. On macOS it is refused before the listener is up and after; on Linux the
-     * fence starts the listener before each run, so both fenced attempts meet it up. Another JVM still answers.
+     * fence starts the listener before each run, so both fenced attempts meet it up. Another JVM still answers, on a
+     * Linux kernel with Landlock's signal scope only once its listener runs: the SIGQUIT that starts one is a signal to
+     * a process outside (JF-793).
      */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
@@ -342,7 +354,15 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assertEquals(1, exit(listening), "with the listener now up: " + listening);
         assertFalse(lines(listening).contains(VM_VERSION_LINE), listening.toString());
 
-        var other = run(main(), attachTo(startJvm()));
+        var jvm = startJvm();
+        if (OS.LINUX.isCurrentOs() && MainFenceLandlockFixture.takes(MainFenceLandlockFixture.SIGNAL)) {
+            var silent = run(main(), attachTo(jvm));
+            assertEquals(1, exit(silent), "its listener was not running: " + silent);
+            assertTrue(lines(silent).contains("java.io.IOException: Operation not permitted"), silent.toString());
+            assertFalse(Files.exists(jvm.socket()), "no listener may have started: " + jvm.socket());
+            assertEquals(0, exit(runUnfenced(attachTo(jvm))), "unfenced, the attach starts the listener");
+        }
+        var other = run(main(), attachTo(jvm));
         assertEquals(0, exit(other), "any other JVM still answers the fenced shell: " + other);
         assertTrue(lines(other).contains(VM_VERSION_LINE), other.toString());
     }
@@ -352,8 +372,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
      * still runs, which detaches the fence's bind from it, and the command writes the trigger file in the shared
      * {@code /tmp} and sends SIGQUIT to JClaw's pid, on which HotSpot would bind a new socket in its reach. The
      * fence's signal filter refuses that SIGQUIT and the one jcmd sends, so no listener starts. Unfenced, the same
-     * command restarts the listener and attaches. The same {@code kill} to another of JClaw's thread ids still restarts
-     * the listener, left open by the operator's ruling (JF-706).
+     * command restarts the listener and attaches. The filter lets the same {@code kill} at another of JClaw's thread
+     * ids through, which Landlock's signal scope refuses instead
+     * ({@link #onLinuxAFencedCommandCannotSigquitAnotherOfJclawsThreadIdsOnceItsSocketIsRemovedOutside}).
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -370,7 +391,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                 + " test -e %2$s; echo present=$?; touch %3$s; kill -QUIT %4$d; echo quit=$?; %5$s %4$d VM.version;"
                 + " echo jcmd=$?").formatted(ready, socket, trigger, pid, JCMD);
 
-        var fenced = runWhileRemoving(command, ready, socket);
+        var fenced = runWhileRemoving(command, ready, socket, true);
         assertEquals(List.of("present=1", "quit=1", "jcmd=1"), statuses(fenced), fenced.toString());
         assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
         assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
@@ -380,7 +401,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assertEquals(socket, OwnAttachListener.own());
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
         try {
-            var control = runWhileRemoving(command, ready, socket);
+            var control = runWhileRemoving(command, ready, socket, false);
             assertEquals(List.of("present=1", "quit=0", "jcmd=0"), statuses(control),
                     "unfenced, the same route must attach or the refusal proves nothing: " + control);
             assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
@@ -422,7 +443,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
                 + " echo bound=$?; %6$s %7$d VM.version; echo jcmd=$?")
                 .formatted(ready, socket, trigger, script, vmThread, JCMD, pid);
 
-        var fenced = runWhileRemoving(command, ready, socket);
+        var fenced = runWhileRemoving(command, ready, socket, true);
         assertEquals(List.of("present=1", "quit=1", "bound=1", "jcmd=1"), statuses(fenced), fenced.toString());
         assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
         assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
@@ -432,12 +453,73 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         assertEquals(socket, OwnAttachListener.own());
         HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
         try {
-            var control = runWhileRemoving(command, ready, socket);
+            var control = runWhileRemoving(command, ready, socket, false);
             assertEquals(List.of("present=1", "quit=0", "bound=0", "jcmd=0"), statuses(control),
                     "unfenced, the tkill must start the listener or the refusal proves nothing: " + control);
             assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
         } finally {
             HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+        }
+    }
+
+    /** {@code rt_sigqueueinfo(argv[1], SIGQUIT)} as {@code sigqueue} sends it, printing 0 or the errno it failed with. */
+    private static final String SIGQUEUE = """
+            import ctypes, os, platform, signal, struct, sys
+            libc = ctypes.CDLL(None, use_errno=True)
+            nr = {"x86_64": 129, "aarch64": 138}[platform.machine()]
+            info = struct.pack("iiiiiiq", signal.SIGQUIT, 0, -1, 0, os.getpid(), os.getuid(), 0).ljust(128, b"\\0")
+            print("quit=%d" % (ctypes.get_errno() if libc.syscall(nr, int(sys.argv[1]), signal.SIGQUIT, info) else 0))
+            """;
+
+    /**
+     * JF-793, the same route by a {@code kill} and an {@code rt_sigqueueinfo} at another of JClaw's thread ids, which
+     * signal the whole process and which the seccomp program cannot tell from another process's (JF-706). Landlock's
+     * signal scope refuses both with EPERM, so no listener starts. Unfenced, each binds the socket before jcmd sends a
+     * SIGQUIT of its own, and jcmd attaches.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void onLinuxAFencedCommandCannotSigquitAnotherOfJclawsThreadIdsOnceItsSocketIsRemovedOutside() throws Exception {
+        assumeWorkingSandbox();
+        MainFenceLandlockFixture.assumeScopes(MainFenceLandlockFixture.SIGNAL);
+        assumeTrue(Files.isExecutable(JCMD) && JCMD.toString().indexOf(' ') < 0, "this JDK has no usable jcmd: " + JCMD);
+        assumeTrue(Files.isExecutable(Path.of("/usr/bin/python3")), "no python3 to make the raw syscall with");
+        ConfigService.set("shell.allowlist", "touch");
+        var pid = ProcessHandle.current().pid();
+        var thread = vmThreadId(pid);
+        var socket = OwnAttachListener.socket(pid);
+        var trigger = Path.of("/tmp/.attach_pid" + pid);
+        sockets.add(trigger);
+        var ready = scratch.resolve("fence-up");
+        var script = Files.writeString(scratch.resolve("sigqueue.py"), SIGQUEUE);
+        for (var send : List.of("kill -QUIT %d; echo quit=$?".formatted(thread),
+                "/usr/bin/python3 %s %d".formatted(script, thread))) {
+            var command = ("touch %1$s; n=0; while test -e %2$s && test $n -lt 300; do sleep 0.1; n=$((n+1)); done;"
+                    + " test -e %2$s; echo present=$?; touch %3$s; %4$s;"
+                    + " n=0; while ! test -S %2$s && test $n -lt 30; do sleep 0.1; n=$((n+1)); done; test -S %2$s;"
+                    + " echo bound=$?; %5$s %6$d VM.version; echo jcmd=$?")
+                    .formatted(ready, socket, trigger, send, JCMD, pid);
+
+            assertEquals(socket, OwnAttachListener.own());
+            var fenced = runWhileRemoving(command, ready, socket, false);
+            assertEquals(List.of("present=1", "quit=1", "bound=1", "jcmd=1"), statuses(fenced), fenced.toString());
+            assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
+            assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
+
+            Files.deleteIfExists(trigger);
+            Files.delete(ready);
+            assertEquals(socket, OwnAttachListener.own());
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+            try {
+                var control = runWhileRemoving(command, ready, socket, false);
+                assertEquals(List.of("present=1", "quit=0", "bound=0", "jcmd=0"), statuses(control),
+                        "unfenced, the signal must start the listener or the refusal proves nothing: " + control);
+                assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
+            } finally {
+                HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
+            }
+            Files.deleteIfExists(trigger);
+            Files.delete(ready);
         }
     }
 
@@ -462,8 +544,12 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
      * Runs {@code command} as main, removing {@code socket} outside once the command has touched {@code ready}. The
      * remover and the run's end each claim the removal, so a run that failed or never asked for it leaves the socket
      * to the next test in this JVM.
+     *
+     * @param filterAlone whether the fence is the one a kernel without Landlock's scopes gets, so that a refusal is the
+     *                    signal filter's
      */
-    private JsonObject runWhileRemoving(String command, Path ready, Path socket) throws InterruptedException {
+    private JsonObject runWhileRemoving(String command, Path ready, Path socket, boolean filterAlone)
+            throws InterruptedException {
         var failure = new AtomicReference<Exception>();
         var claimed = new AtomicBoolean();
         var remover = Thread.ofPlatform().start(() -> {
@@ -475,7 +561,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             }
         });
         try {
-            var result = run(main(), command);
+            var result = filterAlone ? MainFenceLandlockFixture.withoutScopes(() -> run(main(), command))
+                    : run(main(), command);
             assertFalse(claimed.compareAndSet(false, true), "the command never asked for the socket's removal: " + result);
             remover.join();
             assertNull(failure.get(), "the socket must have been there to remove");
