@@ -1,10 +1,10 @@
 // node --test bin/test-profile.test.mjs
-// The pure parts run on fixtures; the CLI's refusals run with a stub pgrep and stub profiler files, so no test starts
-// Gradle, a worktree or a profiler.
+// The pure parts run on fixtures; the CLI runs with a stub pgrep and stub profiler files, and where it goes on to
+// profile, on a repository of the test's own with a stub gradlew. No test starts Gradle or a profiler.
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -200,4 +200,29 @@ test("it refuses without the profiler, an unknown class or bad arguments, before
   for (const args of [["--classes"], ["--classes", "a.b"], ["--top", "0"], ["--other"]]) {
     deepStrictEqual(run(args, env, ROOT), { code: 2, lines: ["give [--classes A,B] [--top n] [--out dir]"] }, args.join(" "));
   }
+}));
+
+test("called from a worktree, it profiles the commit checked out there and not the main checkout's", () => tmp((dir) => {
+  const git = (cwd, ...args) => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd, encoding: "utf8" });
+    strictEqual(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const main = join(dir, "repo");
+  mkdirSync(join(main, "test"), { recursive: true });
+  writeFileSync(join(main, "test", "FooTest.java"), "class FooTest {}\n");
+  writeFileSync(join(main, "gradlew"), "#!/bin/sh\ngit rev-parse HEAD > \"$PROFILED\"\n");
+  chmodSync(join(main, "gradlew"), 0o755);
+  git(main, "init", "-q");
+  git(main, "add", ".");
+  git(main, "commit", "-q", "-m", "main");
+  const ticket = join(dir, "ticket");
+  git(main, "worktree", "add", "-q", "-b", "ticket", ticket);
+  git(ticket, "commit", "-q", "--allow-empty", "-m", "the ticket's change");
+
+  const profiled = join(dir, "profiled");
+  run(["--classes", "FooTest", "--out", join(dir, "out")], { ...stubEnv(dir, { busy: false }), PROFILED: profiled }, ticket);
+
+  strictEqual(readFileSync(profiled, "utf8").trim(), git(ticket, "rev-parse", "HEAD"));
 }));

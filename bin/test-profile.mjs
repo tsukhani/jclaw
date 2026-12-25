@@ -265,7 +265,7 @@ export function run(args, env = process.env, cwd = process.cwd()) {
   let results;
   let gradleStatus;
   try {
-    git(main, ["worktree", "add", "--detach", tree, "HEAD"]);
+    git(top, ["worktree", "add", "--detach", tree, "HEAD"]);
     const queue = join(tree, ".gradle", "play", "test-queue");
     mkdirSync(queue, { recursive: true });
     // Only the targets get a time, so the queue runs the warm-ups first: a class with no time goes ahead of the rest.
