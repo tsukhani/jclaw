@@ -1712,9 +1712,14 @@ public final class HarnessSandbox {
             if (a.getNameCount() == 0 || b.getNameCount() == 0) return false;
             var one = a.getFileName();
             var other = b.getFileName();
-            return (onLinux() ? one.equals(other) : ProgramLock.folded(one).equals(ProgramLock.folded(other)))
+            return (onLinux() ? one.equals(other) : anySpelling(one).equals(anySpelling(other)))
                     && isSame(Objects.requireNonNull(a.getParent()), Objects.requireNonNull(b.getParent()));
         }
+    }
+
+    // Lower case alone keeps some names apart that APFS takes as one, such as a long s and an s.
+    private static String anySpelling(Path name) {
+        return Normalizer.normalize(name.toString(), Normalizer.Form.NFD).toLowerCase(Locale.ROOT).toUpperCase(Locale.ROOT);
     }
 
     /**

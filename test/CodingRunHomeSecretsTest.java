@@ -188,9 +188,9 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
         var kept = home.resolve("dotfiles/ssh");
         moveBehindLink(ssh, kept, "dotfiles/ssh");
 
-        assertRefused(ssh, IS_IN, ssh, ssh);
         for (var folder : List.of(kept, kept.resolve("run"))) assertRefused(folder, IS_IN, ssh, ssh);
         for (var folder : List.of(kept.getParent(), home, base)) assertRefused(folder, HOLDS, ssh, ssh);
+        assertRefused(ssh, IS_IN, ssh, ssh);
         for (var name : List.of("project", "dotfiles/vim")) assertAccepted(home.resolve(name));
     }
 
@@ -263,6 +263,13 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
         assertRefused(home.resolve(".CONFIG"), HOLDS, home.resolve(".config/gcloud"));
         assertRefused(home.resolve(".CONFIG/GCLOUD"), IS_IN, home.resolve(".config/gcloud"));
 
+        // A long s and the one letter for "fi": of a missing secret, only its name can tell.
+        removeAll(home);
+        for (var folder : List.of(".\u017fsh", ".\u017fsh/run")) assertRefused(home.resolve(folder), IS_IN, home.resolve(".ssh"));
+        assertRefused(home.resolve(".con\ufb01g"), HOLDS, home.resolve(".config/gcloud"));
+        assertRefused(home.resolve(".con\ufb01g/gcloud"), IS_IN, home.resolve(".config/gcloud"));
+
+        Files.createDirectory(home);
         var aws = Files.createSymbolicLink(home.resolve(".aws"), Path.of("caf\u00e9/aws"));
         assertRefused(home.resolve("cafe\u0301"), HOLDS, aws, aws);
     }
@@ -353,6 +360,16 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
                 refusal(home.resolve(".aws/runs/read-it"), IS_IN, home.resolve(".aws")));
     }
 
+    /** The folder would be made where the link leads, inside the secret, which the path as written does not show. */
+    @Test
+    void aSpawnWhoseParentFolderIsALinkToAPlaceBelowASecretIsRefusedAndMakesNothing() throws Exception {
+        assumeSandbox();
+        var code = Files.createSymbolicLink(home.resolve("code"), Files.createDirectory(home.resolve(".ssh/sub")));
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, "~/code");
+
+        assertSpawnRefused(inFolder("project"), refusal(code.resolve("project"), IS_IN, home.resolve(".ssh"), code));
+    }
+
     /** The parent folder is the one the home folder lies in. */
     @Test
     void aSpawnIntoTheHomeFolderItselfIsRefusedAndMakesNothing() throws Exception {
@@ -378,6 +395,28 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
             assertTrue(Files.exists(made.resolve("new.txt")), "the run did not write in " + made);
             assertEquals(made.toString(), recorded(run).workdir);
         }
+    }
+
+    @Test
+    void aSpawnWithTheSandboxOffWorksInAFolderThatHoldsASecret() throws Exception {
+        assertSpawnTheSandboxLeavesAloneWorksInDotConfig("");
+    }
+
+    /** The spawn comes from the web, which is the operator's own origin. */
+    @Test
+    void aSpawnOfTheOperatorsWorksInAFolderThatHoldsASecretWhereOnlyUntrustedRunsAreConfined() throws Exception {
+        assertSpawnTheSandboxLeavesAloneWorksInDotConfig("untrusted");
+    }
+
+    private void assertSpawnTheSandboxLeavesAloneWorksInDotConfig(String sandbox) throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, "~");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "/usr/bin/touch new.txt");
+        var run = spawn(inFolder(".config"));
+
+        assertEquals("COMPLETED", run.get("status").getAsString(), run.toString());
+        assertTrue(Files.exists(home.resolve(".config/new.txt")), "the run did not write in .config");
+        assertEquals(home.resolve(".config").toString(), recorded(run).workdir);
     }
 
     private static String inFolder(String name) {
