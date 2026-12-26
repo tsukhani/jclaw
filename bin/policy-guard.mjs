@@ -26,6 +26,9 @@ const STOPS = new Set(["restart", "stop", "restore", "repair", "compact", "reset
 const APPROVAL = "JCLAW_OPERATOR_APPROVED";
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const GRADLE = /^gradlew?(?:\.bat)?$/;
+// A Gradle 9.9 daemon's command line, shortened, which a pkill -f pattern is matched against.
+const GRADLE_DAEMON = "/usr/bin/java -Xmx512m -Dfile.encoding=UTF-8 -cp /opt/x/.gradle/wrapper/dists/gradle-9.9.4-bin/x/"
+  + "gradle-9.9.4/lib/gradle-daemon-main-9.9.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.4";
 const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
   "function", "select", "{", "}", "!", "time", "coproc"]);
 // What a crash still refuses: a parser bug must not open the push path, nor block every other command. The `jclaw`
@@ -70,7 +73,8 @@ export const REASONS = {
     + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. It lands with the operator's approval.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
-  gradleStop: "gradle --stop is not scoped to this checkout: Gradle stops every daemon of its version on the host, a "
+  gradleStop: "gradle --stop, or a kill of a Gradle daemon, is not scoped to this checkout: the daemons serve every "
+    + "checkout on the host, and --stop stops all of them, a "
     + "live restart's precompile and other sessions' builds and test runs among them (AGENTS.md Policy, JF-1522). "
     + "Nothing a session does needs it: removing a worktree does not, and an idle daemon exits by itself. A one-off "
     + "build that must leave no daemon behind runs with --no-daemon. If the operator wants the daemons stopped, they "
@@ -840,6 +844,38 @@ function forkVerdict(line, steps, writes, dirs, ctx) {
   return null;
 }
 
+/** What a shell runs past its own options (`bash -x -o pipefail ./gradlew --stop`): the script and its arguments. */
+function shellRuns(words) {
+  let i = 1;
+  while (i < words.length && /^[-+]./.test(words[i]) && words[i] !== "--") i += /^[-+][oO]$/.test(words[i]) ? 2 : 1;
+  if (words[i] === "--") i++;
+  return i < words.length ? words.slice(i) : null;
+}
+
+/**
+ * Whether a command stops Gradle daemons, which serve every checkout on the host: gradle --stop, the wrapper jar run
+ * with --stop, or a kill of what pgrep -f finds when its pattern meets a daemon's command line (a pkill -f is judged
+ * after the server's rules).
+ */
+function stopsGradleDaemons(cmd, name, ran, line) {
+  const { words } = cmd;
+  const gradle = GRADLE.test(name) ? words.slice(1) : ran && GRADLE.test(basename(ran[0])) ? ran.slice(1) : null;
+  if (gradle && (gradle.includes("--stop") || (cmd.viaXargs && /--stop\b/.test(line)))) return true;
+  if (name === "java" && words.some((w) => /GradleWrapperMain$|gradle-wrapper\.jar$/.test(w))) return words.includes("--stop");
+  return name === "kill" && simpleCommands(line).some((c) => basename(c.words[0] ?? "") === "pgrep" && reachesGradleDaemon(c.words));
+}
+
+function reachesGradleDaemon(words) {
+  const { flags, patterns } = pkillArgs(words.slice(1));
+  // -v is left to the server's rules: what escapes a pattern depends on the parts of the command line not modelled here.
+  if (!flags.has("f") || flags.has("v") || !patterns.length) return false;
+  try {
+    return patterns.some((p) => new RegExp(p, flags.has("i") ? "i" : "").test(GRADLE_DAEMON));
+  } catch {
+    return false;
+  }
+}
+
 function commandRule(cmd, ctx, line) {
   const { assigns, words } = cmd;
   if (assigns.get("JCLAW_SKIP_TESTS") || (words[0] === "export" && words.some((w) => /^JCLAW_SKIP_TESTS=./.test(w)))) {
@@ -854,16 +890,16 @@ function commandRule(cmd, ctx, line) {
   const approved = assigns.get(APPROVAL) === "1";
   // The `jclaw` shim, and jclaw.cmd on Windows, run an install's jclaw.sh with the same arguments.
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
-  const script = isScript(name) ? words.slice(1)
-    : SHELLS.has(name) && isScript(basename(words[1] ?? "")) ? words.slice(2) : null;
+  const ran = SHELLS.has(name) ? shellRuns(words) : null;
+  const script = isScript(name) ? words.slice(1) : ran && isScript(basename(ran[0])) ? ran.slice(1) : null;
   if (script && !approved && script.some((a) => STOPS.has(a))) return deny("stop");
+  if (stopsGradleDaemons(cmd, name, ran, line)) return deny("gradleStop");
   if (name === "kill" && !approved && killsServer(cmd, ctx, line)) return deny("stop");
-  const gradle = GRADLE.test(name) ? words.slice(1) : SHELLS.has(name) && GRADLE.test(basename(words[1] ?? "")) ? words.slice(2) : null;
-  if (gradle?.includes("--stop")) return deny("gradleStop");
   if ((name === "pkill" || name === "killall") && !approved) {
     const rule = pkillsServer(cmd, ctx, line);
     if (rule) return deny(rule);
   }
+  if (name === "pkill" && reachesGradleDaemon(words)) return deny("gradleStop");
   return null;
 }
 

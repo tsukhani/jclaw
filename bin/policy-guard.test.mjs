@@ -416,6 +416,22 @@ const CASES = [
   ["bash -c './gradlew --stop'", "gradleStop"],
   ["rtk ./gradlew --stop", "gradleStop"],
   ["gradlew.bat --stop", "gradleStop"],
+  ["sh -x ./gradlew --stop", "gradleStop"],
+  ["bash -e -o pipefail ./gradlew --stop", "gradleStop"],
+  ["printf -- '--stop' | xargs ./gradlew", "gradleStop"],
+  ["java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --stop", "gradleStop"],
+  ["java -jar gradle/wrapper/gradle-wrapper.jar --stop", "gradleStop"],
+  ["pkill -f GradleDaemon", "gradleStop"],
+  ["pkill -f 'org.gradle.launcher.daemon'", "gradleStop"],
+  ["kill $(pgrep -f GradleDaemon)", "gradleStop"],
+  ["bash -x ./jclaw.sh restart", "stop"],
+  ["bash -x ./gradlew test --rerun", null],
+  ["git ls-files | xargs ./gradlew spotlessApply", null],
+  ["java -jar gradle/wrapper/gradle-wrapper.jar test", null],
+  ["pkill -f 'Gradle Test Executor'", null],
+  ["pgrep -fl GradleDaemon", null],
+  ["JCLAW_OPERATOR_APPROVED=1 pkill -f gradle", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 pkill -f GradleDaemon", "gradleStop"],
   ["./gradlew test --rerun --tests RestartProgressScriptTest", null],
   ["./gradlew --status", null],
   ["./gradlew --no-daemon playPrecompile", null],
@@ -514,7 +530,8 @@ test("a pkill -f that reaches JClaw only through its command line says so, and p
   deepStrictEqual(commandVerdict("pkill -f playwright", ctx(RELEASE, "4242", ARGV + " /x/playwright-core.jar")), refused("stopMatch"));
   strictEqual(REASONS.stopMatch.includes("pgrep -fl"), true);
   strictEqual(REASONS.stopMatch.includes("JCLAW_OPERATOR_APPROVED=1"), true);
-  deepStrictEqual(commandVerdict("JCLAW_OPERATOR_APPROVED=1 pkill -f gradle", ctx()), null);
+  deepStrictEqual(commandVerdict("JCLAW_OPERATOR_APPROVED=1 pkill -f playwright",
+    ctx(RELEASE, "4242", ARGV + " /x/playwright-core.jar")), null);
   deepStrictEqual(commandVerdict("pkill java", ctx()), refused("stop"));
 });
 
