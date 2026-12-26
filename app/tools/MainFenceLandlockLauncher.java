@@ -17,6 +17,7 @@ import java.util.List;
  * Perl. It runs in a JVM of its own from a jar that holds this one class, so it uses the JDK alone and declares no other
  * class. The scopes hold for the thread that asked, and {@code execvp} from that thread leaves it the command's only one.
  */
+@SuppressWarnings("java:S106") // the two streams are how a program of its own answers what started it
 public final class MainFenceLandlockLauncher {
 
     private static final long CREATE_RULESET = 444;
@@ -62,7 +63,8 @@ public final class MainFenceLandlockLauncher {
     private int run(String[] args) throws Throwable {
         var probing = args[0].equals("probe");
         var abi = call(CREATE_RULESET, 0, 0, LANDLOCK_CREATE_RULESET_VERSION);
-        var none = abi < 0 ? error() : abi < 6 ? "its Landlock is ABI " + abi : "";
+        var tooOld = abi < 6 ? "its Landlock is ABI " + abi : "";
+        var none = abi < 0 ? error() : tooOld;
         long scoped = 0;
         var taken = new ArrayList<String>();
         var missing = new ArrayList<String>();
@@ -138,7 +140,8 @@ public final class MainFenceLandlockLauncher {
     /** Where each of the last {@code count} NUL-ended arguments of {@code line} starts. */
     private static List<Integer> lastArguments(byte[] line, int count) throws IOException {
         var starts = new ArrayList<Integer>();
-        for (int i = 0, start = 0; i < line.length; i++) {
+        int start = 0;
+        for (int i = 0; i < line.length; i++) {
             if (line[i] != 0) continue;
             starts.add(start);
             start = i + 1;

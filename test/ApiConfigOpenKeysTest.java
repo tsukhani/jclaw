@@ -507,7 +507,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
         var result = HttpFactories.callWith(servedByTheRoute(main), () -> DangerousActionGate.withFireOrigin("web",
                 () -> new JClawApiTool().execute(call.arguments(), agent)));
 
-        assertEquals("HTTP 200\n{\"set\":{},\"cleared\":[\"%s\"],\"notSet\":[]}".formatted(stale), result);
+        assertEquals("HTTP 200\n{\"set\":{},\"cleared\":[\"" + stale + "\"],\"notSet\":[]}", result);
         assertEquals(Arrays.asList((String) null), stored(stale));
     }
 

@@ -425,6 +425,7 @@ public final class SearchIndexRebuild {
         private final Probe probe;
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final CountDownLatch stop = new CountDownLatch(1);
+        @SuppressWarnings("java:S3077") // set once, by the start that claims the run, then only read
         private volatile @Nullable Thread thread;
         private @Nullable Long publishedAt;
 

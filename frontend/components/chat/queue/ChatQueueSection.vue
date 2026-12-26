@@ -201,7 +201,8 @@ function moveItem(item: QueueLineItem, where: MoveWhere | number) {
 }
 function onItemKey(e: KeyboardEvent) {
   if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
-  const id = Number((e.target as HTMLElement | null)?.closest<HTMLElement>('[data-item-id]')?.dataset.itemId)
+  const target = e.target as HTMLElement | null
+  const id = Number(target?.closest<HTMLElement>('[data-item-id]')?.dataset.itemId)
   const item = items.value.find(i => i.id === id)
   if (!item) return
   // Caught on the way down, so the handle's menu trigger never sees it: reka opens a menu on ArrowDown whatever the
@@ -209,7 +210,7 @@ function onItemKey(e: KeyboardEvent) {
   e.preventDefault()
   e.stopPropagation()
   if (busyReason(item)) return
-  ;(e.target as HTMLElement).scrollIntoView({ block: 'nearest' })
+  target?.scrollIntoView({ block: 'nearest' })
   moveItem(item, e.key === 'ArrowUp' ? 'up' : 'down')
 }
 // Listened for on the list rather than bound on each item, which would make every item an interactive element.

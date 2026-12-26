@@ -89,7 +89,7 @@ public final class LlamaCppDiscoveryStrategy implements DiscoveryStrategy {
             }
             scope.join();
             for (var model : models) {
-                var read = reads.get((String) model.get(ModelCatalogParser.KEY_ID));
+                var read = reads.get(model.get(ModelCatalogParser.KEY_ID));
                 if (read == null || read.resultNow().isEmpty()) continue;
                 model.put(KEY_SUPPORTS_THINKING, true);
                 model.put(KEY_THINKING_DETECTED_FROM_PROVIDER, true);

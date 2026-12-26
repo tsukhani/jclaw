@@ -206,7 +206,7 @@ public class ApiPrintersController extends Controller {
         PrinterAnswer answer;
         try {
             answer = JvmShutdown.untilStop(() -> screened && PrintTargetGuard.isForbiddenDestination(host)
-                    ? PrinterAnswer.REFUSED
+                    ? PrinterAnswer.NEVER_DIALED
                     : new PrinterAnswer(false, IppClient.jobOptions(printer.ippUri()),
                             IppClient.rasterCapabilities(printer.ippUri()).mediaReady()));
         } catch (Exception e) {
@@ -227,7 +227,7 @@ public class ApiPrintersController extends Controller {
 
     /** What one printer said for the settings page, or that its address is one JClaw never dials. */
     private record PrinterAnswer(boolean refused, List<IppClient.JobOption> options, @Nullable String mediaReady) {
-        static final PrinterAnswer REFUSED = new PrinterAnswer(true, List.of(), null);
+        static final PrinterAnswer NEVER_DIALED = new PrinterAnswer(true, List.of(), null);
     }
 
     private static @Nullable String str(JsonObject body, String key) {

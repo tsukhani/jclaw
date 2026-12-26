@@ -142,6 +142,7 @@ public final class MainFenceLandlock {
     private record Taken(Helper helper, List<Scope> scopes) {}
 
     /** Set by the first probe that ran: the kernel changes only with a reboot. A failed probe is tried again. */
+    @SuppressWarnings("java:S3077") // an immutable record replaced whole
     private static volatile @Nullable Taken taken;
 
     private static final AtomicBoolean MISSING_LOGGED = new AtomicBoolean();

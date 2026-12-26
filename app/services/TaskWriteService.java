@@ -343,7 +343,7 @@ public final class TaskWriteService {
     private static void spareFireDeletingItsOwnTask(Long runId) {
         TaskRunRegistry.noteOwnTaskDelete(runId, true);
         Tx.afterCompletion(committed -> {
-            if (committed) return;
+            if (Boolean.TRUE.equals(committed)) return;
             TaskRunRegistry.noteOwnTaskDelete(runId, false);
             // What fails this delete can be another of the same task, which passed this fire over when it committed.
             // When that cannot be read the fire goes on, as it would had its own delete committed.

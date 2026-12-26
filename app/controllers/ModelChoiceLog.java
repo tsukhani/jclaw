@@ -34,11 +34,13 @@ final class ModelChoiceLog {
 
     /** Of {@code baseUrl} only the host and port are logged: the rest can carry a credential. */
     static void providerAdded(String name, ProviderType type, String baseUrl, List<String> modelIds) {
-        var url = HttpUrl.parse(baseUrl);
-        var address = url == null ? "with no address"
-                : "at " + url.host() + (url.port() == HttpUrl.defaultPort(url.scheme()) ? "" : ":" + url.port());
-        log("Provider '%s' added by %s: %s %s, %s".formatted(name, who(), type.value(), address,
+        log("Provider '%s' added by %s: %s %s, %s".formatted(name, who(), type.value(), addressIn(HttpUrl.parse(baseUrl)),
                 modelIds.isEmpty() ? "no models" : "models " + listed(modelIds)));
+    }
+
+    private static String addressIn(@Nullable HttpUrl url) {
+        if (url == null) return "with no address";
+        return "at " + url.host() + (url.port() == HttpUrl.defaultPort(url.scheme()) ? "" : ":" + url.port());
     }
 
     static void providerDeleted(String name, int clearedChats) {
@@ -104,7 +106,8 @@ final class ModelChoiceLog {
         after.forEach((choice, now) -> {
             var was = before.getOrDefault(choice, "");
             if (now.equals(was)) return;
-            var verb = was.isEmpty() ? "set" : now.isEmpty() ? "cleared" : "changed";
+            var ofOneSet = now.isEmpty() ? "cleared" : "changed";
+            var verb = was.isEmpty() ? "set" : ofOneSet;
             log(subject + choice + " " + verb + " by " + who() + (now.isEmpty() ? "" : " to " + now)
                     + (was.isEmpty() ? "" : " (was " + was + ")"));
         });

@@ -106,11 +106,11 @@ class HarnessStateLinkTest extends UnitTest {
     }
 
     private static String read(Path file) {
-        return "cat '%s' 2>/dev/null || echo NOT-READ\n".formatted(file);
+        return "cat '" + file + "' 2>/dev/null || echo NOT-READ\n";
     }
 
     private static String write(Path file) {
-        return "{ echo written > '%s'; } 2>/dev/null && echo WROTE || echo NOT-WRITTEN\n".formatted(file);
+        return "{ echo written > '" + file + "'; } 2>/dev/null && echo WROTE || echo NOT-WRITTEN\n";
     }
 
     /** A state path of each kind that leads into {@link #data}: a folder, a file, the whole of it, and one below a link. */

@@ -280,7 +280,8 @@ public final class LockedMountCheck {
     /** The mount {@code path} leads to from {@code top}, of those {@code onto} names by their parent and their path. */
     private static Mount leadsTo(String path, Mount top, Map<String, Mount> onto) {
         var here = top;
-        for (int end = 1;;) {
+        int end = 1;
+        while (true) {
             var over = onto.get(here.id() + " " + path.substring(0, end));
             if (over != null) {
                 here = over;

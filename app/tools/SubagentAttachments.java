@@ -36,10 +36,11 @@ final class SubagentAttachments {
 
     private static final String NOT_STARTED = " No subagent was started.";
 
+    private static final String ID = "(\\p{XDigit}{8}(?:-\\p{XDigit}{4}){3}-\\p{XDigit}{12})";
+
     /** An attachment's id, alone or as the leaf of the path a turn shows its model the file by. */
     private static final Pattern ATTACHMENT = Pattern.compile(
-            "(\\p{XDigit}{8}(?:-\\p{XDigit}{4}){3}-\\p{XDigit}{12})"
-                    + "|(?:\\./)?attachments/(\\d{1,18})/(\\p{XDigit}{8}(?:-\\p{XDigit}{4}){3}-\\p{XDigit}{12})(?:\\.[^/.]+)?");
+            ID + "|(?:\\./)?attachments/(\\d{1,18})/" + ID + "(?:\\.[^/.]+)?");
 
     private SubagentAttachments() {}
 

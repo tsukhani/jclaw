@@ -71,9 +71,8 @@ watch(() => [props.loading, props.failed], settle)
 
 const shown = computed<SearchNoteState | null>(() => {
   if (kind.value === 'rebuilding' || kind.value === 'not-opened') return kind.value
-  const again = behind.value !== null && props.query
-    ? (props.failed && !props.loading ? 'rerun-failed' as const : 'rerunning' as const)
-    : null
+  const rerun = props.failed && !props.loading ? 'rerun-failed' as const : 'rerunning' as const
+  const again = behind.value !== null && props.query ? rerun : null
   if (kind.value === 'failed') return again ? `failed-${again}` : 'failed'
   if (again) return again
   const ranAgain = ranAgainFor.value !== null && ranAgainFor.value === props.query

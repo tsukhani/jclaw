@@ -192,6 +192,25 @@ function originPhrase(origin: string | undefined): string {
   return `from ${ORIGIN_NAMES[origin ?? ''] ?? origin ?? 'a channel'}`
 }
 
+function notAskedAnnouncement(meta: JclawEditRecordMetadata): string {
+  switch (meta.reason) {
+    case 'not_web_chat':
+      return `JClaw did not ask: the request came ${originPhrase(meta.origin)}. Nothing started.`
+    case 'sandbox':
+      return 'JClaw did not ask: it cannot start the coding-run sandbox on this computer. Nothing started.'
+    case 'not_confinable':
+      return `JClaw did not ask, because it cannot confine this run: ${meta.detail ?? 'its sandbox refused it'}. Nothing started.`
+    case 'linux':
+      return 'JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.'
+    case 'dev_mode':
+      return 'JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.'
+    case 'not_git_checkout':
+      return 'JClaw did not ask: its folder is not a Git checkout. Run it from a Git clone to allow this run. Nothing started.'
+    default:
+      return 'JClaw did not ask: this conversation has read outside content. Nothing started.'
+  }
+}
+
 /** What the dock's status says once a request comes to {@code meta}'s state; null while it is still pending. */
 export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | null {
   switch (meta.state) {
@@ -206,23 +225,7 @@ export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | nul
       if (meta.reason === 'restart') return 'The request lapsed: JClaw restarted before you answered. Nothing started.'
       return `The request lapsed at ${timeOfDay(meta.deadline) ?? 'its deadline'}. Nothing started.`
     case 'not_asked':
-      if (meta.reason === 'not_web_chat') return `JClaw did not ask: the request came ${originPhrase(meta.origin)}. Nothing started.`
-      if (meta.reason === 'sandbox') {
-        return 'JClaw did not ask: it cannot start the coding-run sandbox on this computer. Nothing started.'
-      }
-      if (meta.reason === 'not_confinable') {
-        return `JClaw did not ask, because it cannot confine this run: ${meta.detail ?? 'its sandbox refused it'}. Nothing started.`
-      }
-      if (meta.reason === 'linux') {
-        return 'JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.'
-      }
-      if (meta.reason === 'dev_mode') {
-        return 'JClaw did not ask: it is running in DEV mode. Start it in production mode to allow this run. Nothing started.'
-      }
-      if (meta.reason === 'not_git_checkout') {
-        return 'JClaw did not ask: its folder is not a Git checkout. Run it from a Git clone to allow this run. Nothing started.'
-      }
-      return 'JClaw did not ask: this conversation has read outside content. Nothing started.'
+      return notAskedAnnouncement(meta)
     default:
       return null
   }

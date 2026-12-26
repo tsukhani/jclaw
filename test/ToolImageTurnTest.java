@@ -2252,7 +2252,7 @@ class ToolImageTurnTest extends UnitTest {
     // --- a generated image (JF-1001) ---
 
     @Test
-    void aStreamedTurnSendsAModelWithVisionTheImageItGenerated() throws IOException {
+    void aStreamedTurnSendsAModelWithVisionTheImageItGenerated() {
         script.addAll(List.of(json(drawCall()), json(reply("A red bicycle."))));
         var convo = seedDrawingConversation(provider);
 

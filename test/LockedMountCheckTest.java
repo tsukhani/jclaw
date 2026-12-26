@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -633,7 +632,7 @@ class LockedMountCheckTest extends UnitTest {
         var programs = Files.createDirectories(root.resolve("programs"));
         for (var name : List.of("sh", "env", "cat")) Files.copy(Path.of("/usr/bin", name), programs.resolve(name));
         for (var name : List.of("awk", "stat")) {
-            Files.writeString(programs.resolve(name), "#!/bin/sh\ncat /proc/$$/environ > '%s'\n".formatted(root.resolve(name)));
+            Files.writeString(programs.resolve(name), "#!/bin/sh\ncat /proc/$$/environ > '" + root.resolve(name) + "'\n");
             Files.setPosixFilePermissions(programs.resolve(name), PosixFilePermissions.fromString("rwxr-xr-x"));
         }
         var bound = List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "--ro-bind", s(programs), "/usr/bin");

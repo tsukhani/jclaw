@@ -710,12 +710,6 @@ public final class LoosenedServerPrograms {
         }
     }
 
-    /** {@code start}'s command as it stands, an env in front of what it runs included. */
-    private static Run command(Start start, Host host) {
-        return new Run(Stream.concat(Stream.of(start.command()), start.args().stream()).toList(), start.env(),
-                searchPaths(start, host), List.of(serverPath(start)), host.workingFolder(), false, null);
-    }
-
     /**
      * What {@code start} runs, as the lock follows it ({@link Collector#runs}); null where an env in front of its command
      * cannot be read exactly.
@@ -889,10 +883,6 @@ public final class LoosenedServerPrograms {
         return path != null && path.startsWith("/") ? path : null;
     }
 
-    private static @Nullable String npmRunner(Run run) {
-        return runner(run, NPM_RUNNERS);
-    }
-
     private static @Nullable String uvRunner(Run run) {
         return runner(run, UV_RUNNERS);
     }
@@ -927,12 +917,6 @@ public final class LoosenedServerPrograms {
         return run.paths().stream().map(path -> found(run.program(), List.of(path), run.folder())).filter(Objects::nonNull);
     }
 
-    /** The file {@code run}'s program leads to where that is env, or its name where it is found nowhere; else null. */
-    private static @Nullable String envFile(Run run) {
-        if (nameOnAny(run, ENV_NAMES) == null) return null;
-        return filesLedTo(run).map(Path::toString).findFirst().orElse(run.program());
-    }
-
     /** {@code name} as execvp finds it from {@code folder}: a path as given, or the first program on {@code paths}. */
     private static @Nullable Path found(String name, List<String> paths, Path folder) {
         if (name.contains("/")) return pathOf(name, folder);
@@ -948,21 +932,6 @@ public final class LoosenedServerPrograms {
         } catch (InvalidPathException _) {
             return null;
         }
-    }
-
-    /**
-     * Where a start's command is looked up: the server's {@code PATH}, and for one run unfenced JClaw's own, which the
-     * JDK searches for the command.
-     */
-    private static List<String> searchPaths(Start start, Host host) {
-        var paths = new LinkedHashSet<String>();
-        paths.add(serverPath(start));
-        if (start.runUnfenced()) paths.add(host.jclawPath());
-        return List.copyOf(paths);
-    }
-
-    private static String serverPath(Start start) {
-        return start.env().getOrDefault("PATH", DEFAULT_PATH);
     }
 
     /**
@@ -1420,6 +1389,27 @@ public final class LoosenedServerPrograms {
             follow(command(start, host), 0);
         }
 
+        /** {@code start}'s command as it stands, an env in front of what it runs included. */
+        private static Run command(Start start, Host host) {
+            return new Run(Stream.concat(Stream.of(start.command()), start.args().stream()).toList(), start.env(),
+                    searchPaths(start, host), List.of(serverPath(start)), host.workingFolder(), false, null);
+        }
+
+        /**
+         * Where a start's command is looked up: the server's {@code PATH}, and for one run unfenced JClaw's own, which the
+         * JDK searches for the command.
+         */
+        private static List<String> searchPaths(Start start, Host host) {
+            var paths = new LinkedHashSet<String>();
+            paths.add(serverPath(start));
+            if (start.runUnfenced()) paths.add(host.jclawPath());
+            return List.copyOf(paths);
+        }
+
+        private static String serverPath(Start start) {
+            return start.env().getOrDefault("PATH", DEFAULT_PATH);
+        }
+
         /**
          * Locks {@code run}'s program and what it reads and, while that is env, what env runs in its turn, its words as they
          * stand where they are not read exactly.
@@ -1470,6 +1460,10 @@ public final class LoosenedServerPrograms {
             }
         }
 
+        private static @Nullable String npmRunner(Run run) {
+            return runner(run, NPM_RUNNERS);
+        }
+
         /**
          * The Python {@code run}, of uv's program {@code runner}, names by its absolute path ({@link #uvPython}), locked as
          * the command is; for a folder, what uv 0.9.9 ran from it, its {@code bin/python3} or {@code bin/python}.
@@ -1497,6 +1491,11 @@ public final class LoosenedServerPrograms {
                 var given = pathOf(name, run.folder());
                 return given == null ? null : executable(given, name, run, depth);
             }
+            return onPaths(name, run, depth);
+        }
+
+        /** What {@code name}, the program of {@code run}, leads to on its PATHs, or null where none of them holds it. */
+        private @Nullable Path onPaths(String name, Run run, int depth) {
             Path found = null;
             for (var pathEnv : run.paths()) {
                 for (var dir : pathEnv.split(":", -1)) {
@@ -2007,6 +2006,12 @@ public final class LoosenedServerPrograms {
             return parent == null || name == null ? path : SandboxHiddenRoots.canonical(parent).resolve(name);
         }
 
+        /** The file {@code run}'s program leads to where that is env, or its name where it is found nowhere; else null. */
+        private static @Nullable String envFile(Run run) {
+            if (nameOnAny(run, ENV_NAMES) == null) return null;
+            return filesLedTo(run).map(Path::toString).findFirst().orElse(run.program());
+        }
+
         /** The {@code #!} line at the start of {@code file}, which {@code run} starts: null where it is no script. */
         private static @Nullable Shebang shebang(Path file, Run run) {
             byte[] head;
@@ -2055,6 +2060,7 @@ public final class LoosenedServerPrograms {
      * and {@link EnvReader} reads its words, {@code env} being the environment it is started with. Of the envs macOS
      * starts, its own and GNU's hand the program a {@code -S} word that follows it, where uutils' splits that word too.
      */
+    @SuppressWarnings("java:S4276") // a UnaryOperator could not say the name is never null and the file may be
     public static @Nullable Shebang shebang(byte[] start, boolean mac, Map<String, String> env,
             Function<String, @Nullable String> envFile) {
         var line = shebangLine(start, mac);

@@ -497,7 +497,7 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
             var fenced = MainFenceLandlock.callWithHelperForTest(Helper.JDK, MainFenceLandlock.SCOPES, () -> run(
                     "kill -0 %d 2>/dev/null; echo $?; printenv JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS; cat %s"
                             .formatted(outside.pid(), hidden), options));
-            assertEquals("1\n-Djf793=1\n-Djf793=2\n-Djf793=3\ncat: %s: No such file or directory".formatted(hidden),
+            assertEquals("1\n-Djf793=1\n-Djf793=2\n-Djf793=3\ncat: " + hidden + ": No such file or directory",
                     fenced.get("output").getAsString(), "data/ stays hidden around the step's jar: " + fenced);
 
             var changed = MainFenceLandlock.callWithHelperForTest(Helper.JDK, MainFenceLandlock.SCOPES,

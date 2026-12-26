@@ -146,7 +146,9 @@ public final class TelegramApprovalService {
      * @param earlier the ids of the messages the prompt took before this one
      * @return whether the message was sent
      */
-    @SuppressWarnings("java:S107") // the prompt's chat and id, who answers it, how it ends, and how it is sent
+    // S107: the prompt's chat and id, who answers it, how it ends, and how it is sent. S4276: an IntSupplier could not
+    // return the null of a message that was not sent.
+    @SuppressWarnings({"java:S107", "java:S4276"})
     private static boolean askWithButtons(String botToken, String chatId, String approvalId, String userId,
                                           CompletableFuture<Outcome> future, String expired,
                                           ApprovalRegistry.Answers answers, List<String> earlier,

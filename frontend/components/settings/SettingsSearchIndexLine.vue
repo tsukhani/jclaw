@@ -75,12 +75,14 @@ const minutes = (seconds: number) => {
 const left = computed(() => {
   const s = index.value.secondsLeft
   if (s === null) return ''
-  return `${s < 60 ? `about ${Math.max(5, Math.round(s / 5) * 5)} seconds` : minutes(s)} left`
+  const about = s < 60 ? `about ${Math.max(5, Math.round(s / 5) * 5)} seconds` : minutes(s)
+  return `${about} left`
 })
 const took = computed(() => {
   const s = index.value.tookSeconds ?? 0
   if (s < 1) return 'less than a second'
-  return s < 60 ? `${s} ${s === 1 ? 'second' : 'seconds'}` : minutes(s)
+  if (s >= 60) return minutes(s)
+  return `${s} ${s === 1 ? 'second' : 'seconds'}`
 })
 // The row stays until the next start, and compactTime adds the date once the rebuild was not today.
 const now = useNow({ scheduler: tick => useIntervalFn(tick, 60_000) })

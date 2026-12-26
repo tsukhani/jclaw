@@ -190,10 +190,10 @@ public final class TaskExecutor {
     private static boolean runIsStillThere(Task task, TaskRunSink sink) {
         var runId = sink.taskRunId();
         try {
-            var there = Tx.run(() -> {
+            boolean there = Boolean.TRUE.equals(Tx.run(() -> {
                 if (RUN_CHECK_HOOKS_FOR_TEST.isBound()) RUN_CHECK_HOOKS_FOR_TEST.get().beforeRead().run();
                 return TaskRun.count("id = ?1", runId) > 0;
-            });
+            }));
             if (!there) logCancel(runId, TASK_DELETED);
             return there;
         } catch (RuntimeException e) {

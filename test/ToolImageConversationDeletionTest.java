@@ -381,7 +381,7 @@ class ToolImageConversationDeletionTest extends FunctionalTest {
     }
 
     @Test
-    void aRefusalTakesBackTheWholeWorkspaceItMadeWithoutReadingItsAgentsName() throws IOException {
+    void aRefusalTakesBackTheWholeWorkspaceItMadeWithoutReadingItsAgentsName() {
         var agent = agent();
         var file = fileOfADeletedAgent(agent);
 

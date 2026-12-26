@@ -452,7 +452,7 @@ class TaskDeletedDuringItsFireTest extends FunctionalTest {
     }
 
     @Test
-    void aFireThatCannotReadWhetherItsRunIsThereCancelsItselfAndAsksTheModelNothing() throws Exception {
+    void aFireThatCannotReadWhetherItsRunIsThereCancelsItselfAndAsksTheModelNothing() {
         var task = task();
         var run = new AtomicReference<@Nullable Long>();
         var inFlight = new AtomicReference<@Nullable Boolean>();

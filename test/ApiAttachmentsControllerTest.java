@@ -504,7 +504,7 @@ class ApiAttachmentsControllerTest extends FunctionalTest {
     }
 
     @Test
-    void deletingAGeneratedImageJClawCouldNotReadDeletesTheCopyItsResultNamesToo() throws Exception {
+    void deletingAGeneratedImageJClawCouldNotReadDeletesTheCopyItsResultNamesToo() {
         login();
         var conversation = seedConversation("att-agent-del-copy-unread");
         var image = generatedImage(conversation, conversation, new byte[]{(byte) 0x89, 'P', 'N', 'G'});

@@ -39,6 +39,7 @@ public final class TurnModel {
     private final @Nullable RequestSource source;
     private final LlmProvider.@Nullable TurnUsage usage;
     private final ContextWindowManager.OverflowBudget fallbackOverflow = new ContextWindowManager.OverflowBudget();
+    @SuppressWarnings("java:S3077") // a record replaced whole at each call, whose lists nothing changes
     private volatile @Nullable Asked asked;
     private LlmProvider provider;
     /** As the provider listed it when the turn moved to it, so its price and capabilities hold for the whole turn. */

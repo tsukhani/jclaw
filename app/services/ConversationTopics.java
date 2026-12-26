@@ -419,6 +419,7 @@ public final class ConversationTopics {
         ENDS_COPIED
     }
 
+    @SuppressWarnings("java:S3077") // a test seam swapped whole, never changed in place
     private static volatile @Nullable Consumer<ReloadStep> reloadStepHook;
 
     /**

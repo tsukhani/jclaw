@@ -57,7 +57,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -948,28 +947,28 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     private void assertNoStartThroughASwappedFolder(Agent who, Path at, Path readOnly) throws Exception {
-        var script = executable(at.resolve("srv/server.sh"));
+        var locked = executable(at.resolve("srv/server.sh"));
         var linked = executable(at.resolve("linked/server.sh"));
         var links = Files.createDirectories(at.resolve("links"));
         var app = Files.createSymbolicLink(links.resolve("app"), linked.getParent());
         var inside = Files.createDirectories(links.resolve("inside"));
         executable(at.resolve("uv/bin/uvx"));
         var cache = Files.createDirectories(at.resolve("cache/uv"));
-        seed(Loosening.RUN_UNFENCED, script.toString(), List.of(), Map.of());
+        seed(Loosening.RUN_UNFENCED, locked.toString(), List.of(), Map.of());
         seed(Loosening.RUN_UNFENCED, app.resolve("server.sh").toString(), List.of(), Map.of());
         seed(Loosening.RUN_UNFENCED, "uvx", List.of("a-mcp"), Map.of("PATH", at.resolve("uv/bin").toString(),
                 "XDG_CACHE_HOME", cache.getParent().toString(), "XDG_DATA_HOME", at.resolve("data").toString(),
                 "XDG_CONFIG_HOME", at.resolve("config").toString()));
         var kept = Files.writeString(Files.createDirectories(readOnly).resolve("kept.txt"), "kept\n");
         // bwrap refuses a link into a folder without the locked file's name for a reason of its own.
-        executable(readOnly.resolve(script.getFileName()));
+        executable(readOnly.resolve(locked.getFileName()));
         var hidden = Files.createDirectories(SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot()));
         var secret = Files.writeString(remember(hidden.resolve("jf829-" + UUID.randomUUID())), "secret\n");
         var command = "echo started; echo changed > " + kept + "; cat " + secret;
         setMode(links, "r-xr-xr-x");
         try {
             assertEquals("started", outputOf(lockedStart(who, command)).lines().findFirst().orElse(""));
-            var swaps = new ArrayList<>(List.of(Map.entry(script.getParent(), readOnly), Map.entry(cache, hidden)));
+            var swaps = new ArrayList<>(List.of(Map.entry(locked.getParent(), readOnly), Map.entry(cache, hidden)));
             // To root, which writes a folder at any mode, this one is not sealed, and nothing binds the folder in it.
             if (!Files.isWritable(links)) swaps.add(Map.entry(inside, readOnly));
             assertAll(swaps.stream().map(swap -> () -> {

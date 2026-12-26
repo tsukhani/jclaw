@@ -192,7 +192,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aWholeIndexLeavesNothingToRebuild() throws Exception {
+    void aWholeIndexLeavesNothingToRebuild() {
         startAndRebuild(10, NOTHING);
         var ids = seedMessages(2, "wholetoken");
         var pages = new AtomicInteger();
@@ -216,7 +216,7 @@ class SearchIndexRebuildTest extends UnitTest {
     // ─── what searches find meanwhile ───
 
     @Test
-    void aSearchDuringTheRebuildFindsTheNewestRowsIndexedSoFar() throws Exception {
+    void aSearchDuringTheRebuildFindsTheNewestRowsIndexedSoFar() {
         var ids = seedMessages(5, "newesttoken");
         LuceneIndexer.wipeForTest();
         var duringSecondPage = new ArrayList<Long>();
@@ -231,7 +231,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aRowDeletedAfterItsPageWasReadDoesNotComeBack() throws Exception {
+    void aRowDeletedAfterItsPageWasReadDoesNotComeBack() {
         var ids = seedMessages(3, "deletedtoken");
         LuceneIndexer.wipeForTest();
 
@@ -244,7 +244,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aRowABulkDeleteTookAfterItsPageWasReadDoesNotComeBack() throws Exception {
+    void aRowABulkDeleteTookAfterItsPageWasReadDoesNotComeBack() {
         var ids = seedMessages(3, "bulktoken");
         LuceneIndexer.wipeForTest();
 
@@ -282,7 +282,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aRowEditedAfterItsPageWasReadKeepsItsNewText() throws Exception {
+    void aRowEditedAfterItsPageWasReadKeepsItsNewText() {
         var ids = seedMessages(2, "oldtexttoken");
         LuceneIndexer.wipeForTest();
 
@@ -297,7 +297,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aRowWrittenDuringTheRebuildIsFoundAtOnceAndAfterIt() throws Exception {
+    void aRowWrittenDuringTheRebuildIsFoundAtOnceAndAfterIt() {
         seedMessages(2, "beforetoken");
         LuceneIndexer.wipeForTest();
         var written = new ArrayList<Long>();
@@ -315,7 +315,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     /** Once the part is whole nothing is held against a row any more, so a restore of its old text is indexed. */
     @Test
-    void anEditAfterTheRebuildIsIndexedAsAlways() throws Exception {
+    void anEditAfterTheRebuildIsIndexedAsAlways() {
         var ids = seedMessages(1, "afterwardstoken");
         LuceneIndexer.wipeForTest();
         startAndRebuild(10, NOTHING);
@@ -396,7 +396,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     /** The stop closes the database under a rebuild that is reading: its read fails, and nothing is wrong with the index. */
     @Test
-    void aFailureDuringAStopIsReportedAsCutShortNotAsFailed() throws Exception {
+    void aFailureDuringAStopIsReportedAsCutShortNotAsFailed() {
         seedMessages(3, "stopfailtoken");
         LuceneIndexer.wipeForTest();
         var phases = new ArrayList<>();
@@ -455,7 +455,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     /** Pages at 0, 0.999999999, 1 and 1.5 s: the second is under a second after the first's event, the third is not. */
     @Test
-    void progressGoesOutAtMostOnceASecondAndAsEachPartAndTheRebuildEnd() throws Exception {
+    void progressGoesOutAtMostOnceASecondAndAsEachPartAndTheRebuildEnd() {
         seedMessages(3, "eventtoken");
         LuceneIndexer.wipeForTest();
         var clock = new AtomicLong();
@@ -478,7 +478,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void theTimeLeftIsSaidOnlyInTheLastPartAndFromFiveSecondsIntoIt() throws Exception {
+    void theTimeLeftIsSaidOnlyInTheLastPartAndFromFiveSecondsIntoIt() {
         seedTaskNamed("estimatetoken one");
         seedMessages(4, "estimatetoken");
         LuceneIndexer.wipeForTest();
@@ -508,7 +508,7 @@ class SearchIndexRebuildTest extends UnitTest {
     // ─── failures ───
 
     @Test
-    void aRebuildThatCannotWriteFailsWithTheReasonAndIsDueAtTheNextStart() throws Exception {
+    void aRebuildThatCannotWriteFailsWithTheReasonAndIsDueAtTheNextStart() {
         seedTaskNamed("failtoken task");
         var ids = seedMessages(5, "failtoken");
         LuceneIndexer.wipeForTest();
@@ -540,7 +540,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     /** Every row was taken, and the commit that would keep them fails: the last page is the empty one before it. */
     @Test
-    void aFailedCommitAtAPartsEndFailsTheRebuildThoughEveryRowWasRead() throws Exception {
+    void aFailedCommitAtAPartsEndFailsTheRebuildThoughEveryRowWasRead() {
         var ids = seedMessages(4, "committoken");
         LuceneIndexer.wipeForTest();
         var folder = Path.of(Play.configuration.getProperty(LuceneIndexer.INDEX_PATH_PROPERTY), CONVERSATION_MESSAGE.dirName());
@@ -565,7 +565,7 @@ class SearchIndexRebuildTest extends UnitTest {
     }
 
     @Test
-    void aFailureIsPublishedWithTheReasonUnderAnyWrapping() throws Exception {
+    void aFailureIsPublishedWithTheReasonUnderAnyWrapping() {
         seedMessages(1, "wrappedtoken");
         LuceneIndexer.wipeForTest();
         var events = new ArrayList<Map<String, Object>>();
@@ -582,7 +582,7 @@ class SearchIndexRebuildTest extends UnitTest {
 
     /** The memories' rebuild runs before JClaw answers, and its failure keeps neither the start nor the rest from going on. */
     @Test
-    void aFailedMemoryRebuildIsReportedApartAndKeepsTheAnalyzerGenerationUnwritten() throws Exception {
+    void aFailedMemoryRebuildIsReportedApartAndKeepsTheAnalyzerGenerationUnwritten() {
         seedMemory("memoryfailtoken");
         var ids = seedMessages(2, "memoryfailtoken");
         LuceneIndexer.wipeForTest();

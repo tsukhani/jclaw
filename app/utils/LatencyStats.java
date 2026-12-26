@@ -131,32 +131,6 @@ public final class LatencyStats {
         return out.toString();
     }
 
-    private interface BucketSink {
-        void accept(long value, long count);
-    }
-
-    /** Each bucket {@link #buckets} wrote, read in place: no substring or boxed number is made for it. */
-    private static void forEachBucket(String buckets, BucketSink into) {
-        long value = 0;
-        long count = 0;
-        boolean counted = false;
-        for (int i = 0; i <= buckets.length(); i++) {
-            char c = i < buckets.length() ? buckets.charAt(i) : ',';
-            if (c == ',') {
-                if (i > 0) into.accept(value, counted ? count : 1);
-                value = 0;
-                count = 0;
-                counted = false;
-            } else if (c == ':') {
-                counted = true;
-            } else if (counted) {
-                count = count * 10 + (c - '0');
-            } else {
-                value = value * 10 + (c - '0');
-            }
-        }
-    }
-
     private static long clamp(long valueMs) {
         return Math.clamp(valueMs, 1, HIGHEST_TRACKABLE_MS);
     }
@@ -190,6 +164,32 @@ public final class LatencyStats {
 
         private Histogram histogram(String segment) {
             return bySegment.computeIfAbsent(segment, _ -> new Histogram());
+        }
+
+        private interface BucketSink {
+            void accept(long value, long count);
+        }
+
+        /** Each bucket {@link #buckets} wrote, read in place: no substring or boxed number is made for it. */
+        private static void forEachBucket(String buckets, BucketSink into) {
+            long value = 0;
+            long count = 0;
+            boolean counted = false;
+            for (int i = 0; i <= buckets.length(); i++) {
+                char c = i < buckets.length() ? buckets.charAt(i) : ',';
+                if (c == ',') {
+                    if (i > 0) into.accept(value, counted ? count : 1);
+                    value = 0;
+                    count = 0;
+                    counted = false;
+                } else if (c == ':') {
+                    counted = true;
+                } else if (counted) {
+                    count = count * 10 + (c - '0');
+                } else {
+                    value = value * 10 + (c - '0');
+                }
+            }
         }
     }
 

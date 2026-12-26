@@ -4194,8 +4194,8 @@ class ChannelTurnStopTest extends TransactionalUnitTest {
         }
 
         @Override public boolean isOpen() {
-            var held = watchedFloor;
-            if (held != null && held.heldAlone()) {
+            var floor = watchedFloor;
+            if (floor != null && floor.heldAlone()) {
                 var then = whileAlone.getAndSet(null);
                 try {
                     if (then != null) then.execute();

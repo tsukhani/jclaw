@@ -1615,9 +1615,10 @@ public final class HarnessSandbox {
         var ready = availability();
         if (!ready.available()) return new JclawEditRefusal(ready.reason(), true);
         var unconfinable = jclawEditUnconfinable(command, allowances, ready.mechanism());
+        if (unconfinable == null) return null;
         // The run's own error carries the prefix; a sentence that names the sandbox already does not need it.
-        return unconfinable == null ? null : new JclawEditRefusal(
-                unconfinable.startsWith("sandbox: ") ? unconfinable.substring("sandbox: ".length()) : unconfinable, false);
+        var reason = unconfinable.startsWith("sandbox: ") ? unconfinable.substring("sandbox: ".length()) : unconfinable;
+        return new JclawEditRefusal(reason, false);
     }
 
     /** What keeps {@code mechanism}, which starts here, from confining the run {@link #jclawEditUnavailable} asks about. */
