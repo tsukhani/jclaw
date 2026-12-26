@@ -355,6 +355,22 @@ function unwrap(tokens, depth, sink, inputs) {
       continue;
     }
     if (name === "rtk") { shift(); if (words[0] === "proxy") shift(); continue; }
+    // These run a command on a terminal of their own, which is what land.mjs approve asks for.
+    if (name === "unbuffer" || name === "spawn") { shift(); skipOptions(); continue; }
+    if (name === "script") {
+      const c = words.findIndex((w, k) => k > 0 && (w === "-c" || w === "--command" || w.startsWith("--command=")));
+      if (c > 0) return simpleCommands(words[c].startsWith("--command=") ? words[c].slice(10) : words[c + 1] ?? "", depth + 1, sink);
+      // macOS: script [-aeFkqr] [-t time] [file [command ...]]; util-linux names its command with -c alone.
+      const command = words.slice(1);
+      while (command.length && command[0].startsWith("-") && command[0] !== "-") command.splice(0, ["-t", "-T"].includes(command[0]) ? 2 : 1);
+      if (command.length > 1) { shift(words.length - command.length + 1); continue; }
+    }
+    if (name === "expect") {
+      // Its spawn line sits in the -c text or in a heredoc, read as commands so that spawn unwraps like the others.
+      const c = words.findIndex((w, k) => k > 0 && w === "-c");
+      const texts = [...(c > 0 && words[c + 1] !== undefined ? [words[c + 1]] : []), ...inputs.map((input) => input.body ?? "")];
+      return [{ assigns, words, raws, viaXargs, inputs, chdir }, ...texts.flatMap((text) => simpleCommands(text, depth + 1, sink))];
+    }
     if (SHELLS.has(name)) {
       const k = words.findIndex((w, idx) => idx > 0 && /^-[a-z]*c[a-z]*$/.test(w));
       if (k > 0 && words[k + 1] !== undefined) return simpleCommands(words[k + 1], depth + 1, sink);

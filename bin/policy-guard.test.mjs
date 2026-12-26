@@ -1254,6 +1254,18 @@ test("an agent cannot approve a change to the rules or a ticket's loosenings its
   for (const command of ["node bin/land.mjs approve bug/JF-7", "node bin/land.mjs approve JF-7", "cd /repo && /usr/bin/node /repo/bin/land.mjs approve bug/JF-7",
     "bin/land.mjs approve bug/JF-7", "rtk node bin/land.mjs approve bug/JF-7", "echo JF-7 | node bin/land.mjs approve bug/JF-7",
     'bash -c "node bin/land.mjs approve bug/JF-7"']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
+  // Each of these hands the script a terminal, which approve would otherwise refuse to ask its question without.
+  for (const target of ["JF-7", "bug/JF-7"]) {
+    for (const command of [`script -q /dev/null node bin/land.mjs approve ${target}`, `script -t 0 /dev/null node bin/land.mjs approve ${target}`,
+      `script -aq log.txt env node bin/land.mjs approve ${target}`, `script -q -c "node bin/land.mjs approve ${target}" /dev/null`,
+      `script --command="node bin/land.mjs approve ${target}" /dev/null`, `unbuffer node bin/land.mjs approve ${target}`,
+      `unbuffer -p node bin/land.mjs approve ${target}`, `expect -c "spawn node bin/land.mjs approve ${target}; interact"`,
+      `expect -c 'spawn -noecho node bin/land.mjs approve ${target}'`, `expect <<'EOF'\nspawn node bin/land.mjs approve ${target}\ninteract\nEOF`]) {
+      deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
+    }
+  }
+  for (const command of ["script -q session.log", "script -q /dev/null node bin/land.mjs land bug/JF-7", "unbuffer ls",
+    'expect -c "spawn ls; interact"', "expect <<'EOF'\nspawn ls\nEOF"]) strictEqual(commandVerdict(command, ctx()), null, command);
   for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",
     "echo node bin/land.mjs approve", "git commit -m 'node bin/land.mjs approve'"]) strictEqual(commandVerdict(command, ctx()), null, command);
 });
