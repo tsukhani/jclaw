@@ -238,12 +238,13 @@ const ruleNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:Arch|Parame
 const disabledNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:(?:Disabled|Enabled)[\\w$]*|ArchIgnore(?![\\w$]))`, "g"));
 const policy = (text) => [/^## Policy\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(text)?.[0] ?? ""];
 
-// The fields of an entry that thirdPartyNotices judges by, in each section; the rest is prose: a note, a reason, a source,
-// a license or notice file, evidence. A jar's or a file's name is the one a permissiveLicenses record goes by, notBundled
-// keeps a jar's record from counting as stale, and open lets a LicenseRef- license count as open. A section not here
-// is judged by the whole of each entry.
+// The fields of an entry that thirdPartyNotices judges by, in each section; the rest is prose it only prints: a note, a
+// reason, a source, evidence, a jar's license or notice file. A jar's or a file's name is the one a permissiveLicenses
+// record goes by, notBundled keeps a jar's record from counting as stale, a file's licenseFile excuses that license file
+// from the check for one no record covers, and open lets a LicenseRef- license count as open. A section not here is
+// judged by the whole of each entry.
 const RULE_FIELDS = { jars: ["name", "license", "notBundled"], modules: ["license"], js: ["license"], jsAlsoShipped: [],
-  files: ["name", "license"], skills: ["license"], copyleftOutsideBundle: ["names", "usedBy"], permissiveLicenses: ["open"] };
+  files: ["name", "license", "licenseFile"], skills: ["license"], copyleftOutsideBundle: ["names", "usedBy"], permissiveLicenses: ["open"] };
 
 /**
  * Each entry of the license lists, as "section: name", to what the rule judges it by and to its prose, each as JSON; a

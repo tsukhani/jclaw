@@ -2048,6 +2048,19 @@ test("a loosening not on the list, a frozen exception in a CapabilityRulesTest s
     deepStrictEqual((await land("audit")).lines.filter((l) => /operator's list/.test(l)), []);
   }));
 
+test("a license file excused by a files entry's licenseFile waits for the operator, though its reviewer passes it", () => inRepo(async ({ main, tree, git, commit, land, head, calls, env }) => {
+  const lists = (more) => JSON.stringify({ files: { "gradle/wrapper/gradle-wrapper.jar": { name: "Gradle Wrapper", license: "Apache-2.0", ...more } } }, null, 2);
+  commit(main, "chore: the lists", { "gradle/third-party-licenses.json": lists({}) });
+  git(tree, "rebase", "-q", "main");
+  const base = head();
+  commit(tree, "feat: x (JF-7)", { "gradle/third-party-licenses.json": lists({ licenseFile: "vendor/gpl-thing/COPYING" }),
+    "vendor/gpl-thing/COPYING": "GNU GENERAL PUBLIC LICENSE Version 3\n" });
+  writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+  strictEqual(refusal(await unreviewed(land)()), itemsRefused(BRANCH, "JF-7", ['gradle/third-party-licenses.json: files: gradle/wrapper/gradle-wrapper.jar = '
+    + '{"name":"Gradle Wrapper","license":"Apache-2.0","licenseFile":"vendor/gpl-thing/COPYING"}']));
+  deepStrictEqual([head(), calls()], [base, []]);
+}));
+
 test("audit names a loosening on the list that landed without the operator's approval, by a commit or a landing recorded before JF-1555",
   () => inRepo(async ({ main, git, commit, land, records, write }) => {
     const direct = commit(main, "chore: automerge (JF-8)", AUTOMERGE).slice(0, 9);

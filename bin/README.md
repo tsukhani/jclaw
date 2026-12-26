@@ -591,8 +591,8 @@ one that runs and fails. The landing runs every test that failed there again, an
   stands for a rule, an annotation or the one `INTENTIONALLY_UNGATED` declaration; another such declaration makes the
   list unreadable, which counts. A loosening of the access gate, the license lists, Renovate or a rule test comes with
   its exact item: the action, the entry with the fields it is judged by, the automerge with where it sits and its value,
-  or the rule's name. A license entry's prose changed alone, its note, reason, source, license or notice file or
-  evidence, counts too, though not as an item, so its reviewer reads it.
+  or the rule's name. A license entry's prose changed alone, its note, reason, source, evidence, or a jar's license or
+  notice file, counts too, though not as an item, so its reviewer reads it.
 
 It does not find the changes below. Each marked *probed* was put through `loosened` in that form and gave no finding.
 That the form really switches a rule or an automerge off rests on JUnit's or Renovate's documentation, as each says,
@@ -683,8 +683,9 @@ gradle/third-party-licenses.json: modules: com.example:library = {"license":"MIT
 
 A license entry's item holds only the fields the notices script judges it by, so a ticket can name it before the
 work: `name`, `license` and `notBundled` in `jars`, whose name is the one a `permissiveLicenses` record goes by, and
-`notBundled` keeps the record from counting as stale; `license` in `modules`, `js` and `skills`; `name` and `license`
-in `files`; `names` and `usedBy` in `copyleftOutsideBundle`; `open` in `permissiveLicenses`, which lets a LicenseRef-
+`notBundled` keeps the record from counting as stale; `license` in `modules`, `js` and `skills`; `name`, `license` and
+`licenseFile` in `files`, whose license file the script then excuses from its check for a license file no record
+covers; `names` and `usedBy` in `copyleftOutsideBundle`; `open` in `permissiveLicenses`, which lets a LicenseRef-
 license count as open; and none in `jsAlsoShipped` or `ownSkillAuthors`, whose item is the name alone. A section the
 script comes to read later is judged by the whole of each entry, until it is listed. `comment` is read by nothing.
 

@@ -174,7 +174,7 @@ test("a new license entry's item holds only the fields the rule judges it by, in
     ownSkillAuthors: ["main"],
     newSection: { k: "a value it may come to judge by" },
   }), ['jars: a-*.jar = {"name":"A","license":"MIT","notBundled":true}', 'modules: g:a = {"license":["MIT","Apache-2.0"]}',
-    'js: pkg = {"license":"ISC"}', "jsAlsoShipped: tailwindcss", 'files: x/y.js = {"name":"Y","license":"BSD-3-Clause"}',
+    'js: pkg = {"license":"ISC"}', "jsAlsoShipped: tailwindcss", 'files: x/y.js = {"name":"Y","license":"BSD-3-Clause","licenseFile":"LICENSE"}',
     'skills: s = {"license":"MIT-0"}', 'copyleftOutsideBundle: c = {"names":["FFmpeg*"],"usedBy":["the video sidecar"]}',
     "permissiveLicenses: Vendor SDK", 'permissiveLicenses: Open SDK = {"open":true}', "ownSkillAuthors: main",
     'newSection: k = "a value it may come to judge by"']);
@@ -191,6 +191,16 @@ test("prose added to or changed in a license entry the rule judges as before is 
   deepStrictEqual(licenseItems(lists({}, { permissiveLicenses: { p: "evidence" } }), lists({}, { permissiveLicenses: { p: "other evidence" } })),
     ["not listed: rewords permissiveLicenses: p"]);
   deepStrictEqual(licenseItems(lists({}), { ...lists({}), comment: "y" }), []);
+});
+
+test("a files entry's licenseFile, which excuses that license file from the check for one no record covers, is in its item", () => {
+  const wrapper = (more) => ({ files: { "gradle/wrapper/gradle-wrapper.jar": { name: "Gradle Wrapper", license: "Apache-2.0", source: "s", ...more } } });
+  const item = (file) => 'files: gradle/wrapper/gradle-wrapper.jar = {"name":"Gradle Wrapper","license":"Apache-2.0","licenseFile":"' + file + '"}';
+  deepStrictEqual(between(LICENSES, JSON.stringify(wrapper({})), JSON.stringify(wrapper({ licenseFile: "vendor/gpl-thing/COPYING" }))),
+    [{ path: LICENSES, why: "adds or changes files: gradle/wrapper/gradle-wrapper.jar", item: item("vendor/gpl-thing/COPYING"), approval: "item" }]);
+  deepStrictEqual(licenseItems(wrapper({ licenseFile: "LICENSE" }), wrapper({ licenseFile: "vendor/other/COPYING" })), [item("vendor/other/COPYING")]);
+  // A jar's license file is only printed, so it stays prose.
+  deepStrictEqual(licenseItems({ jars: { j: { license: "MIT" } } }, { jars: { j: { license: "MIT", licenseFile: "LICENSE" } } }), ["not listed: rewords jars: j"]);
 });
 
 test("a changed license id, a name or a use added, open set, or a jar taken out of the bundle is a new item", () => {
