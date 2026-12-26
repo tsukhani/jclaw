@@ -92,7 +92,7 @@ You can pause a reminder like any task. Ask the agent (`task_manager`'s `pause` 
 | **Auto-delete** | For a one-time reminder, a checkbox. Ticked (the default) means the reminder removes itself after it fires. Untick to keep it. Recurring reminders show `—` (not applicable). |
 | **Actions** | **Delete**: hard-deletes the reminder and the past notifications it produced. |
 
-The page header also has a **Table / Calendar** switcher (Calendar is kept as `?view=calendar`), a filter bar that accepts free text or `q:` / `status:` / `type:` keys, an **Export** action, and a multi-select mode (the trash icon) for deleting several reminders at once with **Delete N**.
+The page header also has a **Table / Calendar** switcher (Calendar is kept as `?view=calendar`), a filter bar that accepts free text or `q:` / `status:` / `type:` keys, an **Export** action, and a multi-select mode (the trash icon) for deleting several reminders at once with **Delete N**. A note under the search box says when results can be missing, because JClaw is rebuilding its [search index](/guide#conversations-and-channels-filtering-and-search) or could not.
 
 There is no **Run now** action for reminders. By definition, a reminder fires on a schedule. Running one manually is just sending yourself an immediate message.
 

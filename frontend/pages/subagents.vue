@@ -99,6 +99,7 @@ const sortBy = ref<SortColumn>('conversation')
 const sortDir = ref<'asc' | 'desc'>('desc')
 
 const filterBar = ref<{ removeKey: (key: string) => void, focusQuery: () => void } | null>(null)
+const { searchNote, searchDescribedBy, deleteAllWait, focusSearch, afterFailedDelete } = useSearchIndexNote(filterBar)
 const clearConversationFilterButton = ref<HTMLButtonElement | null>(null)
 
 // A parentConversation token left in the bar would re-apply its id on the bar's next edit.
@@ -315,6 +316,8 @@ const allRunsSelected = computed(() => selectableRuns.value.length > 0 && select
 const someRunsSelected = computed(() => selectedIds.value.size > 0 && !allRunsSelected.value)
 
 const deletingAll = ref(false)
+const deleteAllHeldBy = computed(() => qFilter.value && total.value > 0 ? deleteAllWait.value : undefined)
+const afterFailedDeleteAll = afterFailedDelete(actionError, refresh)
 
 /**
  * Filter object for the DELETE /api/subagent-runs body. Mirrors the param
@@ -381,6 +384,9 @@ async function deleteAll() {
     selectedIds.value = new Set()
     page.value = 1
     await refresh()
+  }
+  else {
+    await afterFailedDeleteAll()
   }
   deletingAll.value = false
 }
@@ -473,7 +479,8 @@ function closePeek() {
         -->
         <button
           v-if="total > 0"
-          :disabled="deletingAll"
+          :disabled="deletingAll || !!deleteAllHeldBy"
+          :title="deleteAllHeldBy"
           class="px-3 py-1.5 border border-red-700 text-red-700 dark:text-red-400 text-xs font-medium hover:bg-red-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="deleteAll"
         >
@@ -487,6 +494,7 @@ function closePeek() {
       :retry="refresh"
       :retrying="loading"
       class="mb-4"
+      @recovered="focusSearch"
     />
     <ApiErrorAlert
       :error="bulkError ?? actionError"
@@ -536,6 +544,7 @@ function closePeek() {
           storage-key="subagents"
           placeholder="Filter... (e.g., q:radarr status:COMPLETED parentAgent:42)"
           :filter-keys="['q', 'parentAgent', 'status', 'since', 'parentConversation']"
+          :described-by="searchDescribedBy"
           @update:filters="onFiltersChanged"
         />
       </div>
@@ -563,6 +572,16 @@ function closePeek() {
           ×
         </button>
       </div>
+      <SearchIndexNote
+        ref="searchNote"
+        class="basis-full -mt-1"
+        :scopes="['SUBAGENT_RUN', 'CONVERSATION_MESSAGE']"
+        :query="qFilter"
+        :loading="loading"
+        :failed="!!listError"
+        :delete-all-held="!!deleteAllHeldBy"
+        @ended="refresh()"
+      />
     </div>
 
     <!-- Table -->

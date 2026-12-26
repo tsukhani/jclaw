@@ -51,7 +51,10 @@ const url = computed(() => {
   params.set('limit', '200')
   return `/api/tasks?${params}`
 })
-const { data: reminders, refresh } = await useFetch<Task[]>(url)
+const { data: reminders, refresh, status: listStatus, error: loadError } = await useFetch<Task[]>(url)
+const listError = computed(() => loadError.value ? apiErrorDetails(loadError.value) : null)
+const filterBar = ref<{ focusQuery: () => void } | null>(null)
+const { searchNote, searchDescribedBy, focusSearch } = useSearchIndexNote(filterBar)
 
 // Reminder-scoped KPI strip — kept unfiltered (always ?payloadType=reminder)
 // so the Active/Pending/Failed totals reflect ALL reminders, not the current
@@ -382,13 +385,32 @@ const statusColors: Record<string, string> = {
          binds it to q). -->
     <div class="mb-4">
       <FilterBar
+        ref="filterBar"
         storage-key="reminders"
         placeholder="Filter... (e.g., dentist status:PENDING type:SCHEDULED)"
         :filter-keys="['q', 'status', 'type']"
+        :described-by="searchDescribedBy"
         @update:filters="onFiltersChanged"
         @export="exportReminders"
       />
+      <SearchIndexNote
+        ref="searchNote"
+        class="mt-2"
+        :scopes="['TASK']"
+        :query="qFilter"
+        :loading="listStatus === 'pending'"
+        :failed="!!listError"
+        @ended="refresh()"
+      />
     </div>
+    <ApiErrorAlert
+      :error="listError"
+      headline="Could not load reminders"
+      :retry="refresh"
+      :retrying="listStatus === 'pending'"
+      class="mb-4"
+      @recovered="focusSearch"
+    />
     <ApiErrorAlert
       :error="mutationError"
       class="mb-4"
@@ -396,9 +418,10 @@ const statusColors: Record<string, string> = {
 
     <!-- Empty state — onboarding copy when there are genuinely no reminders;
          a plain "no matches" when a filter is narrowing an otherwise non-empty
-         set so the chat hint doesn't mislead. -->
+         set so the chat hint doesn't mislead. A failed read empties the list, so
+         neither this nor the table or calendar below speaks for it. -->
     <section
-      v-if="view === 'table' && (!reminders || reminders.length === 0)"
+      v-if="view === 'table' && !listError && (!reminders || reminders.length === 0)"
       class="border border-dashed border-border bg-surface-elevated px-6 py-12 text-center"
     >
       <template v-if="hasActiveFilters">
@@ -433,7 +456,7 @@ const statusColors: Record<string, string> = {
          (bg-surface-elevated / border-border / text-fg-* / colored-mono status)
          so the rows read consistently with the rest of the app. -->
     <section
-      v-else-if="view === 'table'"
+      v-else-if="view === 'table' && !listError"
       class="bg-surface-elevated border border-border overflow-x-auto"
     >
       <table class="w-full text-sm">
@@ -587,7 +610,7 @@ const statusColors: Record<string, string> = {
     <!-- Calendar view (JCLAW-440): shared component, fire-projection only
          (reminders skip the LLM, so no run-trace blocks). -->
     <ScheduleCalendar
-      v-else-if="view === 'calendar'"
+      v-else-if="view === 'calendar' && !listError"
       :items="reminders ?? []"
       :show-runs="false"
     />

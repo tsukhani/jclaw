@@ -84,6 +84,8 @@ From a row you can:
 
 The table is paginated at 20 rows per page. Sorting and paging run server-side, so a filter applies to the whole store, not just the visible page. The **Export** action downloads the whole matching set (up to 500 entries) as a JSON snapshot. Narrow the filters if you are near that cap.
 
+If a note under the search box says that the search index rebuild failed, searches and recall can miss memories. **Settings › Database** says what to do.
+
 ## Tuning
 
 Day-to-day knobs (the per-agent capture toggle, the extractor model) live on the [Agents](/agents) page. The three memory sections under [Settings](/settings) › Memory cover the rest:

@@ -34,11 +34,14 @@ const props = withDefaults(defineProps<{
   repeatableKeys?: string[]
   /** Values to offer once `key:` is typed, in the order given, keyed by filter key. */
   valueSuggestions?: Record<string, ValueSuggestion[]>
+  /** The id of text on the page that describes the query input. */
+  describedBy?: string
 }>(), {
   placeholder: 'Filter... (e.g., agent:main channel:web)',
   filterKeys: () => [],
   repeatableKeys: () => [],
   valueSuggestions: () => ({}),
+  describedBy: undefined,
 })
 
 const emit = defineEmits<{
@@ -323,6 +326,7 @@ function handleInputKeydown(e: KeyboardEvent) {
         :placeholder="filters.length ? 'Add filter...' : placeholder"
         name="filter-query"
         aria-label="Filter query"
+        :aria-describedby="describedBy"
         :role="offersSuggestions ? 'combobox' : undefined"
         :aria-autocomplete="offersSuggestions ? 'list' : undefined"
         :aria-expanded="offersSuggestions ? suggestionsOpen : undefined"

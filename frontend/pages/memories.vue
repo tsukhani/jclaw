@@ -11,6 +11,7 @@
  * `status:superseded` / `status:all` expose the JCLAW-525 supersession trail,
  * rendered dimmed with a "superseded" badge that carries the when/by-whom.
  */
+import type { ApiErrorDetails } from '~/types/api'
 import { ChevronDownIcon, ChevronUpIcon } from '@heroicons/vue/24/outline'
 
 interface MemoryDto {
@@ -150,22 +151,25 @@ function supersededTitle(mem: MemoryDto): string {
 // first render (and for mountSuspended in tests).
 const memoriesData = ref<MemoryDto[]>([])
 const total = ref(0)
-const fetchError = ref(false)
+const loading = ref(false)
+const fetchError = ref<ApiErrorDetails | null>(null)
 const loads = useLatestRequest()
 async function refresh() {
   const request = loads.begin()
+  loading.value = true
   try {
     const res = await $fetch.raw<MemoryDto[]>(url.value)
     if (!loads.isCurrent(request)) return
     memoriesData.value = res._data ?? []
     const h = res.headers.get('x-total-count')
     total.value = h == null ? memoriesData.value.length : Number.parseInt(h, 10)
-    fetchError.value = false
+    fetchError.value = null
   }
   catch (e) {
-    if (!loads.isCurrent(request)) return
-    console.error('Failed to load memories:', e)
-    fetchError.value = true
+    if (loads.isCurrent(request)) fetchError.value = apiErrorDetails(e)
+  }
+  finally {
+    if (loads.isCurrent(request)) loading.value = false
   }
 }
 await refresh()
@@ -285,6 +289,9 @@ async function deleteSelected() {
 }
 
 const deletingAll = ref(false)
+const filterBar = ref<{ focusQuery: () => void } | null>(null)
+const { searchNote, searchDescribedBy, deleteAllWait, focusSearch } = useSearchIndexNote(filterBar)
+const deleteAllHeldBy = computed(() => qFilter.value && total.value > 0 ? deleteAllWait.value : undefined)
 const activeFilterCount = computed(() =>
   [qFilter, agentFilter, categoryFilter, importanceFilter, statusFilter]
     .filter(f => f.value).length)
@@ -388,7 +395,8 @@ async function exportMemories() {
         </button>
         <button
           data-testid="delete-all"
-          :disabled="deletingAll"
+          :disabled="deletingAll || !!deleteAllHeldBy"
+          :title="deleteAllHeldBy"
           class="px-3 py-1.5 border border-red-700 text-red-700 dark:text-red-400 text-xs font-medium hover:bg-red-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="deleteAll"
         >
@@ -397,25 +405,41 @@ async function exportMemories() {
       </div>
     </div>
 
-    <FilterBar
-      storage-key="memories"
-      placeholder="Filter... (e.g., q:invoice category:core importance:>0.8 agent:main status:superseded)"
-      :filter-keys="['q', 'agent', 'category', 'importance', 'status']"
-      class="mb-4"
-      @update:filters="onFiltersChanged"
-      @export="exportMemories"
-    />
+    <div class="mb-4">
+      <FilterBar
+        ref="filterBar"
+        storage-key="memories"
+        placeholder="Filter... (e.g., q:invoice category:core importance:>0.8 agent:main status:superseded)"
+        :filter-keys="['q', 'agent', 'category', 'importance', 'status']"
+        :described-by="searchDescribedBy"
+        @update:filters="onFiltersChanged"
+        @export="exportMemories"
+      />
+      <SearchIndexNote
+        ref="searchNote"
+        class="mt-2"
+        :scopes="['MEMORY']"
+        :query="qFilter"
+        :loading="loading"
+        :failed="!!fetchError"
+        :delete-all-held="!!deleteAllHeldBy"
+        @ended="refresh()"
+      />
+    </div>
     <ApiErrorAlert
       :error="mutationError ?? deleteError"
       class="mb-4"
     />
 
-    <p
+    <ApiErrorAlert
       v-if="fetchError"
-      class="mb-4 text-sm text-red-700 dark:text-red-400"
-    >
-      Failed to load memories.
-    </p>
+      :error="fetchError"
+      headline="Could not load memories"
+      :retry="refresh"
+      :retrying="loading"
+      class="mb-4"
+      @recovered="focusSearch"
+    />
 
     <p
       v-else-if="memories.length === 0"

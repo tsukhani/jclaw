@@ -159,7 +159,7 @@ function dialogText() {
 }
 
 function statusText(c: Awaited<ReturnType<typeof mount>>) {
-  const line = c.find('[role="status"]')
+  const line = c.find('[data-testid="db-outcome"]')
   return line.exists() ? line.text() : ''
 }
 
@@ -214,7 +214,7 @@ describe('Settings → Database', () => {
     await c.find('[data-testid="db-backup-now"]').trigger('click')
     await until(() => statusText(c).startsWith('Backed up to'))
     expect(posts.map(p => p.url)).toEqual(['/api/system/database/backups'])
-    expect(c.find('[role="status"]').text())
+    expect(c.find('[data-testid="db-outcome"]').text())
       .toBe('Backed up to jclaw-20260909T140000Z.zip (59.1 MB). Checked: a copy of it kept a test write across a reopen.')
   })
 
@@ -228,7 +228,7 @@ describe('Settings → Database', () => {
     const c = await mount()
     await c.find('[data-testid="db-backup-now"]').trigger('click')
     await until(() => statusText(c).startsWith('Backed up to'))
-    const line = c.find('[role="status"] span')
+    const line = c.find('[data-testid="db-outcome"] span')
     expect(line.classes()).toContain('text-red-700')
     expect(line.text()).toBe('Backed up to jclaw-20260909T140000Z.check-failed.zip (59.1 MB), but it failed its check: a copy'
       + ' of it reopened at an older version, without the write made to it, on the first copy and again on a second.'
@@ -241,7 +241,7 @@ describe('Settings → Database', () => {
     const c = await mount()
     await c.find('[data-testid="db-backup-now"]').trigger('click')
     await until(() => statusText(c).startsWith('Backed up to'))
-    expect(c.find('[role="status"]').text())
+    expect(c.find('[data-testid="db-outcome"]').text())
       .toBe('Backed up to jclaw-20260909T140000Z.zip (59.1 MB). Not checked: the copy could not be unpacked: No space left on device.')
   })
 
@@ -668,10 +668,10 @@ describe('Settings → Database — a config save that fails', () => {
     await input.trigger('keydown.enter')
   }
 
-  const failed = (c: Awaited<ReturnType<typeof mount>>) => c.find('[role="status"] .text-red-700').exists()
+  const failed = (c: Awaited<ReturnType<typeof mount>>) => c.find('[data-testid="db-outcome"] .text-red-700').exists()
 
   const failureText = (c: Awaited<ReturnType<typeof mount>>) =>
-    c.find('[role="status"] .text-red-700').text()
+    c.find('[data-testid="db-outcome"] .text-red-700').text()
 
   it('names the request when the save gets no response at all', async () => {
     unreachable.add('/api/config')

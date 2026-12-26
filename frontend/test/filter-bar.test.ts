@@ -21,6 +21,15 @@ describe('FilterBar', () => {
     expect(input.attributes('placeholder')).toBe('Search here...')
   })
 
+  it('describes the input by the text the page names, and by none otherwise', async () => {
+    const component = await mountSuspended(FilterBar, { props: { storageKey: 'test' } })
+    const input = component.get('input[name="filter-query"]')
+    expect(input.attributes('aria-describedby')).toBeUndefined()
+
+    await component.setProps({ describedBy: 'search-index-note' })
+    expect(input.attributes('aria-describedby')).toBe('search-index-note')
+  })
+
   it('renders export button', async () => {
     const component = await mountSuspended(FilterBar, {
       props: { storageKey: 'test' },

@@ -7,6 +7,7 @@ import { formatDateTime } from '~/utils/schedule'
 import { ArrowDownTrayIcon, ArrowPathIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { formatSize } from '~/utils/format'
 import SettingsDatabaseGrowth from './SettingsDatabaseGrowth.vue'
+import SettingsSearchIndexLine from './SettingsSearchIndexLine.vue'
 
 interface BackupInfo {
   id: string
@@ -687,6 +688,7 @@ const lastOp = computed(() => {
           First read failure in the window: {{ when(status.firstCorruptionAt) }}.
         </template>
       </div>
+      <SettingsSearchIndexLine :timezone="status?.timezone ?? null" />
       <!-- db.compaction.flagAtPercent and flagAtMb: a compaction flags the panel above once it would free both. -->
       <div
         v-if="status"
@@ -1090,6 +1092,7 @@ const lastOp = computed(() => {
       class="text-xs"
       role="status"
       aria-live="polite"
+      data-testid="db-outcome"
     >
       <span
         v-if="failure"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Agent, Task, TaskRunView, TaskRunMessageView, TranscriptSearchHit, TaskStats, RecentRunView, SubagentRunView } from '~/types/api'
+import type { Agent, ApiErrorDetails, Task, TaskRunView, TaskRunMessageView, TranscriptSearchHit, TaskStats, RecentRunView, SubagentRunView } from '~/types/api'
 import { agentIdForFilter } from '~/utils/agent-filter'
 import {
   ArrowDownIcon,
@@ -88,7 +88,7 @@ const url = computed(() => {
   return `/api/tasks?${params}`
 })
 
-const { data: fetchedTasks, refresh, error: tasksError } = await useFetch<Task[]>(url)
+const { data: fetchedTasks, refresh, status: tasksStatus, error: tasksError } = await useFetch<Task[]>(url)
 // An agent: name no agent has lists nothing. Its request still goes out, unfiltered, and useFetch's
 // `enabled` would not do instead: it keeps the stale rows, and clearing the chip leaves the URL as it
 // was, so nothing would refetch them.
@@ -663,7 +663,8 @@ watch(peekRunIsRunning, (running, wasRunning) => {
 const transcriptQuery = ref('')
 const transcriptHits = ref<TranscriptSearchHit[]>([])
 const transcriptSearching = ref(false)
-const transcriptError = ref<string | null>(null)
+const transcriptError = ref<ApiErrorDetails | null>(null)
+const transcriptSearches = useLatestRequest()
 const transcriptActive = ref(false)
 
 async function searchTranscripts() {
@@ -674,26 +675,43 @@ async function searchTranscripts() {
   }
   transcriptActive.value = true
   transcriptSearching.value = true
-  transcriptError.value = null
+  const request = transcriptSearches.begin()
   try {
-    transcriptHits.value = await $fetch<TranscriptSearchHit[]>(
+    const hits = await $fetch<TranscriptSearchHit[]>(
       `/api/task-runs/search?q=${encodeURIComponent(q)}&limit=50`,
     )
+    if (!transcriptSearches.isCurrent(request)) return
+    transcriptHits.value = hits
+    transcriptError.value = null
   }
   catch (e) {
-    transcriptError.value = e instanceof Error ? e.message : 'Search failed'
+    if (!transcriptSearches.isCurrent(request)) return
+    transcriptError.value = apiErrorDetails(e)
     transcriptHits.value = []
   }
   finally {
-    transcriptSearching.value = false
+    if (transcriptSearches.isCurrent(request)) transcriptSearching.value = false
   }
 }
 
 function clearTranscriptSearch() {
+  transcriptSearches.begin()
+  transcriptSearching.value = false
   transcriptQuery.value = ''
   transcriptHits.value = []
   transcriptActive.value = false
   transcriptError.value = null
+}
+
+// `q:` and `transcript:` search two parts of the index, and either or both can be on screen.
+const filterBar = ref<{ focusQuery: () => void } | null>(null)
+const { searchNote, searchDescribedBy, focusSearch } = useSearchIndexNote(filterBar)
+const searchOnScreen = computed(() => [qFilter.value, transcriptQuery.value].filter(Boolean).join(' '))
+const searchLoading = computed(() => (!!qFilter.value && tasksStatus.value === 'pending') || transcriptSearching.value)
+const searchFailed = computed(() => (!!qFilter.value && !!tasksError.value) || !!transcriptError.value)
+function searchAgain() {
+  if (qFilter.value) void refresh()
+  if (transcriptQuery.value) void searchTranscripts()
 }
 
 function openTraceForHit(hit: TranscriptSearchHit) {
@@ -1000,7 +1018,9 @@ function zoneForTaskRender(task: Task): string | undefined {
       :error="listError"
       headline="Could not load tasks"
       :retry="refreshAll"
+      :retrying="tasksStatus === 'pending'"
       class="mb-4"
+      @recovered="focusSearch"
     />
     <ApiErrorAlert
       :error="bulkError"
@@ -1109,11 +1129,22 @@ function zoneForTaskRender(task: Task): string | undefined {
          invoice" (every word required, each by its beginning). -->
     <div class="mb-4">
       <FilterBar
+        ref="filterBar"
         storage-key="tasks"
         placeholder="Filter... (e.g., q:invoice type:CRON status:PENDING transcript:&quot;daily briefing&quot;)"
         :filter-keys="['q', 'status', 'type', 'agent', 'transcript']"
+        :described-by="searchDescribedBy"
         @update:filters="onFiltersChanged"
         @export="exportTasksBundle"
+      />
+      <SearchIndexNote
+        ref="searchNote"
+        class="mt-2"
+        :scopes="['TASK', 'TASK_RUN_MESSAGE']"
+        :query="searchOnScreen"
+        :loading="searchLoading"
+        :failed="searchFailed"
+        @ended="searchAgain"
       />
     </div>
 
@@ -1128,17 +1159,20 @@ function zoneForTaskRender(task: Task): string | undefined {
         Transcript results for "{{ transcriptQuery }}"
       </div>
       <p
-        v-if="transcriptSearching"
+        v-if="transcriptSearching && !transcriptError"
         class="px-4 py-6 text-center text-sm text-fg-muted"
       >
         Searching…
       </p>
-      <p
+      <ApiErrorAlert
         v-else-if="transcriptError"
-        class="px-4 py-6 text-center text-sm text-red-700 dark:text-red-400"
-      >
-        {{ transcriptError }}
-      </p>
+        :error="transcriptError"
+        headline="Could not search the transcripts"
+        :retry="searchTranscripts"
+        :retrying="transcriptSearching"
+        class="px-4 py-3"
+        @recovered="focusSearch"
+      />
       <p
         v-else-if="!transcriptHits.length"
         class="px-4 py-6 text-center text-sm text-fg-muted"
@@ -1180,9 +1214,10 @@ function zoneForTaskRender(task: Task): string | undefined {
 
     <!-- Empty state — onboarding copy when there are genuinely no tasks; a
          plain "no matches" when a filter is narrowing an otherwise non-empty
-         set so the chat hint doesn't mislead. -->
+         set so the chat hint doesn't mislead. A failed read empties the list, so
+         neither this nor the table or calendar below speaks for it. -->
     <section
-      v-if="view === 'table' && !tasks?.length"
+      v-if="view === 'table' && !tasksError && !tasks?.length"
       class="border border-dashed border-border bg-surface-elevated px-6 py-12 text-center"
     >
       <template v-if="hasActiveFilters">
@@ -1214,7 +1249,7 @@ function zoneForTaskRender(task: Task): string | undefined {
     </section>
 
     <div
-      v-else-if="view === 'table'"
+      v-else-if="view === 'table' && !tasksError"
       class="bg-surface-elevated border border-border overflow-x-auto"
     >
       <!-- table-fixed + per-column header widths: with auto layout the
@@ -2004,7 +2039,7 @@ function zoneForTaskRender(task: Task): string | undefined {
     </div>
 
     <ScheduleCalendar
-      v-else-if="view === 'calendar'"
+      v-else-if="view === 'calendar' && !tasksError"
       :items="tasks ?? []"
       @open-run="openTraceForRun"
     />

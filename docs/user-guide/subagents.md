@@ -338,6 +338,8 @@ A run that a task fire started has no conversation. Its row shows *task NAME* in
 
 To see only one conversation's runs, either click the funnel button beside an id in the Conversation column, or type `parentConversation:ID` in the filter bar. A *Conversation #ID* chip beside the bar shows the active conversation filter, and its **×** clears it. Removing the `parentConversation` token from the bar clears it too. Opening the page from a chat's subagent link applies the same filter. **Delete all matching** honors it and deletes only that conversation's terminal runs.
 
+A note under the search box says when results can be missing, because JClaw is rebuilding its [search index](/guide#conversations-and-channels-filtering-and-search) or could not. While it is rebuilding, **Delete all matching** with a text search waits until your search has run again on the rebuilt index.
+
 Deleting a run, alone or in bulk, removes its record, its transcript, and the temporary agent that was made for it. A run that is still `RUNNING` is skipped, so kill it first. Three things are never deleted with a run:
 
 - An agent of your own that the run handed work to through [`agent_spawn`](/guide#subagents-agent-spawn).

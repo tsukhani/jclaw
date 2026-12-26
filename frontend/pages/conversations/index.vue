@@ -471,6 +471,7 @@ watch(view, () => {
   page.value = 1
   selectedIds.value = new Set()
   taggingId.value = null
+  deleteAllError.value = null
   void reload({ newScope: true })
 })
 
@@ -572,7 +573,15 @@ async function deleteSelected() {
   deletingBulk.value = false
 }
 
+const filterBar = ref<{ addFilter: (key: string, value: string) => void, focusQuery: () => void } | null>(null)
+const { searchNote, searchDescribedBy, deleteAllWait, focusSearch, afterFailedDelete } = useSearchIndexNote(filterBar)
+
 const deletingAll = ref(false)
+const { saveError: deleteAllError, attempt } = useSaveAttempt()
+const afterFailedDeleteAll = afterFailedDelete(deleteAllError, reload)
+// The groups view has no "Delete all matching" to hold.
+const deleteAllHeldBy = computed(() =>
+  view.value === 'list' && getFilterValue('q') && total.value > 0 ? deleteAllWait.value : undefined)
 
 interface DeleteFilterPayload {
   channel?: string
@@ -637,14 +646,17 @@ async function deleteAll() {
   })
   if (!ok) return
   deletingAll.value = true
-  const res = await mutate('/api/conversations', {
+  const deleted = await attempt(() => $fetch('/api/conversations', {
     method: 'DELETE',
     body: { filter: activeFilterPayload() },
-  })
-  if (res !== null) {
+  }))
+  if (deleted) {
     selectedIds.value = new Set()
     page.value = 1
     await load()
+  }
+  else {
+    await afterFailedDeleteAll()
   }
   deletingAll.value = false
 }
@@ -765,8 +777,6 @@ function onTagsSaved(id: number, tags: string[]) {
     void reload({ moved: id })
   }
 }
-
-const filterBar = ref<{ addFilter: (key: string, value: string) => void } | null>(null)
 
 // The bar suggests these once `tag:` is typed, most used first as the server orders them.
 const tagsInUse = ref<ConversationTagCount[]>([])
@@ -1118,7 +1128,8 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
              as deleting them too. -->
         <button
           v-if="total > 0 && view === 'list'"
-          :disabled="deletingAll"
+          :disabled="deletingAll || !!deleteAllHeldBy"
+          :title="deleteAllHeldBy"
           class="px-3 py-1.5 border border-red-700 text-red-700 dark:text-red-400 text-xs font-medium hover:bg-red-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           @click="deleteAll"
         >
@@ -1175,8 +1186,19 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           :filter-keys="['q', 'name', 'channel', 'agent', 'peer', 'tag', 'starred', 'side']"
           :repeatable-keys="['tag']"
           :value-suggestions="filterSuggestions"
+          :described-by="searchDescribedBy"
           @update:filters="onFiltersChanged"
           @export="exportAllConversations"
+        />
+        <SearchIndexNote
+          ref="searchNote"
+          class="mt-2"
+          :scopes="['CONVERSATION_MESSAGE']"
+          :query="getFilterValue('q')"
+          :loading="loading || groupsLoading"
+          :failed="!!(listError || groupsError)"
+          :delete-all-held="!!deleteAllHeldBy"
+          @ended="reload()"
         />
       </div>
 
@@ -1185,6 +1207,11 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
         headline="Could not load conversations"
         :retry="reload"
         :retrying="loading"
+        class="mb-3"
+        @recovered="focusSearch"
+      />
+      <ApiErrorAlert
+        :error="deleteAllError"
         class="mb-3"
       />
 
@@ -1278,7 +1305,9 @@ const pinnedColumns = columns.filter(c => c.id !== 'select')
           :error="groupsError"
           headline="Could not load the linked groups"
           :retry="loadGroups"
+          :retrying="groupsLoading"
           class="mb-3"
+          @recovered="focusSearch"
         />
         <section
           v-for="group in groups"

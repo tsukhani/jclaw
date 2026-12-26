@@ -153,6 +153,8 @@ A normal stop or restart, such as **Restart** under Maintenance or `jclaw stop`,
 
 The top of the panel is one line: the **verdict**, the **size** of the data file (with the trace file, a pre-restore copy and any repair remnants added up beside it), how much a **compaction would free**, **free space** on that volume, how long ago the **last backup** was taken, the **H2 version**, and how long a probe query took. Below it is the reason for the verdict, in words, and under that the line that sets when the panel flags a compaction (see [Compaction](#settings-compaction)).
 
+When JClaw has to rebuild its search index, a **search index** line between those two shows how far it has got. JClaw works as usual meanwhile, but text searches can miss matches until it ends. If the line says **Rebuild failed**, fix the cause it names and restart JClaw. The line stays until the next start.
+
 | Verdict | What it means |
 |---------|---------------|
 | **Healthy** | Queries answer and H2's trace file shows no read failures in the last seven days. |

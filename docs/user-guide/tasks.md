@@ -99,6 +99,8 @@ The top of the page is a filter bar. It accepts free-text keywords and typed key
 
 Tokens combine. `q:summary status:PENDING type:CRON` shows pending cron tasks containing "summary."
 
+A note under the search box says when results can be missing, because JClaw is rebuilding its [search index](/guide#conversations-and-channels-filtering-and-search) or could not.
+
 ### Columns (Table view)
 
 | Column        | Meaning                                                                                                 |
