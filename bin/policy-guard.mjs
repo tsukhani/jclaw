@@ -536,6 +536,7 @@ export const ENFORCING = {
   "the landing check": ["bin/land.mjs", "bin/control-plane.mjs", "bin/rule-review.mjs"],
   "the factory's merge check": [".sandcastle/main.ts", ".sandcastle/merge.ts", ".sandcastle/plan.ts"],
   "the release pipeline": ["Jenkinsfile"],
+  "the license check": ["gradle/third-party-notices.gradle.kts"],
   "a release check": ["bin/candidate-", "bin/jira-release.mjs", "bin/secret-scan-range.mjs", "bin/select-tests.mjs",
     "bin/sign-release.sh", "bin/upgrade-rehearsal.sh", "bin/verify-debug-stripped.sh"],
   "a release command": [".claude/commands/deploy.md", ".claude/commands/release-check.md", ".claude/commands/secret-scan.md"],

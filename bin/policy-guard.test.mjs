@@ -1209,11 +1209,15 @@ test("a file that enforces a rule is not edited in the shared checkout, and is i
   const edit = (path, tool = "Edit", key = "file_path") => hookVerdict({ tool_name: tool, tool_input: { [key]: path } }, ctx());
   for (const path of ["/repo/bin/policy-guard.mjs", "bin/land.mjs", "/repo/.githooks/pre-push", "/repo/.claude/settings.json",
     "/repo/.codex/hooks.json", "/repo/bin/candidate-vouch.mjs", "/repo/Jenkinsfile", "/repo/.claude/commands/deploy.md",
-    "/repo/x/../bin/select-tests.mjs"]) deepStrictEqual(edit(path), refused("enforcing"), path);
+    "/repo/x/../bin/select-tests.mjs", "/repo/gradle/third-party-notices.gradle.kts", "gradle/third-party-notices.gradle.kts"]) {
+    deepStrictEqual(edit(path), refused("enforcing"), path);
+  }
   deepStrictEqual(edit("/repo/Jenkinsfile", "Write"), refused("enforcing"));
   for (const path of ["/repo/.claude/worktrees/bug/JF-7/bin/policy-guard.mjs", "/repo/bin/policy-guard.test.mjs",
     "/repo/bin/diagnostics.mjs", "/repo/archunit_store/shell-process-spawners", "/repo/AGENTS.md", "/elsewhere/Jenkinsfile",
-    "/repo/.claude/commands/docs.md"]) strictEqual(edit(path), null, path);
+    "/repo/.claude/commands/docs.md", "/repo/gradle/third-party-licenses.json", "/repo/.claude/worktrees/bug/JF-7/gradle/third-party-notices.gradle.kts"]) {
+    strictEqual(edit(path), null, path);
+  }
 });
 
 test("the shell's own ways to write such a file are refused in the shared checkout, and reading it is not", () => {
@@ -1221,7 +1225,8 @@ test("the shell's own ways to write such a file are refused in the shared checko
   for (const command of ["echo x > bin/policy-guard.mjs", "cat a >> /repo/.githooks/pre-commit", "echo x | tee -a Jenkinsfile",
     "sed -i '' 's/a/b/' bin/land.mjs", "perl -pi -e 's/a/b/' ./bin/select-tests.mjs",
     "perl -0pi -e 's/a/b/' bin/land.mjs", "cd bin && echo x > policy-guard.mjs",
-    "cd .claude/worktrees/x && cd /repo && echo x > Jenkinsfile"]) deepStrictEqual(verdict(command), refused("enforcing"), command);
+    "cd .claude/worktrees/x && cd /repo && echo x > Jenkinsfile", "sed -i '' 's/a/b/' gradle/third-party-notices.gradle.kts",
+    "echo x >> gradle/third-party-notices.gradle.kts"]) deepStrictEqual(verdict(command), refused("enforcing"), command);
   for (const command of ["cat bin/policy-guard.mjs > /tmp/copy", "sed -n 1,5p bin/land.mjs", "echo x > notes.md", "tee < Jenkinsfile",
     "perl -MList::Util=first -ne print Jenkinsfile",
     "cd .claude/worktrees/bug/JF-7 && echo x > bin/policy-guard.mjs", "sed -i '' s/a/b/ README.md",

@@ -572,7 +572,8 @@ one that runs and fails. The landing runs every test that failed there again, an
 (JF-1494):
 
 - any change to a file that enforces a rule, which `ENFORCING` in `policy-guard.mjs` lists: the guard, the hooks and what
-  registers them, `land.mjs`, the factory's merge check, the `Jenkinsfile`, and the release path's scripts and commands;
+  registers them, `land.mjs`, the factory's merge check, the `Jenkinsfile`, the license check
+  `gradle/third-party-notices.gradle.kts`, and the release path's scripts and commands;
 - in a rule kept as data, only what loosens it: an exception added to a list in `archunit_store/`, where neither a
   listed method's new parameters or line number nor a list that arrives with a new rule's test counts; a rule dropped
   from its `stored.rules`; an action added to `INTENTIONALLY_UNGATED` in `ArchitectureTest`; any setting in
@@ -592,10 +593,9 @@ one that runs and fails. The landing runs every test that failed there again, an
 
 It does not find a rule weakened in its test's body, such as an `Assumptions` call that skips it; an annotation of the
 project's own that carries a JUnit condition; a rule written through Java's `\u` escapes; an exemption written in
-`CapabilityRulesTest`; a change to how `thirdPartyNotices` reads or applies the license lists past the line that opens
-them, since that script is no enforcing file; a package rule widened by anything but its `match…` and `exclude…`
-fields; or a check dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch. None of these
-starts a reviewer by itself; one that another change in the branch starts may notice them.
+`CapabilityRulesTest`; a package rule widened by anything but its `match…` and `exclude…` fields; or a check dropped
+from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch. None of these starts a reviewer by itself;
+one that another change in the branch starts may notice them.
 
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
 changed rule file. The branch's own may have been weakened with it. Where the branch changed one, its own copy runs

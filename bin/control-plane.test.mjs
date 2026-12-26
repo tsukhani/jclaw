@@ -54,6 +54,12 @@ test("any change to a file that enforces a rule counts, its removal included, an
   deepStrictEqual(between("bin/policy-guard.mjs", "a", "b"), [{ path: "bin/policy-guard.mjs", why: "the policy guard" }]);
   deepStrictEqual(whys(".githooks/pre-push", "a", null), ["a git hook"]);
   deepStrictEqual(whys("bin/candidate-new.mjs", null, "a"), ["a release check"]);
+  const notices = "gradle/third-party-notices.gradle.kts";
+  deepStrictEqual(between(notices, "val a = 1\n", "val a = 2\n"), [{ path: notices, why: "the license check" }]);
+  // Its line that opens the license lists is matched by the data rule as well, as an item on the operator's list.
+  const opens = 'val overridesIn = layout.projectDirectory.file("gradle/third-party-licenses.json").asFile';
+  deepStrictEqual(between(notices, `${opens}\n`, "val overridesIn = file(path)\n"), [{ path: notices, why: "the license check" },
+    { path: notices, why: `no longer opens the license lists by this line: ${opens}`, item: opens, approval: "item" }]);
   for (const path of ["bin/policy-guard.test.mjs", "bin/candidate-vouch.test.mjs", "app/models/Agent.java", "Jenkinsfile.renovate"]) {
     deepStrictEqual(whys(path, "a", "b"), [], path);
   }
@@ -166,15 +172,16 @@ test("the license lists gone or moved can no longer be read, and nor can a file 
   deepStrictEqual(betweenAll({ [path]: [lists, null], "gradle/licenses.json": [null, lists] }), [gone]);
 });
 
-test("the notices script: a line that opens the license lists, dropped or changed, counts; another that names them does not", () => {
+test("the notices script: any change is the license check's, and a line that opens the license lists, dropped or changed, is an item too", () => {
   const path = "gradle/third-party-notices.gradle.kts";
   const opens = 'val overridesIn = layout.projectDirectory.file("gradle/third-party-licenses.json").asFile';
   const script = (line, message = "x") => `// What gradle/third-party-licenses.json records.\n${line}\nthrow GradleException("gradle/third-party-licenses.json: ${message}")\n`;
+  const check = { path, why: "the license check" };
   const found = { path, why: `no longer opens the license lists by this line: ${opens}`, item: opens, approval: "item" };
-  deepStrictEqual(between(path, script(opens), script(opens.replace("third-party-licenses", "other-licenses"))), [found]);
-  deepStrictEqual(between(path, script(opens), script("val overridesIn = layout.projectDirectory.file(path).asFile")), [found]);
-  deepStrictEqual(between(path, script(opens), null), [found]);
-  deepStrictEqual(whys(path, script(opens), script(`  ${opens}`, "y").replace("What", "Which")), []);
+  deepStrictEqual(between(path, script(opens), script(opens.replace("third-party-licenses", "other-licenses"))), [check, found]);
+  deepStrictEqual(between(path, script(opens), script("val overridesIn = layout.projectDirectory.file(path).asFile")), [check, found]);
+  deepStrictEqual(between(path, script(opens), null), [check, found]);
+  deepStrictEqual(between(path, script(opens), script(`  ${opens}`, "y").replace("What", "Which")), [check]);
 });
 
 test("a rule's test removed counts by its name, its whole file's included, and one added or moved within it does not", () => {
