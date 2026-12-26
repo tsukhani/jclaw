@@ -108,7 +108,7 @@ public final class RestartService {
      * @param command         argv handed to {@link ProcessBuilder}
      * @param mode            {@code "DEV"} or {@code "PROD"}
      * @param backendOnly     true when the Nuxt dev server is being spared
-     * @param rebuildExpected true when the restart <em>may</em> recompile
+     * @param mayRebuild      true when the restart <em>may</em> recompile
      *                        sources and rebuild the SPA. Deliberately coarse:
      *                        it answers "is this a source tree?", not "is
      *                        anything stale?" — jclaw.sh gates both steps on
@@ -118,7 +118,7 @@ public final class RestartService {
      *                        long costs nothing; the copy beside it is worded
      *                        conditionally to match.
      */
-    public record Plan(List<String> command, String mode, boolean backendOnly, boolean rebuildExpected) {
+    public record Plan(List<String> command, String mode, boolean backendOnly, boolean mayRebuild) {
 
         /**
          * What the restart's caller is told, so an agent reports a request, not a finished restart. {@code jclaw.sh}'s

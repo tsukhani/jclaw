@@ -43,7 +43,7 @@ registerEndpoint('/api/system/restart', {
   method: 'POST',
   handler: () => {
     restartPosts += 1
-    return { status: 'ok', mode: 'PROD', backendOnly: false, rebuildExpected: false }
+    return { status: 'ok', mode: 'PROD', backendOnly: false, mayRebuild: false }
   },
 })
 
@@ -97,7 +97,7 @@ function available(over: Record<string, unknown> = {}) {
     unavailableReason: null,
     mode: 'PROD',
     backendOnly: false,
-    rebuildExpected: false,
+    mayRebuild: false,
     runningTasks: 0,
     activeSubagentRuns: 0,
     aotCacheEnabled: true,
@@ -185,11 +185,11 @@ describe('SettingsRestartPanel — availability', () => {
   })
 
   it('flags a source checkout as maybe-recompiling, with no duration claim', async () => {
-    preflight = available({ rebuildExpected: true })
+    preflight = available({ mayRebuild: true })
     const c = await mountSuspended(Harness)
     await flushPromises()
 
-    // rebuildExpected only means "this is a source tree" — jclaw.sh still gates
+    // mayRebuild only means "this is a source tree" — jclaw.sh still gates
     // the precompile and SPA rebuild on staleness. The one-line summary states
     // the possibility and leaves duration to the dialog.
     expect(c.text()).toContain('may recompile')
@@ -225,7 +225,7 @@ describe('SettingsRestartPanel — confirmation', () => {
   })
 
   it('names what makes a source-checkout restart slow without inventing a duration', async () => {
-    preflight = available({ rebuildExpected: true })
+    preflight = available({ mayRebuild: true })
     const c = await mountSuspended(Harness)
     await flushPromises()
 
@@ -340,7 +340,7 @@ describe('SettingsRestartPanel — AOT cache', () => {
   })
 })
 
-type Step = { id: string, label: string, state: 'done' | 'running' | 'failed', seconds: number }
+type Step = { id: string, label: string, state: 'done' | 'running' | 'failed' | 'skipped', seconds: number }
 
 function served(source: 'narrator' | 'jclaw', state: string, steps: Step[], extra: Record<string, unknown> = {}) {
   return { source, state, failure: null, steps, services: null, ...extra }
@@ -377,6 +377,26 @@ async function restartConfirmed() {
 }
 
 describe('SettingsRestartPanel — narration', () => {
+  it('names a build that was up to date as skipped, with no time', async () => {
+    const c = await restartConfirmed()
+    backendUp = false
+    progress = served('narrator', 'running', [
+      step('stop', 'Stopping JClaw', 'done', 2),
+      step('precompile', 'Precompiling', 'done', 16),
+      step('spa', 'Building the web app', 'skipped', 0),
+      step('start', 'Starting JClaw (connecting channels)', 'running', 1),
+    ])
+    await tick()
+
+    expect(lines(c)).toEqual([
+      'Stopping JClaw | 2s',
+      'Precompiling | 16s',
+      'Building the web app (skipped, up to date) | ',
+      'Starting JClaw (connecting channels)… | 1s',
+    ])
+    c.unmount()
+  })
+
   it('narrates each phase with its time, then the services, and reloads once they settle', async () => {
     const c = await restartConfirmed()
 
@@ -518,6 +538,20 @@ describe('SettingsRestartPanel — narration', () => {
     expect(c.find('[role="status"]').text())
       .toBe('The backend was still responding 90s after the restart was accepted. Check logs/restart.log.')
     expect(reloads.count).toBe(0)
+    c.unmount()
+  })
+
+  it('waits 900 s on an install that may rebuild', async () => {
+    preflight = available({ mayRebuild: true })
+    const c = await restartConfirmed()
+    backendUp = false
+    progress = served('narrator', 'running', [step('precompile', 'Precompiling', 'running', 1)])
+    await tick()
+    vi.setSystemTime(Date.now() + 898_000)
+    await tick()
+    expect(c.find('[role="status"] > span').exists()).toBe(false)
+    await tick()
+    expect(c.find('[role="status"] > span').text()).toBe('The backend did not come back within 900s. Check logs/restart.log.')
     c.unmount()
   })
 

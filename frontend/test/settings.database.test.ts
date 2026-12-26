@@ -15,8 +15,7 @@ import { until } from './until'
  * action and what the strip says: the verdict and its reason are shown as the backend
  * gave them, a restore is confirmed by name and cancelled cleanly, cleanup is dead with
  * its reason until the backend says otherwise, and settings go out as config writes.
- * The reconnect poll is a wall-clock interval against a genuinely restarting backend
- * and is not driven here.
+ * Of the reconnect poll, only how long it waits before giving up is driven here.
  */
 
 // A request that never gets a response. The in-process test server always answers, and the panel's
@@ -45,6 +44,7 @@ let status: Record<string, unknown>
 let posts: Array<{ url: string, body: unknown }> = []
 /** What POST /backups answers: the new backup and its write check (JF-311). */
 let backupAnswer: Record<string, unknown>
+let mayRebuild = false
 const passedBackup = {
   id: 'jclaw-20260909T140000Z.zip',
   bytes: 62_000_000,
@@ -124,7 +124,7 @@ for (const url of ['/api/system/database/backups', '/api/system/database/restore
       posts.push({ url, body })
       if (url.endsWith('/backups')) return backupAnswer
       if (url.endsWith('/clean')) return { ok: true, reason: '', deleted: [{}, {}], reclaimedBytes: 326_000_000 }
-      return { status: 'ok', rebuildExpected: false }
+      return { status: 'ok', mayRebuild }
     },
   })
 }
@@ -168,6 +168,7 @@ beforeEach(() => {
   posts = []
   status = healthy()
   backupAnswer = passedBackup
+  mayRebuild = false
   document.body.innerHTML = ''
 })
 
@@ -643,6 +644,33 @@ describe('Settings → Database — what a compaction would free (JF-495)', () =
   })
 })
 
+describe('Settings → Database — waiting for JClaw to come back', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    unreachable.clear()
+  })
+
+  it.each([[true, 1500], [false, 900]])('with mayRebuild %s, gives up after %i s', async (answered, budget) => {
+    mayRebuild = answered
+    const c = await mount()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await c.find('[data-testid="db-repair"]').trigger('click')
+    await until(() => dialogButton('Repair') !== null)
+    unreachable.add('/api/status')
+    dialogButton('Repair')!.click()
+    await until(() => c.text().includes('Waiting for the backend to stop'))
+
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync((budget - 1) * 1000)
+    await settle()
+    expect(c.text()).toContain(`Waiting for the backend to come back… (${budget - 1}s)`)
+    await vi.advanceTimersByTimeAsync(1000)
+    await settle()
+    expect(c.text()).toContain(`The backend did not come back within ${budget}s. Check logs/database.log and logs/restart.log.`)
+    c.unmount()
+  })
+})
+
 /** A failed save must say whether the server refused the value or was never reached (JCLAW-1219). */
 describe('Settings → Database — a config save that fails', () => {
   /** The /api/config POST handler the rest of this file relies on, put back after an override. */
@@ -651,7 +679,7 @@ describe('Settings → Database — a config save that fails', () => {
       method: 'POST',
       handler: async (event) => {
         posts.push({ url: '/api/config', body: await readBody(event).catch(() => null) })
-        return { status: 'ok', rebuildExpected: false }
+        return { status: 'ok', mayRebuild: false }
       },
     })
   }

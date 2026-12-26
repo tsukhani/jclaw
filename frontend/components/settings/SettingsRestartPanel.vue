@@ -20,13 +20,9 @@ const { failure, busy, statusLine, steps, restart } = useRestartAndReconnect()
 const { data: preflight, refresh } = useLazyFetch<RestartPreflight>('/api/system/restart')
 
 function durationHint(p: RestartPreflight): string {
-  if (p.rebuildExpected) {
-    // Names the driver rather than asserting a duration, because the slow case
-    // has never been measured. Two timed restarts on a developer clone: 48s
-    // with both steps skipped, 58s with a full SPA rebuild — so the SPA is
-    // worth ~10s, not minutes. Both logged compileJava UP-TO-DATE, leaving a
-    // cold Java recompile the one step that could plausibly take much longer
-    // and the one step still unmeasured. Don't put a number here until it is.
+  if (p.mayRebuild) {
+    // Names what makes it slow rather than a duration: on one machine in December 2026
+    // a precompile took from 24 s to almost 3 minutes.
     return 'This is a source checkout — the restart may recompile Java sources and '
       + 'rebuild the SPA, and skips both when nothing changed. Usually well under a '
       + 'minute; a cold Java recompile takes longer.'
@@ -105,7 +101,7 @@ async function toggleAotCache() {
               Mode: {{ preflight.mode }}<template v-if="preflight.backendOnly">
                 — backend only; the Nuxt dev server keeps running
               </template>
-              <template v-if="preflight.rebuildExpected">
+              <template v-if="preflight.mayRebuild">
                 — source checkout, so this may recompile first
               </template>
             </template>

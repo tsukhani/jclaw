@@ -156,7 +156,7 @@ public class ApiDatabaseController extends Controller {
             return;
         }
         response.status = 202;
-        ApiResponses.ok("backup", backupId, "mode", plan.mode(), "rebuildExpected", plan.rebuildExpected());
+        ApiResponses.ok("backup", backupId, "mode", plan.mode(), "mayRebuild", plan.mayRebuild());
     }
 
     /** POST /api/system/database/repair — hand off to {@code jclaw.sh repair} and ack 202. */
@@ -174,7 +174,7 @@ public class ApiDatabaseController extends Controller {
             return;
         }
         response.status = 202;
-        ApiResponses.ok("mode", plan.mode(), "rebuildExpected", plan.rebuildExpected());
+        ApiResponses.ok("mode", plan.mode(), "mayRebuild", plan.mayRebuild());
     }
 
     /**
@@ -194,7 +194,7 @@ public class ApiDatabaseController extends Controller {
             return;
         }
         response.status = 202;
-        ApiResponses.ok("mode", plan.mode(), "rebuildExpected", plan.rebuildExpected());
+        ApiResponses.ok("mode", plan.mode(), "mayRebuild", plan.mayRebuild());
     }
 
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = H2Maintenance.CleanResult.class)))

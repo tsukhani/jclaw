@@ -50,7 +50,7 @@ class RestartProgressScriptTest extends UnitTest {
             "upgrade_install_kind", "aot_cache_file", "aot_store_dir", "aot_java_version", "aot_jdk_has_fix",
             "aot_spare_port", "aot_status", "aot_fingerprint", "aot_prepare", "system_out_size",
             "print_startup_error_block", "upgrade_start_pending", "upgrade_start_answered", "wait_for_backend_ready",
-            "restart_status", "restart_phase_end", "restart_phase", "restart_begin", "restart_finish", "restart_on_exit", "funnel_reset_kept",
+            "restart_status", "restart_phase_end", "restart_phase", "restart_skip", "restart_begin", "restart_finish", "restart_on_exit", "funnel_reset_kept",
             "narrator_running", "narrator_bound", "restart_shell_pid", "narrator_start", "narrator_stop", "narrator_is",
             "narrator_reap_stale", "restart_narrate", "do_restart_prod", "do_stop_prod", "do_start_prod",
             "sha256_file", "upgrade_current_version", "is_developer_clone", "is_container", "release_path_is_yours",
@@ -280,6 +280,49 @@ class RestartProgressScriptTest extends UnitTest {
         // Precompile deleted the class files it runs from; the narrator loaded them all at its start.
         assertEquals(List.of("done:Stopping JClaw", "running:Precompiling"), steps(probe("precompile").progress()));
         assertEquals(List.of("done:Stopping JClaw", "done:Precompiling", "running:Building the web app"), steps(probe("spa").progress()));
+    }
+
+    @Test
+    void aSourceCheckoutWithNothingChangedReportsBothBuildsAsSkipped() throws Exception {
+        agedSourceCheckout();
+
+        assertEquals(List.of("done:Stopping JClaw", "skipped:Precompiling", "skipped:Building the web app",
+                "done:Starting JClaw (connecting channels)"), reportedAfterARestart());
+        assertEquals(List.of(), calls().stream().filter(c -> c.startsWith("npx ") || c.equals("play precompile")).toList());
+    }
+
+    @Test
+    void aSourceCheckoutWhoseJavaChangedReportsThePrecompileAsDoneAndTheWebAppAsSkipped() throws Exception {
+        agedSourceCheckout();
+        Files.setLastModifiedTime(Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n"), minutesAgo(60));
+
+        assertEquals(List.of("done:Stopping JClaw", "done:Precompiling", "skipped:Building the web app",
+                "done:Starting JClaw (connecting channels)"), reportedAfterARestart());
+        assertEquals(List.of("play precompile"), precompiles());
+    }
+
+    @Test
+    void aRestartThatFailsRightAfterASkippedBuildDoesNotBlameTheBuildThatPassed() throws Exception {
+        distInstall();
+        var run = harness(Map.of("STUB_FAKE_NARRATOR", "1"), false,
+                "restart_begin; restart_phase precompile Precompiling 'precompiling failed'; restart_skip spa 'Building the web app'; exit 3");
+        assertEquals(3, run.exit(), run.out());
+
+        assertEquals("failed", status().get("state").getAsString());
+        assertEquals("JClaw did not start", status().get("reason").getAsString());
+        assertEquals(List.of("done:Stopping JClaw", "done:Precompiling", "skipped:Building the web app"),
+                RestartNarrator.readProgress(statusFile(), 0).orElseThrow().steps().stream().map(s -> s.state() + ":" + s.label()).toList());
+    }
+
+    /** The steps JClaw reports once a restart has brought it back, as {@code state:label}; a skipped one takes no time. */
+    private List<String> reportedAfterARestart() throws Exception {
+        Files.writeString(home.resolve("server.pid"), oldJvm.pid() + "\n");
+        Files.deleteIfExists(tmp.resolve("calls.log"));
+        var run = restart(Map.of("JCLAW_AOT", "off", "STUB_FAKE_NARRATOR", "1"), false);
+        assertEquals(0, run.exit(), run.out());
+        var steps = RestartNarrator.readProgress(statusFile(), 0).orElseThrow().steps();
+        assertEquals(List.of(), steps.stream().filter(s -> s.state().equals("skipped") && s.seconds() != 0).toList());
+        return steps.stream().map(s -> s.state() + ":" + s.label()).toList();
     }
 
     @Test

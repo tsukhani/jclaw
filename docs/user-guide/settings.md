@@ -366,7 +366,7 @@ The page reconnects on its own: it waits for the backend to go down, then polls 
 
 - **Stopping JClaw**
 - **Installing Java** followed by the version being installed, for example **Installing Java 25.0.5**, only when a downloaded Java is waiting (see **Java runtime**)
-- **Precompiling** and **Building the web app**, only in a source checkout, and only when something changed
+- **Precompiling** and **Building the web app**, only in a source checkout. One that is not needed reads **(skipped, up to date)**.
 - **Rebuilding the startup cache**, only when the AOT cache has to be built again. This never appears on Windows, where there is no cache.
 - **Starting JClaw (connecting channels)…**, until JClaw answers
 
@@ -379,7 +379,7 @@ In a container, Restart stops the container, and the panel says it **starts agai
 Two details worth knowing:
 
 - **In dev mode** only the Play backend is restarted. The Nuxt dev server on port 3000 keeps running; bouncing it would kill the very server that rendered the page you clicked from.
-- **In a source checkout** a production restart may recompile Java sources and rebuild the SPA. Both steps are gated on staleness and skipped when nothing changed, so this is usually quick. Two timed restarts on a developer clone: **48 s** with both steps skipped, **58 s** with a full SPA rebuild; the SPA is worth about ten seconds, not minutes. A cold Java recompile is the step that can take substantially longer, and it was not exercised in either measurement. The panel errs long when sizing how long it waits for the backend to return (15 minutes for a source checkout), so a genuinely slow restart is still survivable.
+- **In a source checkout** a production restart may recompile Java sources and rebuild the SPA. Each step is skipped when nothing it builds from changed, so this is usually quick. On one Mac in December 2026, two restarts with nothing to build took about **7 s** each. Rebuilding the SPA added about 6 s, and recompiling the Java sources 24 s, or 47 s while the Mac was busy; a recompile can take a few minutes. The panel errs long when sizing how long it waits for the backend to return (15 minutes for a source checkout), so a genuinely slow restart is still survivable.
 
 The **AOT cache** switch below the button decides whether JClaw starts from a cache of the Java classes it loads. With the cache, a start is about a second faster. To build the cache, JClaw runs once: the first start after you switch it on, after an upgrade, or after Java or the JVM settings change starts and stops JClaw one extra time before the real start. The switch takes effect at the next start or restart. It does not change the instance that is running now.
 

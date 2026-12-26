@@ -77,7 +77,7 @@ public final class RestartNarrator {
     /**
      * One phase of the restart.
      *
-     * @param state   {@code done}, {@code running} or {@code failed}
+     * @param state   {@code done}, {@code running}, {@code failed}, or {@code skipped} for a build that was up to date
      * @param seconds how long it took, or has taken so far
      */
     public record Step(String id, String label, String state, long seconds) {}
@@ -344,6 +344,9 @@ public final class RestartNarrator {
     }
 
     private static Step step(Map<?, ?> phase, String state, long finishedAt, long nowSeconds) {
+        if (Boolean.TRUE.equals(phase.get("skipped"))) {
+            return new Step(text(phase, "id"), text(phase, "label"), "skipped", 0);
+        }
         long start = number(phase, "start");
         long end = number(phase, "end");
         // A phase still open when the restart failed is where it failed.

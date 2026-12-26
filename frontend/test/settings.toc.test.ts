@@ -139,7 +139,7 @@ describe('Settings page — TOC navigation + section swap', () => {
     registerEndpoint('/api/system/upgrade/status', () => null)
     registerEndpoint('/api/system/restart', () => ({
       available: true, unavailableReason: null, mode: 'PROD', backendOnly: false,
-      rebuildExpected: false, runningTasks: 0, activeSubagentRuns: 0,
+      mayRebuild: false, runningTasks: 0, activeSubagentRuns: 0,
     }))
     registerEndpoint('/api/system/java-runtime', () => ({
       kind: 'built-in', currentVersion: '25.0.5', vendor: 'Azul Systems, Inc.', latestVersion: '25.0.5',

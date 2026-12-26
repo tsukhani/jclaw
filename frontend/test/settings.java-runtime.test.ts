@@ -79,7 +79,7 @@ registerEndpoint('/api/system/restart', {
   method: 'POST',
   handler: () => {
     restartPosts += 1
-    return { status: 'ok', mode: 'PROD', backendOnly: false, rebuildExpected: false }
+    return { status: 'ok', mode: 'PROD', backendOnly: false, mayRebuild: false }
   },
 })
 
@@ -175,7 +175,7 @@ beforeEach(() => {
   cancels = 0
   restartPosts = 0
   restartPreflight = {
-    available: true, unavailableReason: null, mode: 'PROD', backendOnly: false, rebuildExpected: false,
+    available: true, unavailableReason: null, mode: 'PROD', backendOnly: false, mayRebuild: false,
     runningTasks: 0, activeSubagentRuns: 0, aotCacheEnabled: true, aotCacheStatus: null, aotCacheStatusAt: null,
   }
   document.body.innerHTML = ''

@@ -360,7 +360,7 @@ class RestartServiceTest extends UnitTest {
         // Prod is one JVM serving both API and SPA, so there is no second
         // process to spare — backendOnly is meaningless here and stays false.
         assertFalse(plan.backendOnly());
-        assertFalse(plan.rebuildExpected());
+        assertFalse(plan.mayRebuild());
     }
 
     @Test
@@ -415,12 +415,12 @@ class RestartServiceTest extends UnitTest {
         // A source tree pays precompile + SPA build on a prod restart (minutes);
         // a dist install boots straight from precompiled/ (seconds). The UI
         // words its warning off this flag, so the two must not be conflated.
-        assertTrue(RestartService.planFor("/src/jclaw.sh", false, true, 9000).rebuildExpected());
-        assertFalse(RestartService.planFor("/opt/jclaw.sh", false, false, 9000).rebuildExpected());
+        assertTrue(RestartService.planFor("/src/jclaw.sh", false, true, 9000).mayRebuild());
+        assertFalse(RestartService.planFor("/opt/jclaw.sh", false, false, 9000).mayRebuild());
 
         // Dev never rebuilds the SPA — Nuxt is untouched and Play recompiles
         // lazily on the next request.
-        assertFalse(RestartService.planFor("/src/jclaw.sh", true, true, 9000).rebuildExpected());
+        assertFalse(RestartService.planFor("/src/jclaw.sh", true, true, 9000).mayRebuild());
     }
 
     @Test

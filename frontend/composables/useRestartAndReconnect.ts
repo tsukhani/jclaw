@@ -9,7 +9,7 @@ export interface RestartPreflight {
   unavailableReason: string | null
   mode: string
   backendOnly: boolean
-  rebuildExpected: boolean
+  mayRebuild: boolean
   runningTasks: number
   activeSubagentRuns: number
   aotCacheEnabled: boolean
@@ -35,7 +35,7 @@ export function interruptionSummary(p: RestartPreflight): string {
 export interface RestartStep {
   id: string
   label: string
-  state: 'done' | 'running' | 'failed'
+  state: 'done' | 'running' | 'failed' | 'skipped'
   seconds: number | null
 }
 
@@ -105,7 +105,7 @@ export function useRestartAndReconnect() {
   }
 
   /** POST the restart, then follow it; the caller has already confirmed against `p`. */
-  async function restart(p: Pick<RestartPreflight, 'rebuildExpected'>) {
+  async function restart(p: Pick<RestartPreflight, 'mayRebuild'>) {
     steps.value = []
     phase.value = 'requesting'
     const res = await mutate('/api/system/restart', { method: 'POST' })
@@ -128,13 +128,13 @@ export function useRestartAndReconnect() {
    * match the dying JVM and reload before the restart began. Wait for it to go
    * down first, then for it to come back.
    */
-  function watchForReturn(p: Pick<RestartPreflight, 'rebuildExpected'>) {
+  function watchForReturn(p: Pick<RestartPreflight, 'mayRebuild'>) {
     phase.value = 'stopping'
     elapsed.value = 0
 
     // A source-checkout restart recompiles and may rebuild the SPA; the flat
     // budget that fits a dist restart would time out well before it finishes.
-    const startupBudget = p.rebuildExpected ? 900 : 180
+    const startupBudget = p.mayRebuild ? 900 : 180
     const shutdownBudget = 90
     let consecutiveUp = 0
     // This restart's steps reached the page, from the old JVM or the narrator.

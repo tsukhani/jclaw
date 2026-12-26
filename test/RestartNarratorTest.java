@@ -195,6 +195,24 @@ class RestartNarratorTest extends UnitTest {
     }
 
     @Test
+    void aSkippedPhaseReadsTheSameFromTheNarratorAndFromJClaw() throws Exception {
+        var progress = RestartNarrator.readProgress(writeStatus("""
+                {"startedAt":%d,"state":"running","reason":"","finishedAt":0,"phases":[
+                 {"id":"precompile","label":"Precompiling","start":%d,"end":%d,"skipped":true},
+                 {"id":"start","label":"Starting JClaw (connecting channels)","start":%d,"end":0}]}
+                """.formatted(NOW - 9, NOW - 3, NOW - 3, NOW - 3)), NOW).orElseThrow();
+
+        var served = """
+                {"source":"narrator","state":"running","failure":null,"steps":[
+                 {"id":"precompile","label":"Precompiling","state":"skipped","seconds":0},
+                 {"id":"start","label":"Starting JClaw (connecting channels)","state":"running","seconds":3}],"services":null}
+                """;
+        assertEquals(JsonParser.parseString(served), JsonParser.parseString(RestartNarrator.progressJson(progress)));
+        assertEquals(JsonParser.parseString(served), JsonParser.parseString(GSON.toJson(
+                new ApiSystemController.RestartProgress("narrator", progress.state(), null, progress.steps(), null))));
+    }
+
+    @Test
     void aTornReadServesTheLastWholeOne() throws Exception {
         var status = writeStatus("{\"startedAt\":%d,\"state\":\"running\",\"reason\":\"\",\"finishedAt\":0,\"phases\":[{\"id\":\"stop\",\"label\":\"Stopping JClaw\",\"start\":%d,\"end\":0}]}"
                 .formatted(NOW - 3, NOW - 3));

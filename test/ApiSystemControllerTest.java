@@ -137,6 +137,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         assertTrue(body.contains("\"available\":true"));
         assertTrue(body.contains("\"runningTasks\":0"));
         assertTrue(body.contains("\"activeSubagentRuns\":0"));
+        assertTrue(body.contains("\"mayRebuild\":" + RestartService.plan().mayRebuild()), body);
         // GET is a preflight; it must never hand off.
         assertEquals(0, spawned.size());
     }
@@ -156,6 +157,7 @@ class ApiSystemControllerTest extends FunctionalTest {
         var body = json(response);
         assertEquals("ok", body.get("status").getAsString());
         assertEquals(expectedNote(body.get("mode").getAsString(), false), body.get("note").getAsString());
+        assertEquals(RestartService.plan().mayRebuild(), body.get("mayRebuild").getAsBoolean());
         assertEquals(1, spawned.size());
         assertTrue(spawned.getFirst().command().contains("restart"));
         assertEquals(List.of("--backend-port", Play.configuration.getProperty("http.port")),
@@ -1112,9 +1114,17 @@ class ApiSystemControllerTest extends FunctionalTest {
                 : "JClaw stops within a few seconds, and the turn that asked for the restart ends with it";
         var back = stop + ". Once JClaw is back, the conversation that asked gets a notice that begins \"JClaw is back "
                 + "after the restart you asked for.\" and says when JClaw went down and came back";
-        return "DEV".equals(mode)
-                ? back + ". A dev-mode restart records no progress."
-                : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
+        var dev = "DEV".equals(mode);
+        if (!afterTurn) {
+            return dev
+                    ? back + ". A dev-mode restart records no progress."
+                    : back + " and how the restart went, which GET /api/system/restart/progress also reports.";
+        }
+        var noCheck = ". No turn of yours runs then, so never say you will check on the restart or report back: "
+                + "say the user can ask you how it went";
+        return dev
+                ? back + noCheck + ". A dev-mode restart records no progress."
+                : back + " and how the restart went" + noCheck + ", which GET /api/system/restart/progress then reports.";
     }
 
     /** What the next boot reads about each recorded hand-off. */

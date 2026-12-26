@@ -47,6 +47,9 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     @TempDir
     Path tmp;
 
+    /** The panel sizes its wait by this key; the test JVM runs in dev mode, whose plan is never a rebuild. */
+    private static final String MAY_REBUILD = "\"mayRebuild\":false";
+
     private final ArrayList<RestartService.Plan> spawned = new ArrayList<>();
 
     @BeforeEach
@@ -418,6 +421,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         var response = POST("/api/system/database/restore?id=jclaw-20260909T120000Z.zip", "application/json", "{}");
         assertEquals(202, response.status.intValue());
         assertTrue(getContent(response).contains("jclaw-20260909T120000Z.zip"));
+        assertTrue(getContent(response).contains(MAY_REBUILD), getContent(response));
         assertEquals(1, spawned.size());
         var command = spawned.getFirst().command();
         assertTrue(command.contains("restore"), () -> "command: " + command);
@@ -434,6 +438,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         login();
         var response = POST("/api/system/database/repair", "application/json", "{}");
         assertEquals(202, response.status.intValue());
+        assertTrue(getContent(response).contains(MAY_REBUILD), getContent(response));
         assertEquals(1, spawned.size());
         var command = spawned.getFirst().command();
         assertTrue(command.contains("repair"), () -> "command: " + command);
@@ -446,6 +451,7 @@ class ApiDatabaseControllerTest extends FunctionalTest {
         login();
         var response = POST("/api/system/database/compact", "application/json", "{}");
         assertEquals(202, response.status.intValue());
+        assertTrue(getContent(response).contains(MAY_REBUILD), getContent(response));
         assertEquals(1, spawned.size());
         var command = spawned.getFirst().command();
         assertTrue(command.contains("compact") && command.contains("--yes"), () -> "command: " + command);

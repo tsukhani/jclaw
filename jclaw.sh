@@ -3663,6 +3663,17 @@ restart_phase() {
     restart_status running
 }
 
+# restart_skip ID LABEL: a build a source checkout did not need, so the report tells it from one that never ran.
+restart_skip() {
+    local now
+    [[ -n "${RESTART_STATUS_FILE:-}" ]] || return 0
+    now=$(date +%s)
+    restart_phase_end "$now"
+    RESTART_PHASE_FAILS="JClaw did not start"
+    RESTART_DONE="${RESTART_DONE:+$RESTART_DONE,}{\"id\":\"$1\",\"label\":\"$2\",\"start\":$now,\"end\":$now,\"skipped\":true}"
+    restart_status running
+}
+
 restart_begin() {
     mkdir -p "$SCRIPT_DIR/logs"
     RESTART_STATUS_FILE="$SCRIPT_DIR/logs/restart-status.json"
@@ -3992,6 +4003,7 @@ do_start_prod() {
             fi
             mv build/precompile-started "$finished"
         else
+            restart_skip precompile "Precompiling"
             echo "==> Skipping precompile (precompiled/ is up to date)"
         fi
 
@@ -4105,6 +4117,7 @@ do_start_prod() {
             mkdir -p "$SCRIPT_DIR/build"
             if [[ -n "$spa_inputs" ]]; then printf '%s\n' "$spa_inputs" > "$spa_record"; else rm -f "$spa_record"; fi
         else
+            restart_skip spa "Building the web app"
             echo "==> Skipping the SPA build and frontend dependencies (public/spa is up to date)"
         fi
 

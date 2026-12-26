@@ -244,7 +244,7 @@ async function handOff(url: string, body: Record<string, string> | FormData, op:
   failure.value = null
   notice.value = null
   phase.value = 'requesting'
-  const res = await mutate<{ rebuildExpected?: boolean }>(url, { method: 'POST', body })
+  const res = await mutate<{ mayRebuild?: boolean }>(url, { method: 'POST', body })
   if (!res) {
     phase.value = 'idle'
     failure.value = mutationError.value
@@ -252,7 +252,7 @@ async function handOff(url: string, body: Record<string, string> | FormData, op:
       : `The ${op} request was rejected. The instance is still running.`
     return
   }
-  watchForReturn(Boolean(res.rebuildExpected))
+  watchForReturn(Boolean(res.mayRebuild))
 }
 
 /** True when /api/status answers at all; any throw is a "down". */
@@ -270,11 +270,11 @@ async function backendUp(): Promise<boolean> {
  * Two-phase reconnect, as Restart does: the backend stays up for a couple of seconds so
  * the 202 reaches us, so wait for it to go down before waiting for it to come back.
  */
-function watchForReturn(rebuildExpected: boolean) {
+function watchForReturn(mayRebuild: boolean) {
   phase.value = 'stopping'
   elapsed.value = 0
   // A repair reads the whole file twice, and a source checkout may recompile on the way back.
-  const startupBudget = rebuildExpected ? 1500 : 900
+  const startupBudget = mayRebuild ? 1500 : 900
   const shutdownBudget = 90
   let consecutiveUp = 0
   stopPolling()

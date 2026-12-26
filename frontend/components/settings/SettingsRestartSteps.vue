@@ -20,10 +20,10 @@ defineProps<{ steps: RestartStep[] }>()
         : step.state === 'running' ? 'text-fg-strong' : 'text-fg-muted',
       ]"
     >
-      <span>{{ step.label }}{{ step.state === 'running' ? '…' : '' }}</span>
+      <span>{{ step.label }}{{ step.state === 'running' ? '…' : step.state === 'skipped' ? ' (skipped, up to date)' : '' }}</span>
       <!-- A running count would be read out every second; a finished time is read once. -->
       <span
-        v-if="step.seconds !== null"
+        v-if="step.seconds !== null && step.state !== 'skipped'"
         class="shrink-0 font-mono tabular-nums"
         :aria-hidden="step.state === 'running' ? 'true' : undefined"
       >{{ step.seconds }}s</span>

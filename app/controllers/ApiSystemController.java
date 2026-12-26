@@ -54,7 +54,7 @@ public class ApiSystemController extends Controller {
      * @param mode               {@code "DEV"} or {@code "PROD"}
      * @param backendOnly        true when the Nuxt dev server will be spared
      *                           (dev mode); the browser keeps its connection
-     * @param rebuildExpected    true when the restart may recompile sources and
+     * @param mayRebuild         true when the restart may recompile sources and
      *                           rebuild the SPA — a source tree rather than a
      *                           packaged install. Coarse by design; see
      *                           {@link RestartService.Plan}
@@ -71,7 +71,7 @@ public class ApiSystemController extends Controller {
      *                           container and only its restart policy starts it again
      */
     public record RestartPreflight(boolean available, @Nullable String unavailableReason, String mode,
-                                   boolean backendOnly, boolean rebuildExpected,
+                                   boolean backendOnly, boolean mayRebuild,
                                    long runningTasks, int activeSubagentRuns,
                                    boolean aotCacheEnabled, @Nullable String aotCacheStatus,
                                    @Nullable String aotCacheStatusAt, boolean container) {}
@@ -92,7 +92,7 @@ public class ApiSystemController extends Controller {
 
         renderJSON(GSON.toJson(new RestartPreflight(
                 unavailable == null, unavailable, plan.mode(),
-                plan.backendOnly(), plan.rebuildExpected(),
+                plan.backendOnly(), plan.mayRebuild(),
                 TaskRun.count("status = ?1", TaskRun.Status.RUNNING),
                 SubagentRegistry.activeRunIds().size(),
                 aot.enabled(), aot.lastStatus(), aotAt == null ? null : aotAt.toString(),
@@ -161,7 +161,7 @@ public class ApiSystemController extends Controller {
         response.status = 202;
         ApiResponses.ok("mode", plan.mode(),
                 "backendOnly", plan.backendOnly(),
-                "rebuildExpected", plan.rebuildExpected(),
+                "mayRebuild", plan.mayRebuild(),
                 "note", plan.restartNote(caller != null));
     }
 
