@@ -31,7 +31,7 @@ Reject anything else with a clear message; do not guess. `/deploy` passes its ow
 
 Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out of step with `main` since the last `v*` tag (JF-504), such as one still In Progress that a commit names or one in Review that none does. It changes nothing, and exit 1 only means it listed something; exit 2, Jira or git not asked, is reported the same way. Keep its lines for the report: moving a listed ticket is its owner's or the operator's call, and a ticket left out of Review is one the release's `done` step will leave behind.
 
-Beside it, on the same terms, `node bin/land.mjs audit` lists each ticket's commit on `main` since that tag that landed without `bin/land.mjs`, without a review (JF-1492), with a review recorded again after its code changed (JF-1531), with a criterion unverified or, for a bug, without a failing run (JF-1493), with the reason given. It also lists every change on `main` that loosened a rule agents work under, with the date the operator approved it or "without an approval" (JF-1494). Keep its lines for the report too.
+Beside it, on the same terms, `node bin/land.mjs audit` lists each ticket's commit on `main` since that tag that landed without `bin/land.mjs`, without a review (JF-1492), with a review recorded again over code the one before did not cover (JF-1531), with a criterion unverified or, for a bug, without a failing run (JF-1493), with the reason given. It also lists every change on `main` that loosened a rule agents work under, with the date the operator approved it or "without an approval" (JF-1494). Keep its lines for the report too.
 
 **Write the release notes**
 

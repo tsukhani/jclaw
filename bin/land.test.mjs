@@ -236,6 +236,26 @@ test("a clean rebase keeps the review, and one that resolved a conflict does not
     match(refusal(await land("delta", BRANCH)), /^\+resolved$/m);
   }));
 
+test("a file main deleted, kept when the rebase conflicts over it, is a change that no review or approval covers",
+  () => inRepo(async ({ main, tree, git, commit, land }) => {
+    commit(main, "chore: a hook", { ".githooks/pre-push": "one\ntwo\n" });
+    git(tree, "rebase", "-q", "main");
+    commit(tree, "feat: x (JF-7)", { ".githooks/pre-push": "one\nTWO\n" });
+    await land("reviewed", BRANCH, "--by", "a reviewer");
+    const { ask } = answering("JF-7");
+    strictEqual((await land.with({ ask }, "approve", BRANCH)).code, 0);
+    git(main, "rm", "-q", ".githooks/pre-push");
+    git(main, "commit", "-q", "-m", "chore: no hook");
+    spawnSync("git", ["rebase", "main"], { cwd: tree });
+    git(tree, "add", ".githooks/pre-push");
+    git(tree, "-c", "core.editor=true", "rebase", "--continue");
+
+    match(refusal(await land("delta", BRANCH)), /^CONFLICT \(modify\/delete\): \.githooks\/pre-push deleted in /m);
+    match(refusal(await land("land", BRANCH)), /changed after the review by a reviewer/);
+    await land("reviewed", BRANCH, "--by", "a second look");
+    match(refusal(await land("land", BRANCH)), /changed after the operator approved it/);
+  }));
+
 test("a ticket no review covers lands only with a stated reason, which its record keeps",
   () => inRepo(async ({ tree, commit, land, head, landed }) => {
     const tip = commit(tree, "docs: x (JF-7)", { "note.md": "x" });
@@ -635,7 +655,8 @@ const inStack = (files, body) => inBug(async (repo) => {
   const { main, git, commit, land, evidence } = repo;
   const lower = join(repo.scratch, "lower");
   git(main, "worktree", "add", "-q", "-b", LOWER, lower);
-  const under = commit(lower, "feat: lower (JF-8)", files);
+  commit(lower, "feat: lower (JF-8)", { "l.txt": "" });
+  const under = commit(lower, "feat: lower, part 2 (JF-8)", files);
   await body({ ...repo, story: join(repo.scratch, "tree"), bug: repo.tree, lower, under,
     on: (tree) => git(tree, "reset", "-q", "--hard", under),
     // As a session lands it: main has gained another commit, so the lower branch is rebased, and then it is gone.
@@ -701,9 +722,9 @@ test("a change to a stacked branch after its review is refused once the lower ti
 });
 
 test("an approval and a failing run of a stacked branch outlive the lower ticket's landing",
-  () => inStack({ "test/ATest.java": "", "app.txt": "lower\n" }, async ({ main, bug, on, under, landLower, commit, git, land, landed, records }) => {
+  () => inStack({ "test/ATest.java": "", "app.txt": "api\n" }, async ({ main, bug, on, under, landLower, commit, git, land, landed, records }) => {
     on(bug);
-    commit(bug, "fix: upper (JF-9)", { ...GUARD, "test/ATest.java": "NEEDS_FIX", "app.txt": "lower, fixed\n" });
+    commit(bug, "fix: upper (JF-9)", { ...GUARD, "test/ATest.java": "NEEDS_API NEEDS_FIX", "app.txt": "api, fixed\n" });
     const { asked, ask } = answering("JF-9");
     strictEqual((await land("red", BUG)).lines[0], `JF-9: failing run recorded over ${under.slice(0, 9)}, the code from before the fix.`);
     strictEqual((await land.with({ ask }, "approve", BUG)).code, 0);
@@ -725,8 +746,9 @@ test("a branch that still holds another ticket's commits does not land, reviewed
     commit(story, "feat: upper (JF-7)", { "m.txt": "" });
     const base = head();
     await land("reviewed", BRANCH, "--by", "a reviewer");
-    const expected = `${BRANCH} is stacked on JF-8: main lacks ${under.slice(0, 9)} "feat: lower (JF-8)", which it holds. Once JF-8 `
-      + `has landed, run git rebase main in ${story}. If that commit is JF-7's own, name JF-7 in its subject.`;
+    const expected = `${BRANCH} is stacked on JF-8: it holds commits of JF-8's that main lacks. Once JF-8 has landed, run git `
+      + `rebase --onto main ${under.slice(0, 9)} in ${story}, which leaves them out. If ${under.slice(0, 9)} "feat: lower, part 2 (JF-8)" `
+      + "is JF-7's own work, name JF-7 in its subject first: that rebase would drop it.";
     strictEqual(refusal(await land("land", BRANCH)), expected);
     strictEqual(refusal(await land("land", BRANCH, "--unreviewed", "a test")), expected);
     // The rule JF-8 changes is JF-8's to have approved.
@@ -735,15 +757,61 @@ test("a branch that still holds another ticket's commits does not land, reviewed
     deepStrictEqual(calls(), []);
   }));
 
-test("a branch is not stacked on an empty one made from it, nor on a ticket that has no branch",
-  () => inRepo(async ({ main, scratch, tree, git, commit, land }) => {
-    commit(tree, "feat: x (JF-7)", { "n.txt": "1\n" });
-    git(main, "worktree", "add", "-q", "-b", LOWER, join(scratch, "upper"), BRANCH);
-    strictEqual(refusal(await land("reviewed", LOWER, "--by", "a reviewer")), `${LOWER} holds nothing of its own above JF-7's commits, by their subjects.`);
-    commit(tree, "feat: a sub-task's part (JF-70)", { "n.txt": "2\n" });
-    commit(tree, "feat: y (JF-7)", { "n.txt": "3\n" });
-    strictEqual((await land("reviewed", BRANCH, "--by", "a reviewer")).code, 0);
+test("a lower ticket amended before it landed leaves nothing of its first version on the branch above it",
+  () => inStack({ "n.txt": "1\n", "rejected.txt": "" }, async ({ main, story, lower, on, landLower, commit, git, land }) => {
+    on(story);
+    commit(story, "feat: upper (JF-7)", { "n.txt": "1\n2\n" });
+    await land("reviewed", BRANCH, "--by", "a reviewer");
+    git(lower, "rm", "-q", "rejected.txt");
+    git(lower, "commit", "-q", "--amend", "--no-edit");
+    await landLower();
+    const [, onto] = /run git (rebase --onto main [0-9a-f]+) in /.exec(refusal(await land("land", BRANCH)));
+    git(story, ...onto.split(" "));
+    const { code, lines } = await land("land", BRANCH);
+    strictEqual(code, 0, lines.join("\n"));
+    strictEqual(existsSync(join(main, "rejected.txt")), false);
+    strictEqual(readFileSync(join(main, "n.txt"), "utf8"), "1\n2\n");
+  }));
+
+test("a branch is not stacked on an empty one made from it", () => inRepo(async ({ main, scratch, tree, git, commit, land }) => {
+  const tip = commit(tree, "feat: x (JF-7)", { "n.txt": "1\n" });
+  git(main, "worktree", "add", "-q", "-b", LOWER, join(scratch, "upper"), BRANCH);
+  strictEqual(refusal(await land("reviewed", LOWER, "--by", "a reviewer")), `${LOWER} holds nothing of its own above JF-7's commits. `
+    + `If ${tip.slice(0, 9)} "feat: x (JF-7)" is JF-8's own work, name JF-8 in its subject.`);
+  commit(tree, "feat: y (JF-7)", { "n.txt": "2\n" });
+  strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+}));
+
+test("a commit at the foot of a branch is another ticket's only when that ticket has a branch or a landing",
+  () => inRepo(async ({ main, tree, git, commit, land }) => {
+    const foot = commit(tree, "feat: a sub-task's part (JF-70)", { "n.txt": "1\n" });
+    const tip = commit(tree, "feat: x (JF-7)", { "n.txt": "2\n" }).slice(0, 9);
+    const reviewed = async () => (await land("reviewed", BRANCH, "--by", "a reviewer")).lines[0];
+    strictEqual(await reviewed(), `JF-7: review by a reviewer recorded for ${tip}.`);
+    git(main, "branch", "story/JF-70", foot);
+    strictEqual(await reviewed(), `JF-7: review by a reviewer recorded for ${tip}, above JF-70's commits.`);
+    // Without the branch the same commit is reviewed from further down, which the last review did not cover.
+    git(main, "branch", "-D", "story/JF-70");
+    match((await land("reviewed", BRANCH, "--by", "a reviewer")).lines[1], /did not cover all of this code/);
+  }));
+
+test("another ticket's commits merged in among a branch's own are covered by its review and land with it",
+  () => inStack({ "n.txt": "1\n" }, async ({ story, git, commit, land, head }) => {
+    commit(story, "feat: x (JF-7)", { "m.txt": "" });
+    git(story, "merge", "-q", "--no-ff", "-m", "Merge the lower ticket's work", LOWER);
+    const tip = git(story, "rev-parse", "HEAD");
+    strictEqual((await land("reviewed", BRANCH, "--by", "a reviewer")).lines[0], `JF-7: review by a reviewer recorded for ${tip.slice(0, 9)}.`);
     strictEqual((await land("land", BRANCH)).code, 0);
+    strictEqual(head(), tip);
+  }));
+
+test("a failing run that began above the fix, since its commit names another ticket, says so",
+  () => inBug(async ({ main, tree, git, commit, land }) => {
+    git(main, "branch", LOWER);
+    const fix = commit(tree, "fix: what JF-8 broke", { "app.txt": "fixed\n" });
+    commit(tree, "test: it (JF-9)", { "test/ATest.java": "NEEDS_FIX" });
+    strictEqual(refusal(await land("red", BUG)), "no test fails over the code from before the fix, so none shows the bug: ATest passed. "
+      + `If ${fix.slice(0, 9)} "fix: what JF-8 broke" is JF-9's own work, name JF-9 in its subject: the run began above it.`);
   }));
 
 test("a commit that names only another ticket is refused at the foot of a branch, and lands with the ticket's own beneath it",
@@ -755,7 +823,7 @@ test("a commit that names only another ticket is refused at the foot of a branch
     commit(`${tree}-8`, "feat: another way (JF-8)", { "m.txt": "" });
     evidence("JF-8");
     match(refusal(await land("land", LOWER, "--unreviewed", "a test")),
-      /^story\/JF-8 is stacked on JF-7: main lacks [0-9a-f]{9} "Revert "feat: x \(JF-7\)"", which it holds\./);
+      /^story\/JF-8 is stacked on JF-7: .* If [0-9a-f]{9} "Revert "feat: x \(JF-7\)"" is JF-8's own work, name JF-8 in its subject first/);
 
     git(`${tree}-8`, "reset", "-q", "--hard", "main");
     commit(`${tree}-8`, "feat: another way (JF-8)", { "m.txt": "" });
@@ -774,7 +842,7 @@ test("a review recorded over changed code keeps those before it, which the landi
     const second = commit(tree, "fix: y (JF-7)", { "n.txt": "1\n" });
     deepStrictEqual(await land("reviewed", BRANCH, "--by", "Bo"), { code: 0, lines: [
       `JF-7: review by Bo recorded for ${short(second)}.`,
-      `The code differs from what Ann reviewed as ${short(first)}: the landing's record keeps that review too, and audit lists it.`] });
+      `The last review, by Ann of ${short(first)}, did not cover all of this code: the landing's record keeps it too, and audit lists it.`] });
     deepStrictEqual((await land("reviewed", BRANCH, "--by", "Bo again")).lines, [`JF-7: review by Bo again recorded for ${short(second)}.`]);
     const third = commit(tree, "fix: z (JF-7)", { "n.txt": "2\n" });
     await land("reviewed", BRANCH, "--by", "Cy");
@@ -784,11 +852,11 @@ test("a review recorded over changed code keeps those before it, which the landi
     deepStrictEqual(review.replaced.map(({ by, tip }) => [by, tip]), [["Ann", first], ["Bo again", second]]);
     strictEqual(review.replaced.some((r) => Number.isNaN(Date.parse(r.at))), false);
     const day = at.slice(0, 10);
-    const reviewed = `Reviewed by Cy. The code changed after earlier reviews: ${short(first)} by Ann on ${day}, `
+    const reviewed = `Reviewed by Cy. Earlier reviews did not cover all of the code: ${short(first)} by Ann on ${day}, `
       + `${short(second)} by Bo again on ${day}.`;
     strictEqual(lines[1], reviewed);
     strictEqual((await land("show", "JF-7")).lines[0], `Landed on main at ${third}. ${reviewed}`);
-    deepStrictEqual(await land("audit"), { code: 1, lines: ["JF-7's code changed after a review, which was then recorded again: "
+    deepStrictEqual(await land("audit"), { code: 1, lines: ["JF-7's review was recorded again over code the one before did not cover: "
       + `${short(first)} by Ann, ${short(second)} by Bo again, ${short(third)} by Cy`] });
   }));
 
@@ -803,6 +871,28 @@ test("a review recorded again over the same code, rebased or not, leaves nothing
     strictEqual((await land("land", BRANCH)).code, 0);
     strictEqual("replaced" in landed()[0].review, false);
     strictEqual((await land("audit")).code, 0);
+  }));
+
+test("a review of a stacked branch does not cover the lower commits once they are renamed as its own",
+  () => inStack({ "n.txt": "1\n" }, async ({ story, on, commit, git, land, records }) => {
+    on(story);
+    const first = commit(story, "feat: upper (JF-7)", { "n.txt": "2\n" });
+    await land("reviewed", BRANCH, "--by", "Ann");
+    git(story, "reset", "-q", "--soft", "main");
+    git(story, "commit", "-q", "-m", "feat: all of it (JF-7)");
+    match(refusal(await land("land", BRANCH)), /changed after the review by Ann/);
+    await land("reviewed", BRANCH, "--by", "Bo");
+    const { replaced } = JSON.parse(readFileSync(join(records, "reviews", "JF-7.json"), "utf8"));
+    deepStrictEqual(replaced.map((r) => [r.by, r.tip]), [["Ann", first]]);
+  }));
+
+test("a stacked review recorded from main, as before JF-1531, covers the same commit recorded again",
+  () => inStack({ "n.txt": "1\n" }, async ({ story, on, commit, land, records, write, head }) => {
+    on(story);
+    const tip = commit(story, "feat: upper (JF-7)", { "n.txt": "2\n" });
+    write(records, "reviews/JF-7.json", JSON.stringify({ key: "JF-7", branch: BRANCH, by: "Ann", tip, base: head(), at: "2026-12-26T00:00:00.000Z" }));
+    strictEqual((await land("reviewed", BRANCH, "--by", "Bo")).lines.length, 1);
+    strictEqual("replaced" in JSON.parse(readFileSync(join(records, "reviews", "JF-7.json"), "utf8")), false);
   }));
 
 test("a review whose commit git no longer holds can be replaced, and counts as one of other code",
