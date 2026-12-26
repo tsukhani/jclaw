@@ -13,7 +13,7 @@
 //   node bin/land.mjs show <KEY>
 //   node bin/land.mjs audit [<from>]
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -112,7 +112,12 @@ function requireClean(ticket) {
 const recordFile = (repo, kind, key) => join(repo.records, kind, `${key}.json`);
 
 function readJson(path) {
-  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 function writeJson(path, value) {
@@ -361,13 +366,46 @@ function busyWith(env) {
   })?.[0];
 }
 
-async function waitForQuiet(ctx) {
+async function waitWhile(ctx, busyNow) {
   const until = Date.now() + ctx.waitMs;
-  for (let said = null, busy; (busy = busyWith(ctx.env)); said = busy) {
+  for (let said = null, busy; (busy = busyNow()); said = busy) {
     if (Date.now() >= until) fail(`${busy} is still running, so the tests were not started. Try again once it ends.`);
     if (busy !== said) ctx.say(`waiting for ${busy} to end`);
     await sleep(ctx.pollMs);
   }
+}
+
+const waitForQuiet = (ctx) => waitWhile(ctx, () => busyWith(ctx.env));
+
+function startOf(env, pid) {
+  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...env, LC_ALL: "C", TZ: "UTC" } });
+  if (r.error) fail(`ps could not run: ${r.error.message}`);
+  return r.stdout.trim();
+}
+
+/**
+ * Takes this landing's turn, or says whose landing holds it. It saves the tests of a landing that another would make
+ * worthless by moving main, and is no safeguard: that is the check of main after the tests.
+ */
+function takeTurn(ctx, repo, key) {
+  const file = join(repo.records, "turn.json");
+  const held = readJson(file);
+  // The system gives a process number out again, so the start time tells whether this is still the landing.
+  if (held && startOf(ctx.env, held.pid) === held.started) return `${held.key}'s landing (process ${held.pid}, ${file})`;
+  if (held) rmSync(file, { force: true });
+  const draft = `${file}.${process.pid}`;
+  try {
+    writeJson(draft, { key, pid: process.pid, started: startOf(ctx.env, process.pid) });
+    // A link appears whole and only where there is none, so no one reads half a turn and only one landing gets it.
+    linkSync(draft, file);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    return takeTurn(ctx, repo, key);
+  } finally {
+    rmSync(draft, { force: true });
+  }
+  ctx.giveBack = () => rmSync(file, { force: true });
+  return undefined;
 }
 
 // ─── The evidence for each acceptance criterion ───
@@ -666,7 +704,13 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
     [...named, ...criteria.flatMap((c) => c.tests).map((reference) => testNamed(reference).name), ...showedTheBug]);
 
+  const requireSameMain = (since) => {
+    if (git(repo.main, "rev-parse", MAIN) !== main) refuse(`main moved while ${since}: run git rebase main in ${ticket.worktree} and land again.`);
+  };
+  await waitWhile(ctx, () => takeTurn(ctx, repo, ticket.key));
+  requireSameMain("this waited");
   await waitForQuiet(ctx);
+  requireSameMain("this waited");
   const checks = ["check", "check-arch"];
   const check = (name) => {
     const step = runStep(ctx, ticket, name, ticket.worktree, "./jclaw.sh", [name]);
@@ -682,7 +726,7 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
 
   requireClean(ticket);
   if (git(ticket.worktree, "rev-parse", "HEAD") !== ticket.tip) refuse(`${branch} moved while its tests ran: land it again.`);
-  if (git(repo.main, "rev-parse", MAIN) !== main) refuse("main moved while the tests ran: rebase onto it and land again.");
+  requireSameMain("the tests ran");
   // Another session may have switched the main checkout's branch since, and the fast-forward moves whichever is out.
   mainIsFree();
   const commits = linesOf(git(repo.main, "rev-list", `${main}..${ticket.tip}`));
@@ -835,6 +879,8 @@ export async function run(args, { cwd, env = process.env, say = () => {}, ask, s
   } catch (error) {
     if (error instanceof Stop) return { code: error.code, lines: [error.message] };
     throw error;
+  } finally {
+    ctx.giveBack?.();
   }
 }
 

@@ -518,7 +518,8 @@ that lands, so "tested" is never the word of the agent that wrote the code. In t
   goes on and the record says the criteria were not compared;
 - refuses a change to the rules agents work under that the operator has not approved, listing each file with the reason
   it counts;
-- waits up to 30 minutes for a full suite or `/deploy`'s pre-push hook to end;
+- waits up to 30 minutes for another ticket's landing to end, and then as long for a full suite or `/deploy`'s pre-push
+  hook. If `main` moved meanwhile, it refuses before it runs anything (JF-1539);
 - runs `./jclaw.sh check`, then every `test/*Test.java`, `frontend/test/` and `*.test.mjs` test file the branch
   changes and every one `--tests` or the evidence names (a Java class by its name), then `./jclaw.sh check-arch`. It
   reads each test's own JUnit report, so a class that did not run is refused rather than taken as green. A class whose
@@ -540,6 +541,11 @@ the commits new hashes, so the command printed before would still drop it.
 ticket's commits taken over, keeps that last one: who, which commit and when. The landing's record, `show` and `audit`
 name them all, so `git range-diff` can show what changed while git still holds the earlier commit. Recorded again over
 the same code, it replaces the last one without a trace.
+
+**One landing at a time** (JF-1539): a landing holds `turn.json` beside the records, which names its ticket, process and
+start time, and gives it up however it ends. The next one takes over a turn whose process is gone, so a killed landing
+holds nothing up. The turn saves a run that another landing would waste. What keeps an untested commit off `main` is the
+check, after the tests, that `main` has not moved, since a commit can reach it without this script.
 
 A deleted test file is not run, nor is an abstract base class. Name the tests that cover the changed code with
 `--tests`: it cannot tell which those are.

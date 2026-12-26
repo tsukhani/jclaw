@@ -3,7 +3,7 @@
 // pnpm and pgrep are stand-ins that report what the branch's own test files tell them to.
 
 import { deepStrictEqual, match, strictEqual } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -378,6 +378,88 @@ test("the tests wait for a full suite and for the pre-push hook, not for a narro
     strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
     deepStrictEqual(said.slice(0, 2), ["waiting for a full test suite to end", "waiting for /deploy's pre-push hook to end"]);
   }));
+
+const startOf = (pid) => spawnSync("ps", ["-o", "lstart=", "-p", String(pid)],
+  { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).stdout.trim();
+const turnOf = (pid, started = startOf(pid)) => JSON.stringify({ key: "JF-9", pid, started });
+
+test("of two landings started at once one lands, and the other waits for it and is told to rebase before anything of its own runs",
+  () => inRepo(async ({ main, scratch, records, tree, git, commit, land, evidence, calls, said, head }) => {
+    const other = join(scratch, "other");
+    git(main, "worktree", "add", "-q", "-b", "story/JF-8", other);
+    evidence("JF-8");
+    const tips = { "JF-7": commit(tree, "feat: x (JF-7)", { "m.txt": "" }), "JF-8": commit(other, "feat: y (JF-8)", { "n.txt": "" }) };
+    // Holds whichever is first at its own wait for a full suite, long enough for the other to come up to it.
+    writeFileSync(join(scratch, "busy"), "1 java -jar /r/gradle/wrapper/gradle-wrapper.jar test --rerun\n".repeat(20));
+
+    const results = await Promise.all([BRANCH, "story/JF-8"].map((branch) => land("land", branch, "--unreviewed", "a test")));
+
+    const [first, second, worktree] = head() === tips["JF-7"] ? [...results, other] : [...results.reverse(), tree];
+    strictEqual(first.code, 0, first.lines.join("\n"));
+    deepStrictEqual(second, { code: 1, lines: [`main moved while this waited: run git rebase main in ${worktree} and land again.`] });
+    deepStrictEqual(calls(), ["jclaw.sh check", "jclaw.sh check-arch"]);
+    const winner = worktree === other ? "JF-7" : "JF-8";
+    strictEqual(said.includes(`waiting for ${winner}'s landing (process ${process.pid}, ${join(records, "turn.json")}) to end`), true, said.join("\n"));
+    strictEqual(existsSync(join(records, "turn.json")), false);
+  }));
+
+test("a landing goes on once the one it waits for ends without landing, whether that gave its turn back or was killed", async (t) => {
+  for (const [name, end] of [["gave it back", ({ file }) => rmSync(file)], ["was killed", ({ holder }) => process.kill(holder.pid, "SIGKILL")]]) {
+    await t.test(name, () => inRepo(async ({ records, tree, commit, land, write, head }) => {
+      const tip = commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+      const holder = spawn("sleep", ["60"]);
+      const file = join(records, "turn.json");
+      write(records, "turn.json", turnOf(holder.pid));
+      const said = [];
+      const say = (line) => {
+        said.push(line);
+        if (line.startsWith("waiting for JF-9's landing")) end({ file, holder });
+      };
+      try {
+        const { code, lines } = await land.with({ say }, "land", BRANCH, "--unreviewed", "a test");
+        strictEqual(code, 0, lines.join("\n"));
+      } finally {
+        holder.kill("SIGKILL");
+      }
+      deepStrictEqual(said.slice(0, 2), [`waiting for JF-9's landing (process ${holder.pid}, ${file}) to end`, "check: ./jclaw.sh check"]);
+      strictEqual(head(), tip);
+    }));
+  }
+});
+
+test("a landing gives up on another that stays, having run nothing, and leaves it its turn",
+  () => inRepo(async ({ records, tree, commit, land, limits, write, calls }) => {
+    commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+    const file = join(records, "turn.json");
+    write(records, "turn.json", turnOf(process.pid));
+    limits.waitMs = 20;
+    deepStrictEqual(await land("land", BRANCH, "--unreviewed", "a test"), { code: 2, lines: [
+      `JF-9's landing (process ${process.pid}, ${file}) is still running, so the tests were not started. Try again once it ends.`] });
+    deepStrictEqual(calls(), []);
+    strictEqual(readFileSync(file, "utf8"), turnOf(process.pid));
+  }));
+
+test("a turn left by a process that is gone, or whose number another has now, is taken over at once", async (t) => {
+  for (const [name, left] of [["gone", () => turnOf(spawnSync("true").pid, "Fri Dec 25 00:00:00 2026")],
+    ["another has its number", () => turnOf(process.pid, "Fri Dec 25 00:00:00 2026")]]) {
+    await t.test(name, () => inRepo(async ({ records, tree, commit, land, write, said }) => {
+      commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+      write(records, "turn.json", left());
+      strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+      strictEqual(said[0], "check: ./jclaw.sh check");
+    }));
+  }
+});
+
+test("a landing gives its turn back however it ends", async (t) => {
+  for (const [name, text, code] of [["landed", "", 0], ["a failed test", "FAILS", 1], ["main moved", "MOVES_MAIN", 1]]) {
+    await t.test(name, () => inRepo(async ({ records, tree, commit, land }) => {
+      commit(tree, "feat: x (JF-7)", { "test/ATest.java": text });
+      strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, code);
+      deepStrictEqual(readdirSync(records).filter((f) => f.startsWith("turn")), []);
+    }));
+  }
+});
 
 test("a narrowed run in another checkout holds nothing up", () => inRepo(async ({ scratch, tree, commit, land, said, env }) => {
   commit(tree, "feat: x (JF-7)", { "note.md": "x" });
