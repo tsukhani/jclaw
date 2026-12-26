@@ -126,6 +126,13 @@ class RestartProgressScriptTest extends UnitTest {
                 precompile)
                     # As playPrecompile does: the narrator keeps serving with its class files gone.
                     rm -rf precompiled; mkdir -p precompiled/java
+                    [ -n "${STUB_PRECOMPILE_EDITS:-}" ] && echo edited > "$STUB_PRECOMPILE_EDITS"
+                    [ -n "${STUB_PRECOMPILE_FAILS:-}" ] && exit 1
+                    # Gradle 9.9.4's client, when `gradle --stop` from elsewhere stops the daemon running the build.
+                    if [ "$(grep -cx 'play precompile' "$STUB_CALLS")" -le "${STUB_PRECOMPILE_DAEMON_STOPS:-0}" ]; then
+                        echo "Gradle build daemon has been stopped: stop command received" >&2
+                        exit 1
+                    fi
                     probe precompile ;;
                 aot-gen)
                     probe aot
@@ -163,6 +170,9 @@ class RestartProgressScriptTest extends UnitTest {
             """;
 
     private static final String SECRET = "a-test-application-secret";
+
+    /** jclaw.sh's record of the last precompile that finished. */
+    private static final String FINISHED = "precompiled/.finished";
 
     @TempDir Path tmp;
 
@@ -335,22 +345,100 @@ class RestartProgressScriptTest extends UnitTest {
     }
 
     @Test
+    void aPrecompiledTreeWithNoRecordOfAFinishedPrecompileIsPrecompiledAgain() throws Exception {
+        agedSourceCheckout();
+        // What a precompile cut short leaves (JF-1522): no record, and a partial tree newer than every source.
+        Files.deleteIfExists(home.resolve(FINISHED));
+        Files.setLastModifiedTime(home.resolve("precompiled/java"), FileTime.fromMillis(System.currentTimeMillis()));
+
+        var run = start();
+        assertTrue(run.out().lines().toList().contains(
+                "==> Precompiling backend (precompiled/ has no record of a finished precompile)..."), run.out());
+        assertEquals(List.of("play precompile"), precompiles());
+        assertTrue(Files.exists(home.resolve(FINISHED)), "the precompile that finished is recorded");
+    }
+
+    @Test
+    void aPrecompileThatFailsLeavesNoRecordAndTheNextStartPrecompiles() throws Exception {
+        agedSourceCheckout();
+        Files.setLastModifiedTime(Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n"), minutesAgo(60));
+
+        Files.deleteIfExists(tmp.resolve("calls.log"));
+        var failed = harness(Map.of("JCLAW_AOT", "off", "STUB_FAKE_NARRATOR", "1", "STUB_PRECOMPILE_FAILS", "1"), false, "do_start_prod");
+        assertNotEquals(0, failed.exit(), failed.out());
+        assertEquals(List.of("play precompile"), precompiles());
+        assertFalse(Files.exists(home.resolve(FINISHED)), "a precompile that failed leaves no record");
+
+        var next = start();
+        assertTrue(next.out().lines().toList().contains(
+                "==> Precompiling backend (precompiled/ has no record of a finished precompile)..."), next.out());
+        assertEquals(List.of("play precompile"), precompiles());
+        assertTrue(Files.exists(home.resolve(FINISHED)), "the precompile that finished is recorded");
+    }
+
+    @Test
+    void aPrecompileWhoseGradleDaemonIsStoppedRunsOnceMoreAndTheStartGoesOn() throws Exception {
+        agedSourceCheckout();
+        Files.setLastModifiedTime(Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n"), minutesAgo(60));
+        Files.writeString(home.resolve("server.pid"), oldJvm.pid() + "\n");
+        Files.deleteIfExists(tmp.resolve("calls.log"));
+
+        var run = restart(Map.of("JCLAW_AOT", "off", "STUB_FAKE_NARRATOR", "1", "STUB_PRECOMPILE_DAEMON_STOPS", "1"), false);
+        assertEquals(0, run.exit(), run.out());
+        assertTrue(run.out().lines().toList().contains(
+                "==> The Gradle daemon stopped during the precompile; precompiling again..."), run.out());
+        assertEquals(List.of("play precompile", "play precompile"), precompiles());
+        assertEquals("done", status().get("state").getAsString());
+        assertTrue(Files.exists(home.resolve(FINISHED)), "the precompile that finished is recorded");
+    }
+
+    @Test
+    void aDaemonStoppedAgainOnTheSecondPrecompileFailsTheRestart() throws Exception {
+        agedSourceCheckout();
+        Files.setLastModifiedTime(Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n"), minutesAgo(60));
+        Files.writeString(home.resolve("server.pid"), oldJvm.pid() + "\n");
+        Files.deleteIfExists(tmp.resolve("calls.log"));
+
+        var run = restart(Map.of("JCLAW_AOT", "off", "STUB_FAKE_NARRATOR", "1", "STUB_PRECOMPILE_DAEMON_STOPS", "2"), false);
+        assertNotEquals(0, run.exit(), run.out());
+        assertEquals(List.of("play precompile", "play precompile"), precompiles());
+        assertEquals("precompiling failed", status().get("reason").getAsString());
+        assertFalse(Files.exists(home.resolve(FINISHED)), "a precompile that failed leaves no record");
+    }
+
+    @Test
+    void aSourceEditedWhileThePrecompileRunsIsPrecompiledAtTheNextStart() throws Exception {
+        agedSourceCheckout();
+        Files.setLastModifiedTime(Files.writeString(home.resolve("app/Changed.java"), "class Changed {}\n"), minutesAgo(60));
+
+        Files.deleteIfExists(tmp.resolve("calls.log"));
+        var editing = harness(Map.of("JCLAW_AOT", "off", "STUB_FAKE_NARRATOR", "1",
+                "STUB_PRECOMPILE_EDITS", home.resolve("app/Edited.java").toString()), false, "do_start_prod");
+        assertEquals(0, editing.exit(), editing.out());
+        assertEquals(List.of("play precompile"), precompiles());
+
+        var next = start();
+        assertTrue(next.out().lines().toList().contains("==> Precompiling backend (app is newer than precompiled/)..."), next.out());
+        assertEquals(List.of("play precompile"), precompiles());
+    }
+
+    @Test
     void aLockfileNewerThanThePrecompiledClassesPrecompilesAgain() throws Exception {
         builtSourceCheckout();
         assertTrue(start().out().lines().toList().contains("==> Skipping precompile (precompiled/ is up to date)"));
-        var compiled = Files.getLastModifiedTime(home.resolve("precompiled/java")).toMillis();
+        var compiled = Files.getLastModifiedTime(home.resolve(FINISHED)).toMillis();
         var lock = Files.writeString(home.resolve("gradle.lockfile"), "x:y:1=runtimeClasspath\n");
         Files.setLastModifiedTime(lock, FileTime.fromMillis(compiled - 2_000));
 
         var older = start();
         assertTrue(older.out().lines().toList().contains("==> Skipping precompile (precompiled/ is up to date)"), older.out());
-        assertEquals(List.of(), calls().stream().filter(c -> c.equals("play precompile")).toList());
+        assertEquals(List.of(), precompiles());
 
         Files.setLastModifiedTime(lock, FileTime.fromMillis(compiled + 2_000));
         var newer = start();
         assertTrue(newer.out().lines().toList().contains(
                 "==> Precompiling backend (gradle.lockfile is newer than precompiled/)..."), newer.out());
-        assertEquals(List.of("play precompile"), calls().stream().filter(c -> c.equals("play precompile")).toList());
+        assertEquals(List.of("play precompile"), precompiles());
     }
 
     @Test
@@ -773,6 +861,23 @@ class RestartProgressScriptTest extends UnitTest {
         git("add", "frontend");
         Files.delete(home.resolve("server.pid"));
         assertTheWebAppIsRebuiltBecause("no record of the sources public/spa was built from");
+    }
+
+    /** A built source checkout whose sources and precompiled classes are two hours old, so a start skips the precompile. */
+    private void agedSourceCheckout() throws Exception {
+        builtSourceCheckout();
+        for (var path : List.of("app", "precompiled/java", FINISHED)) {
+            if (Files.exists(home.resolve(path))) Files.setLastModifiedTime(home.resolve(path), minutesAgo(120));
+        }
+        assertTrue(start().out().lines().toList().contains("==> Skipping precompile (precompiled/ is up to date)"));
+    }
+
+    private static FileTime minutesAgo(int minutes) {
+        return FileTime.fromMillis(System.currentTimeMillis() - minutes * 60_000L);
+    }
+
+    private List<String> precompiles() throws IOException {
+        return calls().stream().filter(c -> c.equals("play precompile")).toList();
     }
 
     private void git(String... args) throws Exception {

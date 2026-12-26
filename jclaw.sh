@@ -3954,16 +3954,22 @@ do_start_prod() {
         # templates), and build.gradle.kts and gradle.lockfile (what the
         # classes compiled against: a lock rewrite for one transitive
         # changes the jars and leaves build.gradle.kts alone). The
-        # threshold is precompiled/java's mtime —
-        # playPrecompile deletes precompiled/ before writing it — and
-        # -print -quit stops at the first match so a clean tree costs
-        # milliseconds.
+        # threshold is when the last precompile that finished began,
+        # kept as the mtime of precompiled/.finished, which only a
+        # precompile that exits 0 writes: playPrecompile deletes
+        # precompiled/ first, so one cut short leaves a partial tree
+        # newer than every source (JF-1522), and a source edited while
+        # it ran is newer than the record. -print -quit stops at the
+        # first match so a clean tree costs milliseconds.
+        local finished=precompiled/.finished
         local precompile_trigger=""
         if [[ ! -d precompiled/java ]]; then
             precompile_trigger="precompiled/ is missing"
+        elif [[ ! -f "$finished" ]]; then
+            precompile_trigger="precompiled/ has no record of a finished precompile"
         else
             precompile_trigger=$(find app conf/routes .play-version build.gradle.kts gradle.lockfile \
-                -newer precompiled/java -print -quit 2>/dev/null || true)
+                -newer "$finished" -print -quit 2>/dev/null || true)
             if [[ -n "$precompile_trigger" ]]; then
                 precompile_trigger="$precompile_trigger is newer than precompiled/"
             fi
@@ -3971,7 +3977,20 @@ do_start_prod() {
         if [[ -n "$precompile_trigger" ]]; then
             restart_phase precompile "Precompiling" "precompiling failed"
             echo "==> Precompiling backend (${precompile_trigger})..."
-            play precompile
+            rm -f "$finished"
+            mkdir -p build
+            touch build/precompile-started
+            # `gradle --stop` in any checkout stops every daemon on the
+            # host, the one running this build included, and a restart
+            # nobody watches then leaves JClaw down (JF-1522). Only that, or
+            # a daemon that died, earns one more run: a build error fails now.
+            if ! play precompile 2>&1 | tee build/precompile.log; then
+                grep -q -e 'Gradle build daemon has been stopped' \
+                    -e 'Gradle build daemon disappeared unexpectedly' build/precompile.log || exit 1
+                echo "==> The Gradle daemon stopped during the precompile; precompiling again..."
+                play precompile
+            fi
+            mv build/precompile-started "$finished"
         else
             echo "==> Skipping precompile (precompiled/ is up to date)"
         fi
