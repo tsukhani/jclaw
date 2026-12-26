@@ -907,13 +907,17 @@ function signalsGradleDaemon(cmd, ctx) {
   return selectsDaemon({ flags: new Set(), patterns, selected }, daemons);
 }
 
-/** Whether a kill names a Gradle daemon's pid, or finds its pids with a pgrep that selects a daemon running now. */
+/**
+ * Whether a kill names a Gradle daemon's pid, finds its pids with a pgrep that selects a daemon running now, or takes them
+ * from xargs or a substitution on a line that names gradle or jps, as ps | grep | awk does.
+ */
 function killsGradleDaemon(cmd, ctx, line) {
   const args = cmd.words.slice(1);
   if (args.includes("-0")) return false;
   const daemons = ctx.gradleDaemons();
   if (!daemons.length) return false;
   if (daemons.some(({ pid }) => args.includes(pid))) return true;
+  if ((cmd.viaXargs || args.some((a) => EXPANSION.test(a))) && /gradle|\bjps\b/i.test(line)) return true;
   const pgreps = simpleCommands(line).filter((c) => basename(c.words[0] ?? "") === "pgrep");
   return pgreps.some((c) => selectsDaemon(patternArgs(c.words.slice(1)), daemons));
 }
