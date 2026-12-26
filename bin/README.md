@@ -495,7 +495,8 @@ node bin/land.mjs evidence <branch> evidence.json       # records it for the lan
 node bin/land.mjs red <branch> [--tests <name>,...]     # a bug's tests over the code from before the fix
 node bin/land.mjs reviewed <branch> --by "<who>"        # after a passing review: ties it to the branch's content
 node bin/land.mjs delta <branch>                        # the diff of what changed since that review
-node bin/land.mjs approve <branch>                      # the operator, in their own terminal, over a reviewer's refusal
+node bin/land.mjs approve <KEY>                         # the operator, in their own terminal: the items the ticket names, before the work
+node bin/land.mjs approve <branch>                      # the operator, in their own terminal: the change itself, at landing
 node bin/land.mjs land <branch> [--tests <name>,...]    # checks and tests the branch, then fast-forwards main
 node bin/land.mjs land <branch> --unreviewed "<why>"    # the same, for a ticket no review covers
 node bin/land.mjs land <branch> --no-red "<why>"        # the same, for a bug no test can show
@@ -517,8 +518,8 @@ that lands, so "tested" is never the word of the agent that wrote the code. In t
 - refuses a ticket with no recorded evidence, or whose evidence leaves out a criterion the ticket lists in Jira, and a
   `bug` branch with no failing run or whose test files differ since it in the same replay. When Jira cannot be read, it
   goes on and the record says the criteria were not compared;
-- refuses a change to the rules agents work under that the operator has not approved, listing each file with the reason
-  it counts;
+- refuses a change to the rules agents work under that its reviewer has not passed, and a loosening on the operator's
+  list that they have not approved (below), listing each with the reason it counts;
 - waits up to 30 minutes for another ticket's landing to end, and then as long for a full suite or `/deploy`'s pre-push
   hook. It refuses as soon as `main` or the branch moves meanwhile, having run nothing (JF-1539);
 - runs `./jclaw.sh check`, then every `test/*Test.java`, `frontend/test/` and `*.test.mjs` test file the branch
@@ -577,8 +578,9 @@ one that runs and fails. The landing runs every test that failed there again, an
   from its `stored.rules`; an action added to `INTENTIONALLY_UNGATED` in `ArchitectureTest`; any setting in
   `conf/archunit.properties` but a `freeze.` switch at false; an entry added or changed in
   `gradle/third-party-licenses.json`; automerge turned on in `renovate.json5`; a rule removed from `ArchitectureTest`,
-  `CapabilityRulesTest` or a conformance test, or disabled by an annotation such as `@Disabled`; and any change to
-  AGENTS.md's Policy section.
+  `CapabilityRulesTest` or a conformance test, or disabled by an annotation such as `@Disabled`, each by its name, so a
+  rule renamed counts as one dropped; and any change to AGENTS.md's Policy section. Each comes with its exact item where
+  its rule has one: the exception, the action, the license entry, the automerge line or the rule's name.
 
 It does not find a rule weakened in its test's body, an exemption written in `CapabilityRulesTest`, or a check
 dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch: those are the reviewer's to notice.
@@ -604,9 +606,71 @@ A verdict, like a review, survives a clean rebase and no other change to the bra
 it too. Every verdict is kept, also past a landing, so a refusal stands for the code and ticket it was about: landing
 them again does not try another reviewer, whatever the branch held in between. A landing that changes a rule ends every
 pass of its ticket, so a change that was undone needs another. Each later reviewer is told of every refusal, and `show`
-and `audit` list them. Two landings of one ticket take turns at the review. The operator gets a macOS notification of
-each such landing, with the command that undoes it. They can overrule a refusal with `approve`, which shows the diff and
+and `audit` list them. Two landings of one ticket take turns at the review. The operator is told of each such landing,
+with the command that undoes it (below). They can overrule a refusal with `approve <branch>`, which shows the diff and
 the refusal and wants the ticket's key typed; it needs a terminal, and the guard refuses an agent's call of it.
+
+**The operator's list** (JF-1555). Agents write tickets too, so the reviewer's check that a ticket asks for a loosening
+does not stop an agent that wrote the ask itself. A loosening on the operator's list also needs the operator's own
+approval, which `land` checks with no reviewer's judgment:
+
+- before the work, as exact items: automerge turned on in `renovate.json5` (the line), an action exempted from the
+  access gate in `test/ArchitectureTest.java` (the action), a rule dropped from or disabled in `CapabilityRulesTest` (its
+  name), and an entry added to or changed in `gradle/third-party-licenses.json` (its section and name, as `jars: a.jar`).
+  Each acts as soon as it lands or crosses a trust or license line, and each is one item `control-plane.mjs` reports,
+  which can be named before the code exists and matched with no judgment;
+- at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file, and any change
+  to AGENTS.md's Policy section. That code does not exist before the work, and it acts as soon as it lands.
+
+Every other loosening lands on its reviewer's pass alone, as before: a frozen exception in any `archunit_store/` list,
+`CapabilityRulesTest`'s included, a change to `stored.rules` or `conf/archunit.properties`, and a rule of another rule
+test dropped or disabled. So does a change to an enforcing file whose reviewer names no loosening in it.
+
+A ticket names its items in its description, under a heading `Loosenings to approve`, a line each in a `{noformat}`
+block, as `<file>: <item>`, the item exactly as `land` reports it:
+
+```
+h2. Loosenings to approve
+
+{noformat}
+renovate.json5: automerge: true,
+test/ArchitectureTest.java: controllers.ApiController.status
+test/CapabilityRulesTest.java: noJdkHttpClientInApp
+gradle/third-party-licenses.json: modules: com.example:library
+{noformat}
+```
+
+The block keeps Jira from reading an item's `*`, `_` or braces as markup. `approve` takes a ticket's key, such as
+`JF-123`, or a branch, which always holds a slash. `node bin/land.mjs approve <KEY>` reads the ticket from Jira, refuses
+a line that names no file and item or a file not on the list, shows the lines and wants the key typed. It records them,
+with the time, in `items/<KEY>.json` among the landing records, so a later edit of the description changes nothing that
+was approved; run again, it replaces them. `land` matches each such loosening that `control-plane.mjs` finds to one
+approved item, exactly, before any reviewer starts, so the reviewer's verdict neither adds to the match nor takes from
+it. One that matches none stops the landing, which names it and both commands, and so does one that no item can name,
+such as an exemption list that can no longer be read. A landing uses up the items it makes, so making one again needs
+another approval.
+
+A loosening that waits for the operator at landing stops `land` once its reviewer passes the change. `approve <branch>`
+shows the diff of each rule file the branch changes, then what waits for the approval (the Policy section, the
+loosenings the reviewer named in enforcing files, and any item not approved before the work), then any refusal. An
+approval at landing covers everything on the list, data rules included, and stands in for the review: the same code
+lands without a second one, also after a clean rebase, and code changed after it needs both again. The landing's record
+keeps each loosening on the list with how and when the operator approved it, which the landing's output and `show`
+print.
+
+**The notice** of each landing that changes a rule goes out twice: as a macOS notification, and through ntfy, which
+reaches the operator away from this Mac. ntfy's settings are kept outside the repository, as they hold the token, in
+`~/.jclaw-land/ntfy.env` (`JCLAW_NTFY_ENV` names another file), one `KEY=VALUE` a line:
+
+```
+NTFY_URL=https://ntfy.example.com
+NTFY_TOPIC=landings
+NTFY_TOKEN=<the publisher's write-only token>
+```
+
+`NTFY_URL` is the server's root address, where the notice is posted as JSON with the topic; the token is sent when
+there is one. A notice that could not go out either way, a missing settings file included, is reported in the landing's
+output and undoes nothing, and no report quotes the file.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs
@@ -618,13 +682,15 @@ change.
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
 record, and each ticket that landed unreviewed, with a review recorded again over code the one before did not cover,
-with a criterion unverified or with no failing run. A landing uses up its records but the verdicts, so a ticket's next
+with a criterion unverified or with no failing run. For each loosening on the operator's list it says how and when they
+approved it, and it lists one that landed without their approval, by a commit outside this script or by a landing
+recorded before JF-1555. A landing uses up its records but the verdicts, so a ticket's next
 branch needs its own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts` checks itself, nor
 of what landed before this script did.
 
-All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself or
-put a sentence into the ticket, and who made the ordinary review is only what `--by` says. Exit codes: 0 when done or
-nothing is listed, 1 when it refused or listed something, 2 when misused or a tool could not run.
+All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself, an
+approval among them, or put a sentence into the ticket, and who made the ordinary review is only what `--by` says. Exit
+codes: 0 when done or nothing is listed, 1 when it refused or listed something, 2 when misused or a tool could not run.
 
 ## jira-release.mjs
 
@@ -709,7 +775,8 @@ The command layer refuses:
 - **an edit of a file that enforces a rule, in the shared main checkout** (JF-1494): the edit tools, a redirect, `tee`,
   `sed -i` and `perl -i` on a file `ENFORCING` lists. In a worktree it passes, since `land.mjs` has it
   reviewed before it lands. Another way to write it, such as a script, is not caught;
-- **`land.mjs approve`**, with which the operator overrules a refusal in a terminal of their own (JF-1494, JF-1541);
+- **`land.mjs approve`**, with which the operator approves a ticket's items or a branch's change to the rules, or
+  overrules a refusal, in a terminal of their own (JF-1494, JF-1541, JF-1555);
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);
