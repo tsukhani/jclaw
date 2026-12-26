@@ -949,7 +949,9 @@ included (JF-1483); the refusals at a save below read the runs it collected, so 
 beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev image's),
 uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other name is not
 known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and the script's
-own, in the environment and the folder env gives it. So everything below that a server's arguments name or a runner
+own, in the environment and the folder env gives it. The script goes by the name it was started with, as the kernel hands
+it on, so where a relative path started it and the line's `-C` or uv's `--directory` has it read from another folder, the
+file there is locked (measured on macOS 27.3, with uv 0.9.9 there, and in the dev image). So everything below that a server's arguments name or a runner
 reads is locked for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or uv's cache
 and project files for `env -S uv run`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a

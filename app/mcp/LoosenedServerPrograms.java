@@ -1478,7 +1478,7 @@ public final class LoosenedServerPrograms {
             var name = run.program();
             if (name.contains("/")) {
                 var given = pathOf(name, run.folder());
-                return given == null ? null : executable(given, run, depth);
+                return given == null ? null : executable(given, name, run, depth);
             }
             Path found = null;
             for (var pathEnv : run.paths()) {
@@ -1487,7 +1487,7 @@ public final class LoosenedServerPrograms {
                     if (folder == null) continue;
                     var candidate = folder.resolve(name);
                     if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
-                        var real = executable(candidate, run, depth);
+                        var real = executable(candidate, (dir.isEmpty() ? "." : dir) + "/" + name, run, depth);
                         if (found == null) found = real;
                         break;
                     }
@@ -1500,23 +1500,25 @@ public final class LoosenedServerPrograms {
             return found;
         }
 
-        private Path executable(Path file, Run run, int depth) {
+        /** Locks {@code file}, {@code run}'s program, started by the name {@code called}, and what its {@code #!} line runs. */
+        private Path executable(Path file, String called, Run run, int depth) {
             var real = linkAndTarget(file, Shape.MISSING_FILE);
             for (var part : installation(real)) put(part, Shape.MISSING_FOLDER);
             var shebang = shebang(real, run);
             if (shebang == null) return real;
             if (shebang.env() != null) program(run.running(shebang.interpreter()), depth + 1);
             if (!shebang.exact()) unreadScripts.add(real);
-            if (!shebang.words().isEmpty()) follow(lineRun(shebang, file, real, run), depth + 1);
+            if (!shebang.words().isEmpty()) follow(lineRun(shebang, called, real, run), depth + 1);
             return real;
         }
 
         /**
-         * What {@code shebang}, the line of the script {@code real} that {@code run} starts as {@code file}, runs: the line's
-         * words, then the script and the words it was given.
+         * What {@code shebang}, the line of the script {@code real}, runs where {@code run} starts that script by the name
+         * {@code called}: the line's words, then that name, as the kernel hands it on, so an interpreter {@code -C} has run
+         * elsewhere reads a relative one there (measured on macOS 27.3 and Linux 7.0.14), then the script's own words.
          */
-        private static Run lineRun(Shebang shebang, Path file, Path real, Run run) {
-            var words = Stream.of(shebang.words(), List.of(file.toString()), run.args()).flatMap(List::stream).toList();
+        private static Run lineRun(Shebang shebang, String called, Path real, Run run) {
+            var words = Stream.of(shebang.words(), List.of(called), run.args()).flatMap(List::stream).toList();
             var env = shebang.env();
             if (env != null) return pastEnv(env, words, run, real);
             return new Run(words, run.env(), run.inherited(), run.inherited(), run.folder(), run.throughEnv(), real);

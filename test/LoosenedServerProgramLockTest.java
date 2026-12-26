@@ -542,6 +542,25 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * JF-1483: the server's env starts a script by a relative path, whose line has its interpreter run in another folder,
+     * so this host's kernel and env have it read the file of that name there: the Main Agent's command cannot change that
+     * file, and the server starts it.
+     */
+    @Test
+    void theMainAgentsCommandCannotChangeTheFileAScriptStartedByARelativePathIsReadFrom() throws Exception {
+        assumeWorkingSandbox();
+        var read = executable(root.resolve("app/server.sh"));
+        Files.writeString(script, "#!/usr/bin/env -S -C " + read.getParent() + " sh\necho not read\n");
+        var row = seed(Loosening.RUN_UNFENCED, "/usr/bin/env", List.of("-C", script.getParent().toString(), "./server.sh"),
+                Map.of("PATH", "/usr/bin:/bin"));
+
+        var append = run("echo echo changed >> " + read);
+
+        assertNotEquals(0, append.get("exitCode").getAsInt(), append.toString());
+        assertEquals("serving", started(startOf(row)));
+    }
+
+    /**
      * JF-859: the server is a script whose {@code #!} line has its interpreter run another file first: the Main Agent's
      * command cannot change that file, which this host's kernel and env hand the interpreter, and the server starts it.
      */

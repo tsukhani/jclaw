@@ -1605,6 +1605,46 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(List.of(inner), LoosenedServerPrograms.unreadScripts(start, host()), "the script whose line it is");
     }
 
+    /**
+     * JF-1483: the kernel hands an interpreter its script by the name the script was started with, so one started by a
+     * relative path is read from the folder the line's {@code -C}, or uv's {@code --directory}, names (measured on macOS
+     * 27.3 and in the dev image on Linux): the file there is locked. The name is a path as given, or a relative
+     * {@code PATH} folder's with the command's name after it. A script started by its full path is that one file.
+     */
+    @Test
+    void aScriptStartedByARelativePathIsLockedInTheFolderItsInterpreterReadsItFrom() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var py = executable(root.resolve("py/python3"), ELF);
+        executable(root.resolve("py/uv"), ELF);
+        var app = root.resolve("app");
+        for (var at : List.of("serve", "inner", "outer", "scripts/serve", "srv/serve")) executable(app.resolve(at), ELF);
+        var line = "#!" + env + " -S -C " + app + " python3\n";
+        for (var at : List.of("serve", "inner", "scripts/serve", "srv/serve")) executable(root.resolve(at), line);
+        executable(root.resolve("outer"), "#!./inner\n");
+        executable(root.resolve("uvserve"), "#!" + env + " -S uv run --directory " + app + " --python " + py + " --script\n");
+        executable(app.resolve("uvserve"), ELF);
+        var path = Map.of("PATH", py.getParent().toString());
+        var cases = new LinkedHashMap<Start, List<Path>>();
+        cases.put(new Start("./serve", List.of(), path, false), List.of(app.resolve("serve")));
+        cases.put(new Start("scripts/serve", List.of(), path, false), List.of(app.resolve("scripts/serve")));
+        cases.put(new Start("serve", List.of(), Map.of("PATH", "scripts:" + py.getParent()), false),
+                List.of(app.resolve("scripts/serve")));
+        cases.put(new Start("serve", List.of(), Map.of("PATH", ":" + py.getParent()), false), List.of(app.resolve("serve")));
+        cases.put(new Start("./outer", List.of(), path, false), List.of(app.resolve("inner"), app.resolve("outer")));
+        cases.put(new Start(env.toString(), List.of("-C", "srv", "./serve"), path, false), List.of(app.resolve("serve")));
+        cases.put(new Start("./uvserve", List.of(), path, false), List.of(app.resolve("uvserve")));
+        cases.put(new Start(root.resolve("serve").toString(), List.of(), path, false), List.of());
+
+        var expected = new LinkedHashMap<Start, Set<LockedPath>>();
+        var locked = new LinkedHashMap<Start, Set<LockedPath>>();
+        cases.forEach((start, read) -> {
+            expected.put(start, read.stream().map(LoosenedServerProgramsTest::present).collect(Collectors.toSet()));
+            locked.put(start, LoosenedServerPrograms.lockFor(List.of(start), host()).locked().stream()
+                    .filter(l -> l.path().startsWith(app) && l.shape() == Shape.PRESENT).collect(Collectors.toSet()));
+        });
+        assertEquals(expected, locked);
+    }
+
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
     private static List<String> interpreter(String head, boolean mac) {
         var shebang = shebang(head, mac);
