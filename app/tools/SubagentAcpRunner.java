@@ -28,7 +28,6 @@ import services.Tx;
 import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
-import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
 import java.io.File;
@@ -51,6 +50,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -254,6 +254,13 @@ final class SubagentAcpRunner {
             // JCLAW-669: gate an unsafe-origin run before the process launches (see
             // enforceChannelApproval for the per-channel policy).
             enforceChannelApproval(runId, childAgent, task);
+            // Stage 2: if the configured harness speaks real ACP (natively or via
+            // a detected adapter) over stdio, drive it over the protocol via the
+            // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
+            // mid-run permission prompts through the gate. WebSocket-only harnesses
+            // (opencode) and ones whose ACP binary isn't installed fall through to
+            // the batch/streaming path below.
+            var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
             // JCLAW-657 (finding A): scope the harness's cwd to a configured
             // workdir or the child agent's workspace instead of the backend's
             // CWD. This ORGANIZES output; it does not confine the process —
@@ -262,16 +269,10 @@ final class SubagentAcpRunner {
             // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
             var approved = launch.approvedFence();
             var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
-                    : resolveAcpWorkdir(runId, childAgent, task, launch.folder());
+                    : resolveAcpWorkdir(runId, childAgent, task, launch.folder(),
+                            stateOpenedAtStart(() -> acpLaunch != null));
             var workdir = place.dir();
             recordWorkdir(runId, workdir);
-            // Stage 2: if the configured harness speaks real ACP (natively or via
-            // a detected adapter) over stdio, drive it over the protocol via the
-            // acp-core SDK instead of the stdin/stdout wrapper — real streaming +
-            // mid-run permission prompts through the gate. WebSocket-only harnesses
-            // (opencode) and ones whose ACP binary isn't installed fall through to
-            // the batch/streaming path below.
-            var acpLaunch = AcpCapabilityCatalog.stdioAcpLaunchCommand(harnessId);
             // The override is bound differently per launch path (see HarnessModelBinding);
             // one transcript step records which model the run actually asked for. Seq -1
             // keeps it ahead of the seq-0 channel-approval step in the monitor's order.
@@ -332,16 +333,17 @@ final class SubagentAcpRunner {
      * than in the backend's CWD. A spawn that names {@code folder} continues in that one.
      * A folder that cannot be resolved or created fails the run: the harness never falls back
      * to the server's own directory, which on a source install is the JClaw checkout.
+     * A run {@code subagent.acp.sandbox} would refuse there is refused first, so it leaves no folder behind.
      */
-    private static Workplace resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder) {
+    private static Workplace resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder,
+                                               List<String> state) {
         var name = folder == null || folder.isBlank() ? null : folder.strip();
         var agentName = childAgent == null ? null : childAgent.name;
         var parent = CodingRunFolders.parent(agentName);
         if (parent == null) throw new IllegalStateException("no folder is configured for the coding run to work in");
         if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, Workplace.sandboxTrustedOrigin(runId))) {
-            // Before the folder is made, which would leave one at a secret's name.
-            var dir = parent.resolve(name == null ? SubagentSpawnTool.codingSlug(task) : name);
-            HarnessSandbox.refuseFolderOfHomeSecret(SandboxHiddenRoots.canonical(dir), CodingRunFolders.asNamed(agentName, name, dir));
+            var next = parent.resolve(name == null ? CodingRunFolders.newName(parent, task) : name);
+            HarnessSandbox.refuseBeforeFolderIsMade(CodingRunFolders.asNamed(agentName, name, next), state);
         }
         try {
             var run = CodingRunFolders.open(parent, task, name);
@@ -1121,10 +1123,14 @@ final class SubagentAcpRunner {
      * {@link #executeChildRun} picks the start: none in batch mode, unless the harness speaks ACP here.
      */
     static List<String> stateOpenedAtStart() {
+        return stateOpenedAtStart(() -> AcpCapabilityCatalog.stdioAcpLaunchCommand(resolveHarnessId()) != null);
+    }
+
+    /** {@code speaksAcp} is asked only in batch mode, where it decides: finding out starts a process. */
+    private static List<String> stateOpenedAtStart(BooleanSupplier speaksAcp) {
         var adapter = resolveAdapter();
         if (adapter == null || adapter.sandboxAllowances().isEmpty()) return List.of();
-        var opens = !SubagentSpawnTool.DEFAULT_ACP_MODE.equals(resolveAcpMode())
-                || AcpCapabilityCatalog.stdioAcpLaunchCommand(resolveHarnessId()) != null;
+        var opens = !SubagentSpawnTool.DEFAULT_ACP_MODE.equals(resolveAcpMode()) || speaksAcp.getAsBoolean();
         return opens ? adapter.sandboxAllowances() : List.of();
     }
 }

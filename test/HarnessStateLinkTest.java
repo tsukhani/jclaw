@@ -9,6 +9,7 @@ import services.ConfigService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import utils.BuiltInSkills;
+import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
 import java.io.IOException;
@@ -506,7 +507,9 @@ class HarnessStateLinkTest extends UnitTest {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
         var behind = Files.createDirectories(application("logs").resolve("jf1528-" + UUID.randomUUID() + "/run"));
-        var ordinary = Files.createDirectories(home.resolve("ordinary/run"));
+        // Among the agents' workspaces: a link to anywhere else in the checkout is refused too.
+        var ordinary = Files.createDirectories(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot())
+                .resolve("jf1528-" + UUID.randomUUID() + "/run"));
         var coding = Files.createSymbolicLink(home.resolve("coding"), ordinary.getParent());
         var stop = new AtomicBoolean();
         var swaps = CompletableFuture.runAsync(() -> relinkUntil(stop, coding, behind.getParent(), ordinary.getParent()));
@@ -528,6 +531,7 @@ class HarnessStateLinkTest extends UnitTest {
             stop.set(true);
             swaps.handle((_, _) -> null).get(30, TimeUnit.SECONDS);
             removeAll(behind.getParent());
+            removeAll(ordinary.getParent());
         }
         swaps.get();
     }

@@ -241,17 +241,6 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         }
     }
 
-    @Test
-    void aConfinedRunWorksInAFolderBehindALinkToAnOrdinaryFolder() throws Exception {
-        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("tmp")), "ordinary/vault");
-        try {
-            confineRunsOf(Files.createSymbolicLink(made.resolve("linked"), made.resolve("ordinary")).toString());
-            assertEquals("jf1528-key\nwrote", spawn("jf1528-ordinary", inFolder("vault")).get("reply").getAsString().strip());
-        } finally {
-            deleteTree(made);
-        }
-    }
-
     /**
      * JF-1241: a run {@code subagent.acp.sandbox} leaves alone starts behind the coding-run fence, which hides JClaw's
      * secret folders and leaves its {@code .claude} writable, and a run it confines reaches neither.

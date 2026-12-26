@@ -817,6 +817,38 @@ public final class HarnessSandbox {
      */
     public record ConfinedShell(List<String> argv, Map<String, String> env) {}
 
+    /**
+     * Refuses the coding run {@link #wrap(List, File, Path, HarnessAdapter, boolean)} would refuse in {@code named}, for
+     * where that folder or its harness's {@code state} leads or because bwrap cannot start here. For a caller to ask
+     * before it makes the folder, which would otherwise stay behind, empty, wherever a link led (JF-1545).
+     *
+     * @param named the run's folder, which need not exist, before any link in it is followed
+     * @throws SandboxUnavailableException with the reason the run would end with
+     */
+    public static void refuseBeforeFolderIsMade(Path named, List<String> state) {
+        var resolved = Allowances.of(state, System.getProperty("user.home", ""));
+        var folder = Allowance.writeRoot(named.toFile(), named, resolved.home());
+        refuseFolderOfHomeSecret(folder.real(), named);
+        var hidden = SandboxHiddenRoots.confined();
+        var linked = resolved.linkedFolderRejection(folder, named, hidden);
+        if (linked == null) linked = resolved.linkedStateRejection(folder, hidden);
+        if (linked != null) throw new SandboxUnavailableException(linked);
+        // Not sandbox-exec, which every Mac has and whose lookup starts a process each time; a bwrap that started is kept.
+        if (onLinux()) requireBinary(BWRAP, ACP_SANDBOX_KEY);
+    }
+
+    /**
+     * The folders JClaw's program runs from, canonical: its application folder, the Play framework, which a bundle keeps
+     * inside that one, and the Gradle cache a restart loads its jars from.
+     */
+    private static List<Path> ownProgramFolders(String home) {
+        var folders = new ArrayList<Path>();
+        folders.add(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()));
+        if (Play.frameworkPath != null) folders.add(SandboxHiddenRoots.canonical(Play.frameworkPath.toPath()));
+        if (!home.isBlank()) folders.add(SandboxHiddenRoots.canonical(absHome(home, ".gradle")));
+        return folders;
+    }
+
     private static boolean onLinux() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux");
     }
@@ -864,10 +896,7 @@ public final class HarnessSandbox {
         /** The fence for this install, around the workspaces under {@code workspaceRoot}. */
         public static MainFence current(File workspaceRoot) {
             var home = System.getProperty("user.home", "");
-            var readOnly = new ArrayList<Path>();
-            readOnly.add(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()));
-            if (Play.frameworkPath != null) readOnly.add(SandboxHiddenRoots.canonical(Play.frameworkPath.toPath()));
-            if (!home.isBlank()) readOnly.add(SandboxHiddenRoots.canonical(absHome(home, ".gradle")));
+            var readOnly = new ArrayList<>(ownProgramFolders(home));
             var trust = SecretProxy.trustFolder();
             if (trust != null) readOnly.add(SandboxHiddenRoots.canonical(trust));
             var backups = SandboxHiddenRoots.canonical(DatabaseService.backupsDir());
@@ -4327,12 +4356,36 @@ public final class HarnessSandbox {
             return Stream.concat(closed, secrets).filter(real::startsWith).findFirst().orElse(null);
         }
 
-        /** Why a coding run in {@code writeRoot} is refused, or null: a link in {@code named} leads it into a hidden folder. */
+        /**
+         * Why a coding run in {@code writeRoot} is refused, or null: a link in {@code named} leads it into a hidden folder,
+         * or to where it could change JClaw's own program.
+         */
         @Nullable String linkedFolderRejection(Allowance writeRoot, Path named, List<Path> hidden) {
             var folder = hiddenFolderLinkedTo(writeRoot, null, hidden);
-            return folder == null ? null : ("sandbox: %s, the folder the coding run would work in, leads through a link into"
-                    + " %s, which a confined run may not read. Replace the link with a real folder, and start the run again")
-                    .formatted(named, folder);
+            if (folder != null) {
+                return ("sandbox: %s, the folder the coding run would work in, leads through a link into"
+                        + " %s, which a confined run may not read. Replace the link with a real folder, and start the run again")
+                        .formatted(named, folder);
+            }
+            var program = programFolderLinkedTo(writeRoot);
+            return program == null ? null : ("sandbox: %s, the folder the coding run would work in, leads through a link to"
+                    + " %s, where the run could change JClaw's own program in %s. Replace the link with a real folder, and"
+                    + " start the run again").formatted(named, writeRoot.real(), program);
+        }
+
+        /**
+         * The one of {@link #ownProgramFolders} that {@code writeRoot} leads into, or to a folder that holds it, through a
+         * link, or null. The agents' workspaces are no part of the program, though they lie in the application folder.
+         */
+        private @Nullable Path programFolderLinkedTo(Allowance writeRoot) {
+            if (!writeRoot.linked()) return null;
+            var real = writeRoot.real();
+            var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
+            var inWorkspaces = SandboxHiddenRoots.leadsInto(real, workspaces);
+            return ownProgramFolders(home).stream()
+                    .filter(program -> SandboxHiddenRoots.leadsInto(program, real)
+                            || SandboxHiddenRoots.leadsInto(real, program) && !(inWorkspaces && workspaces.startsWith(program)))
+                    .findFirst().orElse(null);
         }
 
         /**

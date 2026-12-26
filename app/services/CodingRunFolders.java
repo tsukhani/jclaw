@@ -97,13 +97,19 @@ public final class CodingRunFolders {
             Files.createDirectories(dir);
             return new Folder(dir, existing);
         }
-        var slug = SubagentSpawnTool.codingSlug(task);
-        var dir = parent.resolve(slug);
-        for (int n = 2; Files.exists(dir); n++) {
-            dir = parent.resolve(slug + "-" + n);
-        }
+        var dir = parent.resolve(newName(parent, task));
         Files.createDirectories(dir);
         return new Folder(dir, false);
+    }
+
+    /** The name {@link #open} gives {@code task}'s new folder under {@code parent} now. */
+    public static String newName(Path parent, String task) {
+        var slug = SubagentSpawnTool.codingSlug(task);
+        var name = slug;
+        for (int n = 2; Files.exists(parent.resolve(name)); n++) {
+            name = slug + "-" + n;
+        }
+        return name;
     }
 
     private static Path expand(String value) {

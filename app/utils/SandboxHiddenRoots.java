@@ -7,6 +7,7 @@ import services.WorkspaceFiles;
 import services.database.DatabaseService;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -14,6 +15,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-1452: the directories a sandboxed process may neither read nor write — JClaw's own
@@ -132,6 +135,24 @@ public final class SandboxHiddenRoots {
             }
         }
         return path;
+    }
+
+    /**
+     * Whether {@code path} is {@code folder} or lies in it, whatever name leads there: macOS opens its data volume's
+     * folders under {@code /System/Volumes/Data} too, a name {@link #canonical} keeps.
+     */
+    public static boolean leadsInto(Path path, Path folder) {
+        return path.startsWith(folder)
+                || Stream.iterate(path, Objects::nonNull, Path::getParent).anyMatch(p -> isSameFile(p, folder));
+    }
+
+    private static boolean isSameFile(Path a, Path b) {
+        try {
+            return Files.isSameFile(a, b);
+        } catch (IOException _) {
+            // One of the two does not exist, so nothing leads there by another name.
+            return false;
+        }
     }
 
     /** {@link #canonical(Path)} of a path given as a string. */
