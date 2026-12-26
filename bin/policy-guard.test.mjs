@@ -1276,6 +1276,15 @@ test("an agent cannot approve a change to the rules or a ticket's loosenings its
       deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
     }
   }
+  // script's own -c comes before its file: one in the command it runs is that command's, and the command is judged.
+  const push = "git -c a.b=c push origin main";
+  strictEqual(commandVerdict(push, ctx())?.rule, "push");
+  for (const wrapped of [`script -q /dev/null ${push}`, `script /dev/null ${push}`, `script -t 0 /dev/null ${push}`]) {
+    deepStrictEqual(commandVerdict(wrapped, ctx()), commandVerdict(push, ctx()), wrapped);
+  }
+  for (const command of ['script -c "node bin/land.mjs approve JF-7" /dev/null', 'script -q -c "node bin/land.mjs approve JF-7" /dev/null',
+    'script -qc "node bin/land.mjs approve JF-7" /dev/null', 'script --command "node bin/land.mjs approve JF-7" /dev/null',
+    'script -E auto -c "node bin/land.mjs approve JF-7" /dev/null']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
   for (const command of ["script -q session.log", "script -q /dev/null node bin/land.mjs land bug/JF-7", "unbuffer ls",
     'expect -c "spawn ls; interact"', "expect <<'EOF'\nspawn ls\nEOF"]) strictEqual(commandVerdict(command, ctx()), null, command);
   for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",
