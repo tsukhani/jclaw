@@ -156,6 +156,17 @@ class TelegramWebhookRegistrarTest extends UnitTest {
     }
 
     @Test
+    void turningOffABindingWhoseTokenDoesNotDecryptSendsNothing() {
+        var b = new TelegramBinding();
+        b.transport = ChannelTransport.WEBHOOK;
+        b.enabled = false;
+
+        TelegramWebhookRegistrar.onBindingSaved(b);
+
+        assertEquals(List.of(), mock.requests());
+    }
+
+    @Test
     void webhookRegistrationRequestsMessageReaction() {
         String token = "wh-react-" + System.nanoTime();
         try {

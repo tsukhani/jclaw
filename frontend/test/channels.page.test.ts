@@ -2,11 +2,15 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
+import { setResponseStatus } from 'h3'
 import Channels from '~/pages/channels/index.vue'
 
 // Mutable so individual tests can vary the Tailscale Funnel status + bindings.
 let tailscaleResponse: Record<string, unknown> = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
 let telegramBindingsResponse: unknown[] = []
+let telegramReads = 0
+// Answers a read of the Telegram bindings with a 503, as while JClaw restarts.
+let telegramDown = false
 let slackBindingsResponse: unknown[] = []
 let whatsappBindingsResponse: unknown[] = []
 const WIREGUARD_OFF = { enabled: false, publicBaseUrl: null, installed: true, state: 'off', reason: null, checkedAt: null, since: null }
@@ -18,7 +22,12 @@ let wireguardPosts: unknown[] = []
 let tailscaleGets = 0
 let wireguardGets = 0
 
-registerEndpoint('/api/channels/telegram/bindings', () => telegramBindingsResponse)
+registerEndpoint('/api/channels/telegram/bindings', (event) => {
+  telegramReads++
+  if (!telegramDown) return telegramBindingsResponse
+  setResponseStatus(event, 503)
+  return { type: 'error', code: 'unavailable', message: 'restarting' }
+})
 registerEndpoint('/api/channels/slack/bindings', () => slackBindingsResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => whatsappBindingsResponse)
 registerEndpoint('/api/tailscale', () => {
@@ -48,6 +57,8 @@ beforeEach(() => {
   clearNuxtData()
   tailscaleResponse = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
   telegramBindingsResponse = []
+  telegramReads = 0
+  telegramDown = false
   slackBindingsResponse = []
   whatsappBindingsResponse = []
   wireguardResponse = WIREGUARD_OFF
@@ -103,6 +114,37 @@ describe('channels page — binding-link cards (JCLAW-441/444) + Tailscale Funne
     expect(badge('slack').text()).toBe('1 offline')
     expect(badge('whatsapp').text()).toBe('not configured')
     component.unmount()
+  })
+
+  it('counts an offline bot as active again once it is back, through a read that fails (JF-1547)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const offline = { since: '2026-12-27T03:00:00Z', reason: 'connection reset by peer', retrying: true }
+    telegramBindingsResponse = [{ id: 1, enabled: true, offline }]
+    slackBindingsResponse = [{ id: 3, enabled: true, offline }]
+    const c = await mountSuspended(Channels)
+    try {
+      const badge = (channel: string) => c.find(`a[href="/channels/${channel}"] span.font-mono`).text()
+      const intervals = vi.getTimerCount()
+
+      telegramDown = true
+      slackBindingsResponse = [{ id: 3, enabled: true, offline: null }]
+      vi.advanceTimersByTime(15_000)
+      await vi.waitFor(() => expect(badge('slack')).toBe('1 active'))
+      await vi.waitFor(() => expect(telegramReads).toBe(2))
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(badge('telegram')).toBe('1 offline')
+      expect(vi.getTimerCount()).toBe(intervals - 1)
+
+      telegramDown = false
+      telegramBindingsResponse = [{ id: 1, enabled: true, offline: null }]
+      vi.advanceTimersByTime(15_000)
+      await vi.waitFor(() => expect(badge('telegram')).toBe('1 active'))
+      expect(vi.getTimerCount()).toBe(intervals - 2)
+    }
+    finally {
+      c.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('shows the app-level Tailscale Funnel toggle', async () => {

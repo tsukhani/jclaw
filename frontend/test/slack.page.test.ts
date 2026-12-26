@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { clearNuxtData } from '#app'
+import { setResponseStatus } from 'h3'
 import { nextTick } from 'vue'
 import Slack from '~/pages/channels/slack.vue'
 
@@ -34,6 +35,9 @@ function binding(overrides: Record<string, unknown> = {}) {
 }
 
 let bindingsResponse: unknown[] = []
+let bindingsReads = 0
+// Answers a read of the bindings with a 503, as while JClaw restarts.
+let bindingsDown = false
 let tailscaleResponse: Record<string, unknown> = {}
 let wireguardResponse: Record<string, unknown> = {}
 // The next probe response the test endpoint returns (Slack auth.test shape), and how many probes reached it.
@@ -41,7 +45,12 @@ let probeResponse: Record<string, unknown> = {}
 let probeCalls = 0
 
 registerEndpoint('/api/agents', () => [AGENT])
-registerEndpoint('/api/channels/slack/bindings', () => bindingsResponse)
+registerEndpoint('/api/channels/slack/bindings', (event) => {
+  bindingsReads++
+  if (!bindingsDown) return bindingsResponse
+  setResponseStatus(event, 503)
+  return { type: 'error', code: 'unavailable', message: 'restarting' }
+})
 registerEndpoint('/api/tailscale', () => tailscaleResponse)
 registerEndpoint('/api/wireguard', () => wireguardResponse)
 registerEndpoint('/api/channels/slack/bindings/7/test', {
@@ -56,6 +65,8 @@ beforeEach(() => {
   // useFetch caches by URL across mounts; clear so each test re-fetches.
   clearNuxtData()
   bindingsResponse = []
+  bindingsReads = 0
+  bindingsDown = false
   tailscaleResponse = { enabled: true, available: true, publicUrl: 'https://jclaw.tnet.ts.net', error: null }
   wireguardResponse = { enabled: false, publicBaseUrl: null, state: 'off', reason: null, checkedAt: null, since: null }
   probeResponse = {}
@@ -393,6 +404,11 @@ describe('Slack page — a failed binding switch (JCLAW-1221)', () => {
 describe('slack bindings page — a bot JClaw could not connect (JF-1547)', () => {
   const OFFLINE = { since: '2025-03-04T10:00:00Z', reason: 'connection reset by peer', retrying: true }
   const notice = (c: VueWrapper) => c.find('[data-testid="bot-offline-7"]')
+  // Past the answer of a read already counted, which real timers deliver.
+  const settled = async () => {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await flushPromises()
+  }
 
   afterEach(() => vi.useRealTimers())
 
@@ -430,6 +446,29 @@ describe('slack bindings page — a bot JClaw could not connect (JF-1547)', () =
 
     await vi.waitFor(() => expect(notice(c).exists()).toBe(false))
     expect(vi.getTimerCount()).toBe(intervals - 1)
+    c.unmount()
+  })
+
+  it('keeps its cards and the notice through a read that fails, and asks again until one succeeds', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    bindingsResponse = [binding({ id: 7, transport: 'SOCKET', enabled: true, offline: OFFLINE })]
+    const c = await mountSuspended(Slack)
+    const intervals = vi.getTimerCount()
+
+    bindingsDown = true
+    vi.advanceTimersByTime(15_000)
+    await vi.waitFor(() => expect(bindingsReads).toBe(2))
+    await settled()
+    expect(notice(c).text()).toBe('Offline since 4 Mar 2025: connection reset by peer. JClaw keeps trying to connect it.')
+    expect(c.text()).not.toContain('No bindings yet')
+    expect(vi.getTimerCount()).toBe(intervals)
+
+    bindingsDown = false
+    bindingsResponse = [binding({ id: 7, transport: 'SOCKET', enabled: true, offline: null })]
+    vi.advanceTimersByTime(15_000)
+    await vi.waitFor(() => expect(notice(c).exists()).toBe(false))
+    expect(bindingsReads).toBe(3)
+    expect(c.find('[aria-label="Edit binding"]').exists()).toBe(true)
     c.unmount()
   })
 

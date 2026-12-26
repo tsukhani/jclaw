@@ -264,6 +264,14 @@ public final class TelegramPollingRunner {
         return new HashSet<>(ACTIVE.keySet());
     }
 
+    /**
+     * Makes {@code call}, a setWebhook or deleteWebhook for the bot of {@code token}, and again once a registration retry
+     * of that bot still under way has ended: its own deleteWebhook may reach Telegram last (JF-1547).
+     */
+    static boolean callDespiteRetry(String token, BooleanSupplier call) {
+        return CONNECTOR.callDespiteRetry(token, call);
+    }
+
     /** Why the binding's bot could not be registered, or null while it is registered or off. */
     public static @Nullable BotOffline offline(Long bindingId) {
         return CONNECTOR.offline(bindingId);

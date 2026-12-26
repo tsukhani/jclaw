@@ -34,7 +34,7 @@ const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<TelegramBindingSummary[]>('/api/channels/telegram/bindings'),
   useFetch<Agent[]>('/api/agents'),
 ])
-useOfflineBotRefresh(bindings, refresh)
+useOfflineBotRefresh('/api/channels/telegram/bindings', bindings)
 // The Channels page's Funnel or WireGuard address, loaded lazily, only pre-fills the webhook URL.
 const { defaultPublicBase } = usePublicBaseUrl()
 

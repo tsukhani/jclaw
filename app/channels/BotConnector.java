@@ -15,16 +15,18 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Connects the bots of one channel runner, and tries one that fails for a passing reason again, by itself, until it
  * works, its binding no longer wants it or the runner stops (JF-1547). A runner reconciles only at boot and on a save,
  * so without this a bot whose one try met an outage stayed offline until someone saved a setting.
  *
- * <p>Every method but {@link #offline} is called under the runner's lock. A retry takes that lock to start and to
- * finish, never while it waits for the network, so neither a stop nor a save waits for one. What it opened is kept
- * only if the binding still wants it by then. {@link #wanted} says so, not the database: a save reconciles before its
- * transaction commits, so another thread would still read the row from before the save.
+ * <p>Every method but {@link #offline} and {@link #callDespiteRetry} is called under the runner's lock. A retry takes
+ * that lock to start and to finish, never while it waits for the network, so neither a stop nor a save waits for one.
+ * What it opened is kept only if the binding still wants it by then. {@link #wanted} says so, not the database: a save
+ * reconciles before its transaction commits, so another thread would still read the row from before the save.
  *
  * @param <C> an open connection
  */
@@ -61,6 +63,8 @@ final class BotConnector<C> {
     private static final class Attempt {
         final Bot bot;
         final Instant startedAt;
+        /** The last {@link #callDespiteRetry} made during the try, until it is made again; guarded by the runner's lock. */
+        @Nullable BooleanSupplier overlapped;
 
         Attempt(Bot bot, Instant startedAt) {
             this.bot = bot;
@@ -135,6 +139,19 @@ final class BotConnector<C> {
         underWay.clear();
     }
 
+    /**
+     * Makes {@code call}, which a try to connect the bot of {@code credential} undoes, as Telegram's deleteWebhook undoes
+     * setWebhook. A retry still under way may reach the channel after it, so once that retry ends the call is made again,
+     * the last one if there were several. If the bot is wanted connected again by then, it is tried anew instead.
+     */
+    boolean callDespiteRetry(String credential, BooleanSupplier call) {
+        synchronized (lock) {
+            var attempt = underWay.get(credential);
+            if (attempt != null) attempt.overlapped = call;
+        }
+        return call.getAsBoolean();
+    }
+
     /** The outage of the binding's bot, or null while it is connected, off or has yet to fail. */
     @Nullable BotOffline offline(Long bindingId) {
         var outage = outages.get(bindingId);
@@ -157,8 +174,12 @@ final class BotConnector<C> {
         return null;
     }
 
-    /** What a try came to: a connection or a failure. */
-    private record Result<C>(@Nullable C connection, @Nullable Throwable failure) {}
+    /** What a try came to: a connection, a failure, or neither when a call overlapped it. */
+    private record Result<C>(@Nullable C connection, @Nullable Throwable failure) {
+        boolean isVoid() {
+            return connection == null && failure == null;
+        }
+    }
 
     // An Error, such as a thread that could not be started, is a failure too: thrown on, it would leave the bot marked
     // as under way, and neither a retry nor a save would try it again.
@@ -247,10 +268,43 @@ final class BotConnector<C> {
             attempt = begin(bot, AppClock.now());
         }
         if (attempt == null) return;
-        var result = open(bot);
+        var next = settle(attempt, open(bot));
+        while (next != null) next = settle(attempt, next.get());
+    }
+
+    /**
+     * Ends a retry that came to {@code result}, or returns what must reach the channel first, to be done without the
+     * lock. The bot stays under way until then, so nothing else is sent for it meanwhile but a save's own call.
+     */
+    private @Nullable Supplier<Result<C>> settle(Attempt attempt, Result<C> result) {
+        var bot = attempt.bot;
         synchronized (lock) {
-            finish(attempt, result);
+            var overlapped = attempt.overlapped;
+            attempt.overlapped = null;
+            if (overlapped == null && !result.isVoid()) {
+                finish(attempt, result);
+                return null;
+            }
+            if (result.connection() != null) link.discard(bot, result.connection());
+            if (!isWanted(bot)) {
+                if (overlapped != null) return () -> callAgain(bot, overlapped);
+            } else if (underWay.get(bot.credential()) == attempt) {
+                return () -> open(bot);
+            }
+            underWay.remove(bot.credential(), attempt);
+            return null;
         }
+    }
+
+    @SuppressWarnings("java:S1181") // As in open.
+    private Result<C> callAgain(Bot bot, BooleanSupplier call) {
+        try {
+            var _ = call.getAsBoolean();
+        } catch (Throwable t) {
+            EventLogger.warn(LOG_CATEGORY, null, logSource, "Could not repeat the last call for binding %d: %s"
+                    .formatted(bot.bindingId(), t.getMessage()));
+        }
+        return new Result<>(null, null);
     }
 
     private boolean isSaved(Bot bot) {

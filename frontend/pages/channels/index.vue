@@ -13,6 +13,8 @@ const [
   useFetch<SlackBindingSummary[]>('/api/channels/slack/bindings'),
   useFetch<WhatsAppBindingSummary[]>('/api/channels/whatsapp/bindings'),
 ])
+useOfflineBotRefresh('/api/channels/telegram/bindings', telegramBindings)
+useOfflineBotRefresh('/api/channels/slack/bindings', slackBindings)
 
 // Funnel status loads lazily (it shells out to `tailscale status`, ~400ms) so it
 // never gates the page render; shared across the channel pages via the composable.

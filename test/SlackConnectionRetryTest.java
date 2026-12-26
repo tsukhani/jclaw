@@ -140,6 +140,19 @@ class SlackConnectionRetryTest extends FunctionalTest {
     }
 
     @Test
+    void aStopDuringAWaitStartsNothing() {
+        firstWait(200);
+        seed("slack-stop-wait");
+        failingWith("internal_error", 1);
+        SlackSocketModeRunner.reconcile();
+
+        SlackSocketModeRunner.stop();
+
+        AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> opens() == 1);
+        assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
+    }
+
+    @Test
     void aStopDuringARetryDoesNotWaitForItAndTheConnectionItOpenedIsClosed() {
         var id = seed("slack-stop");
         var held = new CountDownLatch(1);

@@ -61,21 +61,27 @@ public final class TelegramWebhookRegistrar {
                     .url(url)
                     .allowedUpdates(new ArrayList<>(ALLOWED_UPDATES));
             if (secretToken != null) builder.secretToken(secretToken);
-            try {
-                TelegramChannel.forToken(token).client().execute(builder.build());
-                EventLogger.info(CATEGORY, null, CHANNEL,
-                        "Webhook registered: %s".formatted(url));
-                return true;
-            } catch (TelegramApiException e) {
-                EventLogger.error(CATEGORY, null, CHANNEL,
-                        "Webhook registration failed: %s".formatted(e.getMessage()));
-                return false;
-            }
+            return TelegramPollingRunner.callDespiteRetry(token, () -> send(token, builder.build()));
         }
         @Override public boolean deleteWebhook(String token) {
-            return TelegramChannel.deleteWebhook(token);
+            // Null when the stored token does not decrypt.
+            return token != null
+                    && TelegramPollingRunner.callDespiteRetry(token, () -> TelegramChannel.deleteWebhook(token));
         }
     };
+
+    private static boolean send(String token, SetWebhook webhook) {
+        try {
+            TelegramChannel.forToken(token).client().execute(webhook);
+            EventLogger.info(CATEGORY, null, CHANNEL,
+                    "Webhook registered: %s".formatted(webhook.getUrl()));
+            return true;
+        } catch (TelegramApiException e) {
+            EventLogger.error(CATEGORY, null, CHANNEL,
+                    "Webhook registration failed: %s".formatted(e.getMessage()));
+            return false;
+        }
+    }
 
     private TelegramWebhookRegistrar() {}
 

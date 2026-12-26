@@ -1,4 +1,5 @@
 import channels.ChannelTransport;
+import channels.TelegramChannel;
 import channels.TelegramOffsetStore;
 import channels.TelegramPollingRunner;
 import channels.TelegramPollingRunnerTestHooks;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
+import org.telegram.telegrambots.meta.TelegramUrl;
 import play.Play;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
@@ -41,12 +43,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.regex.Pattern;
 
 /**
  * JF-1547: a Telegram bot whose registration fails is tried again by itself, with no save and no restart. Every binding
@@ -61,6 +66,8 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     Path offsets;
 
     private final Map<String, AtomicInteger> tries = new ConcurrentHashMap<>();
+    /** The executor of each session {@link #installSdk}'s app opened, which stops polling once it is shut down. */
+    private final List<ScheduledExecutorService> sdkExecutors = new CopyOnWriteArrayList<>();
     private InMemoryPollingApp telegram;
     private Object savedFirstWait;
 
@@ -115,7 +122,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     void aBotWhoseThreadCouldNotBeStartedIsTriedAgain() {
         var id = seed("retry-error", "826:tokError", true);
         telegram.beforeRegister(token -> {
-            if (counted(token) == 1) throw new OutOfMemoryError("unable to create native thread");
+            if (counted(token) == 1) throw noThread();
         });
 
         TelegramPollingRunner.reconcile();
@@ -240,33 +247,44 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         delete(stays);
     }
 
+    /** The binding stays on in the database and another app is there to register it, so only the stop can keep it out. */
     @Test
     void aStopDuringAWaitStartsNothing() {
-        var id = seed("retry-stop", "808:tokStop", true);
+        firstWait(200);
+        seed("retry-stop", "808:tokStop", true);
         failing(Map.of("808:tokStop", 1));
         TelegramPollingRunner.reconcile();
 
         TelegramPollingRunner.stop();
 
-        // A later start's own wait outlives the stopped one's.
         var next = new InMemoryPollingApp();
         try {
-            delete(id);
-            var after = seed("retry-after-stop", "809:tokAfter", true);
-            var calls = new AtomicInteger();
-            next.beforeRegister(_ -> {
-                if (calls.incrementAndGet() <= 2) throw new IllegalStateException(RESET);
-            });
+            next.beforeRegister(this::counted);
             TelegramPollingRunnerTestHooks.setApp(next);
-            TelegramPollingRunner.reconcile();
-            awaitActive(after);
 
-            assertEquals(1, tries("808:tokStop"));
-            assertEquals(Set.of(), telegram.registeredTokens());
-            assertEquals(Set.of("809:tokAfter"), next.registeredTokens());
+            AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> tries("808:tokStop") == 1);
+            assertEquals(Set.of(), next.registeredTokens());
+            assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
         } finally {
             next.shutdownExecutors();
         }
+    }
+
+    /** JClaw marks itself as stopping before it stops the runners, and a retry can come due in between. */
+    @Test
+    void aRetryThatComesDueOnceJClawIsStoppingStartsNothing() {
+        firstWait(200);
+        seed("retry-stopping", "829:tokStopping", true);
+        failing(Map.of("829:tokStopping", 1));
+        TelegramPollingRunner.reconcile();
+
+        EventLogger.markShuttingDown();
+        try {
+            AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> tries("829:tokStopping") == 1);
+        } finally {
+            EventLogger.clear();
+        }
+        assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
     }
 
     // ===== Races with a retry whose call to Telegram is under way =====
@@ -312,6 +330,23 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             retry.release();
             awaitDiscarded("811:tokRaceOff");
             assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
+        }
+    }
+
+    @Test
+    void aBindingTheTokenCheckTurnsOffDuringItsRetryIsClosedAgainAndNoLongerOffline() throws Exception {
+        seed("race-token-check", "830:tokRaceCheck", true);
+        login();
+        try (var retry = heldRetry("830:tokRaceCheck")) {
+            assertEquals(RESET, onlyBinding().getAsJsonObject("offline").get("reason").getAsString());
+            TelegramPollingRunnerTestHooks.setTokenRejectedCheck("830:tokRaceCheck"::equals);
+            finishesWhileHeld(TelegramPollingRunnerTestHooks::runTokenHealthProbe);
+            assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+
+            retry.release();
+            awaitDiscarded("830:tokRaceCheck");
+            assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
+            assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
         }
     }
 
@@ -377,6 +412,130 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         awaitActive(other);
         assertEquals(2, tries("815:tokSaved"));
         assertEquals(Set.of("815:tokSaved", "816:tokOther"), telegram.registeredTokens());
+    }
+
+    // ===== A switch to webhooks during a retry, whose first step is Telegram's deleteWebhook =====
+
+    @Test
+    void aBindingSwitchedToWebhooksDuringItsRetryKeepsItsWebhook() throws Exception {
+        try (var race = new WebhookRace("831:tokHook", false)) {
+            race.save(TO_WEBHOOKS);
+            assertEquals(List.of(race.set(BASE)), race.calls);
+
+            race.release();
+            race.awaitCalls(race.set(BASE), DELETE, race.set(BASE));
+            assertTrue(sdkExecutors.getLast().isShutdown(), "the retry's session still polls");
+            assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
+            assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
+        }
+    }
+
+    @Test
+    void theWebhookSetAgainAfterARetryIsTheOneOfTheLastSave() throws Exception {
+        try (var race = new WebhookRace("832:tokHookMoved", false)) {
+            race.save(TO_WEBHOOKS);
+            race.save("{\"webhookBaseUrl\":\"https://moved.example.com\"}");
+
+            race.release();
+            var moved = race.set("https://moved.example.com");
+            race.awaitCalls(race.set(BASE), moved, DELETE, moved);
+        }
+    }
+
+    @Test
+    void aBindingTurnedOffAfterItsSwitchToWebhooksGetsNoWebhookFromTheRetryThatEnds() throws Exception {
+        try (var race = new WebhookRace("833:tokHookOff", false)) {
+            race.save(TO_WEBHOOKS);
+            race.save("{\"enabled\":false}");
+
+            race.release();
+            race.awaitCalls(race.set(BASE), DELETE, DELETE, DELETE);
+        }
+    }
+
+    /** Telegram has acted on the retry's deleteWebhook and only its answer is late, so the webhook set since still stands. */
+    @Test
+    void aBindingSwitchedToWebhooksAndBackDuringItsRetryIsPolledWithNoWebhookLeft() throws Exception {
+        try (var race = new WebhookRace("834:tokHookBack", true)) {
+            race.save(TO_WEBHOOKS);
+            race.save(TO_POLLING);
+            assertEquals(List.of(DELETE, race.set(BASE)), race.calls);
+
+            race.release();
+            race.awaitCalls(DELETE, race.set(BASE), DELETE);
+            awaitActive(race.id);
+        }
+    }
+
+    @Test
+    void aBindingSwitchedBackToPollingWhileItsWebhookIsSetAgainIsPolledWithNoWebhookLeft() throws Exception {
+        try (var race = new WebhookRace("835:tokHookLate", false)) {
+            race.save(TO_WEBHOOKS);
+            var answered = new CountDownLatch(1);
+            race.telegram.holdNext("setWebhook", answered);
+            race.release();
+            race.awaitCalls(race.set(BASE), DELETE, race.set(BASE));
+
+            race.save(TO_POLLING);
+            assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
+            answered.countDown();
+
+            race.awaitCalls(race.set(BASE), DELETE, race.set(BASE), DELETE);
+            awaitActive(race.id);
+        }
+    }
+
+    @Test
+    void aWebhookIsSetAgainThoughTheRunnerStoppedDuringTheRetry() throws Exception {
+        try (var race = new WebhookRace("836:tokHookStop", false)) {
+            race.save(TO_WEBHOOKS);
+            finishesWhileHeld(TelegramPollingRunner::stop);
+
+            race.release();
+            race.awaitCalls(race.set(BASE), DELETE, race.set(BASE));
+        }
+    }
+
+    @Test
+    void aBindingWhoseWebhookCouldNotBeSetAgainIsStillPolledOnceItIsSwitchedBack() throws Exception {
+        try (var race = new WebhookRace("838:tokHookBroken", false)) {
+            race.save(TO_WEBHOOKS);
+            TelegramChannel.installForTest("838:tokHookBroken", new TelegramUrl("http", "127.0.0.1", 1, false) {
+                @Override
+                public String getHost() {
+                    throw noThread();
+                }
+            });
+
+            var logged = EventLogger.captureMatchingForTest(e -> e.message().startsWith("Could not repeat "), seen -> {
+                race.release();
+                AwaitFixture.await().until(() -> !seen.isEmpty());
+            });
+            assertEquals(List.of("Could not repeat the last call for binding " + race.id
+                            + ": unable to create native thread"),
+                    logged.stream().map(EventLogger.Captured::message).toList());
+
+            TelegramChannel.installForTest("838:tokHookBroken", race.telegram.telegramUrl());
+            race.save(TO_POLLING);
+            awaitActive(race.id);
+            race.awaitCalls(race.set(BASE), DELETE, DELETE);
+        }
+    }
+
+    @Test
+    void aRetryThatOutlivesAStopSetsNoWebhookOnABotTheNextStartPolls() throws Exception {
+        try (var race = new WebhookRace("837:tokHookRestart", false)) {
+            race.save(TO_WEBHOOKS);
+            finishesWhileHeld(TelegramPollingRunner::stop);
+            TelegramPollingRunnerTestHooks.setApp(telegram);
+            race.save(TO_POLLING);
+            assertEquals(Set.of(race.id), TelegramPollingRunner.activeBindingIds());
+
+            race.release();
+            race.awaitCalls(race.set(BASE), DELETE);
+            AwaitFixture.await().during(300, TimeUnit.MILLISECONDS).until(() -> race.calls.size() == 2);
+            assertEquals(Set.of("837:tokHookRestart"), telegram.registeredTokens());
+        }
     }
 
     // ===== What the operator sees =====
@@ -478,8 +637,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         firstWait(300_000);
         seed("card", "822:tokCard", true);
         failing(Map.of("822:tokCard", 2));
-        AuthFixture.seedAdminPassword("changeme");
-        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
+        login();
 
         assertEquals(JsonNull.INSTANCE, onlyBinding().get("offline"));
 
@@ -496,8 +654,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     void theBindingOfARejectedTokenSaysItIsNotTriedAgain() {
         seed("card-401", "823:tokCard401", true);
         installSdk(_ -> 200, 401);
-        AuthFixture.seedAdminPassword("changeme");
-        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
+        login();
 
         at("2026-12-27T03:00:00Z", TelegramPollingRunner::reconcile);
 
@@ -518,6 +675,16 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         assertEquals(List.of("Failed to register binding " + id
                         + ": cannot resolve the host name api.telegram.org [recoverable: JClaw tries again in 300 s]"),
                 registrationFailures(id, TelegramPollingRunner::reconcile));
+    }
+
+    /** Really an OutOfMemoryError, but JUnit ends the whole run on one that reaches it, as this does when nothing catches it. */
+    private static Error noThread() {
+        return new InternalError("unable to create native thread");
+    }
+
+    private static void login() {
+        AuthFixture.seedAdminPassword("changeme");
+        assertIsOk(POST("/api/auth/login", "application/json", "{\"username\":\"admin\",\"password\":\"changeme\"}"));
     }
 
     private static JsonObject onlyBinding() {
@@ -556,11 +723,13 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             var path = chain.request().url().encodedPath();
             var token = path.substring("/bot".length(), path.lastIndexOf('/'));
             var code = 200;
+            // The SDK writes this one in lower case.
+            var isPoll = path.endsWith("/getupdates");
             if (path.endsWith("/deleteWebhook")) {
                 var call = counted(token);
                 code = token.contains("Rejected") || token.contains("Card401") ? rejectedStatus : status.apply(call);
             }
-            var body = path.endsWith("/getUpdates") ? "{\"ok\":true,\"result\":[]}" : "{\"ok\":true,\"result\":true}";
+            var body = isPoll ? "{\"ok\":true,\"result\":[]}" : "{\"ok\":true,\"result\":true}";
             return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code)
                     // HTTP/2 sends no reason phrase.
                     .message(token.contains("Card401") ? ""
@@ -568,7 +737,11 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
                     .body(ResponseBody.create(body, MediaType.get("application/json"))).build();
         };
         TelegramPollingRunnerTestHooks.setApp(new TelegramBotsLongPollingApplication(ObjectMapper::new,
-                () -> new OkHttpClient.Builder().addInterceptor(answers).build(), Executors::newSingleThreadScheduledExecutor));
+                () -> new OkHttpClient.Builder().addInterceptor(answers).build(), () -> {
+                    var executor = Executors.newSingleThreadScheduledExecutor();
+                    sdkExecutors.add(executor);
+                    return executor;
+                }));
     }
 
     /** A bot's first retry, held inside its call to Telegram until released. */
@@ -603,6 +776,79 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
         assertTrue(held.arrived.await(30, TimeUnit.SECONDS), "the failed registration was never tried again");
         return held;
+    }
+
+    private static final String BASE = "https://jclaw.example.com";
+    private static final String TO_WEBHOOKS = "{\"transport\":\"WEBHOOK\",\"webhookBaseUrl\":\"" + BASE + "\"}";
+    private static final String TO_POLLING = "{\"transport\":\"POLLING\"}";
+    private static final String DELETE = "deleteWebhook";
+
+    /**
+     * A polling bot on the real SDK, its first retry held in deleteWebhook, and every webhook call Telegram has acted on,
+     * in order, whether the SDK or JClaw sent it. {@code actsFirst}: Telegram acts on the held call at once and only its
+     * answer is held; otherwise the call itself is.
+     */
+    private final class WebhookRace implements AutoCloseable {
+        final MockTelegramServer telegram = new MockTelegramServer();
+        final List<String> calls = new CopyOnWriteArrayList<>();
+        final Long id;
+        private final String token;
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        WebhookRace(String token, boolean actsFirst) throws Exception {
+            this.token = token;
+            telegram.beforeAnswering(request -> {
+                if (request.method().equalsIgnoreCase(DELETE)) calls.add(DELETE);
+                if (request.method().equalsIgnoreCase("setWebhook")) calls.add("setWebhook " + webhookUrl(request.body()));
+            });
+            telegram.start();
+            TelegramChannel.installForTest(token, telegram.telegramUrl());
+            var arrived = new CountDownLatch(1);
+            installSdk(call -> {
+                if (call == 1) return 503;
+                if (call > 2 || actsFirst) calls.add(DELETE);
+                if (call == 2) {
+                    arrived.countDown();
+                    AwaitFixture.await().until(() -> released.getCount() == 0);
+                    if (!actsFirst) calls.add(DELETE);
+                }
+                return 200;
+            }, 401);
+            id = seed("race-" + token.substring(0, 3), token, true);
+            login();
+            TelegramPollingRunner.reconcile();
+            assertTrue(arrived.await(30, TimeUnit.SECONDS), "the failed registration was never tried again");
+        }
+
+        /** The SDK posts setWebhook as a form, whose only address is the webhook's. */
+        private static String webhookUrl(String form) {
+            var url = Pattern.compile("https://[\\w./-]+").matcher(form);
+            return url.find() ? url.group() : "without an address";
+        }
+
+        void save(String json) {
+            assertIsOk(PUT("/api/channels/telegram/bindings/" + id, "application/json", json));
+        }
+
+        String set(String base) {
+            return "setWebhook " + base + "/api/webhooks/telegram/" + id;
+        }
+
+        void release() {
+            released.countDown();
+        }
+
+        void awaitCalls(String... expected) {
+            AwaitFixture.await().untilAsserted(() -> assertEquals(List.of(expected), calls));
+        }
+
+        @Override
+        public void close() {
+            release();
+            TelegramPollingRunner.stop();
+            TelegramChannel.clearForTest(token);
+            telegram.close();
+        }
     }
 
     /** {@code body} on another thread must end while the retry is still held: it may not wait for Telegram. */
