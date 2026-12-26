@@ -620,12 +620,14 @@ approval, which `land` checks with no reviewer's judgment:
   name), and an entry added to or changed in `gradle/third-party-licenses.json` (its section and name, as `jars: a.jar`).
   Each acts as soon as it lands or crosses a trust or license line, and each is one item `control-plane.mjs` reports,
   which can be named before the code exists and matched with no judgment;
-- at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file, and any change
-  to AGENTS.md's Policy section. That code does not exist before the work, and it acts as soon as it lands.
+- at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file or in AGENTS.md.
+  That code or text does not exist before the work, and it acts as soon as it lands. A reviewer's loosening `land`
+  cannot place in a file of the branch waits too, when the branch changes either.
 
 Every other loosening lands on its reviewer's pass alone, as before: a frozen exception in any `archunit_store/` list,
 `CapabilityRulesTest`'s included, a change to `stored.rules` or `conf/archunit.properties`, and a rule of another rule
-test dropped or disabled. So does a change to an enforcing file whose reviewer names no loosening in it.
+test dropped or disabled. So does a change to an enforcing file or to AGENTS.md's Policy section in which the reviewer
+names no loosening.
 
 A ticket names its items in its description, under a heading `Loosenings to approve`, a line each in a `{noformat}`
 block, as `<file>: <item>`, the item exactly as `land` reports it:
@@ -652,8 +654,8 @@ such as an exemption list that can no longer be read. A landing uses up the item
 another approval.
 
 A loosening that waits for the operator at landing stops `land` once its reviewer passes the change. `approve <branch>`
-shows the diff of each rule file the branch changes, then what waits for the approval (the Policy section, the
-loosenings the reviewer named in enforcing files, and any item not approved before the work), then any refusal. An
+shows the diff of each rule file the branch changes, then what waits for the approval (the loosenings the reviewer
+named in enforcing files or AGENTS.md, and any item not approved before the work), then any refusal. An
 approval at landing covers everything on the list, data rules included, and stands in for the review: the same code
 lands without a second one, also after a clean rebase, and code changed after it needs both again. The landing's record
 keeps each loosening on the list with how and when the operator approved it, which the landing's output and `show`

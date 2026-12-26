@@ -1,6 +1,6 @@
 // Which changes loosen the rules agents work under (JF-1494): any change to a file that enforces one, and only a
 // loosening of a rule kept as data. bin/land.mjs lands such a change only once a reviewer it starts itself passes it
-// (JF-1541), and a loosening on the operator's list only once they approve it (JF-1555); the factory
+// (JF-1541), and a loosening of a data rule on the operator's list only once they approve it (JF-1555); the factory
 // (.sandcastle/merge.ts) leaves it to a human.
 import { enforces } from "./policy-guard.mjs";
 
@@ -100,9 +100,9 @@ const ruleTest = (file, approval) => [
 
 /**
  * The rules kept as data: which files, how to read one, and what in a change to it loosens the rule. A loosening is its
- * reason, or `{why, item}` with the exact item it loosens. `approval` puts a rule on the operator's list (JF-1555):
- * "item" for one they approve before the work, as the item the ticket names, since it acts as soon as it lands or
- * crosses a trust or license line; "change" for one they approve at landing, having seen the change.
+ * reason, or `{why, item}` with the exact item it loosens. `approval: "item"` puts a rule on the operator's list
+ * (JF-1555): they approve its loosening before the work, as the item the ticket names, since it acts as soon as it
+ * lands or crosses a trust or license line.
  */
 export const DATA_RULES = [
   { file: /^archunit_store\/(?!stored\.rules$)/, read: violations, newWithRule: true,
@@ -127,7 +127,7 @@ export const DATA_RULES = [
   { file: /^renovate\.json5$/, read: automerges, approval: "item",
     loosens: (before, after) => added(before, after).map((line) => line.trim())
       .map((line) => ({ why: `turns automerge on, past every check a landing makes: ${line}`, item: line })) },
-  { file: /^AGENTS\.md$/, read: policy, approval: "change",
+  { file: /^AGENTS\.md$/, read: policy,
     loosens: (before, after) => added(before, after).map(() => "changes the Policy section") },
 ];
 

@@ -234,8 +234,8 @@ function requireNoRefusal(repo, ticket, wanted) {
 /**
  * The change to the rules, who let it, and how the operator approved each loosening on their list (JF-1555). Either a
  * reviewer this starts itself passed it, each loosening the operator approves as an item equals one they approved for the
- * ticket, and none waits for them at landing; or the operator approved the change itself at landing, which covers all of
- * it and stands in for the review.
+ * ticket, and the reviewer named none in an enforcing file or AGENTS.md; or the operator approved the change itself at
+ * landing, which covers all of it and stands in for the review.
  */
 async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
@@ -350,22 +350,21 @@ function useItems(repo, key, changes) {
   else writeJson(file, { ...record, items: left });
 }
 
-/** Where a loosening its reviewer names lies: a path the branch changes or a file that enforces a rule, or undefined. */
+const approvedAtLanding = (path) => Boolean(enforces(path)) || path === "AGENTS.md";
+
+/** Where a loosening its reviewer names lies: a path the branch changes, an enforcing file or AGENTS.md, or undefined. */
 function placed(file, changed) {
   const path = file.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, "").replace(/(?::\d+)+$/, "");
-  return changed.find((p) => p === path) ?? changed.find((p) => p.endsWith(`/${path}`)) ?? (enforces(path) ? path : undefined);
+  return changed.find((p) => p === path) ?? changed.find((p) => p.endsWith(`/${path}`)) ?? (approvedAtLanding(path) ? path : undefined);
 }
 
-/** What the operator approves at landing: any change to the Policy section, and a loosening the reviewer names in an enforcing file. */
+/** What the operator approves at landing: each loosening the reviewer names in an enforcing file or in AGENTS.md. */
 function atLanding(changes, loosenings, changed) {
-  const policy = changes.filter((c) => c.approval === "change");
-  const theirs = loosenings.filter(({ file }) => {
+  return loosenings.filter(({ file }) => {
     const path = placed(file, changed);
-    // One it does not place could lie in any file, and so in one that enforces a rule, if the branch changes one.
-    if (path === undefined) return changes.some((c) => enforces(c.path));
-    return Boolean(enforces(path)) || (path === "AGENTS.md" && policy.length > 0);
-  });
-  return [...policy, ...theirs.map(({ file, how }) => ({ path: placed(file, changed) ?? file, why: how, reviewer: true }))];
+    // One it does not place could lie in any file, and so in one of those, if the branch changes one.
+    return path === undefined ? changes.some((c) => approvedAtLanding(c.path)) : approvedAtLanding(path);
+  }).map(({ file, how }) => ({ path: placed(file, changed) ?? file, why: how, reviewer: true }));
 }
 
 const approvedHow = ({ as, at }) => `${as === "item" ? "as an item the ticket named" : "at landing"}, on ${at.slice(0, 10)}`;

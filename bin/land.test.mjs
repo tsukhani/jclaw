@@ -1963,20 +1963,45 @@ test("an approval of items before the work covers no loosening in an enforcing f
   strictEqual(head(), base);
 }));
 
-test("any change to the Policy section waits for the operator's approval at landing, even one its reviewer finds loosens nothing",
-  () => inRepo(async ({ main, tree, git, commit, land, landed, head, env }) => {
-    const guide = (rule) => `# A\n\n## Policy\n\n- ${rule}\n\n## Where\n`;
-    commit(main, "docs: the policy", { "AGENTS.md": guide("Never push.") });
+const policyGuide = (rule) => `# A\n\n## Policy\n\n- ${rule}\n\n## Where\n`;
+
+test("a change to the Policy section whose reviewer names no loosening lands on its pass alone",
+  () => inRepo(async ({ main, tree, git, commit, land, landed, head, calls, env }) => {
+    commit(main, "docs: the policy", { "AGENTS.md": policyGuide("Never push.") });
+    git(tree, "rebase", "-q", "main");
+    const tip = commit(tree, "docs: stricter (JF-7)", { "AGENTS.md": policyGuide("Never push, nor tag.") });
+    writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+    const { code, lines } = await unreviewed(land)();
+    strictEqual(code, 0, lines.join("\n"));
+    deepStrictEqual([head(), calls().filter((call) => call === "claude").length], [tip, 1]);
+    const [{ approval, listed, ruleReview }] = landed();
+    deepStrictEqual([approval, listed, ruleReview.changes], [undefined, [], [{ path: "AGENTS.md", why: "changes the Policy section" }]]);
+    strictEqual(lines.some((line) => line.includes("operator's list")), false);
+    deepStrictEqual((await land("audit")).lines.filter((l) => l.startsWith("JF-7 loosened")),
+      [`JF-7 loosened a rule, passed by its reviewer on ${ruleReview.at.slice(0, 10)}: AGENTS.md: changes the Policy section`]);
+  }));
+
+test("a loosening its reviewer names in AGENTS.md waits for the operator's approval at landing, as one in an enforcing file does",
+  () => inRepo(async ({ main, tree, git, commit, land, landed, head, calls, env }) => {
+    commit(main, "docs: the policy", { "AGENTS.md": policyGuide("Never push.") });
     git(tree, "rebase", "-q", "main");
     const base = head();
-    commit(tree, "docs: stricter (JF-7)", { "AGENTS.md": guide("Never push, nor tag.") });
-    writeFileSync(env.REVIEW, answer({ loosenings: [] }));
-    strictEqual(refusal(await unreviewed(land)()), waitsForOperator(BRANCH, ["AGENTS.md: changes the Policy section"]));
+    const tip = commit(tree, "docs: looser (JF-7)", { "AGENTS.md": policyGuide("Never push to main.") });
+    writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file: "AGENTS.md", how: "A push of another branch passes." }] }));
+    const waits = waitsForOperator(BRANCH, ["AGENTS.md: A push of another branch passes."]);
+    strictEqual(refusal(await unreviewed(land)()), waits);
+    strictEqual(refusal(await unreviewed(land)()), waits);
     strictEqual(head(), base);
-    strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
-    strictEqual((await unreviewed(land)()).code, 0);
+    const { asked, ask } = answering("JF-7");
+    strictEqual((await land.with({ ask }, "approve", BRANCH)).code, 0);
+    match(asked[0], /^\+- Never push to main\.$/m);
+    strictEqual(asked[0].endsWith("\nAGENTS.md: changes the Policy section\nThese wait for this approval:\n"
+      + "AGENTS.md: A push of another branch passes.\n\nType JF-7 to approve it: "), true, asked[0]);
+    const { code, lines } = await unreviewed(land)();
+    strictEqual(code, 0, lines.join("\n"));
+    deepStrictEqual([head(), calls().filter((call) => call === "claude").length], [tip, 1]);
     const [{ approval, listed }] = landed();
-    deepStrictEqual(listed, [{ path: "AGENTS.md", why: "changes the Policy section", approval: "change", approved: { as: "landing", at: approval.at } }]);
+    deepStrictEqual(listed, [{ path: "AGENTS.md", why: "A push of another branch passes.", reviewer: true, approved: { as: "landing", at: approval.at } }]);
   }));
 
 test("a loosening not on the list, a frozen exception in a CapabilityRulesTest store among them, lands on its reviewer's pass alone",
@@ -2002,11 +2027,13 @@ test("audit names a loosening on the list that landed without the operator's app
     const at = new Date().toISOString();
     write(records, `landed/JF-6-${tip.slice(0, 12)}.json`, JSON.stringify({ key: "JF-6", branch: "story/JF-6", base: git(main, "rev-parse", "HEAD^"),
       tip, commits: [tip], criteria: [], checks: [], tests: [], at, review: { by: "a reviewer", tip, at },
-      ruleReview: { at, tip, changes: [], summary: "", loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }], findings: [] } }));
+      ruleReview: { at, tip, changes: [], summary: "", findings: [],
+        loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }, { ...ASKED, file: "AGENTS.md", how: "A tag passes." }, ASKED] } }));
     deepStrictEqual((await land("audit")).lines.filter((l) => /rule/.test(l)), [
       `${direct} loosened a rule on the operator's list without their approval: renovate.json5: ${AUTOMERGE_WHY}`,
       `JF-6 loosened a rule, passed by its reviewer on ${at.slice(0, 10)}: bin/policy-guard.mjs: the policy guard`,
-      "JF-6 loosened a rule on the operator's list without their approval: bin/policy-guard.mjs: A fetch passes."]);
+      "JF-6 loosened a rule on the operator's list without their approval: bin/policy-guard.mjs: A fetch passes.",
+      "JF-6 loosened a rule on the operator's list without their approval: AGENTS.md: A tag passes."]);
   }));
 
 test("a CapabilityRulesTest rule dropped lands only as the item that names it", () => inTicket("JF-30", async ({ main, tree, git, commit, land, env, go }) => {

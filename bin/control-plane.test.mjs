@@ -226,8 +226,8 @@ test("Renovate: automerge turned on counts; turned off, or named in a comment, i
 
 test("AGENTS.md: a change to the Policy section counts, and one elsewhere does not", () => {
   const guide = (policy, rest) => `# A\n\n## Policy\n\n- ${policy}\n### Sub\nx\n\n## Where\n\n${rest}\n`;
-  deepStrictEqual(between("AGENTS.md", guide("Never push.", "a"), guide("Push.", "a")),
-    [{ path: "AGENTS.md", why: "changes the Policy section", approval: "change" }]);
+  // Not on the operator's list: only a loosening its reviewer names there waits for them.
+  deepStrictEqual(between("AGENTS.md", guide("Never push.", "a"), guide("Push.", "a")), [{ path: "AGENTS.md", why: "changes the Policy section" }]);
   deepStrictEqual(whys("AGENTS.md", guide("Never push.", "a"), guide("Never push.", "b")), []);
   deepStrictEqual(whys("AGENTS.md", guide("Never push.", "a"), "# A\n"), ["changes the Policy section"]);
 });
