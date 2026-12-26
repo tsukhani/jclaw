@@ -779,6 +779,12 @@ test("on a crash, a jclaw stop is still refused in JSON-escaped command text, an
   strictEqual(run("jclaw status", ',"description":"then restart"').stdout, "");
 });
 
+test("a command named like a method every object has is judged as any other", () => {
+  for (const command of ['git commit -m "fix: the `toString` of a record"', "constructor", "valueOf x > notes.md", "hasOwnProperty -i a", "git constructor x"]) {
+    strictEqual(commandVerdict(command, ctx()), null, command);
+  }
+});
+
 test("the live hook reads the server's command line for pkill -f without failing", () => {
   const run = (command) => spawnSync("node", [GUARD, "hook"],
     { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" });

@@ -541,7 +541,7 @@ function gitRule(cmd, ctx, line) {
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
   if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1), line)) return deny("fork");
-  if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
+  if (Object.hasOwn(VALUE_OPTS, sub) && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
