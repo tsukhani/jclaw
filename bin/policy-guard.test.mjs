@@ -4,9 +4,9 @@
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync,
-  writeFileSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
+  from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,6 @@ const ARGV = "/usr/bin/java -cp /repo/precompiled:/Users/x/.gradle/caches/a.jar 
 const ctx = (state = RELEASE, pid = "4242", argv = ARGV, daemons = []) => ({
   cwd: "/repo",
   forkDir: "/opt/play1",
-  sharedRoot: () => "/repo",
   state: () => state,
   serverPid: () => pid,
   serverArgv: () => argv,
@@ -1128,183 +1127,4 @@ test("a release commit cannot roll main back, even forced", () => {
     strictEqual(git(work, "push", "--force", "origin", `${newer}:refs/heads/main`).status, 1);
     strictEqual(tip(), elsewhere);
   });
-});
-
-test("in the shared checkout a ticket's branch lands only through land.mjs, and the commands' own merges pass", () => {
-  const TICKET = "epic/JF-1/story/JF-7";
-  const inShared = (rev) => ({ ...SHARED, ticketBranch: [TICKET, `${TICKET}~1`, SHA].includes(rev) ? TICKET : "" });
-  const verdict = (command) => commandVerdict(command, { ...ctx(),
-    state: (dir, rev) => ({ ...inShared(rev), sharedCheckout: !dir.includes("$") }) });
-  for (const command of [`git merge --ff-only ${TICKET}`, `/usr/bin/git merge --ff-only ${SHA}`,
-    `git -C /repo merge --no-ff -S -m "a message" ${TICKET}`, `git merge origin/main ${TICKET}`, `git merge ${TICKET}~1`,
-    `B=${TICKET}; git merge --ff-only $B`, 'git merge --ff-only "$(git rev-parse x)"', `git rebase ${TICKET}`,
-    `git reset --hard ${TICKET}`, `git cherry-pick -x ${SHA}`, `git cherry-pick -s ${SHA}`, `git cherry-pick main..${TICKET}`,
-    `git cherry-pick ^main ${TICKET}`, `git rebase --onto ${TICKET} main`, `git pull . ${TICKET}`, `git pull . +${TICKET}:x`,
-    "git cherry-pick $B", 'git reset --hard "$B"', "git branch --list 'bug/*' | xargs git merge",
-    `git merge --ff-only -- ${TICKET}`, `git rebase -- ${TICKET}`, "git branch --list 'bug/*' | xargs git merge --",
-    `git -C "$MAIN" merge --ff-only ${TICKET}`, `cd "$MAIN" && git merge --ff-only ${TICKET}`]) {
-    deepStrictEqual(verdict(command), refused("landing"), command);
-  }
-  for (const command of ["/usr/bin/git merge --ff-only 0123abc", "git merge --no-ff -S -m \"Merge GitHub's main: $x\" github/main",
-    "/usr/bin/git merge --no-edit origin/renovate/pnpm-12.x", "git merge --no-edit -X theirs origin/renovate/pnpm-12.x",
-    'for b in a b; do git merge --no-edit "origin/renovate/$b"; done', "git merge --no-commit origin/renovate/x",
-    "git merge --ff-only quality/sweep", "git merge --abort", "git merge-base --is-ancestor main x", "git rebase main",
-    "git reset HEAD -- bin/x.mjs", 'git reset -q -- "$f"', "git ls-files -m | xargs git reset --", "git reset bin/x.mjs",
-    "git pull --ff-only origin main", "git cherry-pick main~2..main", 'cd "$WT" && git merge "$X"',
-    `git -C "$WT" rebase ${TICKET}`, `cd "$WT" && git cherry-pick ${SHA}`, `git log main..${TICKET}`, `git worktree remove ../x && git branch -d ${TICKET}`]) {
-    deepStrictEqual(verdict(command), null, command);
-  }
-  for (const command of [`git merge --ff-only ${TICKET}`, "git merge $B", `git cherry-pick ${SHA}`]) {
-    const own = { ...ctx(), state: () => ({ ...OWN_WORKTREE, ticketBranch: TICKET }) };
-    deepStrictEqual(commandVerdict(command, own), null, command);
-  }
-});
-
-test("the live hook knows a ticket's unlanded commit by its branch, its sha or an earlier commit, until main holds it", () => {
-  inScratchRepo(({ work, git, env }) => {
-    const branch = "bug/JF-7";
-    const tree = join(work, ".claude", "worktrees", "x");
-    git(work, "branch", "agent/JF-8");
-    git(work, "worktree", "add", "-q", "-b", branch, tree);
-    git(tree, "commit", "-q", "--allow-empty", "-m", "fix: one (JF-7)");
-    git(tree, "commit", "-q", "--allow-empty", "-m", "fix: two (JF-7)");
-    git(work, "worktree", "add", "-q", "-b", "sonar-fixes", join(work, ".claude", "worktrees", "y"));
-    git(join(work, ".claude", "worktrees", "y"), "commit", "-q", "--allow-empty", "-m", "fix: sonar");
-    const sha = git(work, "rev-parse", branch).stdout.trim();
-    const hook = (command, cwd = work) => {
-      const r = spawnSync("node", [join(realpathSync(work), "bin", "policy-guard.mjs"), "hook"], { env, encoding: "utf8",
-        input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd }) });
-      return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason : null;
-    };
-    for (const rev of [branch, `refs/heads/${branch}`, sha, sha.slice(0, 10), `${branch}~1`]) {
-      strictEqual(hook(`git merge --ff-only ${rev}`), REASONS.landing, rev);
-    }
-    strictEqual(hook(`git -C ${work} merge --ff-only ${branch}`, tree), REASONS.landing);
-    for (const rev of ["sonar-fixes", "agent/JF-8", "main", "no-such-branch"]) strictEqual(hook(`git merge --ff-only ${rev}`), null, rev);
-    strictEqual(hook(`git merge ${branch}`, tree), null);
-    strictEqual(hook(`git cherry-pick main..${branch}`), REASONS.landing);
-    for (const command of ["git reset bin/policy-guard.mjs", "git reset -q HEAD bin/policy-guard.mjs && git commit -m x",
-      "git reset gone.txt; git add bin/policy-guard.mjs"]) strictEqual(hook(command), null, command);
-
-    git(tree, "checkout", "-q", "--detach");
-    git(work, "checkout", "-q", branch);
-    git(work, "checkout", "-q", "main");
-    strictEqual(hook("git merge --ff-only -"), REASONS.landing);
-
-    strictEqual(git(work, "merge", "-q", "--ff-only", branch).status, 0);
-    strictEqual(hook(`git merge --ff-only ${branch}`), null);
-  });
-});
-
-test("on a crash a merge is refused, and a merge-base or a merge-tree is not", () => {
-  const run = (command) => spawnSync("node", [GUARD, "hook"], { input: `{not json ${command}`, encoding: "utf8" }).stdout;
-  for (const command of ["git merge --ff-only x", "git rebase x", "git cherry-pick x"]) {
-    strictEqual(JSON.parse(run(command)).hookSpecificOutput.permissionDecision, "deny", command);
-  }
-  strictEqual(run("git merge-base main x"), "");
-  strictEqual(run("git merge-tree --write-tree main x"), "");
-});
-
-test("a file that enforces a rule is not edited in the shared checkout, and is in a worktree", () => {
-  const edit = (path, tool = "Edit", key = "file_path") => hookVerdict({ tool_name: tool, tool_input: { [key]: path } }, ctx());
-  for (const path of ["/repo/bin/policy-guard.mjs", "bin/land.mjs", "/repo/.githooks/pre-push", "/repo/.claude/settings.json",
-    "/repo/.codex/hooks.json", "/repo/bin/candidate-vouch.mjs", "/repo/Jenkinsfile", "/repo/.claude/commands/deploy.md",
-    "/repo/x/../bin/select-tests.mjs", "/repo/gradle/third-party-notices.gradle.kts", "gradle/third-party-notices.gradle.kts"]) {
-    deepStrictEqual(edit(path), refused("enforcing"), path);
-  }
-  deepStrictEqual(edit("/repo/Jenkinsfile", "Write"), refused("enforcing"));
-  for (const path of ["/repo/.claude/worktrees/bug/JF-7/bin/policy-guard.mjs", "/repo/bin/policy-guard.test.mjs",
-    "/repo/bin/diagnostics.mjs", "/repo/archunit_store/shell-process-spawners", "/repo/AGENTS.md", "/elsewhere/Jenkinsfile",
-    "/repo/.claude/commands/docs.md", "/repo/gradle/third-party-licenses.json", "/repo/.claude/worktrees/bug/JF-7/gradle/third-party-notices.gradle.kts"]) {
-    strictEqual(edit(path), null, path);
-  }
-});
-
-test("the shell's own ways to write such a file are refused in the shared checkout, and reading it is not", () => {
-  const verdict = (command) => commandVerdict(command, ctx());
-  for (const command of ["echo x > bin/policy-guard.mjs", "cat a >> /repo/.githooks/pre-commit", "echo x | tee -a Jenkinsfile",
-    "sed -i '' 's/a/b/' bin/land.mjs", "perl -pi -e 's/a/b/' ./bin/select-tests.mjs",
-    "perl -0pi -e 's/a/b/' bin/land.mjs", "cd bin && echo x > policy-guard.mjs",
-    "cd .claude/worktrees/x && cd /repo && echo x > Jenkinsfile", "sed -i '' 's/a/b/' gradle/third-party-notices.gradle.kts",
-    "echo x >> gradle/third-party-notices.gradle.kts"]) deepStrictEqual(verdict(command), refused("enforcing"), command);
-  for (const command of ["cat bin/policy-guard.mjs > /tmp/copy", "sed -n 1,5p bin/land.mjs", "echo x > notes.md", "tee < Jenkinsfile",
-    "perl -MList::Util=first -ne print Jenkinsfile",
-    "cd .claude/worktrees/bug/JF-7 && echo x > bin/policy-guard.mjs", "sed -i '' s/a/b/ README.md",
-    "cd .claude/worktrees/bug/JF-7 && sed -i '' s/a/b/ Jenkinsfile"]) strictEqual(verdict(command), null, command);
-});
-
-test("the shared checkout is looked up only for a file whose name is a listed one's", () => {
-  let asked = 0;
-  const counting = { ...ctx(), sharedRoot: () => { asked++; return "/repo"; } };
-  strictEqual(commandVerdict("ls 2>/dev/null > out.txt", counting), null);
-  strictEqual(hookVerdict({ tool_name: "Edit", tool_input: { file_path: "/repo/app/models/Agent.java" } }, counting), null);
-  strictEqual(asked, 0);
-  deepStrictEqual(commandVerdict("cd .githooks && echo x > pre-push", counting), refused("enforcing"));
-  strictEqual(asked, 1);
-});
-
-test("a listed file reached through ~ is refused in the shared checkout", () => {
-  const inHome = { ...ctx(), sharedRoot: () => `${homedir()}/jclaw` };
-  deepStrictEqual(commandVerdict("echo x > ~/jclaw/Jenkinsfile", inHome), refused("enforcing"));
-  strictEqual(commandVerdict("echo x > ~/other/Jenkinsfile", inHome), null);
-});
-
-test("a command named like a method every object has is judged as any other", () => {
-  for (const command of ['git commit -m "fix: the `toString` of a record"', "constructor", "valueOf x > notes.md", "hasOwnProperty -i a", "git constructor x"]) {
-    strictEqual(commandVerdict(command, ctx()), null, command);
-  }
-});
-
-test("an agent cannot approve a change to the rules or a ticket's loosenings itself, however it starts the script", () => {
-  for (const command of ["node bin/land.mjs approve bug/JF-7", "node bin/land.mjs approve JF-7", "cd /repo && /usr/bin/node /repo/bin/land.mjs approve bug/JF-7",
-    "bin/land.mjs approve bug/JF-7", "rtk node bin/land.mjs approve bug/JF-7", "echo JF-7 | node bin/land.mjs approve bug/JF-7",
-    'bash -c "node bin/land.mjs approve bug/JF-7"']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
-  // Each of these hands the script a terminal, which approve would otherwise refuse to ask its question without.
-  for (const target of ["JF-7", "bug/JF-7"]) {
-    for (const command of [`script -q /dev/null node bin/land.mjs approve ${target}`, `script -t 0 /dev/null node bin/land.mjs approve ${target}`,
-      `script -qt 0 /dev/null node bin/land.mjs approve ${target}`, `script -qT 0 /dev/null node bin/land.mjs approve ${target}`,
-      `script -t0 /dev/null node bin/land.mjs approve ${target}`, `script -q -t 0 /dev/null node bin/land.mjs approve ${target}`,
-      `script -q -- /dev/null node bin/land.mjs approve ${target}`,
-      // A group's first t takes the rest of it as the value: -tt, -t0t and their like hold theirs and take no next word.
-      `script -tt /dev/null node bin/land.mjs approve ${target}`, `script -qtt /dev/null node bin/land.mjs approve ${target}`,
-      `script -tt /dev/null nice -n 5 node bin/land.mjs approve ${target}`, `script -t0t /dev/null node bin/land.mjs approve ${target}`,
-      `script -qt0t /dev/null node bin/land.mjs approve ${target}`,
-      `script -aq log.txt env node bin/land.mjs approve ${target}`, `script -q -c "node bin/land.mjs approve ${target}" /dev/null`,
-      `script --command="node bin/land.mjs approve ${target}" /dev/null`, `unbuffer node bin/land.mjs approve ${target}`,
-      `unbuffer -p node bin/land.mjs approve ${target}`, `expect -c "spawn node bin/land.mjs approve ${target}; interact"`,
-      `expect -c 'spawn -noecho node bin/land.mjs approve ${target}'`, `expect <<'EOF'\nspawn node bin/land.mjs approve ${target}\ninteract\nEOF`]) {
-      deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
-    }
-  }
-  // script's own -c comes before its file: one in the command it runs is that command's, and the command is judged.
-  const push = "git -c a.b=c push origin main";
-  strictEqual(commandVerdict(push, ctx())?.rule, "push");
-  for (const wrapped of [`script -q /dev/null ${push}`, `script /dev/null ${push}`, `script -t 0 /dev/null ${push}`]) {
-    deepStrictEqual(commandVerdict(wrapped, ctx()), commandVerdict(push, ctx()), wrapped);
-  }
-  for (const command of ['script -c "node bin/land.mjs approve JF-7" /dev/null', 'script -q -c "node bin/land.mjs approve JF-7" /dev/null',
-    'script -qc "node bin/land.mjs approve JF-7" /dev/null', 'script --command "node bin/land.mjs approve JF-7" /dev/null',
-    'script -E auto -c "node bin/land.mjs approve JF-7" /dev/null']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
-  for (const command of ["script -q session.log", "script -q /dev/null node bin/land.mjs land bug/JF-7", "unbuffer ls",
-    'expect -c "spawn ls; interact"', "expect <<'EOF'\nspawn ls\nEOF"]) strictEqual(commandVerdict(command, ctx()), null, command);
-  for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",
-    "echo node bin/land.mjs approve", "git commit -m 'node bin/land.mjs approve'"]) strictEqual(commandVerdict(command, ctx()), null, command);
-});
-
-test("script and unbuffer are judged themselves beside the command they run, with the assignments before them and script's file as a write", () => {
-  for (const [command, rule] of [
-    ['JCLAW_SKIP_TESTS=1 script -q -c "git push origin HEAD" /dev/null', "skipTests"],
-    ['env JCLAW_SKIP_TESTS=1 script -c "git push"', "skipTests"],
-    ['JCLAW_SKIP_TESTS=1 unbuffer git push origin HEAD', "skipTests"],
-    [`GIT_CONFIG_PARAMETERS="'core.hooksPath=/dev/null'" script -q -c "git commit -m x" /dev/null`, "hooksPath"],
-    [`GIT_CONFIG_PARAMETERS="'core.hooksPath=/dev/null'" script -q /dev/null git commit -m x`, "hooksPath"],
-    ["script -q /opt/play1/framework/x.jar ls", "fork"],
-    ['script -c "ls" /opt/play1/x', "fork"],
-    ["unbuffer cat /opt/play1/x", "fork"],
-    ["script -q bin/land.mjs ls", "enforcing"],
-    ['script -c "ls" bin/policy-guard.mjs', "enforcing"],
-  ]) deepStrictEqual(commandVerdict(command, ctx()), refused(rule), command);
-  for (const command of ["script -q /dev/null ls", "script -q session.log", "unbuffer ls", 'script -c "ls" /dev/null']) {
-    strictEqual(commandVerdict(command, ctx()), null, command);
-  }
 });

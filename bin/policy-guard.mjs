@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { constants, homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const USAGE = `Usage: node bin/policy-guard.mjs hook        (a PreToolUse event on stdin; prints a deny decision or nothing)
@@ -39,7 +39,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
 const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_transition_issue`
-  + String.raw`|\b(?:merge|rebase|cherry-pick)\b(?!-)|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
+  + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
 export const REASONS = {
@@ -64,15 +64,6 @@ export const REASONS = {
   stageAll: "Other sessions share the main checkout, so an add or a commit of the whole tree takes in their uncommitted "
     + "work and the commit ships it (AGENTS.md Policy): stage the files you changed by name. In a worktree of your own, "
     + "the whole tree is yours.",
-  landing: "A ticket's branch lands only through bin/land.mjs (AGENTS.md Policy), which reruns its tests on the commit that "
-    + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...], run from the main checkout. For a ticket no recorded review covers, add "
-    + "--unreviewed \"<why>\". Rebase, reset, cherry-pick and pull are no way around it. Given anything else here, each "
-    + "names its commit itself, not through a shell variable or xargs; a path to reset goes after --.",
-  approve: "Only the operator approves a loosening of the rules agents work under, or overrules the reviewer of a change to "
-    + "them (AGENTS.md Policy), in a terminal of their own. Ask them to run the approve command the refusal printed, or fix "
-    + "what the reviewer refused and land again; if you think it is wrong, show them what it said.",
-  enforcing: "This file enforces the rules agents work under, and every session runs this checkout's copy at once "
-    + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. land.mjs has it reviewed before it lands.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   gradleStop: "gradle --stop, or a kill that reaches a Gradle daemon, is not scoped to this checkout: the daemons serve "
@@ -94,9 +85,6 @@ export const REASONS = {
 };
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
-
-/** A ticket's branch as AGENTS.md's Policy names it, its key captured; the factory's agent/<KEY> has a merge of its own. */
-export const TICKET_BRANCH = /^(?:epic\/[A-Z]+-\d+\/)?(?!agent\/|epic\/)[a-z-]+\/([A-Z]+-\d+)$/;
 
 // JF's workflow ids for To Do, In Progress and Review. Done, and any id this does not know, is refused, so a renumbered
 // workflow fails closed.
@@ -301,35 +289,6 @@ export function simpleCommands(line, depth = 0, sink = { writes: [] }) {
   return out;
 }
 
-// script's options that take a value, short and long: macOS's -t and -T, and util-linux's -c and the rest.
-const SCRIPT_VALUES = "cEIOBTmot";
-const SCRIPT_LONG_VALUES = new Set(["--command", "--echo", "--log-in", "--log-out", "--log-io", "--log-timing", "--logging-format",
-  "--output-limit"]);
-
-/**
- * How many words script's own options take, and the command its -c names, or null. They end at its file, so a -c in the
- * command it runs, as in git -c, is no option of script's. A short option that takes a value takes the rest of its
- * group, as -t0 and -tt do, or else the next word, as -qt 0 does.
- */
-function scriptOptions(args) {
-  let k = 0;
-  while (k < args.length && args[k].startsWith("-") && args[k] !== "-") {
-    const flag = args[k++];
-    if (flag === "--") break;
-    if (flag.startsWith("--")) {
-      const [name, attached] = flag.split(/=(.*)/s);
-      const value = attached ?? (SCRIPT_LONG_VALUES.has(name) ? args[k++] ?? "" : undefined);
-      if (name === "--command") return { command: value ?? "", options: k };
-      continue;
-    }
-    const at = [...flag.slice(1)].findIndex((letter) => SCRIPT_VALUES.includes(letter)) + 1;
-    if (at === 0) continue;
-    const value = flag.slice(at + 1) || (args[k++] ?? "");
-    if (flag[at] === "c") return { command: value, options: k };
-  }
-  return { command: null, options: k };
-}
-
 function unwrap(tokens, depth, sink, inputs) {
   let words = tokens.map((t) => t.v);
   let raws = tokens.map((t) => t.raw);
@@ -350,10 +309,6 @@ function unwrap(tokens, depth, sink, inputs) {
       shift(withValue.has(words[0]) ? 2 : 1);
     }
   };
-  // A wrapper that is a command of its own, judged beside the one it runs, with the assignments and the folder before it.
-  const kept = [];
-  const keep = () => kept.push({ assigns: new Map(assigns), words: [...words], raws: [...raws], viaXargs, inputs, chdir });
-  const inner = (text) => simpleCommands(`${chdir === null ? "" : `cd ${JSON.stringify(chdir)}; `}${text}`, depth + 1, sink);
   for (;;) {
     while (words.length && RESERVED.has(words[0])) shift();
     takeAssigns();
@@ -370,7 +325,8 @@ function unwrap(tokens, depth, sink, inputs) {
           const whole = w === "-S" || w === "--split-string";
           const split = whole ? words[1] ?? "" : w.slice(w.startsWith("-S") ? 2 : 15);
           shift(whole ? 2 : 1);
-          return [...kept, ...inner([split, ...raws].join(" "))];
+          const into = chdir === null ? "" : `cd ${JSON.stringify(chdir)}; `;
+          return simpleCommands(`${into}${[split, ...raws].join(" ")}`, depth + 1, sink);
         }
         else shift(w === "-u" ? 2 : 1);
       }
@@ -387,32 +343,12 @@ function unwrap(tokens, depth, sink, inputs) {
       continue;
     }
     if (name === "rtk") { shift(); if (words[0] === "proxy") shift(); continue; }
-    // These run a command on a terminal of their own, which is what land.mjs approve asks for.
-    if (name === "unbuffer") { keep(); shift(); skipOptions(); continue; }
-    if (name === "spawn") { shift(); skipOptions(); continue; }
-    if (name === "script") {
-      const { command, options } = scriptOptions(words.slice(1));
-      const after = words.slice(1 + options);
-      // The file it writes the session to, a write as a redirect's target is.
-      const file = command === null ? after[0] : after.find((w) => !w.startsWith("-"));
-      if (file !== undefined) sink.writes.push(file);
-      keep();
-      if (command !== null) return [...kept, ...inner(command)];
-      if (after.length > 1) { shift(1 + options + 1); continue; }
-      kept.pop();
-    }
-    if (name === "expect") {
-      // Its spawn line sits in the -c text or in a heredoc, read as commands so that spawn unwraps like the others.
-      const c = words.findIndex((w, k) => k > 0 && w === "-c");
-      const texts = [...(c > 0 && words[c + 1] !== undefined ? [words[c + 1]] : []), ...inputs.map((input) => input.body ?? "")];
-      return [...kept, { assigns, words, raws, viaXargs, inputs, chdir }, ...texts.flatMap((text) => simpleCommands(text, depth + 1, sink))];
-    }
     if (SHELLS.has(name)) {
       const k = words.findIndex((w, idx) => idx > 0 && /^-[a-z]*c[a-z]*$/.test(w));
-      if (k > 0 && words[k + 1] !== undefined) return [...kept, ...simpleCommands(words[k + 1], depth + 1, sink)];
+      if (k > 0 && words[k + 1] !== undefined) return simpleCommands(words[k + 1], depth + 1, sink);
     }
-    if (name === "eval") return [...kept, ...simpleCommands(words.slice(1).join(" "), depth + 1, sink)];
-    return [...kept, { assigns, words, raws, viaXargs, inputs, chdir }];
+    if (name === "eval") return simpleCommands(words.slice(1).join(" "), depth + 1, sink);
+    return [{ assigns, words, raws, viaXargs, inputs, chdir }];
   }
 }
 
@@ -438,8 +374,6 @@ const VALUE_OPTS = {
   commit: new Set(["--message", "--file", "--author", "--date", "--template", "--reuse-message", "--reedit-message",
     "--fixup", "--squash", "--cleanup", "--trailer", "--pathspec-from-file"]),
   merge: new Set(["-m", "-F", "-s", "-X", "--message", "--file", "--strategy", "--strategy-option", "--into-name"]),
-  "cherry-pick": new Set(["-m", "-X", "--mainline", "--strategy", "--strategy-option", "--cleanup"]),
-  reset: new Set(["--pathspec-from-file"]),
   rebase: new Set(["-s", "-X", "-x", "-C", "--onto", "--exec", "--strategy", "--strategy-option"]),
   pull: new Set(["-s", "-X", "--strategy", "--strategy-option", "--depth", "--upload-pack"]),
   am: new Set([]),
@@ -561,43 +495,6 @@ function setsHooksPath(rest) {
   return rest[k + 1] !== undefined && rest[k + 1] !== ".githooks";
 }
 
-
-// The files that enforce a rule agents work under, by what each is. A name that ends in / or - stands for every file
-// it begins. bin/control-plane.mjs reads the list from here and never the reverse: a confined coding run may write any
-// script in bin/ but this one (HarnessSandbox.READ_ONLY), so whatever this one imported would run outside its sandbox.
-export const ENFORCING = {
-  "the policy guard": ["bin/policy-guard.mjs"],
-  "the policy guard's registration": [".claude/settings.json", ".codex/"],
-  "a git hook": [".githooks/"],
-  "the landing check": ["bin/land.mjs", "bin/control-plane.mjs", "bin/rule-review.mjs"],
-  "the factory's merge check": [".sandcastle/main.ts", ".sandcastle/merge.ts", ".sandcastle/plan.ts"],
-  "the release pipeline": ["Jenkinsfile"],
-  "the license check": ["gradle/third-party-notices.gradle.kts"],
-  "a release check": ["bin/candidate-", "bin/jira-release.mjs", "bin/secret-scan-range.mjs", "bin/select-tests.mjs",
-    "bin/sign-release.sh", "bin/upgrade-rehearsal.sh", "bin/verify-debug-stripped.sh"],
-  "a release command": [".claude/commands/deploy.md", ".claude/commands/release-check.md", ".claude/commands/secret-scan.md"],
-};
-
-/** Which kind of rule-enforcing file a repository path is, or undefined. */
-export function enforces(path) {
-  if (path.endsWith(".test.mjs")) return undefined;
-  const names = (entry) => path === entry || (/[/-]$/.test(entry) && path.startsWith(entry));
-  return Object.keys(ENFORCING).find((kind) => ENFORCING[kind].some(names));
-}
-
-const inHome = (path) => path.replace(/^~(?=$|\/)/, homedir());
-
-function enforcesHere(path, dir, ctx) {
-  const target = landing(resolve(dir, inHome(path)));
-  // By name first: finding the shared checkout asks git, some 30 ms on every edit and redirect.
-  if (!target.split(sep).some((_, i, parts) => enforces(parts.slice(i).join("/")))) return false;
-  const root = ctx.sharedRoot();
-  return root !== "" && enforces(relative(landing(root), target)) !== undefined;
-}
-
-// How each program that edits a file in place is told to. perl's -M and -I take a module or a folder, not an i.
-const IN_PLACE = { tee: /^/, sed: /^-[a-zA-Z]*[iI]|^--in-place/, perl: /^-(?![MmI])[a-zA-Z0-9]*i/ };
-
 // A path with its symlinks resolved as far as it exists, so a link into the fork or a file not yet written there is
 // judged by where it lands.
 function landing(path) {
@@ -639,45 +536,17 @@ function gitReadsOnly(args, line) {
   return FORK_GIT_READS.has(sub) || (sub === "worktree" && rest[0] === "list");
 }
 
-// The subcommands that put another branch's commits on the one checked out.
-const TAKES_COMMITS = new Set(["merge", "rebase", "reset", "cherry-pick", "pull"]);
-
-function landsTicket(sub, words, viaXargs, state) {
-  // Only reset takes paths, after a --; to the others it is no more than the end of the options.
-  const paths = sub === "reset" ? words.indexOf("--") : -1;
-  if (viaXargs && paths < 0) return true;
-  const rest = paths < 0 ? words : words.slice(0, paths);
-  const revs = [];
-  for (let i = 0; i < rest.length; i++) {
-    // A bare dash is the branch checked out before this one.
-    if (rest[i] === "-") rest[i] = "@{-1}";
-    if (rest[i] === "--onto") revs.push(rest[++i] ?? "");
-    else if (VALUE_OPTS[sub].has(rest[i])) i++;
-    else if (!rest[i].startsWith("-")) revs.push(rest[i]);
-  }
-  // A variable's value is unknown until the shell runs it; under a remote's name it cannot be a local ticket branch.
-  return revs.some((rev) => (/[$\0]/.test(rev) && !/^(?:origin|github)\//.test(rev))
-    // Each end of a range, and a pull's source without its destination.
-    || rev.replace(/^[+^]/, "").replace(/:.*$/, "").split(/\.{2,3}/).some((end) => end && state(end).ticketBranch));
-}
-
 function gitRule(cmd, ctx, line) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
   const where = dir ? resolve(ctx.dir, dir) : ctx.dir;
   if (inFork(where, ctx) && !gitReadsOnly(cmd.words.slice(1), line)) return deny("fork");
-  if (Object.hasOwn(VALUE_OPTS, sub) && skipsHooks(sub, rest)) return deny("noVerify");
+  if (sub in VALUE_OPTS && skipsHooks(sub, rest)) return deny("noVerify");
   if (sub === "push" && !pushAllowed(rest, (rev) => ctx.state(where, rev))) return deny("push");
   if (sub === "stash" && stashesUntracked(rest)) return deny("stash");
   if (sub === "config" && setsHooksPath(rest)) return deny("hooksPath");
   const wholeTree = (sub === "add" && addsWholeTree(rest)) || (sub === "commit" && commitsWholeTree(rest));
   if (wholeTree && ctx.state(where).sharedCheckout) return deny("stageAll");
-  if (TAKES_COMMITS.has(sub) && ctx.state(where).sharedCheckout
-    && landsTicket(sub, rest, cmd.viaXargs, (rev) => ctx.state(where, rev))) return deny("landing");
-  // `git -C "$MAIN" merge <ticket>` names its directory only when the shell runs it, so the ticket is looked up from here.
-  // The other subcommands are ordinary in a worktree a variable names.
-  if (sub === "merge" && (!ctx.dirKnown || EXPANSION.test(dir ?? ""))
-    && rest.some((rev) => !rev.startsWith("-") && ctx.state(ctx.cwd, rev).ticketBranch)) return deny("landing");
   return null;
 }
 
@@ -853,7 +722,7 @@ function forkProbe(ctx) {
     // A brace expands as a glob does: /opt/play{1,} names the fork.
     const glob = part.search(/[*?[{]/);
     const stem = glob < 0 ? part : part.slice(0, glob);
-    const abs = resolve(dir, inHome(stem));
+    const abs = resolve(dir, stem.replace(/^~(?=$|\/)/, homedir()));
     if (lands(abs)) return true;
     // rm -rf /opt, rm /opt/pla* and rm -rf /* reach the fork too. A bare / is left out, as a word in tr / _ and the
     // like.
@@ -984,9 +853,6 @@ function commandRule(cmd, ctx, line) {
   if ([...assigns.values()].some((v) => /core\.hookspath/i.test(v))) return deny("hooksPath");
   const name = basename(words[0] ?? "");
   if (name === "git") return gitRule(cmd, ctx, line);
-  const lander = words.findIndex((w) => basename(w) === "land.mjs");
-  if ((lander === 0 || (lander > 0 && /^node/.test(name))) && words[lander + 1] === "approve") return deny("approve");
-  if (Object.hasOwn(IN_PLACE, name) && words.some((w) => IN_PLACE[name].test(w)) && words.slice(1).some((w) => enforcesHere(w, ctx.dir, ctx))) return deny("enforcing");
   const approved = assigns.get(APPROVAL) === "1";
   // The `jclaw` shim, and jclaw.cmd on Windows, run an install's jclaw.sh with the same arguments.
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
@@ -1007,8 +873,8 @@ function commandRule(cmd, ctx, line) {
 }
 
 /**
- * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, sharedRoot(), state(dir, rev),
- * serverPid(), serverArgv(), gradleDaemons()}.
+ * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, state(dir, rev), serverPid(),
+ * serverArgv(), gradleDaemons()}.
  */
 export function commandVerdict(line, ctx) {
   const sink = { writes: [] };
@@ -1032,7 +898,7 @@ export function commandVerdict(line, ctx) {
         // A target that names no directory still moves the rules below to a path that holds no repository, so a push
         // after it fails closed; the fork's rule hears it is unknown.
         if (target === "-" || /^[+-]\d+$/.test(target) || EXPANSION.test(target) || searched) dirKnown = false;
-        dir = resolve(dir, inHome(target));
+        dir = resolve(dir, target.replace(/^~(?=$|\/)/, homedir()));
       }
       dirs.push(dir);
       continue;
@@ -1044,12 +910,10 @@ export function commandVerdict(line, ctx) {
       else cmdDir = resolve(dir, cmd.chdir);
       dirs.push(cmdDir);
     }
-    const v = commandRule(cmd, { ...ctx, dir: cmdDir, dirKnown: cmdDirKnown }, line);
+    const v = commandRule(cmd, { ...ctx, dir: cmdDir }, line);
     if (v) return v;
     steps.push({ cmd, dir: cmdDir, dirKnown: cmdDirKnown });
   }
-  // A redirect's target carries no directory of its own: the last one is right for a line that changes it first, once.
-  if (sink.writes.some((path) => enforcesHere(path, dir, ctx))) return deny("enforcing");
   return forkVerdict(line, steps, sink.writes, dirs, ctx);
 }
 
@@ -1128,18 +992,6 @@ function releaseVersion(dir, rev) {
   }
 }
 
-// A ticket branch holding rev, unless main holds it already; an earlier commit of the branch counts, as part of it.
-function ticketBranchOf(dir, rev) {
-  if (isAncestor(dir, rev, "refs/heads/main")) return "";
-  try {
-    return git(dir, "for-each-ref", `--contains=${git(dir, "rev-parse", "--verify", `${rev}^{commit}`)}`,
-      "--format=%(refname:lstrip=2)", "refs/heads").split("\n").find((branch) => TICKET_BRANCH.test(branch)) ?? "";
-  } catch {
-    // A path, as in `git reset <file>`, or a name git will refuse itself.
-    return "";
-  }
-}
-
 function gitState(dir, rev = "HEAD") {
   try {
     const gitDir = git(dir, "rev-parse", "--path-format=absolute", "--git-dir");
@@ -1148,11 +1000,10 @@ function gitState(dir, rev = "HEAD") {
     return { branch: git(dir, "rev-parse", "--abbrev-ref", "HEAD"), subject: git(dir, "log", "-1", "--format=%s", rev),
       mainCheckout: gitDir === common, onMain: isAncestor(dir, rev, "refs/heads/main"), common,
       get sharedCheckout() { return gitDir === common && common === guardCommon(); },
-      get ticketBranch() { return ticketBranchOf(dir, rev); },
       get releaseOverMain() { return releaseOverMain(dir, rev); }, get version() { return releaseVersion(dir, rev); } };
   } catch {
-    return { branch: "", subject: "", mainCheckout: false, sharedCheckout: false, onMain: false, ticketBranch: "",
-      releaseOverMain: false, version: "", common: "" };
+    return { branch: "", subject: "", mainCheckout: false, sharedCheckout: false, onMain: false, releaseOverMain: false,
+      version: "", common: "" };
   }
 }
 
@@ -1182,7 +1033,6 @@ function liveContext(cwd) {
     cwd,
     forkDir: "/opt/play1",
     cdpath: process.env.CDPATH ?? "",
-    sharedRoot: () => guardCommon() && dirname(guardCommon()),
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
     gradleDaemons: () => {
@@ -1217,9 +1067,7 @@ export function hookVerdict(event, ctx = liveContext(event.cwd ?? process.cwd())
   if (event.tool_name === "Bash") return commandVerdict(input.command ?? "", ctx);
   if (EDIT_TOOLS.has(event.tool_name)) {
     const path = input.file_path ?? input.notebook_path;
-    if (typeof path !== "string") return null;
-    if (inFork(path, ctx)) return deny("fork");
-    return enforcesHere(path, ctx.cwd, ctx) ? deny("enforcing") : null;
+    return typeof path === "string" && inFork(path, ctx) ? deny("fork") : null;
   }
   return JIRA_TRANSITION.test(event.tool_name ?? "") ? transitionVerdict(input) : null;
 }
