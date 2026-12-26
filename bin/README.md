@@ -571,8 +571,8 @@ one that runs and fails. The landing runs every test that failed there again, an
 **A change to the rules agents work under** lands only once a reviewer passes it (JF-1541). `control-plane.mjs` finds one
 (JF-1494):
 
-- any change to a file that enforces a rule, which `ENFORCING` in `policy-guard.mjs` lists: the guard, the hooks and what
-  registers them, `land.mjs`, the factory's merge check, the `Jenkinsfile`, the license check
+- any change to a file that enforces a rule, which `ENFORCING` in `policy-guard.mjs` lists: the guard, the hooks and
+  what registers them, `land.mjs`, the factory's merge check, the `Jenkinsfile`, the license check
   `gradle/third-party-notices.gradle.kts`, and the release path's scripts and commands;
 - in a rule kept as data, only what loosens it: an exception added to a list in `archunit_store/`, where neither a
   listed method's new parameters or line number nor a list that arrives with a new rule's test counts; a rule dropped
@@ -581,21 +581,37 @@ one that runs and fails. The landing runs every test that failed there again, an
   `gradle/third-party-licenses.json`, in the fields the notices script judges it by, which also counts as a whole when
   it is gone, moved or no longer JSON, and a line of `gradle/third-party-notices.gradle.kts` that opens it, dropped or
   changed; automerge turned on, outright, by a preset or by one of the legacy values `"any"`, `"minor"` and `"patch"`
-  that Renovate's configuration migration turns on, in any file Renovate takes its configuration from (`renovate.json`, `.jsonc` or `.json5` at the top level or
-  in `.github/` or `.gitlab/`, `.renovaterc` with those endings or none, and the `renovate` section of the top-level
-  `package.json`), one of which also counts when it is gone or no longer JSON5, since another could then take its
-  place; a rule removed from `ArchitectureTest`, `CapabilityRulesTest` or a conformance test, or switched off by
-  `@Disabled`, any of JUnit's `@Disabled…` and `@Enabled…` conditions or `@ArchIgnore`, each annotation known by its
-  last name (`@org.junit.jupiter.api.Disabled` too) and each rule by its name, so a rule renamed counts as one dropped;
-  and any change to AGENTS.md's Policy section. The Java is read as javac reads it: its Unicode escapes are translated
-  first, so `// x \u000a` ends its comment there, a backslash after an odd number of others starting none, and a line
-  comment ends at a CR as at an LF. Its comments and text blocks are then left out, so neither stands for a rule, an
-  annotation or the one `INTENTIONALLY_UNGATED` declaration; another such declaration makes the list unreadable, which
-  counts. A JSON5 line comment ends at any of its line terminators (LF, CR, U+2028, U+2029), and a line-based file such
-  as `conf/archunit.properties` or a store is split at a CR as at an LF, as Java's Properties and ArchUnit read them. A loosening of the access gate, the license lists, Renovate or a rule test comes with
-  its exact item: the action, the entry with the fields it is judged by, the automerge with where it sits and its value,
-  or the rule's name. A license entry's prose changed alone, its note, reason, source, evidence, or a jar's license or
-  notice file, counts too, though not as an item, so its reviewer reads it.
+  that Renovate's configuration migration turns on, in any file Renovate takes its configuration from (`renovate.json`,
+  `.jsonc` or `.json5` at the top level or in `.github/` or `.gitlab/`, `.renovaterc` with those endings or none, and
+  the `renovate` section of the top-level `package.json`), one of which also counts when it is gone or no longer JSON5,
+  since another could then take its place; a rule removed from `ArchitectureTest`, `CapabilityRulesTest` or a
+  conformance test, or switched off by `@Disabled`, any of JUnit's `@Disabled…` and `@Enabled…` conditions or
+  `@ArchIgnore`, each annotation known by its last name (`@org.junit.jupiter.api.Disabled` too) and each rule by its
+  name, so a rule renamed counts as one dropped; and any change to AGENTS.md's Policy section. The Java is read as javac
+  reads it: its Unicode escapes are translated first, so `// x \u000a` ends its comment there, a backslash after an odd
+  number of others starting none, and a line comment ends at a CR as at an LF. Its comments and text blocks are then
+  left out, so neither stands for a rule, an annotation or the one `INTENTIONALLY_UNGATED` declaration; another such
+  declaration, or a text block among its names, makes the list unreadable, which counts. A JSON5 line comment ends at
+  any of its line terminators (LF, CR, U+2028, U+2029), and a line-based file such as `conf/archunit.properties` or a
+  store is split at a CR as at an LF, as Java's Properties and ArchUnit read them. A loosening of the access gate, the
+  license lists, Renovate or a rule test comes with its exact item: the action, the entry with the fields it is judged
+  by, the automerge with the whole object that holds it and its value, or the rule's name. A license entry's prose
+  changed alone, its note, reason, source, evidence, or a jar's license or notice file, counts too, though not as an
+  item, so its reviewer reads it.
+
+**Main's line check, kept as a second pass.** The readers above read each format as its own tool does, and a gap in one
+would let a loosening through. So `control-plane.mjs` also runs the line-based check of 714a6de95 over the same files:
+the exemption list's regular expression, `@Disabled` and `@ArchIgnore` on a line, the count of lines that begin with
+`@Test`, a line that turns automerge on in a Renovate file (not `package.json`, which main never read), the license
+lists by their whole entries, and the line rules of the stores and `conf/archunit.properties`. Each of its findings is
+matched to one of the readers' at most, for the same thing: an exemption by its action, a license entry by its name, a
+disabled rule by its line, an automerge by the line its place is written on, dropped rules by their number, and any
+other by its reason. One no reader's finding accounts for is reported as well, as "by the line check alone": on the
+operator's list with no item where its rule is, so only an approval at landing covers it, and as a finding for the
+reviewer elsewhere. The two never find less than main did, which the review's fuzzed cases pin. The price is that what
+only looks like a loosening to a line, such as an `@Disabled` in a comment or a string, a line re-indented, a comment
+beside an automerge or in the exemption list, or `@Disabled@Test`, which the count reads as a rule dropped, waits for
+the operator at landing.
 
 It does not find the changes below. Each marked *probed* was put through `loosened` in that form and gave no finding.
 That the form really switches a rule or an automerge off rests on JUnit's or Renovate's documentation, as each says,
@@ -617,7 +633,8 @@ not on a run of either:
   it is named. Only a preset whose own name holds `:automerge…` is found;
 - a package rule that sets `automerge: false` removed, which leaves an earlier `automerge: true` in force (*probed*).
   Renovate documents that a later package rule overrides an earlier one;
-- a package rule widened by anything but its `match…` and `exclude…` fields;
+- a package rule without automerge that changes, for the packages an automerge rule matches, one of the settings that
+  decide it, such as a later rule's `minimumReleaseAge`;
 - a check dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch.
 
 None of these starts a reviewer by itself; one that another change in the branch starts may notice them.
@@ -651,23 +668,23 @@ the refusal and wants the ticket's key typed; it needs a terminal, and the guard
 does not stop an agent that wrote the ask itself. A loosening on the operator's list also needs the operator's own
 approval, which `land` checks with no reviewer's judgment:
 
-- before the work, as exact items: automerge turned on in a Renovate configuration file (where it sits: `top level`, an
-  object such as `lockFileMaintenance`, or a package rule by its `match…` and `exclude…` fields, then the key or
-  preset), an action exempted from the access gate in `test/ArchitectureTest.java` (the action), a rule dropped from or
-  switched off in `CapabilityRulesTest` (its name), an entry added to or changed in `gradle/third-party-licenses.json`
-  (its section and name, then the fields the notices script judges it by, below), and a line of the notices script that
-  opens that file (the line). Each acts as soon as it lands or crosses a trust or license line, and each is one item
-  `control-plane.mjs` reports, which can be named before the code exists and matched with no judgment. An approval for
-  automerge in one package rule does not cover it at the top level or in a rule that matches more, and one for a
-  license entry does not cover another license id;
-- at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file or in AGENTS.md.
-  That code or text does not exist before the work, and it acts as soon as it lands. A reviewer's loosening `land`
-  cannot place in a file of the branch waits too, when the branch changes either.
+- before the work, as exact items: automerge turned on in a Renovate configuration file (where it sits: `top level`, or
+  the whole object that holds it, such as a package rule or `lockFileMaintenance`, as canonical JSON, then the key or
+  preset, below), an action exempted from the access gate in `test/ArchitectureTest.java` (the action), a rule dropped
+  from or switched off in `CapabilityRulesTest` (its name), an entry added to or changed in
+  `gradle/third-party-licenses.json` (its section and name, then the fields the notices script judges it by, below), and
+  a line of the notices script that opens that file (the line). Each acts as soon as it lands or crosses a trust or
+  license line, and each is one item `control-plane.mjs` reports, which can be named before the code exists and matched
+  with no judgment. An approval for automerge in one package rule does not cover it at the top level, in a rule that
+  matches more, or in the same rule edited, and one for a license entry does not cover another license id;
+- at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file or in
+  AGENTS.md. That code or text does not exist before the work, and it acts as soon as it lands. A reviewer's loosening
+  `land` cannot place in a file of the branch waits too, when the branch changes either.
 
-Every other loosening lands on its reviewer's pass alone, as under JF-1541: a frozen exception in any `archunit_store/` list,
-`CapabilityRulesTest`'s included, a change to `stored.rules` or `conf/archunit.properties`, and a rule of another rule
-test dropped or disabled. So does a change to an enforcing file or to AGENTS.md's Policy section in which the reviewer
-names no loosening.
+Every other loosening lands on its reviewer's pass alone, as under JF-1541: a frozen exception in any `archunit_store/`
+list, `CapabilityRulesTest`'s included, a change to `stored.rules` or `conf/archunit.properties`, and a rule of another
+rule test dropped or disabled. So does a change to an enforcing file or to AGENTS.md's Policy section in which the
+reviewer names no loosening.
 
 A ticket names its items in its description, under a heading `Loosenings to approve`, a line each in a `{noformat}`
 block, as `<file>: <item>`, the item exactly as `land` reports it:
@@ -676,13 +693,21 @@ block, as `<file>: <item>`, the item exactly as `land` reports it:
 h2. Loosenings to approve
 
 {noformat}
-renovate.json5: packageRules {"matchPackageNames":["vitest"],"matchUpdateTypes":["patch"]}: automerge: true
+renovate.json5: packageRules {"automerge":true,"matchPackageNames":["vitest"],"matchUpdateTypes":["patch"]}: automerge: true
 renovate.json5: top level: extends: :automergeMinor
 test/ArchitectureTest.java: controllers.ApiController.status
 test/CapabilityRulesTest.java: noJdkHttpClientInApp
 gradle/third-party-licenses.json: modules: com.example:library = {"license":"MIT"}
 {noformat}
 ```
+
+An automerge's item holds the whole object that turns it on, a package rule with all of its fields, keys sorted at every
+depth, so that dropping its `minimumReleaseAge` or adding `ignoreTests` is another item. The top level's own settings
+that decide whether, how or when an automerge happens go before each item, as every package rule takes them in:
+`automergeType`, `automergeStrategy`, `automergeSchedule`, `automergeComment`, `platformAutomerge`, `ignoreTests` and
+the older `requiredStatusChecks`, `minimumReleaseAge` and the older `stabilityDays`, `internalChecksFilter`,
+`internalChecksAsSuccess`, `prCreation`, `prNotPendingHours` and `dependencyDashboardApproval`, by Renovate's
+configuration options.
 
 A license entry's item holds only the fields the notices script judges it by, so a ticket can name it before the
 work: `name`, `license` and `notBundled` in `jars`, whose name is the one a `permissiveLicenses` record goes by, and
