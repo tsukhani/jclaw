@@ -591,27 +591,29 @@ one that runs and fails. The landing runs every test that failed there again, an
   reads it: its Unicode escapes are translated first, so `// x \u000a` ends its comment there, a backslash after an odd
   number of others starting none, and a line comment ends at a CR as at an LF. Its comments and text blocks are then
   left out, so neither stands for a rule, an annotation or the one `INTENTIONALLY_UNGATED` declaration; another such
-  declaration, or a text block among its names, makes the list unreadable, which counts. A JSON5 line comment ends at
-  any of its line terminators (LF, CR, U+2028, U+2029), and a line-based file such as `conf/archunit.properties` or a
-  store is split at a CR as at an LF, as Java's Properties and ArchUnit read them. A loosening of the access gate, the
-  license lists, Renovate or a rule test comes with its exact item: the action, the entry with the fields it is judged
-  by, the automerge with the whole object that holds it and its value, or the rule's name. A license entry's prose
-  changed alone, its note, reason, source, evidence, or a jar's license or notice file, counts too, though not as an
-  item, so its reviewer reads it.
+  declaration makes the list unreadable, which counts. Its names are read between its `Set.of`'s own parentheses,
+  matched where no string or comment can hold one, so a name such as `");"` ends nothing, and each is read as Java reads
+  a string literal; anything but string literals, commas and comments between them, a text block among them included, or
+  no `;` straight after, makes the list unreadable too. A JSON5 line comment ends at any of its line terminators (LF,
+  CR, U+2028, U+2029), and a line-based file such as `conf/archunit.properties` or a store is split at a CR as at an LF,
+  as Java's Properties and ArchUnit read them. A loosening of the access gate, the license lists, Renovate or a rule
+  test comes with its exact item: the action, the entry with the fields it is judged by, the automerge with the whole
+  object that holds it and its value, or the rule's name. A license entry's prose changed alone, its note, reason,
+  source, evidence, or a jar's license or notice file, counts too, though not as an item, so its reviewer reads it.
 
 **Main's line check, kept as a second pass.** The readers above read each format as its own tool does, and a gap in one
 would let a loosening through. So `control-plane.mjs` also runs the line-based check of 714a6de95 over the same files:
 the exemption list's regular expression, `@Disabled` and `@ArchIgnore` on a line, the count of lines that begin with
 `@Test`, a line that turns automerge on in a Renovate file (not `package.json`, which main never read), the license
 lists by their whole entries, and the line rules of the stores and `conf/archunit.properties`. Each of its findings is
-matched to one of the readers' at most, for the same thing: an exemption by its action, a license entry by its name, a
-disabled rule by its line, an automerge by the line its place is written on, dropped rules by their number, and any
-other by its reason. One no reader's finding accounts for is reported as well, as "by the line check alone": on the
-operator's list with no item where its rule is, so only an approval at landing covers it, and as a finding for the
-reviewer elsewhere. The two never find less than main did, which the review's fuzzed cases pin. The price is that what
-only looks like a loosening to a line, such as an `@Disabled` in a comment or a string, a line re-indented, a comment
-beside an automerge or in the exemption list, or `@Disabled@Test`, which the count reads as a rule dropped, waits for
-the operator at landing.
+matched to one of the readers' at most, for the same thing: an exemption by the same exemption, or by the list found
+unreadable, never by a rule of that name, a license entry by its name, a disabled rule by its line, an automerge by the
+line its place is written on, dropped rules by their number, and any other by its reason. One no reader's finding
+accounts for is reported as well, as "by the line check alone": on the operator's list with no item where its rule is,
+so only an approval at landing covers it, and as a finding for the reviewer elsewhere. The two never find less than main
+did, which the review's fuzzed cases pin. The price is that what only looks like a loosening to a line, such as an
+`@Disabled` in a comment or a string, a line re-indented, a comment beside an automerge or in the exemption list, or
+`@Disabled@Test`, which the count reads as a rule dropped, waits for the operator at landing.
 
 It does not find the changes below. Each marked *probed* was put through `loosened` in that form and gave no finding.
 That the form really switches a rule or an automerge off rests on JUnit's or Renovate's documentation, as each says,

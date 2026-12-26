@@ -335,9 +335,8 @@ test("the access gate's exemptions are read from their one declaration outside c
   deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", /* "C.c" */ "B.b"')), [...added, unreadByLines]);
   deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", "B.b"', "", "  boolean none = INTENTIONALLY_UNGATED == null;\n")), added);
   const unread = [{ path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" }];
-  // The line check reads the first declaration, here the static block's.
-  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"', '  static { INTENTIONALLY_UNGATED = Set.of("B.b"); }\n')),
-    [...unread, { path, why: "by the line check alone, exempts B.b from the access gate", approval: "item" }]);
+  // The line check reads the first declaration, here the static block's, which the list found unreadable accounts for.
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"', '  static { INTENTIONALLY_UNGATED = Set.of("B.b"); }\n')), unread);
 });
 
 test("Java is read as javac reads it: Unicode escapes first, and a line comment ended by a CR as by an LF", () => {
@@ -350,8 +349,10 @@ test("Java is read as javac reads it: Unicode escapes first, and a line comment 
     ["a lone CR", '"A.a", // x\r"B.b"'], ["a CRLF", '"A.a", // x\r\n"B.b"'], ["an escaped quote and name", '"A.a", \\u0022B.b\\u0022']]) {
     deepStrictEqual(between(path, gate('"A.a"'), gate(names)), [...added, unreadByLines], form);
   }
-  // After an odd number of backslashes one starts no escape, so the line feed stays words in the comment.
-  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", // x \\\\u000a "B.b"')), [unreadByLines]);
+  // After an odd number of backslashes one starts no escape: the line feed stays words in the comment, and the list,
+  // ending in a comma, is no Java.
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", // x \\\\u000a "B.b"')),
+    [{ path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" }]);
   const rule = (before) => `class CapabilityRulesTest {\n  ${before}\n  @Test\n  void x() { check(); }\n}\n`;
   // The line check reads the comment into the line, so it accounts for the rule switched off only where none is.
   for (const [before, line] of [["int a; // note\r@Disabled", "int a; // note @Disabled"], ["int a; // note \\u000d @Disabled",
@@ -396,9 +397,36 @@ test("a text block among the access gate's exemptions makes the list unreadable,
   const path = "test/ArchitectureTest.java";
   const gate = (names) => `class ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names});\n}\n`;
   const blocked = gate('"controllers.ApiController.status", """\n    controllers.X.y"""');
-  deepStrictEqual(between(path, gate('"controllers.ApiController.status"'), blocked), [
-    { path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" },
-    { path, why: "by the line check alone, exempts \n    controllers.X.y from the access gate", approval: "item" }]);
+  // The line check reads the block's text as a name, which the list found unreadable accounts for.
+  deepStrictEqual(between(path, gate('"controllers.ApiController.status"'), blocked),
+    [{ path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" }]);
+});
+
+test("the access gate's names are read between Set.of's own parentheses, so a name holding ); hides none after it", () => {
+  const path = "test/ArchitectureTest.java";
+  const gate = (names) => `import java.util.Set;\nclass ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names});\n}\n`;
+  const exempts = (...actions) => actions.map((item) => ({ path, why: `exempts ${item} from the access gate`, item, approval: "item" }));
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", ");", "controllers.Evil.action"')), exempts(");", "controllers.Evil.action"));
+  // Main's line check cannot read a list that holds a ) or a ; or a backslash, which the operator answers for at landing.
+  const unreadByLines = { path, why: "by the line check alone, its list of exemptions from the access gate can no longer be read", approval: "item" };
+  for (const [names, actions, lines] of [['")"', [")"], true], ['";"', [";"], true], ['"a,b"', ["a,b"], false], ['"a\\"b"', ['a"b'], true],
+    ['"a\\tb\\101\\s"', ["a\tbA "], true], ['"x" /* ")" */, "y"', ["x", "y"], true]]) {
+    deepStrictEqual(between(path, gate('"A.a"'), gate(`"A.a", ${names}`)), [...exempts(...actions), ...(lines ? [unreadByLines] : [])], names);
+  }
+  const unread = { path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" };
+  for (const names of ['"A.a", "a\\qb"', '"A.a", NAME', '"A.a",', '"A.a", \'x\'', '"A.a") + Set.of("B.b"']) {
+    deepStrictEqual(between(path, gate('"A.a"'), gate(names)).filter((f) => !f.why.startsWith("by the line check")), [unread], names);
+  }
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"').replace(");", ") ;")).filter((f) => !f.why.startsWith("by the line check")), [unread]);
+});
+
+test("an exemption the line check finds is accounted for only by the same exemption, never by a rule of the same name", () => {
+  const path = "test/ArchitectureTest.java";
+  // The line check reads the commented decoy, the readers the real list, and the rule x goes: both name "x".
+  const file = (decoy, rule) => `class ArchitectureTest {\n${decoy}  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n${rule}}\n`;
+  deepStrictEqual(between(path, file("", "  @Test\n  void x() {}\n"), file('  // INTENTIONALLY_UNGATED = Set.of("x");\n', "")), [
+    { path, why: "drops its rule x", item: "x" },
+    { path, why: "by the line check alone, exempts x from the access gate", approval: "item" }]);
 });
 
 // The cases a reader of the format missed in review: each is still found, by the line check, with the readers switched off.

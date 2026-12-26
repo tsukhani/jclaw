@@ -78,17 +78,51 @@ function java(source) {
   return { text, code: code.join(""), masked: masked.join("") };
 }
 
-// null when it is gone, declared other than once outside comments, or no longer written as names in quotes: no way to
-// tell what it exempts. A text block among them is one too, as its name is live though blanked here.
+const JAVA_ESCAPES = { b: "\b", s: " ", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "'": "'", "\\": "\\" };
+
+/** A Java string literal's value (JLS 3.10.7), or null where it holds an escape Java refuses. */
+function javaString(literal) {
+  let out = "";
+  for (let i = 1; i < literal.length - 1; i++) {
+    if (literal[i] !== "\\") {
+      out += literal[i];
+      continue;
+    }
+    const escape = literal[++i];
+    const octal = /^(?:[0-3][0-7]{0,2}|[4-7][0-7]?)/.exec(literal.slice(i, literal.length - 1))?.[0];
+    if (octal) {
+      out += String.fromCharCode(parseInt(octal, 8));
+      i += octal.length - 1;
+    } else if (escape in JAVA_ESCAPES) {
+      out += JAVA_ESCAPES[escape];
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+const JAVA_LITERAL = String.raw`"(?:[^"\\\r\n]|\\.)*"`;
+
+/**
+ * The names the access gate exempts, each a string's value as Java reads it. null when the list is gone, declared other
+ * than once outside comments, or anything but string literals, commas and comments stands between the parentheses of
+ * its Set.of, with a ; straight after: no way to tell what it exempts. The parentheses are matched where no string or
+ * comment can hold one, so a name such as ");" ends nothing, and a text block, live though blanked here, is unreadable.
+ */
 function ungated(source) {
   const { text, code, masked } = java(source);
   const declarations = [...masked.matchAll(/(?<![\w$])INTENTIONALLY_UNGATED\s*=(?!=)/g)];
   if (declarations.length !== 1) return null;
-  const at = declarations[0].index;
-  const list = /^INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(code.slice(at));
-  const names = list?.[1];
-  if (names === undefined || text.slice(at, at + list[0].length).includes('"""')) return null;
-  return /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
+  const start = /^INTENTIONALLY_UNGATED\s*=\s*Set\s*\.\s*of\s*\(/.exec(masked.slice(declarations[0].index));
+  if (!start) return null;
+  const open = declarations[0].index + start[0].length - 1;
+  const close = open + closing(masked.slice(open));
+  if (masked[close] !== ")" || masked[close + 1] !== ";" || text.slice(open, close).includes('"""')) return null;
+  const inside = code.slice(open + 1, close);
+  if (!new RegExp(String.raw`^\s*(?:${JAVA_LITERAL}(?:\s*,\s*${JAVA_LITERAL})*)?\s*$`).test(inside)) return null;
+  const names = [...inside.matchAll(new RegExp(JAVA_LITERAL, "g"))].map(([literal]) => javaString(literal));
+  return names.includes(null) ? null : names;
 }
 
 const ESCAPES = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", 0: "\0" };
@@ -489,8 +523,11 @@ function unaccounted(lineFound, readFound, files) {
     const mine = (f) => f.path === path;
     let short = 0;
     if (kind === "why") short = take((f) => mine(f) && f.why === line.why) ? 0 : 1;
-    else if (kind === "item") short = take((f) => mine(f) && f.item === line.item) ? 0 : 1;
-    else if (kind === "unread") short = take((f) => mine(f) && [UNGATED_UNREAD, LICENSES_UNREAD].includes(f.why)) ? 0 : 1;
+    // An exemption only by the same exemption, or by the list found unreadable, which waits for the operator as it is.
+    else if (kind === "item") {
+      short = readFound.some((f) => mine(f) && f.why === UNGATED_UNREAD)
+        || take((f) => mine(f) && f.item === line.item && f.why.startsWith("exempts ")) ? 0 : 1;
+    } else if (kind === "unread") short = take((f) => mine(f) && f.why === (path === LICENSES ? LICENSES_UNREAD : UNGATED_UNREAD)) ? 0 : 1;
     else if (kind === "entry") short = take((f) => mine(f) && f.seen?.entry === line.entry) ? 0 : 1;
     else if (kind === "disables") short = take((f) => mine(f) && f.seen?.line !== undefined && squeezed(f.seen.line) === squeezed(line.line)) ? 0 : 1;
     else if (kind === "drops") short = line.count - [...Array(line.count)].filter(() => take((f) => mine(f) && /^drops (?:its rule|a rule)/.test(f.why))).length;

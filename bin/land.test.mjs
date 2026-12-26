@@ -2061,6 +2061,17 @@ test("a license file excused by a files entry's licenseFile waits for the operat
   deepStrictEqual([head(), calls()], [base, []]);
 }));
 
+test("an exemption behind a name holding ); in the access gate's list waits for the operator, as an item", () => inRepo(async ({ main, tree, git, commit, land, head, calls }) => {
+  const gate = (names) => `import java.util.Set;\nclass ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names});\n}\n`;
+  commit(main, "chore: the gate", { "test/ArchitectureTest.java": gate('"A.a"') });
+  git(tree, "rebase", "-q", "main");
+  const base = head();
+  commit(tree, "feat: x (JF-7)", { "test/ArchitectureTest.java": gate('"A.a", ");", "controllers.Evil.action"') });
+  strictEqual(refusal(await unreviewed(land)()), itemsRefused(BRANCH, "JF-7", ["test/ArchitectureTest.java: );",
+    "test/ArchitectureTest.java: controllers.Evil.action"]));
+  deepStrictEqual([head(), calls()], [base, []]);
+}));
+
 test("audit names a loosening on the list that landed without the operator's approval, by a commit or a landing recorded before JF-1555",
   () => inRepo(async ({ main, git, commit, land, records, write }) => {
     const direct = commit(main, "chore: automerge (JF-8)", AUTOMERGE).slice(0, 9);
