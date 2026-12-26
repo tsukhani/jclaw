@@ -585,8 +585,8 @@ dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the bra
 
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
 changed rule file. The branch's own may have been weakened with it. One that fails refuses nothing by itself, since a
-wanted change breaks some, but the reviewer is told. No such test names the factory's files or a shell script, and the
-reviewer is told that too. The reviewer reads a worktree of its own, as these tests run the branch's code in theirs.
+wanted change breaks some, but the reviewer is told. The reviewer is also told which rule files no such test names, as
+with most of the factory's. The reviewer reads a worktree of its own, as these tests run the branch's code in theirs.
 
 The reviewer (`rule-review.mjs`) is a `claude` process `land` starts itself, so that it took place is not the word of
 the agent that wrote the change. It gets the ticket's summary and description, the diff and those failures, with the
@@ -614,13 +614,13 @@ change.
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
 record, and each ticket that landed unreviewed, with a review recorded again over code the one before did not cover,
-with a criterion unverified or with no failing run. A landing uses up its records, so a ticket's next branch
-needs its own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts`
-checks itself, nor of what landed before this script did.
+with a criterion unverified or with no failing run. A landing uses up its records, so a ticket's next branch needs its
+own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts` checks itself, nor of what landed
+before this script did.
 
-All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself or put a
-sentence into the ticket, and who made the ordinary review is only what `--by` says. Exit codes: 0 when done or nothing is listed, 1 when it refused or listed
-something, 2 when misused or a tool could not run.
+All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself or
+put a sentence into the ticket, and who made the ordinary review is only what `--by` says. Exit codes: 0 when done or
+nothing is listed, 1 when it refused or listed something, 2 when misused or a tool could not run.
 
 ## jira-release.mjs
 

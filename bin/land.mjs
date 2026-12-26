@@ -224,7 +224,7 @@ async function rulesFor(ctx, repo, ticket) {
 /** The *.test.mjs files a commit has for a file: those that name it. */
 function testsNaming(repo, commit, path) {
   const r = spawnSync("git", ["-C", repo.main, "grep", "-lF", "-e", basename(path), commit, "--", "bin/*.test.mjs"], { encoding: "utf8" });
-  if (r.status > 1 || r.error) fail(`git grep failed: ${(r.stderr || r.error?.message).trim()}`);
+  if (r.status > 1 || r.error) fail(`git grep failed: ${(r.error?.message ?? r.stderr).trim()}`);
   return linesOf(r.stdout).map((line) => line.slice(commit.length + 1));
 }
 
