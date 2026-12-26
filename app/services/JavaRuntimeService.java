@@ -557,6 +557,15 @@ public final class JavaRuntimeService {
         }
     }
 
+    /**
+     * The folders JClaw's Java runs from now and may run from at its next start, whether or not each exists: the running
+     * one's, {@code <home>/jre}, and the one staged to replace that.
+     */
+    public static List<Path> runtimeFolders() {
+        var env = environment();
+        return List.of(env.javaHome(), env.home().resolve(JRE_DIR), env.home().resolve(STAGED_DIR));
+    }
+
     /** Compares real paths, so a link to the install or a {@code ..} in {@code java.home} still counts. */
     public static Kind kind(Environment env) {
         if (env.container()) return Kind.CONTAINER;

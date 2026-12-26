@@ -16,6 +16,7 @@ import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import utils.TestJvm;
@@ -125,14 +126,18 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
     /** {@code request}'s run ends refused with {@code reason}, having changed nothing on disk and recorded no folder. */
     private void assertRefusedLeavingNothing(String request, String reason) throws Exception {
+        assertEquals(reason, assertRefusedLeavingNothing(request));
+    }
+
+    private String assertRefusedLeavingNothing(String request) throws Exception {
         var before = allIn(base);
         var run = spawn("jf1545-" + UUID.randomUUID(), request);
 
         assertEquals("FAILED", run.get("status").getAsString(), run.toString());
-        assertEquals(reason, run.get("error").getAsString());
-        assertEquals(before, allIn(base), "the refused run left something behind");
+        assertEquals(before, allIn(base), "the refused run left something behind: " + run);
         JPA.em().clear();
         assertNull(((SubagentRun) SubagentRun.findById(run.get("run_id").getAsLong())).workdir);
+        return run.get("error").getAsString();
     }
 
     private void assertWorks(Path parent, String folder, Path worksIn) throws Exception {
@@ -182,20 +187,97 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
                 changesTheProgram(up.resolve(base.getFileName()), base, jclaw));
     }
 
-    /** The data volume's own name for a folder is no link, so resolving the link to it keeps that name. */
+    /** {@code folder} by the other name macOS has for it, which resolving a link to it keeps. */
+    private static Path underTheDataVolume(Path folder) {
+        var otherName = Path.of("/System/Volumes/Data" + folder);
+        assumeTrue(Files.exists(otherName), "this Mac has no such name for " + folder);
+        return otherName;
+    }
+
     @Test
     @EnabledOnOs(OS.MAC)
     void aConfinedRunWhoseFolderIsALinkIntoJClawsFolderUnderTheDataVolumesNameIsRefused() throws Exception {
         assumeASandbox();
-        var otherName = Path.of("/System/Volumes/Data" + jclaw);
-        assumeTrue(Files.exists(otherName), "this Mac has no such name for the folder");
-        var code = Files.createSymbolicLink(base.resolve("code"), otherName);
+        var code = Files.createSymbolicLink(base.resolve("code"), underTheDataVolume(jclaw));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, code.toString());
 
         for (var folder : List.of("bin", "not-made-yet")) {
-            assertRefusedLeavingNothing(inFolder(folder),
-                    changesTheProgram(code.resolve(folder), otherName.resolve(folder), jclaw));
+            assertRefusedLeavingNothing(inFolder(folder), changesTheProgram(code.resolve(folder), jclaw.resolve(folder), jclaw));
         }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunWhoseFolderIsALinkIntoAHiddenFolderUnderTheDataVolumesNameIsRefused() throws Exception {
+        assumeASandbox();
+        System.setProperty("user.home", home.toString());
+        var ssh = Files.createDirectory(home.resolve(".ssh"));
+        var keys = Files.createSymbolicLink(base.resolve("keys"), underTheDataVolume(ssh));
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, keys.toString());
+        assertRefusedLeavingNothing(inFolder("authorized_keys"), leadsIntoHidden(keys.resolve("authorized_keys"), ssh));
+
+        var staging = Files.createDirectories(WorkspaceFiles.skillStagingRoot()).toRealPath();
+        var skills = Files.createSymbolicLink(base.resolve("skills"), underTheDataVolume(staging));
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, skills.toString());
+        var folder = "jf1545-" + UUID.randomUUID();
+        assertRefusedLeavingNothing(inFolder(folder), leadsIntoHidden(skills.resolve(folder), staging));
+        assertFalse(Files.exists(staging.resolve(folder)), "the refused run made a folder among the skills JClaw builds");
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunWorksInAnOrdinaryFolderUnderTheDataVolumesName() throws Exception {
+        assumeASandbox();
+        assertWorks(Files.createSymbolicLink(base.resolve("linked"), underTheDataVolume(base)), "ordinary", ordinary);
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aRunBehindALinkMacOsWillNotReadIsRefusedLeavingNothing() throws Exception {
+        assumeASandbox();
+        var coding = Files.createSymbolicLink(base.resolve("coding"), jclaw.resolve(".git"));
+        assertEquals(0, new ProcessBuilder("/bin/chmod", "-h", "000", coding.toString()).start().waitFor());
+        assertRefusedForALinkNothingFollows(coding);
+    }
+
+    /** The kernel follows the last of these links, whose way there is longer than the longest path it takes. */
+    @Test
+    void aRunBehindAChainOfLinksLongerThanAPathMayBeIsRefusedLeavingNothing() throws Exception {
+        assumeASandbox();
+        var chain = Files.createDirectories(checkout.toPath()
+                .resolve("tmp/test-coding-run-folder-link/" + TestJvm.number() + "/chain-" + UUID.randomUUID())).toRealPath();
+        try {
+            var script = """
+                    cd "$1" || exit 1
+                    name=$(printf '%0250d' 0)
+                    i=0
+                    while [ $i -lt 20 ]; do
+                      mkdir $name && ln -s $name/way way && cd -P $name || exit 1
+                      i=$((i + 1))
+                    done
+                    ln -s "$2" way""";
+            var made = new ProcessBuilder("/bin/sh", "-c", script, "sh", chain.toString(), jclaw.resolve(".git").toString())
+                    .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+            assertEquals(0, made.waitFor(), "the chain could not be made");
+            assertTrue(Files.isSameFile(chain.resolve("way"), jclaw.resolve(".git")), "the chain leads elsewhere");
+            assertRefusedForALinkNothingFollows(chain.resolve("way"));
+        } finally {
+            // Its paths are too long for Files.walk.
+            assertEquals(0, new ProcessBuilder("/bin/rm", "-rf", chain.toString()).start().waitFor());
+        }
+    }
+
+    private void assertRefusedForALinkNothingFollows(Path coding) throws Exception {
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, coding.toString());
+        assertRefusedLeavingNothing("{\"task\":\"commondir\",\"runtime\":\"acp\"}", "no folder could be created for the coding"
+                + " run under '" + coding + "' (a link on the way to " + coding + " cannot be followed); check acp.workdir in"
+                + " Settings, Coding");
+
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                () -> HarnessSandbox.wrap(List.of("true"), coding.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
+        assertEquals("sandbox: " + coding + ", the folder the coding run would work in, leads through a link that cannot be"
+                + " followed, so where the run would write is not known. Replace the link with a real folder, and start the run"
+                + " again", refused.getMessage());
     }
 
     /** Judged before any sandbox is looked for, so it is measured wherever the suite runs. */
@@ -204,6 +286,10 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         System.setProperty("user.home", home.toString());
         var framework = Play.frameworkPath.toPath().toRealPath();
         var gradle = Files.createDirectories(home.resolve(".gradle/caches")).getParent();
+        var java = Path.of(System.getProperty("java.home")).toRealPath();
+        // Beside JClaw's folder, as the installers put them.
+        var ownJava = Files.createDirectories(base.resolve("jre/bin")).getParent();
+        var stagedJava = Files.createDirectory(base.resolve("jre.staged"));
         assertLinkRefused(jclaw, jclaw);
         assertLinkRefused(jclaw.resolve("bin"), jclaw);
         assertLinkRefused(base, jclaw);
@@ -211,6 +297,22 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertLinkRefused(framework.resolve("framework"), framework);
         assertLinkRefused(gradle.resolve("caches"), gradle);
         assertLinkRefused(home, gradle);
+        assertLinkRefused(java, java);
+        assertLinkRefused(java.resolve("bin"), java);
+        assertLinkRefused(ownJava, ownJava);
+        assertLinkRefused(ownJava.resolve("bin"), ownJava);
+        assertLinkRefused(stagedJava, stagedJava);
+    }
+
+    @Test
+    void aConfinedRunInAFolderBesideJClawsOwnThatItsNextStartTakesItsJavaFromIsRefused() throws Exception {
+        assumeASandbox();
+        var up = Files.createSymbolicLink(base.resolve("up"), base);
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, up.toString());
+
+        for (var folder : List.of("jre", "jre.staged")) {
+            assertRefusedLeavingNothing(inFolder(folder), changesTheProgram(up.resolve(folder), base.resolve(folder), base.resolve(folder)));
+        }
     }
 
     private void assertLinkRefused(Path target, Path program) throws Exception {
@@ -245,35 +347,69 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         AcpCapabilityCatalog.setLaunchCommandForTest("claude", "");
         var state = Files.createSymbolicLink(home.resolve(".claude"), jclaw.resolve("data"));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        var refusal = "sandbox: " + state + ", where the coding harness keeps its state, leads through a link into "
+                + jclaw.resolve("data") + ", which a confined run may not read. Make it a real file or folder, and start the run"
+                + " again";
 
-        assertRefusedLeavingNothing(inFolder("not-made-yet"), "sandbox: " + state + ", where the coding harness keeps its state,"
-                + " leads through a link into " + jclaw.resolve("data")
-                + ", which a confined run may not read. Make it a real file or folder, and start the run again");
+        assertRefusedLeavingNothing(inFolder("not-made-yet"), refusal);
 
         ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "batch");
         assertWorks(base, "ordinary", ordinary);
+
+        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "/bin/sh harness.sh");
+        assertRefusedLeavingNothing(inFolder("not-made-yet"), refusal);
     }
 
-    /** A Mac asked as Linux has no bwrap, so the run's sandbox cannot start. */
+    /** A Mac asked as Linux has no bwrap, so neither the run's sandbox nor the fence of one left unconfined can start. */
     @Test
     @EnabledOnOs(OS.MAC)
     void aRunRefusedBecauseBwrapCannotStartCreatesNothing() throws Exception {
-        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.resolve("no/parent/yet").toString());
         var os = System.getProperty("os.name");
         try {
             System.setProperty("os.name", "Linux");
             var ready = HarnessSandbox.availability();
             assumeTrue(!ready.available(), "bwrap starts on this Mac");
-            var before = allIn(base);
-            var run = spawn("jf1545-bwrap", inFolder("not-made-yet"));
-
-            assertEquals("FAILED", run.get("status").getAsString(), run.toString());
-            assertTrue(run.get("error").getAsString().startsWith("subagent.acp.sandbox is enabled but 'bwrap' is not available ("),
-                    run.toString());
-            assertEquals(before, allIn(base), "the refused run left something behind");
+            for (var sandbox : List.of("true", "false")) {
+                ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
+                for (var request : List.of(inFolder("not-made-yet"), NEW_FOLDER)) {
+                    var error = assertRefusedLeavingNothing(request);
+                    assertTrue(error.contains("bwrap"), error);
+                }
+            }
         } finally {
             System.setProperty("os.name", os);
         }
+    }
+
+    /** What only the launch finds, once the folder is there. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aRunRefusedAtItsLaunchLeavesNothingAndKeepsAFolderThatWasThere() throws Exception {
+        assumeASandbox();
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        assertRefusedLeavingNothing(inFolder("a\\nb"),
+                "sandbox: refusing to build a profile for a path with control characters: " + base.resolve("a\nb"));
+
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "odd=name");
+        var refusal = "sandbox: a command whose name holds '=' cannot be started confined: [odd=name]";
+        assertRefusedLeavingNothing(inFolder("not-made-yet"), refusal);
+        assertRefusedLeavingNothing(NEW_FOLDER, refusal);
+
+        var kept = Files.createDirectory(base.resolve("empty"));
+        var run = spawn("jf1545-kept", inFolder("empty"));
+        assertEquals(refusal, run.get("error").getAsString());
+        assertTrue(Files.isDirectory(kept), "a refused run removed a folder it had not made");
+        JPA.em().clear();
+        assertEquals(kept.toString(), ((SubagentRun) SubagentRun.findById(run.get("run_id").getAsLong())).workdir);
+    }
+
+    /** The default: {@code subagent.acp.sandbox} is off, and no link is judged. */
+    @Test
+    void aRunTheSandboxLeavesAloneWorksBehindALinkIntoJClawsProgramFolders() throws Exception {
+        assumeASandbox();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
+        assertWorks(Files.createSymbolicLink(base.resolve("code"), jclaw), "bin", jclaw.resolve("bin"));
     }
 
     @Test
@@ -287,16 +423,22 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aConfinedRunMakesANewFolderBehindALinkToAnOrdinaryFolder() throws Exception {
+    void aConfinedRunMakesANewFolderBehindALinkToAnOrdinaryFolderAndWritesInIt() throws Exception {
         assumeASandbox();
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY,
                 Files.createSymbolicLink(base.resolve("linked"), ordinary).toString());
-        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "/bin/pwd -P");
+        // A program of the system's: a confined run on Linux finds no script in the home folder but those in its own.
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "/usr/bin/touch new.txt");
 
-        var run = spawn("jf1545-new", inFolder("not-made-yet"));
+        for (var folder : List.of("not-made-yet", "read-it")) {
+            var made = ordinary.resolve(folder);
+            var run = spawn("jf1545-new-" + folder, folder.equals("read-it") ? NEW_FOLDER : inFolder(folder));
 
-        assertEquals("COMPLETED", run.get("status").getAsString(), run.toString());
-        assertEquals(ordinary.resolve("not-made-yet").toString(), run.get("reply").getAsString().strip());
+            assertEquals("COMPLETED", run.get("status").getAsString(), run.toString());
+            assertTrue(Files.exists(made.resolve("new.txt")), "the run did not write in " + made);
+            JPA.em().clear();
+            assertEquals(made.toString(), ((SubagentRun) SubagentRun.findById(run.get("run_id").getAsLong())).workdir);
+        }
     }
 
     @Test

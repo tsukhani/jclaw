@@ -10,6 +10,7 @@ import services.ConfigService;
 import services.EventLogger;
 import services.ExecutableProbeSupport;
 import services.GitCheckout;
+import services.JavaRuntimeService;
 import services.KeptSkillFiles;
 import services.OwnAttachListener;
 import services.WorkspaceFiles;
@@ -818,16 +819,17 @@ public final class HarnessSandbox {
     public record ConfinedShell(List<String> argv, Map<String, String> env) {}
 
     /**
-     * Refuses the coding run {@link #wrap(List, File, Path, HarnessAdapter, boolean)} would refuse in {@code named}, for
+     * Refuses the coding run {@link #wrap(List, File, Path, HarnessAdapter, boolean)} would refuse in {@code session}, for
      * where that folder or its harness's {@code state} leads or because bwrap cannot start here. For a caller to ask
-     * before it makes the folder, which would otherwise stay behind, empty, wherever a link led (JF-1545).
+     * before it makes the folder, which would otherwise be made wherever a link led (JF-1545).
      *
-     * @param named the run's folder, which need not exist, before any link in it is followed
+     * @param session the run's folder, which need not exist
+     * @param named   its path before any link in it was followed
      * @throws SandboxUnavailableException with the reason the run would end with
      */
-    public static void refuseBeforeFolderIsMade(Path named, List<String> state) {
+    public static void refuseBeforeFolderIsMade(File session, Path named, List<String> state) {
         var resolved = Allowances.of(state, System.getProperty("user.home", ""));
-        var folder = Allowance.writeRoot(named.toFile(), named, resolved.home());
+        var folder = Allowance.writeRoot(session, named, resolved.home());
         refuseFolderOfHomeSecret(folder.real(), named);
         var hidden = SandboxHiddenRoots.confined();
         var linked = resolved.linkedFolderRejection(folder, named, hidden);
@@ -4282,10 +4284,11 @@ public final class HarnessSandbox {
 
     /**
      * One allowance, or the run's write root: {@code written}, absolute, its path as its caller gave it; {@code real},
-     * where that led when it was resolved; and {@code linked}, whether a link in the path that names it, not in the home
-     * folder's own path, makes the two differ.
+     * where that led when it was resolved; {@code linked}, whether a link in the path that names it, not in the home
+     * folder's own path, makes the two differ; and {@code followed}, false where a link in it could not be followed, so
+     * {@code real} is only the path as written.
      */
-    private record Allowance(String written, Path real, boolean linked) {
+    private record Allowance(String written, Path real, boolean linked, boolean followed) {
 
         static Allowance of(String allowance, String home) {
             var written = absHome(home, allowance);
@@ -4302,12 +4305,13 @@ public final class HarnessSandbox {
         }
 
         private static Allowance of(String written, @Nullable Path path, String home) {
-            var real = SandboxHiddenRoots.canonical(written);
+            var followed = SandboxHiddenRoots.resolved(written);
+            var real = followed != null ? followed : SandboxHiddenRoots.canonical(written);
             var homePath = SandboxHiddenRoots.lexical(home);
             var unlinked = path != null && homePath != null && path.startsWith(homePath)
                     ? SandboxHiddenRoots.canonical(home).resolve(homePath.relativize(path)) : path;
             var linked = unlinked == null || !real.equals(unlinked) && !real.equals(SandboxHiddenRoots.spelled(unlinked));
-            return new Allowance(written, real, linked);
+            return new Allowance(written, real, linked, followed != null);
         }
     }
 
@@ -4358,9 +4362,14 @@ public final class HarnessSandbox {
 
         /**
          * Why a coding run in {@code writeRoot} is refused, or null: a link in {@code named} leads it into a hidden folder,
-         * or to where it could change JClaw's own program.
+         * to where it could change JClaw's own program, or to where nothing can tell.
          */
         @Nullable String linkedFolderRejection(Allowance writeRoot, Path named, List<Path> hidden) {
+            if (!writeRoot.followed()) {
+                return ("sandbox: %s, the folder the coding run would work in, leads through a link that cannot be followed,"
+                        + " so where the run would write is not known. Replace the link with a real folder, and start the run"
+                        + " again").formatted(named);
+            }
             var folder = hiddenFolderLinkedTo(writeRoot, null, hidden);
             if (folder != null) {
                 return ("sandbox: %s, the folder the coding run would work in, leads through a link into"
@@ -4374,17 +4383,17 @@ public final class HarnessSandbox {
         }
 
         /**
-         * The one of {@link #ownProgramFolders} that {@code writeRoot} leads into, or to a folder that holds it, through a
-         * link, or null. The agents' workspaces are no part of the program, though they lie in the application folder.
+         * The folder of JClaw's program, or of the Java it runs on, that {@code writeRoot} leads into, or to a folder that
+         * holds it, through a link, or null. An agent's workspace is no part of the program.
          */
         private @Nullable Path programFolderLinkedTo(Allowance writeRoot) {
             if (!writeRoot.linked()) return null;
             var real = writeRoot.real();
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
-            var inWorkspaces = SandboxHiddenRoots.leadsInto(real, workspaces);
-            return ownProgramFolders(home).stream()
-                    .filter(program -> SandboxHiddenRoots.leadsInto(program, real)
-                            || SandboxHiddenRoots.leadsInto(real, program) && !(inWorkspaces && workspaces.startsWith(program)))
+            var java = JavaRuntimeService.runtimeFolders().stream().map(SandboxHiddenRoots::canonical);
+            return Stream.concat(ownProgramFolders(home).stream(), java)
+                    .filter(program -> program.startsWith(real)
+                            || real.startsWith(program) && !(real.startsWith(workspaces) && workspaces.startsWith(program)))
                     .findFirst().orElse(null);
         }
 

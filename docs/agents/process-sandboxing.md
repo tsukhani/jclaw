@@ -89,17 +89,20 @@ confined.
 **So is one whose folder a link leads to JClaw's own program (JF-1545).** The same check refuses a run whose folder leads
 through a link into a folder JClaw's program runs from, or to one that holds such a folder:
 `HarnessSandbox.ownProgramFolders`, which the Main Agent's fence keeps read-only too, is the application folder, on a
-source checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`. The agents' workspaces lie in the
-application folder and are no part of the program, so a run's default folder works, as do a link to an ordinary folder and
-a folder written inside JClaw's own with no link. Folders are compared by identity as well as by path
-(`SandboxHiddenRoots.leadsInto`), since macOS opens the data volume's folders under `/System/Volumes/Data` too and
-resolving a link keeps that name.
+source checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and
+`JavaRuntimeService.runtimeFolders` adds the Java JClaw runs on and the one its next start may take. A run's default folder,
+a link to an ordinary folder and a folder written inside JClaw's own with no link all work. A link that cannot be followed
+is refused, since nothing says where the run would write (`SandboxHiddenRoots.resolved`). `SandboxHiddenRoots.canonical`
+gives a folder of macOS's data volume the name it has at the root, which is the one Seatbelt matches, so every check
+compares one name.
 
-**A refused run leaves no folder behind.** `SubagentAcpRunner.resolveAcpWorkdir` has `HarnessSandbox.refuseBeforeFolderIsMade`
-judge a confined run before `CodingRunFolders.open` makes its folder: where the folder and the harness's state lead, and on
-Linux whether bwrap starts. `wrap` judges the first two again at the launch, since a link can change in between, so a new
-reason to refuse a run for its folder goes in both. `CodingRunFolderLinkTest` runs each case confined, with a stand-in for
-JClaw's folder.
+**A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
+`HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,
+and on Linux whether bwrap starts), and only then makes the folder, at that same path. `wrap` judges the first two again at
+the launch, so a new reason to refuse a run for its folder goes in both. What only the launch refuses, a run left
+unconfined whose fence cannot start included, loses the folders that were made for it, unless they hold something by then
+(`CodingRunFolders.Folder.removeMade`). `CodingRunFolderLinkTest` runs each case confined, with a stand-in for JClaw's
+folder.
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the

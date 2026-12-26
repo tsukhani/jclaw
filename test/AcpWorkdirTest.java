@@ -152,6 +152,11 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         assertRefusedBehindALinkedWorkspace("jf1528-agent-new", "{\"task\":\"read it\",\"runtime\":\"acp\"}", "read-it");
     }
 
+    @Test
+    void aConfinedRunInANamedFolderNotMadeYetOfAnAgentWhoseWorkspaceIsALinkIntoAHiddenFolderIsRefused() throws Exception {
+        assertRefusedBehindALinkedWorkspace("jf1528-agent-named", inFolder("not-made-yet"), "not-made-yet");
+    }
+
     private void assertRefusedBehindALinkedWorkspace(String agent, String request, String folder) throws Exception {
         confineRunsOf("");
         var staging = SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot());
@@ -160,6 +165,9 @@ class AcpWorkdirTest extends TransactionalUnitTest {
         try {
             Files.createSymbolicLink(workspace, made);
             assertRefused(agent, request, workspace.resolve("coding").resolve(folder), staging, made.resolve("coding").resolve(folder));
+            try (var left = Files.list(made.resolve("coding"))) {
+                assertEquals(List.of(made.resolve("coding/vault")), left.toList(), "the refused run left something behind");
+            }
         } finally {
             Files.deleteIfExists(workspace);
             deleteTree(made);

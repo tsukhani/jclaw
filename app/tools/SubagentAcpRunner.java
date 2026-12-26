@@ -102,19 +102,32 @@ final class SubagentAcpRunner {
      * @param named       {@code dir}'s path before any link in it was followed ({@link CodingRunFolders#asNamed})
      * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
      *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there
+     * @param opened      the run's own folder, or null for an approved edit, which works in the checkout
      */
-    private record Workplace(File dir, Path named, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles) {
+    private record Workplace(File dir, Path named, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles,
+                             CodingRunFolders.@Nullable Folder opened) {
 
-        Workplace(Path dir, Path named) {
-            this(dir.toFile(), named, null, dir);
+        Workplace(CodingRunFolders.Folder opened, Path named) {
+            this(opened.dir().toFile(), named, null, opened.dir(), opened);
         }
 
         /**
          * {@code argv} in this run's sandbox, with the secret-filtered host environment and {@code environment} on top.
+         * A refused run keeps no folder that was made for it (JF-1545).
          *
          * @throws HarnessSandbox.SandboxUnavailableException when the run's sandbox cannot start here
          */
         Launch confine(List<String> argv, HarnessAdapter adapter, Long runId, @Nullable Map<String, String> environment) {
+            try {
+                return confined(argv, adapter, runId, environment);
+            } catch (HarnessSandbox.SandboxUnavailableException e) {
+                if (opened != null && opened.removeMade()) recordWorkdir(runId, null);
+                throw e;
+            }
+        }
+
+        private Launch confined(List<String> argv, HarnessAdapter adapter, Long runId,
+                                @Nullable Map<String, String> environment) {
             var whole = new LinkedHashMap<>(SubprocessEnv.filteredHostEnv());
             if (environment != null) whole.putAll(environment);
             if (jclawEdit != null && !jclawEdit.developer()) {
@@ -333,7 +346,7 @@ final class SubagentAcpRunner {
      * than in the backend's CWD. A spawn that names {@code folder} continues in that one.
      * A folder that cannot be resolved or created fails the run: the harness never falls back
      * to the server's own directory, which on a source install is the JClaw checkout.
-     * A run {@code subagent.acp.sandbox} would refuse there is refused first, so it leaves no folder behind.
+     * A run {@code subagent.acp.sandbox} would refuse for where the folder leads is refused before it is made.
      */
     private static Workplace resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder,
                                                List<String> state) {
@@ -341,18 +354,18 @@ final class SubagentAcpRunner {
         var agentName = childAgent == null ? null : childAgent.name;
         var parent = CodingRunFolders.parent(agentName);
         if (parent == null) throw new IllegalStateException("no folder is configured for the coding run to work in");
-        if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, Workplace.sandboxTrustedOrigin(runId))) {
-            var next = parent.resolve(name == null ? CodingRunFolders.newName(parent, task) : name);
-            HarnessSandbox.refuseBeforeFolderIsMade(CodingRunFolders.asNamed(agentName, name, next), state);
-        }
+        var confined = HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, Workplace.sandboxTrustedOrigin(runId));
         try {
-            var run = CodingRunFolders.open(parent, task, name);
+            var run = CodingRunFolders.open(parent, task, name, dir -> {
+                if (!confined) return;
+                HarnessSandbox.refuseBeforeFolderIsMade(dir.toFile(), CodingRunFolders.asNamed(agentName, name, dir), state);
+            });
             if (name != null) {
                 // Seq -2 keeps it ahead of the model-override and channel-approval steps.
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
-            return new Workplace(run.dir(), CodingRunFolders.asNamed(agentName, name, run.dir()));
+            return new Workplace(run, CodingRunFolders.asNamed(agentName, name, run.dir()));
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
@@ -380,19 +393,20 @@ final class SubagentAcpRunner {
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
-        return new Workplace(fence.checkout().toFile(), fence.checkout(), fence, WorkspaceFiles.workspacePath(childAgent.name));
+        return new Workplace(fence.checkout().toFile(), fence.checkout(), fence, WorkspaceFiles.workspacePath(childAgent.name),
+                null);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the
      *  operator and the CodingRunMonitor can find the coding artifacts (they
-     *  live in the workspace, not in MessageAttachment). Best-effort. */
-    private static void recordWorkdir(Long runId, File workdir) {
+     *  live in the workspace, not in MessageAttachment), or that it has none. Best-effort. */
+    private static void recordWorkdir(Long runId, @Nullable File workdir) {
         if (runId == null) return;
         try {
             Tx.run(() -> {
                 SubagentRun run = SubagentRun.findById(runId);
                 if (run != null) {
-                    run.workdir = workdir.getAbsolutePath();
+                    run.workdir = workdir == null ? null : workdir.getAbsolutePath();
                     run.save();
                 }
                 return null;

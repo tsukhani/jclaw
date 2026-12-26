@@ -15,8 +15,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
-import java.util.stream.Stream;
 
 /**
  * JCLAW-1452: the directories a sandboxed process may neither read nor write — JClaw's own
@@ -31,6 +29,10 @@ public final class SandboxHiddenRoots {
     private static final List<String> STATE_DIRS = List.of("data", "certs", "conf", "logs");
     private static final List<String> SECRET_STATE_DIRS = List.of("data", "certs", "logs");
     private static final List<String> REPOSITORY_DIRS = List.of(".git", ".claude");
+    /** Where macOS mounts its data volume, most of whose folders it shows at the root too, the name Seatbelt goes by. */
+    private static final Path MAC_DATA_VOLUME = Path.of("/System/Volumes/Data");
+    /** The prefixes macOS reads as how to look a path up and follows in no link, though resolving one may give them back. */
+    private static final List<Path> MAC_LOOKUP_PREFIXES = List.of(Path.of("/.nofollow"), Path.of("/.resolve"), Path.of("/.vol"));
 
     private SandboxHiddenRoots() {}
 
@@ -127,7 +129,7 @@ public final class SandboxHiddenRoots {
     public static Path spelled(Path path) {
         for (var p = path; p != null; p = p.getParent()) {
             try {
-                return p.toRealPath(LinkOption.NOFOLLOW_LINKS).resolve(p.relativize(path));
+                return shownAtTheRoot(p.toRealPath(LinkOption.NOFOLLOW_LINKS).resolve(p.relativize(path)));
             } catch (NoSuchFileException _) {
                 // Nothing lists this name yet: spell the folder above it.
             } catch (IOException _) {
@@ -137,37 +139,57 @@ public final class SandboxHiddenRoots {
         return path;
     }
 
+    /** {@link #canonical(Path)} of a path given as a string. */
+    public static Path canonical(String path) {
+        return canonical(Path.of(path));
+    }
+
     /**
-     * Whether {@code path} is {@code folder} or lies in it, whatever name leads there: macOS opens its data volume's
-     * folders under {@code /System/Volumes/Data} too, a name {@link #canonical} keeps.
+     * {@code path} made absolute with the symlinks in its existing prefix resolved; a missing tail is kept as written, and
+     * so is all of it where a link cannot be followed, which {@link #resolved} tells apart.
      */
-    public static boolean leadsInto(Path path, Path folder) {
-        return path.startsWith(folder)
-                || Stream.iterate(path, Objects::nonNull, Path::getParent).anyMatch(p -> isSameFile(p, folder));
+    public static Path canonical(Path path) {
+        var abs = path.toAbsolutePath().normalize();
+        try {
+            var c = WorkspacePathGuard.canonicalize(abs);
+            return c != null ? shownAtTheRoot(c) : abs;
+        } catch (IOException _) {
+            return abs;
+        }
+    }
+
+    /** {@link #resolved(Path)} of a path given as a string. */
+    public static @Nullable Path resolved(String path) {
+        return resolved(Path.of(path));
+    }
+
+    /** {@link #canonical(Path)}, or null where a link in {@code path} cannot be followed, so nothing says where it leads. */
+    public static @Nullable Path resolved(Path path) {
+        try {
+            var c = WorkspacePathGuard.canonicalize(path.toAbsolutePath().normalize());
+            return c == null || MAC_LOOKUP_PREFIXES.stream().anyMatch(c::startsWith) ? null : shownAtTheRoot(c);
+        } catch (IOException _) {
+            return null;
+        }
+    }
+
+    /** {@code real}, a path with no link in it, by the one name every check compares: a folder of {@link #MAC_DATA_VOLUME} has two. */
+    private static Path shownAtTheRoot(Path real) {
+        for (var p = real; p != null && p.startsWith(MAC_DATA_VOLUME); p = p.getParent()) {
+            if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return isSameFile(p, atTheRoot(p)) ? atTheRoot(real) : real;
+        }
+        return real;
     }
 
     private static boolean isSameFile(Path a, Path b) {
         try {
             return Files.isSameFile(a, b);
         } catch (IOException _) {
-            // One of the two does not exist, so nothing leads there by another name.
             return false;
         }
     }
 
-    /** {@link #canonical(Path)} of a path given as a string. */
-    public static Path canonical(String path) {
-        return canonical(Path.of(path));
-    }
-
-    /** {@code path} made absolute with the symlinks in its existing prefix resolved; a missing tail is kept as written. */
-    public static Path canonical(Path path) {
-        var abs = path.toAbsolutePath().normalize();
-        try {
-            var c = WorkspacePathGuard.canonicalize(abs);
-            return c != null ? c : abs;
-        } catch (IOException _) {
-            return abs;
-        }
+    private static Path atTheRoot(Path inDataVolume) {
+        return Path.of("/").resolve(MAC_DATA_VOLUME.relativize(inDataVolume));
     }
 }
