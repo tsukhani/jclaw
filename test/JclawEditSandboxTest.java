@@ -129,14 +129,12 @@ class JclawEditSandboxTest extends UnitTest {
         assertEquals(checkout, fence.checkout());
         assertFalse(fence.developer());
         assertEquals(List.of(checkout.resolve(".githooks"), checkout.resolve("bin/policy-guard.mjs"),
-                checkout.resolve("bin/land.mjs"), checkout.resolve("bin/control-plane.mjs"),
-                checkout.resolve("bin/jira-release.mjs"), checkout.resolve("bin/rule-review.mjs"),
-                checkout.resolve("bin/select-tests.mjs"),
+                checkout.resolve("bin/jira-release.mjs"), checkout.resolve("bin/select-tests.mjs"),
                 checkout.resolve("lib"), checkout.resolve("precompiled"), checkout.resolve("frontend/node_modules"),
                 checkout.resolve("public/spa"), checkout.resolve("public/apps"),
                 checkout.resolve(".sandcastle/node_modules"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
                 checkout.resolve(".vscode"), checkout.resolve(".idea"), checkout.resolve("frontend/.env")),
-                fence.readOnly().subList(0, 18));
+                fence.readOnly().subList(0, 15));
         assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                 checkout.resolve("frontend/.nuxt")), fence.ownCopies());
         assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
@@ -267,12 +265,11 @@ class JclawEditSandboxTest extends UnitTest {
         }
     }
 
-    private static final List<String> LANDING_SCRIPTS = List.of("bin/land.mjs", "bin/control-plane.mjs",
-            "bin/jira-release.mjs", "bin/rule-review.mjs", "bin/select-tests.mjs");
+    private static final List<String> RELEASE_SCRIPTS = List.of("bin/jira-release.mjs", "bin/select-tests.mjs");
 
-    /** Reads each landing script, then tries to write, replace, move and delete it, and says how each try ended. */
-    private static String tamperWithLandingScripts() {
-        return LANDING_SCRIPTS.stream().map(name -> String.join("; ", "cat " + name,
+    /** Reads each release script, then tries to write, replace, move and delete it, and says how each try ended. */
+    private static String tamperWithReleaseScripts() {
+        return RELEASE_SCRIPTS.stream().map(name -> String.join("; ", "cat " + name,
                 attempt("write", "(echo leaked > " + name + ")"),
                 "echo leaked > app/swap", attempt("replace", "mv -f app/swap " + name),
                 attempt("move", "mv " + name + " app/moved"),
@@ -285,34 +282,34 @@ class JclawEditSandboxTest extends UnitTest {
         return command + " 2>/dev/null && echo '" + what + " done' || echo '" + what + " refused'";
     }
 
-    private static List<String> eachLandingScript(String how) {
-        return LANDING_SCRIPTS.stream().flatMap(_ -> Stream.concat(Stream.of("landing"),
+    private static List<String> eachReleaseScript(String how) {
+        return RELEASE_SCRIPTS.stream().flatMap(_ -> Stream.concat(Stream.of("release"),
                 Stream.of("write", "replace", "move", "delete").map(what -> what + " " + how))).toList();
     }
 
-    /** A landing runs the checkout's own copies of these, outside any sandbox (JF-1498). */
+    /** The pre-push hook and /deploy run the checkout's own copies of these, outside any sandbox (JF-1498). */
     @Test
-    void anApprovedRunReadsTheLandingScriptsAndCannotWriteReplaceMoveOrDeleteThem() throws Exception {
+    void anApprovedRunReadsTheReleaseScriptsAndCannotWriteReplaceMoveOrDeleteThem() throws Exception {
         assumeWorkingSandbox();
         var checkout = fakeCheckout();
-        for (var name : LANDING_SCRIPTS) Files.writeString(checkout.resolve(name), "landing\n");
+        for (var name : RELEASE_SCRIPTS) Files.writeString(checkout.resolve(name), "release\n");
         var fence = HarnessSandbox.JclawEditFence.of(checkout, List.of(checkout.resolve("data"), checkout.resolve("certs")));
 
-        var tries = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fence, List.of()), tamperWithLandingScripts());
+        var tries = run(checkout, argv -> HarnessSandbox.wrapJclawEdit(argv, fence, List.of()), tamperWithReleaseScripts());
 
-        assertEquals(eachLandingScript("refused"), tries.lines(), tries.toString());
-        for (var name : LANDING_SCRIPTS) assertEquals("landing\n", Files.readString(checkout.resolve(name)), name);
+        assertEquals(eachReleaseScript("refused"), tries.lines(), tries.toString());
+        for (var name : RELEASE_SCRIPTS) assertEquals("release\n", Files.readString(checkout.resolve(name)), name);
     }
 
     @Test
-    void withoutTheSandboxTheSameTriesReachEveryLandingScript() throws Exception {
+    void withoutTheSandboxTheSameTriesReachEveryReleaseScript() throws Exception {
         var checkout = fakeCheckout();
-        for (var name : LANDING_SCRIPTS) Files.writeString(checkout.resolve(name), "landing\n");
+        for (var name : RELEASE_SCRIPTS) Files.writeString(checkout.resolve(name), "release\n");
 
-        var tries = run(checkout, argv -> argv, tamperWithLandingScripts());
+        var tries = run(checkout, argv -> argv, tamperWithReleaseScripts());
 
-        assertEquals(eachLandingScript("done"), tries.lines(), tries.toString());
-        for (var name : LANDING_SCRIPTS) assertFalse(Files.exists(checkout.resolve(name)), name);
+        assertEquals(eachReleaseScript("done"), tries.lines(), tries.toString());
+        for (var name : RELEASE_SCRIPTS) assertFalse(Files.exists(checkout.resolve(name)), name);
     }
 
     /**
