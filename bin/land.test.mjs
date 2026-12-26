@@ -101,7 +101,7 @@ const TICKETS = { "JF-5": "h2. Acceptance criteria\n\n# It works.\n\nThe guard l
 const asking = (...lines) => "h2. What to build\n\nThe guard lets git fetch through.\n\nh2. Loosenings to approve\n\n"
   + `{noformat}\n${lines.join("\n")}\n{noformat}\n\nh2. Acceptance criteria\n\n# It works.`;
 const TOP_AUTOMERGE = "renovate.json5: top level: automerge: true";
-const NARROW_AUTOMERGE = 'renovate.json5: packageRules {"matchPackageNames":["x"]}: automerge: true';
+const NARROW_AUTOMERGE = 'renovate.json5: packageRules {"automerge":true,"matchPackageNames":["x"]}: automerge: true';
 Object.assign(TICKETS, { "JF-20": asking(TOP_AUTOMERGE), "JF-21": TICKETS["JF-7"], "JF-22": asking(NARROW_AUTOMERGE),
   "JF-23": asking(NARROW_AUTOMERGE), "JF-24": asking("gradle/third-party-licenses.json: jars: a.jar"), "JF-25": TICKETS["JF-7"],
   "JF-26": asking(TOP_AUTOMERGE), "JF-27": asking(TOP_AUTOMERGE), "JF-28": "h2. Loosenings to approve\n\nNone yet.", "JF-29": asking(TOP_AUTOMERGE),

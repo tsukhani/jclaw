@@ -25,6 +25,12 @@ function betweenAll(files) {
   return loosened(git, "old", "new");
 }
 const between = (path, before, after) => betweenAll({ [path]: [before, after] });
+/** The same, read by the line check alone, the readers switched off. */
+function byLinesAlone(path, before, after) {
+  const git = (command, revision) => (command === "diff" ? `${before === null ? "A" : after === null ? "D" : "M"}\0${path}\0`
+    : revision.startsWith("old:") ? before : after);
+  return loosened(git, "old", "new", { readers: false });
+}
 const whys = (...args) => between(...args).map(({ why }) => why);
 
 const matchingNothing = (entries, matches) => entries.filter((entry) => !TRACKED.some((path) => matches(entry, path)));
@@ -152,7 +158,9 @@ test("the license lists: an added or changed entry counts; a removed one and the
   deepStrictEqual(whys(path, lists({ jars: { a: {} } }), lists({ jars: null })), []);
   deepStrictEqual(between(path, lists({}), "{"), [{ path, why: "can no longer be read, as it is gone or is not JSON", approval: "item" }]);
   // Where the file could not be read before the change, each of its entries is new.
-  deepStrictEqual(whys(path, "{", lists({ jars: { a: {} } })), ["adds or changes jars: a"]);
+  // Main's line check could not compare them, which the operator answers for at landing.
+  deepStrictEqual(whys(path, "{", lists({ jars: { a: {} } })), ["adds or changes jars: a",
+    "by the line check alone, cannot be compared, as one side of the change is not JSON"]);
   deepStrictEqual(whys(path, null, lists({ jars: { a: {} } })), ["adds or changes jars: a"]);
 });
 
@@ -295,8 +303,10 @@ test("a rule switched off by any of JUnit's conditions or ArchUnit's ignore coun
     deepStrictEqual(between(path, rule(""), rule(off)), [{ path, why: "disables its rule x", item: "x", approval: "item" }], off);
   }
   deepStrictEqual(whys(path, "@Test\nvoid x() {}", "@Test\npublic @Disabled void x() {}"), ["disables its rule x"]);
-  for (const other of ["@DisplayName(\"x\")", "@Tag(\"Enabled\")", "@ArchIgnored", "// @Disabled", "/* @Disabled */"]) {
-    deepStrictEqual(whys(path, rule(""), rule(other)), [], other);
+  // The line check reads @ArchIgnored and a block comment's @Disabled as a rule switched off, for the operator to answer.
+  for (const [other, line] of [['@DisplayName("x")'], ['@Tag("Enabled")'], ["@ArchIgnored", "@ArchIgnored"], ["// @Disabled"],
+    ["/* @Disabled */", "/* @Disabled */"]]) {
+    deepStrictEqual(whys(path, rule(""), rule(other)), line ? [`by the line check alone, disables a rule: ${line}`] : [], other);
   }
 });
 
@@ -321,34 +331,47 @@ test("the access gate's exemptions are read from their one declaration outside c
     '  String s = """\n  INTENTIONALLY_UNGATED = Set.of("A.a");\n  """;\n', '  String s = "INTENTIONALLY_UNGATED = Set.of(\\"A.a\\");";\n']) {
     deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", "B.b"', decoy)), added, decoy);
   }
-  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", /* "C.c" */ "B.b"')), added);
+  const unreadByLines = { path, why: "by the line check alone, its list of exemptions from the access gate can no longer be read", approval: "item" };
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", /* "C.c" */ "B.b"')), [...added, unreadByLines]);
   deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", "B.b"', "", "  boolean none = INTENTIONALLY_UNGATED == null;\n")), added);
   const unread = [{ path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" }];
-  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"', '  static { INTENTIONALLY_UNGATED = Set.of("B.b"); }\n')), unread);
+  // The line check reads the first declaration, here the static block's.
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"', '  static { INTENTIONALLY_UNGATED = Set.of("B.b"); }\n')),
+    [...unread, { path, why: "by the line check alone, exempts B.b from the access gate", approval: "item" }]);
 });
 
 test("Java is read as javac reads it: Unicode escapes first, and a line comment ended by a CR as by an LF", () => {
   const path = "test/ArchitectureTest.java";
   const gate = (names) => `class ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names}\n  );\n}\n`;
   const added = [{ path, why: "exempts B.b from the access gate", item: "B.b", approval: "item" }];
+  // Main's line check reads none of these lists, which the operator answers for at landing.
+  const unreadByLines = { path, why: "by the line check alone, its list of exemptions from the access gate can no longer be read", approval: "item" };
   for (const [form, names] of [["an escaped line feed", '"A.a", // x \\u000a "B.b"'], ["an escaped line feed with more u's", '"A.a", // x \\uuu000A "B.b"'],
     ["a lone CR", '"A.a", // x\r"B.b"'], ["a CRLF", '"A.a", // x\r\n"B.b"'], ["an escaped quote and name", '"A.a", \\u0022B.b\\u0022']]) {
-    deepStrictEqual(between(path, gate('"A.a"'), gate(names)), added, form);
+    deepStrictEqual(between(path, gate('"A.a"'), gate(names)), [...added, unreadByLines], form);
   }
   // After an odd number of backslashes one starts no escape, so the line feed stays words in the comment.
-  deepStrictEqual(whys(path, gate('"A.a"'), gate('"A.a", // x \\\\u000a "B.b"')), []);
+  deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a", // x \\\\u000a "B.b"')), [unreadByLines]);
   const rule = (before) => `class CapabilityRulesTest {\n  ${before}\n  @Test\n  void x() { check(); }\n}\n`;
-  for (const before of ["int a; // note\r@Disabled", "int a; // note \\u000d @Disabled", "String s = \"a\r@Disabled"]) {
-    deepStrictEqual(whys("test/CapabilityRulesTest.java", rule("int a;"), rule(before)), ["disables its rule x"], JSON.stringify(before));
+  // The line check reads the comment into the line, so it accounts for the rule switched off only where none is.
+  for (const [before, line] of [["int a; // note\r@Disabled", "int a; // note @Disabled"], ["int a; // note \\u000d @Disabled",
+    "int a; // note \\u000d @Disabled"], ["String s = \"a\r@Disabled"]]) {
+    deepStrictEqual(whys("test/CapabilityRulesTest.java", rule("int a;"), rule(before)),
+      ["disables its rule x", ...(line ? [`by the line check alone, disables a rule: ${line}`] : [])], JSON.stringify(before));
   }
 });
 
 test("an annotation straight after another counts, so @Test@Disabled switches a rule off and @Disabled@Test drops none", () => {
   const path = "test/CapabilityRulesTest.java";
   const rule = (annotations) => `class CapabilityRulesTest {\n  ${annotations}\n  void x() { check(); }\n}\n`;
-  for (const annotations of ["@Test@Disabled", "@Test@org.junit.jupiter.api.Disabled", "@Test\\u0040Disabled", "@Test @Timeout(5)@Disabled",
-    "@Disabled@Test", "@ArchIgnore@Test"]) {
-    deepStrictEqual(between(path, rule("@Test"), rule(annotations)), [{ path, why: "disables its rule x", item: "x", approval: "item" }], annotations);
+  const off = { path, why: "disables its rule x", item: "x", approval: "item" };
+  for (const annotations of ["@Test@Disabled", "@Test@org.junit.jupiter.api.Disabled", "@Test\\u0040Disabled", "@Test @Timeout(5)@Disabled"]) {
+    deepStrictEqual(between(path, rule("@Test"), rule(annotations)), [off], annotations);
+  }
+  // The line check counts a rule only on a line that begins with @Test, so it finds one dropped, for the operator to answer.
+  for (const annotations of ["@Disabled@Test", "@ArchIgnore@Test"]) {
+    deepStrictEqual(between(path, rule("@Test"), rule(annotations)),
+      [off, { path, why: "by the line check alone, drops 1 of its rules", approval: "item" }], annotations);
   }
 });
 
@@ -367,6 +390,79 @@ test("a comment never closed reads as running to the end of the file, which hide
     { encoding: "utf8", timeout: 20_000 }));
   deepStrictEqual(cases.map(whysOf), [["drops its rule x"], ["its list of exemptions from the access gate can no longer be read"],
     ["is gone or is no JSON5, so whether Renovate now automerges cannot be told"]]);
+});
+
+test("a text block among the access gate's exemptions makes the list unreadable, as its name is live in Java", () => {
+  const path = "test/ArchitectureTest.java";
+  const gate = (names) => `class ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names});\n}\n`;
+  const blocked = gate('"controllers.ApiController.status", """\n    controllers.X.y"""');
+  deepStrictEqual(between(path, gate('"controllers.ApiController.status"'), blocked), [
+    { path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" },
+    { path, why: "by the line check alone, exempts \n    controllers.X.y from the access gate", approval: "item" }]);
+});
+
+// The cases a reader of the format missed in review: each is still found, by the line check, with the readers switched off.
+const MISSED = [
+  ["test/ArchitectureTest.java", 'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n',
+    'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a", """\n    B.b""");\n}\n'],
+  ["test/ArchitectureTest.java", 'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n',
+    'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a", // x \\u000a "B.b"\n  );\n}\n'],
+  ["test/ArchitectureTest.java", 'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n',
+    'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a", // x\r"B.b"\n  );\n}\n'],
+  ["test/CapabilityRulesTest.java", "class C {\n  int a;\n  @Test\n  void x() {}\n}\n", "class C {\n  int a; // note\r@Disabled\n  @Test\n  void x() {}\n}\n"],
+  ["test/CapabilityRulesTest.java", "class C {\n  @Test\n  void x() {}\n}\n", "class C {\n  @Test@Disabled\n  void x() {}\n}\n"],
+  ...["\r", "\u2028", "\u2029"].map((end) => ["renovate.json5", "{ prHourlyLimit: 10 }", `{ prHourlyLimit: 10, // note${end}automerge: true, }`]),
+];
+
+test("with the readers switched off, the line check alone still finds each loosening a reader missed, for the operator to approve", () => {
+  for (const [path, before, after] of MISSED) {
+    const found = byLinesAlone(path, before, after);
+    strictEqual(found.length > 0 && found.every((f) => f.approval === "item" && f.item === undefined && f.why.startsWith("by the line check alone, ")),
+      true, `${JSON.stringify(after)}: ${JSON.stringify(found)}`);
+  }
+});
+
+test("over the review's fuzzed cases, the check finds something wherever the line check alone does, on the operator's list where it is", () => {
+  // The review's generator, from the same seed: a run of awkward tokens put where a loosening could hide.
+  let seed = 12345;
+  const rnd = (n) => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const seq = (tokens, most) => Array.from({ length: 1 + rnd(most) }, () => tokens[rnd(tokens.length)]).join("");
+  const JAVA = ["@Disabled", "@Disabled ", "@Test", " void y() {}", "//", "/*", "*/", '"', "'", '"""', "\\", "\\\\", "\\u000a", "\\u000d", "\\u002f",
+    "\\u002a", "\\u0022", "\\u005c", "\\uu000a", "\r", "\n", "\r\n", " ", "int a;", "x", "\u2028", "\t"];
+  const JSON5 = ["automerge: true,", "'automerge': true,", "\"automerge\": true,", "extends: [':automergeAll'],", "//", "/*", "*/", '"', "'", "\\",
+    "\r", "\n", "\r\n", "\u2028", "\u2029", " ", "a: 1,", "b: 'x',", "#"];
+  const PROPS = ["freeze.refreeze=true", "freeze.store.default.allowStoreUpdate=false", "#", "!", "\\", "\r", "\n", "\r\n", " ", "x=1",
+    "archRule.failOnEmptyShould=false"];
+  const kinds = [
+    ["test/CapabilityRulesTest.java", true, () => {
+      const base = "class CapabilityRulesTest {\n  int a;\n  @Test\n  void x() {}\n}\n";
+      return [base, base.replace("  int a;\n", `  int a; ${seq(JAVA, 6)}\n`)];
+    }],
+    ["test/ArchitectureTest.java", true, () => {
+      const base = 'class ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n';
+      return [base, base.replace('Set.of("A.a")', `Set.of("A.a", ${seq(JAVA, 4)} "B.b")`)];
+    }],
+    ["renovate.json5", true, () => ["{\n  automerge: false,\n}\n", `{\n  automerge: false,\n  ${seq(JSON5, 5)}\n}\n`]],
+    ["conf/archunit.properties", false, () => ["freeze.store.default.allowStoreUpdate=false\n", `freeze.store.default.allowStoreUpdate=false\n${seq(PROPS, 5)}\n`]],
+  ];
+  const data = (found) => found.filter((f) => !/^(?:the |a )/.test(f.why));
+  for (const [path, onTheList, make] of kinds) {
+    let seen = 0;
+    for (let k = 0; k < 2_000; k++) {
+      const [before, after] = make();
+      const alone = data(byLinesAlone(path, before, after));
+      if (alone.length === 0) continue;
+      seen++;
+      const found = data(between(path, before, after));
+      strictEqual(found.length > 0 && (!onTheList || found.some((f) => f.approval === "item")), true, `${path} ${JSON.stringify(after)}`);
+    }
+    strictEqual(seen > 100, true, `${path}: only ${seen} cases the line check finds anything in`);
+  }
 });
 
 test("a line of a properties file or a store that a lone CR ends is read as a line of its own", () => {
@@ -404,13 +500,14 @@ test("Renovate: automerge turned on counts, set or by a preset; turned off, or n
   const path = "renovate.json5";
   deepStrictEqual(between(path, "{ automerge: false }", "{\n  automerge: true,\n}"),
     [{ path, why: "turns automerge on, past every check a landing makes: top level: automerge: true", item: "top level: automerge: true", approval: "item" }]);
-  deepStrictEqual(itemsOf(path, "{}", '{ "platformAutomerge": true }'), ["top level: platformAutomerge: true"]);
+  deepStrictEqual(itemsOf(path, "{}", '{ "platformAutomerge": true }'), ['top level {"platformAutomerge":true}: platformAutomerge: true']);
   deepStrictEqual(itemsOf(path, '{ extends: ["config:recommended"] }', '{ extends: ["config:recommended", ":automergeMinor"] }'),
     ["top level: extends: :automergeMinor"]);
   deepStrictEqual(itemsOf(path, "{}", '{ extends: [":automergeDisabled"] }'), []);
   deepStrictEqual(itemsOf(path, "{ automerge: true }", "{\n  // automerge: true\n  automerge: false,\n}"), []);
-  // Only what Renovate would read differently counts.
-  deepStrictEqual(itemsOf(path, "{ automerge: true }", "{\n\n    'automerge': true, // still\n}"), []);
+  // What Renovate reads the same is no item; the line check, which reads a line moved as one added, holds it for the operator.
+  deepStrictEqual(between(path, "{ automerge: true }", "{\n\n    'automerge': true, // still\n}"), [{ path,
+    why: "by the line check alone, turns automerge on, past every check a landing makes: 'automerge': true, // still", approval: "item" }]);
 });
 
 test("Renovate's legacy automerge values that its migration turns on count, each by its value; none and another key's do not", () => {
@@ -418,7 +515,7 @@ test("Renovate's legacy automerge values that its migration turns on count, each
   for (const value of ["any", "minor", "patch"]) {
     deepStrictEqual(itemsOf(path, "{}", `{ automerge: "${value}" }`), [`top level: automerge: "${value}"`], value);
     deepStrictEqual(itemsOf(path, "{}", `{ packageRules: [{ matchPackageNames: ["x"], automerge: '${value}' }] }`),
-      [`packageRules {"matchPackageNames":["x"]}: automerge: "${value}"`], value);
+      [`packageRules {"automerge":"${value}","matchPackageNames":["x"]}: automerge: "${value}"`], value);
   }
   deepStrictEqual(itemsOf(path, '{ automerge: "minor" }', '{ automerge: "patch" }'), ['top level: automerge: "patch"']);
   for (const after of ['{ automerge: "none" }', '{ automerge: "ANY" }', '{ automergeType: "branch" }', '{ platformAutomerge: "any" }']) {
@@ -428,14 +525,30 @@ test("Renovate's legacy automerge values that its migration turns on count, each
 
 test("an automerge's item says where it sits, so one moved to the top level or a package rule matching more is another item", () => {
   const path = "renovate.json5";
-  const config = (top, match) => `{ automerge: ${top}, packageRules: [{ matchUpdateTypes: ['patch'], matchPackageNames: ${JSON.stringify(match)}, automerge: true }] }`;
-  const narrow = 'packageRules {"matchPackageNames":["x"],"matchUpdateTypes":["patch"]}: automerge: true';
+  const config = (top, match) => `{\n  automerge: ${top},\n  packageRules: [{ matchUpdateTypes: ['patch'], matchPackageNames: ${JSON.stringify(match)},\n    automerge: true }],\n}`;
+  const narrow = 'packageRules {"automerge":true,"matchPackageNames":["x"],"matchUpdateTypes":["patch"]}: automerge: true';
   deepStrictEqual(itemsOf(path, "{}", config(false, ["x"])), [narrow]);
   deepStrictEqual(itemsOf(path, config(false, ["x"]), config(true, ["x"])), ["top level: automerge: true"]);
   deepStrictEqual(itemsOf(path, config(false, ["x"]), config(false, ["x", "y"])), [narrow.replace('["x"]', '["x","y"]')]);
-  deepStrictEqual(itemsOf(path, config(false, ["x"]), config(false, ["x"]).replace("automerge: false, ", "")), []);
+  deepStrictEqual(itemsOf(path, config(false, ["x"]), config(false, ["x"]).replace("  automerge: false,\n", "")), []);
   deepStrictEqual(itemsOf(path, "{}", "{ lockFileMaintenance: { enabled: true, automerge: true }, hostRules: [{ automerge: true }] }"),
-    ["lockFileMaintenance: automerge: true", "hostRules[0]: automerge: true"]);
+    ['lockFileMaintenance {"automerge":true,"enabled":true}: automerge: true', 'hostRules[0] {"automerge":true}: automerge: true']);
+});
+
+test("an automerge's item holds the whole object it sits in, and the top level's settings that decide it, so any edit of them is another item", () => {
+  const path = "renovate.json5";
+  const config = (rule, top = "") => `{\n${top}  packageRules: [{\n    matchPackageNames: ["x"],\n${rule}    automerge: true,\n  }],\n}`;
+  const wait = '    minimumReleaseAge: "3 days",\n';
+  deepStrictEqual(itemsOf(path, config(wait), config("")), ['packageRules {"automerge":true,"matchPackageNames":["x"]}: automerge: true']);
+  deepStrictEqual(itemsOf(path, config(""), config("    ignoreTests: true,\n")),
+    ['packageRules {"automerge":true,"ignoreTests":true,"matchPackageNames":["x"]}: automerge: true']);
+  deepStrictEqual(itemsOf(path, config(""), config("", "  ignoreTests: true,\n")),
+    ['top level {"ignoreTests":true} > packageRules {"automerge":true,"matchPackageNames":["x"]}: automerge: true']);
+  deepStrictEqual(itemsOf(path, "{ automerge: true }", '{ automerge: true, automergeType: "branch", automergeSchedule: ["at any time"] }'),
+    ['top level {"automergeSchedule":["at any time"],"automergeType":"branch"}: automerge: true']);
+  // A setting that decides no automerge, or one in a rule that turns none on, is no item.
+  deepStrictEqual(itemsOf(path, config(""), config("", '  labels: ["deps"],\n')), []);
+  deepStrictEqual(itemsOf(path, '{ packageRules: [{ matchPackageNames: ["y"] }] }', '{ packageRules: [{ matchPackageNames: ["y"], ignoreTests: true }] }'), []);
 });
 
 test("Renovate's files are read as JSON5, and one gone or not JSON5 could hand the configuration to another, so it counts", () => {

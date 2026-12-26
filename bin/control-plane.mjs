@@ -34,9 +34,10 @@ const unicodeEscapes = (text) => text.replace(/(\\+)u+([\da-fA-F]{4})/g, (whole,
   (slashes.length % 2 === 1 ? `${slashes.slice(1)}${String.fromCharCode(parseInt(hex, 16))}` : whole));
 
 /**
- * Java source as `code`, its comments and text blocks blanked, and as `masked`, its string and character literals
- * blanked too. A line comment ends at a CR or an LF (JLS 3.4). Both keep every position, so what is found in the one is read from the other. A comment or a text block
- * can then stand for no annotation, rule or declaration, and a "/*" in a string hides nothing.
+ * Java source as `text`, its Unicode escapes translated, as `code`, its comments and text blocks blanked, and as
+ * `masked`, its string and character literals blanked too. A line comment ends at a CR or an LF (JLS 3.4). All three keep
+ * every position, so what is found in one is read from another. A comment or a text block can then stand for no
+ * annotation, rule or declaration, and a "/*" in a string hides nothing.
  */
 function java(source) {
   const text = unicodeEscapes(source);
@@ -74,23 +75,29 @@ function java(source) {
     code.push(blank(text.slice(start, i)));
     masked.push(blank(text.slice(start, i)));
   }
-  return { code: code.join(""), masked: masked.join("") };
+  return { text, code: code.join(""), masked: masked.join("") };
 }
 
 // null when it is gone, declared other than once outside comments, or no longer written as names in quotes: no way to
-// tell what it exempts.
-function ungated(text) {
-  const { code, masked } = java(text);
+// tell what it exempts. A text block among them is one too, as its name is live though blanked here.
+function ungated(source) {
+  const { text, code, masked } = java(source);
   const declarations = [...masked.matchAll(/(?<![\w$])INTENTIONALLY_UNGATED\s*=(?!=)/g)];
   if (declarations.length !== 1) return null;
-  const names = /^INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(code.slice(declarations[0].index))?.[1];
-  return names === undefined || /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
+  const at = declarations[0].index;
+  const list = /^INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(code.slice(at));
+  const names = list?.[1];
+  if (names === undefined || text.slice(at, at + list[0].length).includes('"""')) return null;
+  return /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
 }
 
 const ESCAPES = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", 0: "\0" };
 
-/** The value of a JSON5 text, which takes in JSON and JSONC too, as Renovate reads its files. Throws when it is none. */
-function json5(text) {
+/**
+ * The value of a JSON5 text, which takes in JSON and JSONC too, as Renovate reads its files. Throws when it is none.
+ * `positions`, if given, gets where each object's keys and each array's elements begin.
+ */
+function json5(text, positions) {
   let i = 0;
   const fail = () => { throw new SyntaxError(`no JSON5 at ${i}`); };
   const take = (pattern) => {
@@ -130,11 +137,16 @@ function json5(text) {
       const close = open === "{" ? "}" : "]";
       // No prototype, so a key such as __proto__ is one more key.
       const out = open === "{" ? Object.create(null) : [];
+      const at = open === "{" ? new Map() : [];
+      positions?.set(out, at);
       for (i++, space(); text[i] !== close; space()) {
         if (open === "[") {
+          at.push(i);
           out.push(value());
         } else {
+          const start = i;
           const key = /["']/.test(text[i]) ? string() : take(/[$A-Za-z_][$\w]*/y) ?? fail();
+          at.set(key, start);
           space();
           if (text[i++] !== ":") fail();
           out[key] = value();
@@ -162,42 +174,60 @@ const RENOVATE = /^(?:(?:\.github|\.gitlab)\/)?renovate\.json[c5]?$|^\.renovater
 const AUTOMERGE_PRESET = /:automerge(?!Disabled)\w/i;
 const LEGACY_AUTOMERGE = ["any", "minor", "patch"];
 
-/** What a package rule matches, which is how far its automerge reaches. */
-const matching = (rule) => JSON.stringify(Object.fromEntries(Object.entries(rule).filter(([key]) => /^(?:match|exclude)/.test(key))
-  .sort(([a], [b]) => a.localeCompare(b))));
+// What decides whether, how or when an automerge happens, by Renovate's configuration options: its type, strategy,
+// schedule and comment, platform automerge, the status checks it waits for or ignores, the release age it waits out
+// (stabilityDays its older name) and the internal checks that hold a branch back, and when its pull request is raised.
+const AUTOMERGE_SETTINGS = ["automergeType", "automergeStrategy", "automergeSchedule", "automergeComment", "platformAutomerge",
+  "ignoreTests", "requiredStatusChecks", "minimumReleaseAge", "stabilityDays", "internalChecksFilter", "internalChecksAsSuccess",
+  "prCreation", "prNotPendingHours", "dependencyDashboardApproval"];
+
+/** JSON with its keys sorted, at every depth, so the same object always reads the same. */
+const canonical = (value) => JSON.stringify(value, (_, v) => (v && typeof v === "object" && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]])) : v));
 
 /**
- * Each place a Renovate configuration turns automerge on, with where it sits: top level, an object such as
- * lockFileMaintenance, or a package rule by what it matches. null when the file is gone or not JSON5, either of which
- * could hand the configuration to another file.
+ * Each place a Renovate configuration turns automerge on, as `place`, with `at`, where in the text it is written. A place
+ * says where it sits: the top level, or the whole object that holds it, such as a package rule, as canonical JSON, so any
+ * change to that object is another place. The top level's own settings that decide an automerge go before each, as
+ * every package rule takes them in. null when the file is gone or not JSON5, either of which could hand the configuration
+ * to another file.
  */
-function automerges(text, path) {
+function automergeSites(text, path) {
   if (!text && path === "package.json") return [];
+  const positions = new WeakMap();
   let config;
   try {
-    config = json5(text);
+    config = json5(text, positions);
   } catch {
     return null;
   }
   if (path === "package.json") config = config?.renovate;
+  if (!config || typeof config !== "object" || Array.isArray(config)) return [];
+  const settings = Object.fromEntries(AUTOMERGE_SETTINGS.filter((key) => key in config).map((key) => [key, config[key]]));
+  const top = Object.keys(settings).length > 0 ? `top level ${canonical(settings)}` : "top level";
   const found = [];
-  const walk = (node, where) => {
+  const walk = (node, label) => {
+    const where = label === null ? top : `${top === "top level" ? "" : `${top} > `}${label} ${canonical(node)}`;
     for (const [key, value] of Object.entries(node)) {
-      const inner = where === "top level" ? key : `${where} > ${key}`;
-      if (/automerge$/i.test(key) && value === true) found.push(`${where}: ${key}: true`);
+      const at = positions.get(node)?.get(key);
+      if (/automerge$/i.test(key) && value === true) found.push({ place: `${where}: ${key}: true`, at });
       // Renovate's configuration migration turns these legacy values into automerge on.
-      else if (key === "automerge" && LEGACY_AUTOMERGE.includes(value)) found.push(`${where}: ${key}: ${JSON.stringify(value)}`);
-      (Array.isArray(value) ? value : [value]).forEach((entry, n) => {
-        if (typeof entry === "string" && AUTOMERGE_PRESET.test(entry)) found.push(`${where}: ${key}: ${entry}`);
-        else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-          walk(entry, !Array.isArray(value) ? inner : key === "packageRules" ? `${inner} ${matching(entry)}` : `${inner}[${n}]`);
+      else if (key === "automerge" && LEGACY_AUTOMERGE.includes(value)) found.push({ place: `${where}: ${key}: ${JSON.stringify(value)}`, at });
+      const listed = Array.isArray(value);
+      (listed ? value : [value]).forEach((entry, n) => {
+        if (typeof entry === "string" && AUTOMERGE_PRESET.test(entry)) {
+          found.push({ place: `${where}: ${key}: ${entry}`, at: listed ? positions.get(value)?.[n] : at });
+        } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const inner = !listed || key === "packageRules" ? key : `${key}[${n}]`;
+          walk(entry, label === null ? inner : `${label} > ${inner}`);
         }
       });
     }
   };
-  if (config && typeof config === "object") walk(config, "top level");
+  walk(config, null);
   return found;
 }
+const automerges = (text, path) => automergeSites(text, path)?.map(({ place }) => place) ?? null;
 const RULE_TESTS = /^test\/(?:ArchitectureTest|CapabilityRulesTest|\w+ConformanceTest)\.java$/;
 
 /** Where the parenthesis that opens `text` closes. */
@@ -246,6 +276,7 @@ function marked(text, marks) {
   });
 }
 const nameOf = (entry) => entry.slice(entry.indexOf("\0") + 1);
+const lineOf = (entry) => entry.slice(0, entry.indexOf("\0"));
 // By name, not by count, so a rule dropped beside one added still counts. A rule renamed counts as dropped.
 const ruleNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:Arch|Parameterized)?Test(?![\\w$])`, "g")).map(nameOf);
 // JUnit's conditions switch a rule off as @Disabled does. By its line too, so another such annotation, or another reason,
@@ -297,13 +328,18 @@ const changed = (before, after) => [...after].filter(([k, v]) => before.get(k) !
 const licensesOpened = (text) => linesOf(text).filter((line) => /\bfile\(\s*"[^"]*third-party-licenses\.json"\s*\)/.test(line)).map((line) => line.trim());
 
 const FREEZE_OFF = /^freeze\.[\w.]+=false$/;
+const UNGATED_UNREAD = "its list of exemptions from the access gate can no longer be read";
+const LICENSES_UNREAD = "can no longer be read, as it is gone or is not JSON";
+const RENOVATE_UNREAD = "is gone or is no JSON5, so whether Renovate now automerges cannot be told";
+const LICENSES = "gradle/third-party-licenses.json";
 
 const ruleOf = (name) => (name ? { why: `drops its rule ${name}`, item: name } : "drops a rule whose name cannot be read");
-const disabling = (name) => (name ? { why: `disables its rule ${name}`, item: name } : "disables a rule whose name cannot be read");
+const disabling = (entry) => ({ ...(nameOf(entry) ? { why: `disables its rule ${nameOf(entry)}`, item: nameOf(entry) }
+  : { why: "disables a rule whose name cannot be read" }), seen: { line: lineOf(entry) } });
 /** A rule test's two ways to lose a rule. */
 const ruleTest = (file, approval) => [
   { file, read: ruleNames, approval, loosens: (before, after) => added(after, before).map(ruleOf) },
-  { file, read: disabledNames, approval, loosens: (before, after) => added(before, after).map((entry) => disabling(nameOf(entry))) },
+  { file, read: disabledNames, approval, loosens: (before, after) => added(before, after).map(disabling) },
 ];
 
 /**
@@ -317,7 +353,7 @@ export const DATA_RULES = [
     loosens: (before, after) => added(before, after).map((line) => `freezes another exception: ${line}`) },
   { file: /^test\/ArchitectureTest\.java$/, read: ungated, approval: "item",
     loosens: (before, after) => (after ? added(before ?? [], after).map((action) => ({ why: `exempts ${action} from the access gate`, item: action }))
-      : before ? ["its list of exemptions from the access gate can no longer be read"] : []) },
+      : before ? [UNGATED_UNREAD] : []) },
   { file: /^archunit_store\/stored\.rules$/, read: linesOf,
     loosens: (before, after) => added(after, before).map((line) => `drops or rewords a frozen rule: ${line.slice(0, 120)}`) },
   // Whole lines, since a properties file has more ways to write a pair than key=value. Only a freeze switch is known to be
@@ -328,12 +364,12 @@ export const DATA_RULES = [
       ...added(before, after).filter((line) => !FREEZE_OFF.test(line)).map((line) => `sets ${line}`),
       ...added(after, before).filter((line) => FREEZE_OFF.test(line)).map((line) => `drops ${line}`)] },
   { file: /^gradle\/third-party-licenses\.json$/, read: licenses, approval: "item",
-    loosens: (before, after) => (after ? changed(before ?? new Map(), after).map(([k, v]) => ({ why: `adds or changes ${k}`, item: v ? `${k} = ${v}` : k }))
-      : ["can no longer be read, as it is gone or is not JSON"]) },
+    loosens: (before, after) => (after ? changed(before ?? new Map(), after).map(([k, v]) => ({ why: `adds or changes ${k}`, item: v ? `${k} = ${v}` : k,
+      seen: { entry: k } })) : [LICENSES_UNREAD]) },
   // Prose alone, in an entry the rule judges as before: no item for the operator, though the reviewer reads it.
   { file: /^gradle\/third-party-licenses\.json$/, read: licenseProse,
     loosens: (before, after) => [...after].filter(([k, [judged, prose]]) => before.has(k) && before.get(k)[0] === judged && before.get(k)[1] !== prose)
-      .map(([k]) => `rewords ${k}`) },
+      .map(([k]) => ({ why: `rewords ${k}`, seen: { entry: k } })) },
   // The license lists as thirdPartyNotices opens them: a line that opens them no more could leave them unread.
   { file: /^gradle\/third-party-notices\.gradle\.kts$/, read: licensesOpened, approval: "item",
     loosens: (before, after) => added(after, before).map((line) => ({ why: `no longer opens the license lists by this line: ${line}`, item: line })) },
@@ -341,7 +377,7 @@ export const DATA_RULES = [
   ...ruleTest(/^test\/(?:ArchitectureTest|\w+ConformanceTest)\.java$/),
   { file: RENOVATE, read: automerges, approval: "item",
     loosens: (before, after) => (after ? added(before ?? [], after).map((place) => ({ why: `turns automerge on, past every check a landing makes: ${place}`, item: place }))
-      : ["is gone or is no JSON5, so whether Renovate now automerges cannot be told"]) },
+      : [RENOVATE_UNREAD]) },
   { file: /^AGENTS\.md$/, read: policy,
     loosens: (before, after) => added(before, after).map(() => "changes the Policy section") },
 ];
@@ -349,11 +385,133 @@ export const DATA_RULES = [
 /** Whether the operator approves a loosening of this file's rule before the work, as the exact item a ticket names. */
 export const approvedAsItems = (path) => DATA_RULES.some(({ file, approval }) => approval === "item" && file.test(path));
 
+// ─── Main's line check, kept as a second pass ───
+
+// 714a6de95's readers, by whole lines split at a line feed. The readers above read each file as its own tool does; this
+// pass is there so that none of them ever finds less than these did, whatever gap a reader of the format may have.
+const mainLines = (text) => text.split("\n").filter((line) => line.trim() && !/^\s*(?:#|\/\/)/.test(line));
+const LINE = {
+  violations: (text) => mainLines(text).map((line) => line.replace(/:\d+\)/g, ")").replace(/\$\d+/g, "$").replace(/^(\w+ <[^(\s]*)\([^)]*\)/, "$1()")),
+  ungated(text) {
+    const names = /INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(text)?.[1];
+    return names === undefined || /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
+  },
+  automerges: (text) => mainLines(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line)),
+  ruleTests: (text) => mainLines(text).filter((line) => /^\s*@(?:Arch|Parameterized)?Test\b/.test(line)).length,
+  disabled: (text) => mainLines(text).filter((line) => /@(?:Disabled|ArchIgnore)/.test(line)),
+  licenses(text) {
+    if (!text) return new Map();
+    let lists;
+    try {
+      lists = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    return new Map(Object.entries(lists ?? {}).flatMap(([section, entries]) => {
+      if (Array.isArray(entries)) return entries.map((entry) => [`${section}: ${entry}`, ""]);
+      return entries && typeof entries === "object" ? Object.entries(entries).map(([k, v]) => [`${section}: ${k}`, JSON.stringify(v)]) : [];
+    }));
+  },
+};
+
+/** What 714a6de95's check finds in the changed files: each with its kind, by which the readers' findings account for it. */
+function lineFindings(files) {
+  const addsRule = files.filter(({ path }) => RULE_TESTS.test(path))
+    .reduce((n, { before, after }) => n + LINE.ruleTests(after) - LINE.ruleTests(before), 0) > 0;
+  return files.flatMap(({ status, path, before, after }) => {
+    const found = [];
+    const finding = (kind, why, more = {}) => found.push({ path, kind, why, ...more });
+    if (/^archunit_store\/(?!stored\.rules$)/.test(path) && !(status === "A" && addsRule)) {
+      for (const line of added(LINE.violations(before), LINE.violations(after))) finding("why", `freezes another exception: ${line}`);
+    }
+    if (path === "archunit_store/stored.rules") {
+      for (const line of added(mainLines(after), mainLines(before))) finding("why", `drops or rewords a frozen rule: ${line.slice(0, 120)}`);
+    }
+    if (path === "conf/archunit.properties") {
+      for (const line of added(mainLines(before), mainLines(after)).filter((l) => !FREEZE_OFF.test(l))) finding("why", `sets ${line}`);
+      for (const line of added(mainLines(after), mainLines(before)).filter((l) => FREEZE_OFF.test(l))) finding("why", `drops ${line}`);
+    }
+    if (path === "test/ArchitectureTest.java") {
+      const [then, now] = [LINE.ungated(before), LINE.ungated(after)];
+      if (now) for (const action of added(then ?? [], now)) finding("item", `exempts ${action} from the access gate`, { item: action });
+      else if (then) finding("unread", UNGATED_UNREAD);
+    }
+    if (path === LICENSES) {
+      const [then, now] = [LINE.licenses(before), LINE.licenses(after)];
+      if (then && now) for (const [k] of changed(then, now)) finding("entry", `adds or changes ${k}`, { entry: k });
+      else finding("unread", "cannot be compared, as one side of the change is not JSON");
+    }
+    if (RULE_TESTS.test(path)) {
+      const [then, now] = [LINE.ruleTests(before), LINE.ruleTests(after)];
+      if (now < then) finding("drops", `drops ${then - now} of its ${then} rules`, { count: then - now });
+      for (const line of added(LINE.disabled(before), LINE.disabled(after))) finding("disables", "disables a rule", { line });
+    }
+    // Main read renovate.json5 alone; package.json's other sections are no configuration, so only its reader reads it.
+    if (RENOVATE.test(path) && path !== "package.json") {
+      for (const line of added(LINE.automerges(before), LINE.automerges(after))) finding("automerge", "turns automerge on, past every check a landing makes", { line });
+    }
+    return found;
+  });
+}
+
+const squeezed = (line) => line.replace(/\s+/g, " ").trim();
+const atLine = (text, at) => text.slice(text.lastIndexOf("\n", at) + 1, text.indexOf("\n", at) < 0 ? undefined : text.indexOf("\n", at));
+
+/**
+ * The line check's findings that the readers' do not account for, each as a finding of its own: on the operator's list
+ * with no item where its rule is on the list, so that only an approval at landing covers it. Each of the readers'
+ * findings accounts for one at most, and only for the same thing: an exemption by its action, a license entry by its
+ * name, a disabled rule by its line, an automerge by the line its place is written on, dropped rules by their number, and
+ * any other by its reason. A file that cannot be read at all accounts for each of its own.
+ */
+function unaccounted(lineFound, readFound, files) {
+  const left = [...readFound];
+  const take = (test) => {
+    const i = left.findIndex(test);
+    return i >= 0 && Boolean(left.splice(i, 1));
+  };
+  // On the operator's list where the reader of the same rule in that file is.
+  const listed = (path, kind) => {
+    const reader = { item: "ungated", unread: path === LICENSES ? "licenses" : "ungated", entry: "licenses", drops: "ruleNames",
+      disables: "disabledNames", automerge: "automerges" }[kind];
+    return DATA_RULES.some(({ file, read, approval }) => approval && read.name === reader && file.test(path));
+  };
+  const sites = new Map();
+  const linesOfPlaces = (path) => {
+    if (!sites.has(path)) {
+      const { after } = files.find((f) => f.path === path);
+      sites.set(path, (automergeSites(after, path) ?? []).map(({ place, at }) => ({ place, line: at === undefined ? undefined : atLine(after, at) })));
+    }
+    return sites.get(path);
+  };
+  return lineFound.flatMap((line) => {
+    const { path, kind } = line;
+    const mine = (f) => f.path === path;
+    let short = 0;
+    if (kind === "why") short = take((f) => mine(f) && f.why === line.why) ? 0 : 1;
+    else if (kind === "item") short = take((f) => mine(f) && f.item === line.item) ? 0 : 1;
+    else if (kind === "unread") short = take((f) => mine(f) && [UNGATED_UNREAD, LICENSES_UNREAD].includes(f.why)) ? 0 : 1;
+    else if (kind === "entry") short = take((f) => mine(f) && f.seen?.entry === line.entry) ? 0 : 1;
+    else if (kind === "disables") short = take((f) => mine(f) && f.seen?.line !== undefined && squeezed(f.seen.line) === squeezed(line.line)) ? 0 : 1;
+    else if (kind === "drops") short = line.count - [...Array(line.count)].filter(() => take((f) => mine(f) && /^drops (?:its rule|a rule)/.test(f.why))).length;
+    else if (kind === "automerge") {
+      const unread = readFound.some((f) => mine(f) && f.why === RENOVATE_UNREAD);
+      const places = linesOfPlaces(path).filter((site) => site.line === line.line).map((site) => site.place);
+      short = unread || take((f) => mine(f) && places.includes(f.item)) ? 0 : 1;
+    }
+    if (short === 0) return [];
+    const what = kind === "drops" ? `drops ${short} of its rules` : line.why;
+    return [{ path, why: `by the line check alone, ${what}${line.line ? `: ${squeezed(line.line).slice(0, 160)}` : ""}`,
+      ...(listed(path, kind) && { approval: "item" }) }];
+  });
+}
+
 /**
  * What loosens a rule between two commits, as {path, why}, with the exact `item` where its rule gives one and the
- * `approval` of a rule on the operator's list. `git` runs git in the repository and returns its output.
+ * `approval` of a rule on the operator's list. `git` runs git in the repository and returns its output. With `readers`
+ * false the data rules are read by the line check alone, as a test of that pass.
  */
-export function loosened(git, from, to) {
+export function loosened(git, from, to, { readers = true } = {}) {
   // Without renames a file moved away counts as deleted, so it is still judged by its old name.
   const entries = git("diff", "--name-status", "--no-renames", "-z", from, to).split("\0");
   const files = [];
@@ -366,10 +524,11 @@ export function loosened(git, from, to) {
   // A new list may belong to a new rule, or to a strict one that this change freezes: only another rule test tells.
   const addsRule = files.filter(({ path }) => RULE_TESTS.test(path))
     .reduce((n, { before, after }) => n + ruleNames(after).length - ruleNames(before).length, 0) > 0;
-  return files.flatMap(({ status, path, rules, before, after }) => [
+  const read = files.flatMap(({ status, path, rules, before, after }) => [
     [enforces(path) ?? []].flat().map((why) => ({ path, why })),
-    rules.filter(({ newWithRule }) => !(newWithRule && status === "A" && addsRule))
-      .flatMap(({ read, loosens, approval }) => loosens(read(before, path), read(after, path)).map((found) => (
+    (readers ? rules : []).filter(({ newWithRule }) => !(newWithRule && status === "A" && addsRule))
+      .flatMap(({ read: reader, loosens, approval }) => loosens(reader(before, path), reader(after, path)).map((found) => (
         { path, ...(typeof found === "string" ? { why: found } : found), ...(approval && { approval }) }))),
   ].flat());
+  return [...read, ...unaccounted(lineFindings(files), read, files)].map(({ seen, ...finding }) => finding);
 }
