@@ -388,11 +388,11 @@ const turnOf = (pid, started = startOf(pid)) => JSON.stringify({ key: "JF-9", pi
 // As a session starts one, but asking again every 20 ms rather than every 10 s.
 function landingProcess(main, env, branch) {
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
-    const { run } = await import(process.argv[1]);
-    const { code, lines } = await run(["land", process.argv[2], "--unreviewed", "a test"], { cwd: process.cwd(), pollMs: 20,
+    const { run } = await import(process.argv[2]);
+    const { code, lines } = await run(["land", process.argv[1], "--unreviewed", "a test"], { cwd: process.cwd(), pollMs: 20,
       waitMs: 60_000, self: process.argv[3], say: (line) => process.stderr.write(line + "\\n") });
     process.stdout.write(JSON.stringify({ code, lines }));`,
-  fileURLToPath(new URL("land.mjs", import.meta.url)), branch, join(main, "bin", "land.mjs")], { cwd: main, env });
+  branch, fileURLToPath(new URL("land.mjs", import.meta.url)), join(main, "bin", "land.mjs")], { cwd: main, env });
   const output = { said: "", result: "" };
   child.stderr.on("data", (data) => { output.said += data; });
   child.stdout.on("data", (data) => { output.result += data; });
@@ -504,12 +504,14 @@ test("a landing gives up on another that stays, having run nothing, and leaves i
 
 test("a turn that is no running landing's is taken over at once", async (t) => {
   const zombie = () => {
-    // The shell becomes a sleep, which never collects the child it had.
-    const parent = spawn("bash", ["-c", "sleep 0.1 & echo $!; exec sleep 60"]);
+    // The shell becomes a sleep, which never collects the child it had. Until then it would, so the child ends after that.
+    const parent = spawn("bash", ["-c", "sleep 60 & echo $!; exec sleep 60"]);
     return once(parent.stdout, "data").then(async ([data]) => {
       const pid = Number(data);
-      const state = () => spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout;
-      while (!state().startsWith("Z")) await sleep(20);
+      const ps = (field, of) => spawnSync("ps", ["-o", `${field}=`, "-p", String(of)], { encoding: "utf8" }).stdout.trim();
+      while (!/sleep$/.test(ps("comm", parent.pid))) await sleep(20);
+      process.kill(pid, "SIGKILL");
+      while (!ps("stat", pid).startsWith("Z")) await sleep(20);
       return { text: turnOf(pid), end: () => parent.kill("SIGKILL") };
     });
   };
