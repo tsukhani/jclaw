@@ -327,6 +327,30 @@ test("the access gate's exemptions are read from their one declaration outside c
   deepStrictEqual(between(path, gate('"A.a"'), gate('"A.a"', '  static { INTENTIONALLY_UNGATED = Set.of("B.b"); }\n')), unread);
 });
 
+test("Java is read as javac reads it: Unicode escapes first, and a line comment ended by a CR as by an LF", () => {
+  const path = "test/ArchitectureTest.java";
+  const gate = (names) => `class ArchitectureTest {\n  private static final Set<String> INTENTIONALLY_UNGATED = Set.of(${names}\n  );\n}\n`;
+  const added = [{ path, why: "exempts B.b from the access gate", item: "B.b", approval: "item" }];
+  for (const [form, names] of [["an escaped line feed", '"A.a", // x \\u000a "B.b"'], ["an escaped line feed with more u's", '"A.a", // x \\uuu000A "B.b"'],
+    ["a lone CR", '"A.a", // x\r"B.b"'], ["a CRLF", '"A.a", // x\r\n"B.b"'], ["an escaped quote and name", '"A.a", \\u0022B.b\\u0022']]) {
+    deepStrictEqual(between(path, gate('"A.a"'), gate(names)), added, form);
+  }
+  // After an odd number of backslashes one starts no escape, so the line feed stays words in the comment.
+  deepStrictEqual(whys(path, gate('"A.a"'), gate('"A.a", // x \\\\u000a "B.b"')), []);
+  const rule = (before) => `class CapabilityRulesTest {\n  ${before}\n  @Test\n  void x() { check(); }\n}\n`;
+  for (const before of ["int a; // note\r@Disabled", "int a; // note \\u000d @Disabled", "String s = \"a\r@Disabled"]) {
+    deepStrictEqual(whys("test/CapabilityRulesTest.java", rule("int a;"), rule(before)), ["disables its rule x"], JSON.stringify(before));
+  }
+});
+
+test("a line of a properties file or a store that a lone CR ends is read as a line of its own", () => {
+  deepStrictEqual(whys("conf/archunit.properties", "freeze.store.default.allowStoreUpdate=false\n",
+    "freeze.store.default.allowStoreUpdate=false\n# a note\rfreeze.refreeze=true\n"), ["sets freeze.refreeze=true"]);
+  deepStrictEqual(whys("archunit_store/shell-process-spawners", "Method <a.A.x()> calls <B> in (A.java:1)\n",
+    "Method <a.A.x()> calls <B> in (A.java:1)\n# a note\rMethod <c.C.y()> calls <B> in (C.java:2)\n"),
+  ["freezes another exception: Method <c.C.y()> calls <B> in (C.java)"]);
+});
+
 test("only CapabilityRulesTest's rules are on the operator's list, each by its name", () => {
   const rule = "@Test\nvoid rule() {}";
   deepStrictEqual(between("test/CapabilityRulesTest.java", rule, `@Disabled\n${rule}`),
@@ -396,6 +420,10 @@ c", hex: 0x1F, half: .5, more: +1e3, list: [1, 2,], nested: { $key_1: null, },
     automerge: true,
   }`;
   deepStrictEqual(itemsOf(path, "{}", json5), ["top level: automerge: true"]);
+  // A line comment ends at each of JSON5's line terminators.
+  for (const end of ["\r", "\n", "\u2028", "\u2029"]) {
+    deepStrictEqual(itemsOf(path, "{}", `{ prHourlyLimit: 10, // note${end}automerge: true, }`), ["top level: automerge: true"], JSON.stringify(end));
+  }
   // A backslash before either Unicode line separator continues the string, as before a line break.
   for (const separator of ["\u2028", "\u2029", "\r\n"]) {
     deepStrictEqual(itemsOf(path, "{}", `{ "auto\\${separator}merge": true }`), ["top level: automerge: true"], JSON.stringify(separator));

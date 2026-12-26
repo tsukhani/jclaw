@@ -4,7 +4,8 @@
 // (.sandcastle/merge.ts) leaves it to a human.
 import { enforces } from "./policy-guard.mjs";
 
-const linesOf = (text) => text.split("\n").filter((line) => line.trim() && !/^\s*(?:#|\/\/)/.test(line));
+// At any line break, as Java's Properties, Kotlin and ArchUnit's stores each end a line, a lone CR included.
+const linesOf = (text) => text.split(/\r\n|[\r\n]/).filter((line) => line.trim() && !/^\s*(?:#|\/\/)/.test(line));
 
 /** The lines of `after` that `before` lacks, a repeat counting as one more. */
 function added(before, after) {
@@ -25,26 +26,37 @@ const violations = (text) => linesOf(text).map((line) => line.replace(/:\d+\)/g,
 const blank = (part) => part.replace(/[^\n]/g, " ");
 
 /**
+ * Java source with its Unicode escapes translated, which javac does before it reads a comment or a literal (JLS 3.3), so
+ * "// x \u000a" ends its comment there. A backslash after an odd number of others starts none, and what one gives starts
+ * no other.
+ */
+const unicodeEscapes = (text) => text.replace(/(\\+)u+([\da-fA-F]{4})/g, (whole, slashes, hex) =>
+  (slashes.length % 2 === 1 ? `${slashes.slice(1)}${String.fromCharCode(parseInt(hex, 16))}` : whole));
+
+/**
  * Java source as `code`, its comments and text blocks blanked, and as `masked`, its string and character literals
- * blanked too. Both keep every position, so what is found in the one is read from the other. A comment or a text block
+ * blanked too. A line comment ends at a CR or an LF (JLS 3.4). Both keep every position, so what is found in the one is read from the other. A comment or a text block
  * can then stand for no annotation, rule or declaration, and a "/*" in a string hides nothing.
  */
-function java(text) {
+function java(source) {
+  const text = unicodeEscapes(source);
   const code = [];
   const masked = [];
   const NEXT = /[/"']/g;
+  const LINE_END = /[\r\n]/g;
   for (let i = 0; i < text.length;) {
     const start = i;
     const quote = text[i];
     if (text.startsWith("//", i)) {
-      i = text.indexOf("\n", i) + 1 || text.length;
+      LINE_END.lastIndex = i;
+      i = LINE_END.exec(text)?.index ?? text.length;
     } else if (text.startsWith("/*", i)) {
       i = text.indexOf("*/", i + 2) + 2 || text.length;
     } else if (text.startsWith('"""', i)) {
       for (i += 3; i < text.length && !text.startsWith('"""', i); i += text[i] === "\\" ? 2 : 1);
       i = Math.min(text.length, i + 3);
     } else if (quote === '"' || quote === "'") {
-      for (i++; i < text.length && text[i] !== quote && text[i] !== "\n"; i += text[i] === "\\" ? 2 : 1);
+      for (i++; i < text.length && text[i] !== quote && !/[\r\n]/.test(text[i]); i += text[i] === "\\" ? 2 : 1);
       if (text[i] === quote) i++;
       const literal = text.slice(start, i);
       code.push(literal);
@@ -86,7 +98,8 @@ function json5(text) {
     if (found) i = pattern.lastIndex;
     return found?.[0];
   };
-  const space = () => take(/(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y);
+  // A line comment ends at any of JSON5's line terminators.
+  const space = () => take(/(?:\s|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/)*/y);
   const string = () => {
     const quote = text[i++];
     let out = "";

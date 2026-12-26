@@ -587,9 +587,12 @@ one that runs and fails. The landing runs every test that failed there again, an
   place; a rule removed from `ArchitectureTest`, `CapabilityRulesTest` or a conformance test, or switched off by
   `@Disabled`, any of JUnit's `@Disabled…` and `@Enabled…` conditions or `@ArchIgnore`, each annotation known by its
   last name (`@org.junit.jupiter.api.Disabled` too) and each rule by its name, so a rule renamed counts as one dropped;
-  and any change to AGENTS.md's Policy section. The Java is read with its comments and text blocks left out, so neither
-  stands for a rule, an annotation or the one `INTENTIONALLY_UNGATED` declaration; another such declaration makes the
-  list unreadable, which counts. A loosening of the access gate, the license lists, Renovate or a rule test comes with
+  and any change to AGENTS.md's Policy section. The Java is read as javac reads it: its Unicode escapes are translated
+  first, so `// x \u000a` ends its comment there, a backslash after an odd number of others starting none, and a line
+  comment ends at a CR as at an LF. Its comments and text blocks are then left out, so neither stands for a rule, an
+  annotation or the one `INTENTIONALLY_UNGATED` declaration; another such declaration makes the list unreadable, which
+  counts. A JSON5 line comment ends at any of its line terminators (LF, CR, U+2028, U+2029), and a line-based file such
+  as `conf/archunit.properties` or a store is split at a CR as at an LF, as Java's Properties and ArchUnit read them. A loosening of the access gate, the license lists, Renovate or a rule test comes with
   its exact item: the action, the entry with the fields it is judged by, the automerge with where it sits and its value,
   or the rule's name. A license entry's prose changed alone, its note, reason, source, evidence, or a jar's license or
   notice file, counts too, though not as an item, so its reviewer reads it.
@@ -607,7 +610,7 @@ not on a run of either:
   can switch a test off, and that it loads extensions through `ServiceLoader` while
   `junit.jupiter.extensions.autodetection.enabled` is on, as `build.gradle.kts` sets it, for the classes its `include`
   names;
-- an annotation of the project's own that carries a JUnit condition, and a rule written through Java's `\u` escapes;
+- an annotation of the project's own that carries a JUnit condition;
 - an exemption written in `CapabilityRulesTest`;
 - automerge turned on in a Renovate preset kept in another file or repository and named in `extends`, as
   `github>owner/repo` or `local>owner/repo` are (*probed*). Renovate's preset documentation says each loads from where
