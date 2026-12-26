@@ -49,6 +49,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -785,6 +786,39 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     }
 
     @Test
+    void thePreviousRunStoppedAtItsNewestMessageWhateverRoleHoldsItAndWhateverItsPlace() {
+        var convo = persistConversation(persistAgent(), "web", "admin");
+        for (var role : MessageRole.values()) {
+            ConversationService.appendMessage(convo, role, "a " + role + " row", null, null, null);
+        }
+        commit();
+        var stoppedAt = PREVIOUS_PROCESS.minus(Duration.ofHours(3)).truncatedTo(ChronoUnit.MICROS);
+        backdate(convo, stoppedAt.minusSeconds(60));
+
+        for (var role : MessageRole.values()) {
+            // The first of these rows has the lowest id, as a row whose time was moved after later ones were saved.
+            moveTo(convo, role, stoppedAt);
+            assertEquals(stoppedAt, InboundRecoverySweep.previousRunStopped(cutoff()), role + " holds the newest");
+            moveTo(convo, role, stoppedAt.minusSeconds(60));
+        }
+    }
+
+    @Test
+    void aMessageSavedFromTheCutoffOnIsNotThePreviousRuns() {
+        var convo = persistConversation(persistAgent(), "web", "admin");
+        appendUserRow(convo, "the previous run's");
+        ConversationService.appendAssistantMessage(convo, "this run's", null);
+        commit();
+        var cutoff = PREVIOUS_PROCESS.truncatedTo(ChronoUnit.MICROS);
+        moveTo(convo, MessageRole.USER, cutoff.minus(1, ChronoUnit.MICROS));
+        moveTo(convo, MessageRole.ASSISTANT, cutoff);
+
+        assertEquals(cutoff.minus(1, ChronoUnit.MICROS), InboundRecoverySweep.previousRunStopped(cutoff));
+        assertNull(InboundRecoverySweep.previousRunStopped(cutoff.minus(1, ChronoUnit.MICROS)),
+                "no message is older than that");
+    }
+
+    @Test
     void aDeliveredReportIsNoRequestAndGetsNoNote() {
         var agent = persistAgent();
         var convo = persistConversation(agent, "telegram", "tg-1521-" + UUID.randomUUID());
@@ -1273,6 +1307,13 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
                 .setParameter(1, then).setParameter(2, convo.id).executeUpdate();
         commit();
         em.clear();
+    }
+
+    /** Gives the conversation's rows of one role this time, as {@code BackgroundCompletion} moves a notice's. */
+    private static void moveTo(Conversation convo, MessageRole role, Instant then) {
+        JPA.em().createNativeQuery("UPDATE message SET created_at = ?1 WHERE conversation_id = ?2 AND role = ?3")
+                .setParameter(1, then).setParameter(2, convo.id).setParameter(3, role.value).executeUpdate();
+        commit();
     }
 
     /** Stands in for a turn already running on the conversation. */

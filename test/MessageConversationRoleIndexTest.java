@@ -11,7 +11,9 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.InboundRecoverySweep;
 import services.Tx;
+import utils.AppClock;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -25,7 +27,8 @@ import java.util.regex.Pattern;
 /**
  * The queries that pick a conversation's rows by role read {@code idx_message_conversation_role_created}, not every
  * row of the conversation through the foreign key's index (JF-903), and the counts that read every row of a listed
- * conversation read them through an index on {@code conversation_id}, not a scan. Each test runs the real code path with
+ * conversation read them through an index on {@code conversation_id}, not a scan. The boot's lookup of the previous
+ * run's last write reads one row of each role through {@code idx_message_role_created} (JF-1549). Each test runs the real code path with
  * H2's query statistics on, takes the SQL it sent to the {@code message} table, and reads H2's plan for it.
  *
  * <p>The plan depends on the column statistics, so each test analyzes a table shaped like a used install, a few
@@ -112,6 +115,20 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
                 plans.toString());
     }
 
+    @Test
+    void theBootsLookupOfThePreviousRunsLastWriteReadsOneRowOfEachRoleInTheIndex() throws SQLException {
+        seedUsedConversations();
+
+        var plans = messagePlanTextsOf(() -> assertNotNull(InboundRecoverySweep.previousRunStopped(AppClock.now())));
+
+        assertFalse(plans.isEmpty(), "the lookup sent no statement to the message table");
+        plans.forEach((sql, plan) -> {
+            assertEquals("IDX_MESSAGE_ROLE_CREATED", indexOf(plan), plan);
+            // Without it H2 reads every row of the role from the same index, 75,000 of them on a used install.
+            assertTrue(plan.contains("/* index sorted */"), plan);
+        });
+    }
+
     private void login() {
         assertIsOk(POST("/api/auth/login", "application/json",
                 "{\"username\":\"admin\",\"password\":\"changeme\"}"));
@@ -165,6 +182,19 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
 
     /** Each statement {@code action} sent that reads the {@code message} table, and the index its plan reads. */
     private static Map<String, String> messagePlansOf(Runnable action) throws SQLException {
+        var plans = messagePlanTextsOf(action);
+        plans.replaceAll((sql, plan) -> indexOf(plan));
+        return plans;
+    }
+
+    /** The index a plan reads, or the whole plan when it names none. */
+    private static String indexOf(String plan) {
+        var index = PLAN_INDEX.matcher(plan);
+        return index.find() ? index.group(1) : plan;
+    }
+
+    /** Each statement {@code action} sent that reads the {@code message} table, and H2's plan for it. */
+    private static Map<String, String> messagePlanTextsOf(Runnable action) throws SQLException {
         var sent = new ArrayList<String>();
         try (var conn = DB.getDataSource().getConnection(); var st = conn.createStatement()) {
             st.execute("SET QUERY_STATISTICS TRUE");
@@ -181,8 +211,7 @@ class MessageConversationRoleIndexTest extends FunctionalTest {
                 if (!FROM_MESSAGE.matcher(sql).find()) continue;
                 try (var explain = conn.prepareStatement("EXPLAIN " + sql); var plan = explain.executeQuery()) {
                     plan.next();
-                    var index = PLAN_INDEX.matcher(plan.getString(1));
-                    plans.put(sql, index.find() ? index.group(1) : plan.getString(1));
+                    plans.put(sql, plan.getString(1));
                 }
             }
             return plans;

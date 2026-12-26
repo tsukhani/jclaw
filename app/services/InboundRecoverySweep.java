@@ -16,6 +16,8 @@ import play.db.jpa.JPA;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -353,10 +355,22 @@ public final class InboundRecoverySweep {
 
     /** The newest message saved before the boot: the nearest record of when the previous run stopped. */
     public static @Nullable Instant previousRunStopped(Instant cutoff) {
-        return Tx.run(() -> JPA.em().createQuery(
-                        "SELECT MAX(m.createdAt) FROM Message m WHERE m.createdAt < :cutoff", Instant.class)
+        // One step of idx_message_role_created per role: MAX over every role reads the whole table on H2 2.6.260 (JF-1549).
+        return Tx.run(() -> Arrays.stream(MessageRole.values())
+                .flatMap(role -> newestBefore(role, cutoff).stream())
+                .max(Comparator.naturalOrder())
+                .orElse(null));
+    }
+
+    /** The time of the role's newest message before {@code cutoff}; empty when it has none. */
+    private static List<Instant> newestBefore(MessageRole role, Instant cutoff) {
+        // Ordered by the role too, or H2 reads every row of the role to sort them.
+        return JPA.em().createQuery("SELECT m.createdAt FROM Message m WHERE m.role = :role AND m.createdAt < :cutoff"
+                        + " ORDER BY m.role DESC, m.createdAt DESC", Instant.class)
+                .setParameter("role", role.value)
                 .setParameter("cutoff", cutoff)
-                .getSingleResult());
+                .setMaxResults(1)
+                .getResultList();
     }
 
     /** Re-read inside the transaction: a live message may have arrived since the scan, and a delivered report is no request. */
