@@ -650,6 +650,14 @@ test("in the shared checkout, staging named files or hunks is allowed", () => {
   for (const command of STAGES_NAMED) deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
 });
 
+test("in the shared checkout, a ticket's branch is fast-forwarded onto main and the guard, a hook or the Jenkinsfile edited", () => {
+  for (const command of ["git merge --ff-only bug/JF-7", "git merge --ff-only epic/JF-198/story/JF-354",
+    "echo x > .githooks/pre-push", "sed -i '' s/a/b/ bin/policy-guard.mjs"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+  deepStrictEqual(hookVerdict({ tool_name: "Edit", tool_input: { file_path: "/repo/Jenkinsfile" } }, ctx(SHARED)), null);
+});
+
 test("in a worktree of the session's own, an add or a commit of the whole tree is allowed", () => {
   for (const command of STAGES_WHOLE_TREE) deepStrictEqual(commandVerdict(command, ctx(OWN_WORKTREE)), null, command);
 });
