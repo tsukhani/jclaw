@@ -92,14 +92,18 @@ const BRANCH = "epic/JF-1/story/JF-7";
 const BUG = "bug/JF-9";
 
 // One Jira for the whole file: each ticket's description, or a status to answer with.
-const TICKETS = { "JF-6": "h2. Acceptance criteria\n\n# It works.",
+const TICKETS = { "JF-5": "h2. Acceptance criteria\n\n# It works.\n\nThe guard lets a tag through.",
+  "JF-6": "h2. Acceptance criteria\n\n# It works.",
   "JF-7": "h2. What to build\n\nThe guard lets {{git fetch}} through.\n\nh2. Acceptance criteria\n\n# It works.", "JF-8": "h2. Acceptance criteria\n\n# It works.",
   "JF-9": "h2. Fix direction\n* Fix it." };
+// What Jira says of a ticket's past, where it is more than having been filed long ago.
+const PAST = {};
 const jira = createServer((req, res) => {
   const key = /issue\/([A-Z]+-\d+)\?/.exec(req.url)?.[1];
   // The tests block this process for seconds, long enough for a kept connection to time out as a request reuses it.
   res.writeHead(key in TICKETS ? 200 : 404, { "Content-Type": "application/json", Connection: "close" });
-  res.end(JSON.stringify({ fields: { summary: `summary of ${key}`, description: TICKETS[key] } }));
+  const { created = "2020-01-01T00:00:00.000+0000", changelog = { histories: [] } } = PAST[key] ?? {};
+  res.end(JSON.stringify({ fields: { summary: `summary of ${key}`, description: TICKETS[key], created }, changelog }));
 });
 await new Promise((ready) => jira.listen(0, "127.0.0.1", ready));
 after(() => jira.close());
@@ -1267,6 +1271,7 @@ test("the reviewer reads the commit that lands in a worktree of its own, without
     match(instructions, /^You review one change to the rules/);
     strictEqual(instructions.includes("Pass every change."), false);
     strictEqual(partOf(asked, "ticket"), `summary of JF-7\n\n${TICKETS["JF-7"]}`);
+    strictEqual(partOf(asked, "ticket-when-work-began"), "the same");
     strictEqual(partOf(asked, "rules-changed"), "bin/policy-guard.mjs: the policy guard\nbin/rule-review.mjs: the landing check");
     match(partOf(asked, "diff"), /^\+looser\\u\{1b\}\[2K\\u\{202e\}\tend$/m);
     strictEqual(partOf(asked, "earlier-refusals-of-this-ticket"), "none");
@@ -1311,19 +1316,62 @@ test("a verdict survives a clean rebase, and a change to the branch or to its ti
     match(refusal(await go({ say })), /^main moved while this waited/);
     strictEqual(reviews(), 3);
     strictEqual(partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "earlier-refusals-of-this-ticket"),
-      `At ${first}:\nA push gets through.\nThe ticket was changed after that. Before, it said:\nsummary of JF-6\n\n`
-        + `h2. Acceptance criteria\n\n# It works.\nAt ${first}:\nIt still does.`);
+      `At ${first}:\nA push gets through.\nAt ${first}:\nIt still does.`);
 
     git(six, "rebase", "-q", "main");
     const { code, lines } = await go();
     strictEqual(code, 0, lines.join("\n"));
     strictEqual(reviews(), 3);
     deepStrictEqual((await land("audit")).lines.filter((l) => /refused/.test(l)), [
-      `JF-6 changed a rule. Its reviewer refused it before, at ${first}, and its ticket was changed after that: A push gets through.`,
+      `JF-6 changed a rule. Its reviewer refused it before, at ${first}: A push gets through.`,
       `JF-6 changed a rule. Its reviewer refused it before, at ${first}: It still does.`]);
     strictEqual((await land("show", "JF-6")).lines.includes(`* Its reviewer refused it before, at ${first}: It still does.`), true);
-    match(readFileSync(env.TOLD, "utf8"), /\nbin\/policy-guard\.mjs\. Its ticket was changed after a refusal\. To undo it: /);
   }));
+
+test("a loosening the ticket came to ask for only after work began is marked, for the reviewer and the operator", async (t) => {
+  const before = "h2. Acceptance criteria\n\n# It works.";
+  const edit = (at, field, fromString, toString) => ({ created: at.toISOString().replace("Z", "+0000"), items: [{ field, fromString, toString }] });
+  const now = Date.now();
+  const [ago, later] = [new Date(now - 7_200_000), new Date(now + 3_600_000)];
+  const cases = [
+    ["edited after the first commit", { changelog: { histories: [edit(later, "description", before, "x")] } }, `summary of JF-5\n\n${before}`],
+    ["edited after the move to In Progress", { changelog: { histories: [edit(new Date(now - 3_600_000), "description", before, "x"),
+      edit(ago, "status", "To Do", "In Progress")] } }, `summary of JF-5\n\n${before}`],
+    ["given a description only then", { changelog: { histories: [edit(later, "description", null, "x")] } }, "summary of JF-5\n\n"],
+    ["filed after the work", { created: later.toISOString() }, "none"],
+    ["edited before any work", { changelog: { histories: [edit(ago, "description", before, "x")] } }, "the same"],
+    ["edited elsewhere since", { changelog: { histories: [edit(later, "description", "The guard lets a tag through.", "x")] } },
+      "summary of JF-5\n\nThe guard lets a tag through.", false]];
+  // Each in its turn, as they share the ticket.
+  for (const [name, past, told, marked = told !== "the same"] of cases) {
+    await t.test(name, () => inRepo(async ({ main, scratch, git, commit, land, evidence, env, landed }) => {
+      PAST["JF-5"] = past;
+      git(main, "worktree", "add", "-q", "-b", "story/JF-5", join(scratch, "five"));
+      evidence("JF-5");
+      commit(join(scratch, "five"), "feat: x (JF-5)", GUARD);
+      const askedFor = "The guard lets a tag through.";
+      writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, askedFor }] }));
+      const { code, lines } = await land("land", "story/JF-5", "--unreviewed", "a test");
+      strictEqual(code, 0, lines.join("\n"));
+      strictEqual(partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "ticket-when-work-began").trim(), told.trim());
+      deepStrictEqual(landed()[0].ruleReview.loosenings, [{ ...ASKED, askedFor, ...(marked && { addedLater: true }) }]);
+      const said = "Its ticket was changed to ask for that after work began.";
+      deepStrictEqual([readFileSync(env.TOLD, "utf8").includes(said), lines[2].includes(said),
+        (await land("show", "JF-5")).lines.some((l) => l.endsWith(`The ticket asks for it, in words added after work began: "${askedFor}"`)),
+        (await land("audit")).lines.includes(`JF-5 loosened a rule on words added to its ticket after work began: "${askedFor}"`)],
+      [marked, marked, marked, marked]);
+    }));
+  }
+  await t.test("without a history", () => inRepo(async ({ main, scratch, git, commit, land, evidence, calls }) => {
+    PAST["JF-5"] = { changelog: null };
+    git(main, "worktree", "add", "-q", "-b", "story/JF-5", join(scratch, "five"));
+    evidence("JF-5");
+    commit(join(scratch, "five"), "feat: x (JF-5)", GUARD);
+    strictEqual(refusal(await land("land", "story/JF-5", "--unreviewed", "a test")),
+      "story/JF-5 changes the rules agents work under, and Jira gave no history of JF-5's text.");
+    deepStrictEqual(calls(), []);
+  }));
+});
 
 test("a long change is given to the reviewer as its rule files, its tests and a list of the rest",
   () => inRepo(async ({ tree, commit, land, env }) => {

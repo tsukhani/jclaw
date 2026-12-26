@@ -593,14 +593,16 @@ the agent that wrote the change. It gets the ticket's summary and description, t
 instructions in `main`'s copy of the script. It can read that worktree and nothing else, and loads no instruction file,
 setting, hook or MCP server. It names each rule loosened with the sentence of the ticket that asks for it, and the
 change lands only when it passes and each has one. `land` looks that sentence up in the ticket: a quote it does not
-find, a timeout after 20 minutes, or any other missing verdict refuses the landing, and the next try asks again.
+find, a timeout after 20 minutes, or any other missing verdict refuses the landing, and the next try asks again. Agents
+write tickets too, so it also compares the sentence with the ticket as Jira's history has it from when work began, at
+the move to In Progress or the first commit. Words added since still count, but the reviewer is told, and so are the
+operator, `show` and `audit`.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
-it too, and the next reviewer, the operator and `audit` are told when that came after a refusal. A refusal is kept the
-same way, so landing again does not try another reviewer. The next one is told of it, and `audit` lists it. The operator
-gets a macOS notification of each such landing, with the command that undoes it. They can overrule a refusal with
-`approve`, which shows the diff and the refusal and wants the ticket's key typed; it needs a terminal, and the guard
-refuses an agent's call of it.
+it too. A refusal is kept the same way, so landing again does not try another reviewer. The next one is told of it, and
+`audit` lists it. The operator gets a macOS notification of each such landing, with the command that undoes it. They can
+overrule a refusal with `approve`, which shows the diff and the refusal and wants the ticket's key typed; it needs a
+terminal, and the guard refuses an agent's call of it.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs

@@ -15,8 +15,8 @@ longer pins a refusal, a sentence of the policy that asks for less.
 1. Read the diff, and the files around it. Your working directory holds the repository with the change applied.
 2. Name every rule the change loosens. For each, copy from the ticket the one sentence or list item that asks for it, word
    for word and without an ellipsis. Leave askedFor empty when none does. One that asks for something near it does not ask
-   for this. Where the ticket was changed after a refusal listed below, its text from before is given there: a sentence
-   added only to get past that refusal asks for nothing, unless the ticket's purpose needs the loosening.
+   for this. Where the ticket read differently when work on it began, that text is given too: a sentence added since,
+   perhaps to get past a refusal, asks for nothing unless the ticket's purpose as it stood needs the loosening.
 3. Tests of main's that fail over the change are listed below. Work out for each what it pinned: a loosening, which belongs
    in your list, or only a wording or a shape that changed.
 4. Look for defects: a case the new code gets wrong, a way round it, a text that says what the code does not do.
@@ -60,12 +60,14 @@ const isVerdict = (v) => ["pass", "refuse"].includes(v?.verdict) && allTexts(v, 
 
 /**
  * Has a reviewer judge the change in `dir`. Returns `{ verdict }`, whose `pass` holds only when the reviewer passes it and
- * the ticket asks for each loosening, or `{ none }`, which says why there is no verdict.
+ * the ticket asks for each loosening, or `{ none }`, which says why there is no verdict. `ticketBefore` is what the ticket
+ * said when work on it began, where that differs: a loosening asked for only since is marked `addedLater`.
  */
-export function reviewRules({ dir, env, limitMs, ticket, changes, failures, untested, diff, earlier }) {
+export function reviewRules({ dir, env, limitMs, ticket, ticketBefore, changes, failures, untested, diff, earlier }) {
   const mark = randomUUID();
   const part = (name, lines) => `<${name} ${mark}>\n${visible([lines].flat().join("\n")) || "none"}\n</${name} ${mark}>`;
-  const input = [PROMPT, part("ticket", ticket), part("rules-changed", changes), part("failing-tests-of-main", failures),
+  const input = [PROMPT, part("ticket", ticket), part("ticket-when-work-began", ticketBefore ?? "the same"),
+    part("rules-changed", changes), part("failing-tests-of-main", failures),
     part("rule-files-main-has-no-test-for", untested), part("earlier-refusals-of-this-ticket", earlier), part("diff", diff)].join("\n\n");
 
   const started = Date.now();
@@ -85,7 +87,8 @@ export function reviewRules({ dir, env, limitMs, ticket, changes, failures, unte
   }
   const { summary, findings } = given;
   const invented = given.loosenings.find((l) => l.askedFor.trim() && !holds(ticket, l.askedFor));
-  const loosenings = given.loosenings.map((l) => (holds(ticket, l.askedFor) ? l : { ...l, askedFor: "" }));
+  const loosenings = given.loosenings.map(({ file, how, askedFor }) => (!holds(ticket, askedFor) ? { file, how, askedFor: "" }
+    : { file, how, askedFor, ...(ticketBefore !== undefined && !holds(ticketBefore, askedFor) && { addedLater: true }) }));
   const pass = given.verdict === "pass" && loosenings.every((l) => l.askedFor);
   // Only a pass is worth nothing for a wrong quote. A refusal stands, or asking again would be a way round it.
   if (invented && given.verdict === "pass") {

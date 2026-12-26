@@ -207,10 +207,12 @@ async function rulesFor(ctx, repo, ticket) {
 
   const jira = await fromJira(ctx, ticket.key);
   if (jira.error) refuse(`${ticket.branch} changes the rules agents work under, and what ${ticket.key} asks for could not be read: ${jira.error}.`);
+  if (!jira.history) refuse(`${ticket.branch} changes the rules agents work under, and Jira gave no history of ${ticket.key}'s text.`);
   const wanted = `${jira.summary}\n\n${jira.description}`;
   const last = readJson(recordFile(repo, "verdicts", ticket.key));
   // A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round.
-  const verdict = last?.wanted === wanted && covers(last) ? last : await judge(ctx, repo, ticket, { changes, wanted, last });
+  const before = ticketAt(jira, beganAt(repo, ticket, jira));
+  const verdict = last?.wanted === wanted && covers(last) ? last : await judge(ctx, repo, ticket, { changes, wanted, before, last });
   if (!verdict.pass) {
     refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
       + `Fix that and land it again. The operator can overrule it with node bin/land.mjs approve ${ticket.branch} in their own terminal.`);
@@ -238,12 +240,27 @@ function diffToJudge(repo, ticket, changes) {
     + diff(...new Set([...changes.map((c) => c.path), ...tests]));
 }
 
-async function judge(ctx, repo, ticket, { changes, wanted, last }) {
+/** When work on a ticket began: its move to In Progress or its branch's first commit, whichever came first. */
+function beganAt(repo, ticket, { history }) {
+  const commits = linesOf(git(repo.main, "log", "--format=%at", `${ticket.base}..${ticket.tip}`)).map((seconds) => Number(seconds) * 1000);
+  return Math.min(...commits, ...history.filter((edit) => edit.field === "status" && edit.to === "In Progress").map((edit) => edit.at));
+}
+
+/** A ticket's text as it stood at a time, by the edits Jira keeps, and none from before it was filed. */
+function ticketAt({ summary, description, created, history }, time) {
+  if (created > time) return "";
+  const then = (field, now) => {
+    const next = history.find((edit) => edit.field === field && edit.at > time);
+    return next ? next.from ?? "" : now;
+  };
+  return `${then("summary", summary)}\n\n${then("description", description)}`;
+}
+
+async function judge(ctx, repo, ticket, { changes, wanted, before, last }) {
   const enforcing = [...new Set(changes.map((c) => c.path).filter(enforces))];
   const found = new Map(enforcing.map((path) => [path, testsNaming(repo, ticket.base, path)]));
   const tests = [...new Set([...found.values()].flat())];
-  const refused = last && !last.pass ? [{ tip: last.tip, at: last.at, objections: objections(last),
-    ...(last.wanted !== wanted && { ticketBefore: last.wanted }) }] : [];
+  const refused = last && !last.pass ? [{ tip: last.tip, at: last.at, objections: objections(last) }] : [];
   const earlier = [...(last?.earlier ?? []), ...refused];
   await waitForQuiet(ctx);
   // Main's own tests over the branch's code: the branch's may have been weakened with it.
@@ -255,10 +272,9 @@ async function judge(ctx, repo, ticket, { changes, wanted, last }) {
   ctx.say(`a reviewer reads the change to the rules: ${changes.map(changeLine).join("; ")}`);
   // A worktree of its own, as the tests ran the branch's code in the other, which could have left anything there.
   const { none, verdict } = await inTemporaryTree(repo, `rules-${ticket.key}`, ticket.tip, (tree) => reviewRules({ dir: tree, env: ctx.env,
-    limitMs: ctx.reviewMs, ticket: wanted, changes: changes.map(changeLine), failures,
+    limitMs: ctx.reviewMs, ticket: wanted, ticketBefore: before === wanted ? undefined : before, changes: changes.map(changeLine), failures,
     untested: enforcing.filter((path) => found.get(path).length === 0), diff: diffToJudge(repo, ticket, changes),
-    earlier: earlier.map((e) => `At ${short(e.tip)}:\n${e.objections.join("\n")}`
-      + (e.ticketBefore ? `\nThe ticket was changed after that. Before, it said:\n${e.ticketBefore}` : "")) }));
+    earlier: earlier.map((e) => `At ${short(e.tip)}:\n${e.objections.join("\n")}`) }));
   if (none) refuse(`${ticket.branch} changes the rules agents work under, and its reviewer gave no verdict: ${none}. Land it again.`);
   const record = { key: ticket.key, branch: ticket.branch, tip: ticket.tip, base: ticket.base, wanted, at: new Date().toISOString(),
     ...verdict, failures, earlier };
@@ -284,8 +300,8 @@ async function approve(ctx, repo, branch) {
   return { code: 0, lines: [`${ticket.key}: approved as of ${short(ticket.tip)}. Any later change to the branch needs it again.`] };
 }
 
-const refusedBefore = ({ tip, objections: [first], ticketBefore }) => `Its reviewer refused it before, at ${short(tip)}`
-  + `${ticketBefore ? ", and its ticket was changed after that" : ""}: ${first}`;
+const refusedBefore = ({ tip, objections: [first] }) => `Its reviewer refused it before, at ${short(tip)}: ${first}`;
+const askedLater = (ruleReview) => (ruleReview?.loosenings ?? []).filter((l) => l.addedLater);
 
 /** How a change to the rules came to land, for the audit and the ticket. */
 function letBy({ approval, ruleReview } = {}) {
@@ -546,10 +562,12 @@ async function fromJira(ctx, key) {
   }
   if (!jira) return { error: `no Jira address and token in ${path}` };
   try {
-    const issue = await client(jira)("GET", `/rest/api/2/issue/${key}?fields=summary,description`);
+    const issue = await client(jira)("GET", `/rest/api/2/issue/${key}?fields=summary,description,created&expand=changelog`);
     if (issue.status !== 200) return { error: `Jira answered ${issue.status} for ${key}` };
-    const { summary, description } = issue.json().fields;
-    return { summary, description: description ?? "", criteria: criteriaIn(description ?? "") };
+    const { fields: { summary, description, created }, changelog } = issue.json();
+    const history = changelog?.histories.flatMap((h) => h.items.map((item) => ({ at: Date.parse(h.created), field: item.field,
+      from: item.fromString, to: item["toString"] }))).sort((a, b) => a.at - b.at);
+    return { summary, description: description ?? "", created: Date.parse(created), history, criteria: criteriaIn(description ?? "") };
   } catch (error) {
     return { error: `Jira could not be asked: ${error.cause?.code ?? error.name}` };
   }
@@ -828,14 +846,14 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   for (const kind of ["reviews", "evidence", "red", "approvals", "verdicts"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
   const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
   const undo = `git revert --no-edit ${short(main)}..${short(ticket.tip)}`;
-  const reworded = rules.ruleReview?.earlier.some((e) => e.ticketBefore) ? " Its ticket was changed after a refusal." : "";
+  const later = askedLater(rules.ruleReview).length > 0 ? " Its ticket was changed to ask for that after work began." : "";
   const untold = changedRules && tellOperator(ctx.env, `${ticket.key} changed the rules agents work under`,
-    `${[...new Set(changedRules.map((c) => c.path))].join(", ")}.${reworded} To undo it: ${undo}`);
+    `${[...new Set(changedRules.map((c) => c.path))].join(", ")}.${later} To undo it: ${undo}`);
   const idle = landing.tests.filter((t) => t.passed === 0).map((t) => t.name);
   return { code: 0, lines: [
     `${ticket.key}: main is at ${ticket.tip}.`,
     review.review ? reviewedLine(review.review) : `Unreviewed: ${unreviewed}`,
-    ...(changedRules ? [`It changes the rules agents work under, ${letBy(rules)}. To undo it: ${undo}`] : []),
+    ...(changedRules ? [`It changes the rules agents work under, ${letBy(rules)}.${later} To undo it: ${undo}`] : []),
     ...(untold ? [`The operator was not notified of that: ${untold}`] : []),
     `Tests: ${landing.tests.map(testLine).join(", ") || "none changed and none named"}.`,
     ...(idle.length > 0 ? [`Every test was skipped in ${idle.join(", ")}: that proves nothing.`] : []),
@@ -866,7 +884,8 @@ function show(repo, key) {
       ...(ruleReview ?? approval).changes.map(({ path, why }) => `* ${code(path)}: ${why}`)] : []),
     ...(approval?.refused ? ["", "The reviewer had refused it:", ...approval.refused.map((line) => `* ${line}`)] : []),
     ...(ruleReview ? ["", ruleReview.summary,
-      ...ruleReview.loosenings.map((l) => `* Loosened in ${code(l.file)}: ${l.how} The ticket asks for it: "${l.askedFor}"`),
+      ...ruleReview.loosenings.map((l) => `* Loosened in ${code(l.file)}: ${l.how} The ticket asks for it`
+        + `${l.addedLater ? ", in words added after work began" : ""}: "${l.askedFor}"`),
       ...ruleReview.findings.map((f) => `* Found in ${code(f.file)}: ${f.problem}`),
       ...ruleReview.earlier.map((e) => `* ${refusedBefore(e)}`)] : []),
     "", "h3. Run on the commit that landed", ...tests.map((t) => `* ${testLine({ ...t, name: code(t.name) })}`),
@@ -912,6 +931,7 @@ function audit(repo, from) {
         lines.add(`${key}'s review was recorded again over code the one before did not cover: `
           + [...review.replaced, review].map((r) => `${short(r.tip)} by ${r.by}`).join(", "));
       }
+      for (const l of askedLater(landing.ruleReview)) lines.add(`${key} loosened a rule on words added to its ticket after work began: "${l.askedFor}"`);
       for (const refusal of landing.ruleReview?.earlier ?? []) lines.add(`${key} changed a rule. ${refusedBefore(refusal)}`);
       if (noRed) lines.add(`${key} landed with no failing run: ${noRed}`);
       if (notCompared) lines.add(`${key} landed with its criteria not compared with Jira's: ${notCompared}`);
