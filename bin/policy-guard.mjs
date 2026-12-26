@@ -26,9 +26,10 @@ const STOPS = new Set(["restart", "stop", "restore", "repair", "compact", "reset
 const APPROVAL = "JCLAW_OPERATOR_APPROVED";
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const GRADLE = /^gradlew?(?:\.bat)?$/;
-// A Gradle 9.9 daemon's command line, shortened, which a pkill -f pattern is matched against.
-const GRADLE_DAEMON = "/usr/bin/java -Xmx512m -Dfile.encoding=UTF-8 -cp /opt/x/.gradle/wrapper/dists/gradle-9.9.4-bin/x/"
-  + "gradle-9.9.4/lib/gradle-daemon-main-9.9.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.4";
+// The class every Gradle daemon runs, by which the live context finds the daemons' command lines.
+const GRADLE_DAEMON_CLASS = "org.gradle.launcher.daemon.bootstrap.GradleDaemon";
+// Anywhere on a line that runs Gradle: a variable, a substitution or an xargs input can carry it to the program.
+const MENTIONS_STOP = /(?<![\w-])--stop\b/;
 const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
   "function", "select", "{", "}", "!", "time", "coproc"]);
 // What a crash still refuses: a parser bug must not open the push path, nor block every other command. The `jclaw`
@@ -73,12 +74,13 @@ export const REASONS = {
     + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. It lands with the operator's approval.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
-  gradleStop: "gradle --stop, or a kill of a Gradle daemon, is not scoped to this checkout: the daemons serve every "
-    + "checkout on the host, and --stop stops all of them, a "
-    + "live restart's precompile and other sessions' builds and test runs among them (AGENTS.md Policy, JF-1522). "
-    + "Nothing a session does needs it: removing a worktree does not, and an idle daemon exits by itself. A one-off "
-    + "build that must leave no daemon behind runs with --no-daemon. If the operator wants the daemons stopped, they "
-    + "run it in their own terminal.",
+  gradleStop: "gradle --stop, or a kill that reaches a Gradle daemon, is not scoped to this checkout: the daemons serve "
+    + "every checkout on the host, and --stop stops all of them, a live restart's precompile and other sessions' builds "
+    + "and test runs among them (AGENTS.md Policy, JF-1534). Nothing a session does needs it: removing a worktree does "
+    + "not, and an idle daemon exits by itself. A one-off build that must leave no daemon behind runs with --no-daemon. "
+    + "A line that runs Gradle and holds --stop anywhere is refused: if --stop is only text there, split the line. A "
+    + "pkill or killall of java reaches the daemons too: stop JClaw with ./jclaw.sh or its pid. If the operator wants "
+    + "the daemons stopped, they run it in their own terminal.",
   stopMatch: "This pkill -f also reaches the live JClaw server through its command line, which lists every library it "
     + "loads, so it would stop JClaw along with whatever it targets (AGENTS.md Policy). To clean up other processes, "
     + "list them with pgrep -fl and kill those by pid or with a narrower pattern. Only to stop JClaw itself, ask the "
@@ -844,36 +846,70 @@ function forkVerdict(line, steps, writes, dirs, ctx) {
   return null;
 }
 
-/** What a shell runs past its own options (`bash -x -o pipefail ./gradlew --stop`): the script and its arguments. */
-function shellRuns(words) {
-  let i = 1;
-  while (i < words.length && /^[-+]./.test(words[i]) && words[i] !== "--") i += /^[-+][oO]$/.test(words[i]) ? 2 : 1;
-  if (words[i] === "--") i++;
-  return i < words.length ? words.slice(i) : null;
+/** The words after the first one past a shell's name that `isTarget` names, its options and theirs left unread. */
+function after(words, isTarget) {
+  const i = words.findIndex((w, k) => k > 0 && isTarget(basename(w)));
+  return i > 0 ? words.slice(i + 1) : null;
 }
 
-/**
- * Whether a command stops Gradle daemons, which serve every checkout on the host: gradle --stop, the wrapper jar run
- * with --stop, or a kill of what pgrep -f finds when its pattern meets a daemon's command line (a pkill -f is judged
- * after the server's rules).
- */
-function stopsGradleDaemons(cmd, name, ran, line) {
-  const { words } = cmd;
-  const gradle = GRADLE.test(name) ? words.slice(1) : ran && GRADLE.test(basename(ran[0])) ? ran.slice(1) : null;
-  if (gradle && (gradle.includes("--stop") || (cmd.viaXargs && /--stop\b/.test(line)))) return true;
-  if (name === "java" && words.some((w) => /GradleWrapperMain$|gradle-wrapper\.jar$/.test(w))) return words.includes("--stop");
-  return name === "kill" && simpleCommands(line).some((c) => basename(c.words[0] ?? "") === "pgrep" && reachesGradleDaemon(c.words));
+/** Whether a command runs Gradle: gradle or its wrapper, directly or as a shell's script, or the wrapper jar under java. */
+function runsGradle(name, words) {
+  if (GRADLE.test(name)) return true;
+  if (SHELLS.has(name)) return after(words, (w) => GRADLE.test(w)) !== null;
+  return name === "java" && words.some((w) => /GradleWrapperMain$|gradle-wrapper\.jar$/.test(w));
 }
 
-function reachesGradleDaemon(words) {
-  const { flags, patterns } = pkillArgs(words.slice(1));
-  // -v is left to the server's rules: what escapes a pattern depends on the parts of the command line not modelled here.
-  if (!flags.has("f") || flags.has("v") || !patterns.length) return false;
-  try {
-    return patterns.some((p) => new RegExp(p, flags.has("i") ? "i" : "").test(GRADLE_DAEMON));
-  } catch {
-    return false;
+/** pkill's or pgrep's arguments read as Linux also takes them, options after operands included; -d is pgrep's. */
+function patternArgs(args) {
+  const flags = new Set();
+  const patterns = [];
+  for (let i = args.length && isSignal(args[0]) ? 1 : 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") { patterns.push(...args.slice(i + 1)); break; }
+    if (PKILL_LONG.has(a)) flags.add(PKILL_LONG.get(a));
+    else if (a.startsWith("--")) continue;
+    else if (!a.startsWith("-") || a === "-") patterns.push(a);
+    else {
+      for (let k = 1; k < a.length; k++) {
+        flags.add(a[k]);
+        if (`${PKILL_VALUES}d`.includes(a[k])) { if (k === a.length - 1) i++; break; }
+      }
+    }
   }
+  return { flags, patterns, selected: [..."GgPstUu"].some((f) => flags.has(f)) };
+}
+
+/** Whether pkill's or pgrep's patterns select one of these daemons, by -f over its command line or else by its name. */
+function selectsDaemon({ flags, patterns, selected }, daemons) {
+  if (!patterns.length) return selected;
+  if (patterns.some((p) => EXPANSION.test(p) || POSIX_CLASS.test(p))) return true;
+  let regexes;
+  try {
+    regexes = patterns.map((p) => new RegExp(flags.has("x") ? `^(?:${p})$` : p, flags.has("i") ? "i" : ""));
+  } catch {
+    return true;
+  }
+  return daemons.some((argv) => regexes.some((r) => r.test(flags.has("f") ? argv : "java")) !== flags.has("v"));
+}
+
+/** Whether a pkill or killall signals a Gradle daemon running now. killall matches names, and a daemon's is java. */
+function signalsGradleDaemon(cmd, ctx) {
+  const daemons = ctx.gradleDaemonArgvs();
+  if (!daemons.length) return false;
+  const args = cmd.words.slice(1);
+  if (basename(cmd.words[0]) === "pkill") return selectsDaemon(patternArgs(args), daemons);
+  const { flags, patterns, selected } = killallArgs(args);
+  if (!patterns.length) return selected;
+  if (!flags.has("m")) return patterns.includes("java");
+  return selectsDaemon({ flags: new Set(), patterns, selected }, daemons);
+}
+
+/** Whether a kill's line finds its pids with a pgrep that selects a Gradle daemon running now. */
+function killsGradleDaemon(line, ctx) {
+  const pgreps = simpleCommands(line).filter((c) => basename(c.words[0] ?? "") === "pgrep");
+  if (!pgreps.length) return false;
+  const daemons = ctx.gradleDaemonArgvs();
+  return daemons.length > 0 && pgreps.some((c) => selectsDaemon(patternArgs(c.words.slice(1)), daemons));
 }
 
 function commandRule(cmd, ctx, line) {
@@ -890,22 +926,22 @@ function commandRule(cmd, ctx, line) {
   const approved = assigns.get(APPROVAL) === "1";
   // The `jclaw` shim, and jclaw.cmd on Windows, run an install's jclaw.sh with the same arguments.
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
-  const ran = SHELLS.has(name) ? shellRuns(words) : null;
-  const script = isScript(name) ? words.slice(1) : ran && isScript(basename(ran[0])) ? ran.slice(1) : null;
+  const script = isScript(name) ? words.slice(1) : SHELLS.has(name) ? after(words, isScript) : null;
   if (script && !approved && script.some((a) => STOPS.has(a))) return deny("stop");
-  if (stopsGradleDaemons(cmd, name, ran, line)) return deny("gradleStop");
+  if (runsGradle(name, words) && MENTIONS_STOP.test(line)) return deny("gradleStop");
+  if (name === "kill" && killsGradleDaemon(line, ctx)) return deny("gradleStop");
   if (name === "kill" && !approved && killsServer(cmd, ctx, line)) return deny("stop");
   if ((name === "pkill" || name === "killall") && !approved) {
     const rule = pkillsServer(cmd, ctx, line);
     if (rule) return deny(rule);
   }
-  if (name === "pkill" && reachesGradleDaemon(words)) return deny("gradleStop");
+  if ((name === "pkill" || name === "killall") && signalsGradleDaemon(cmd, ctx)) return deny("gradleStop");
   return null;
 }
 
 /**
  * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, sharedRoot(), state(dir, rev),
- * serverPid(), serverArgv()}.
+ * serverPid(), serverArgv(), gradleDaemonArgvs()}.
  */
 export function commandVerdict(line, ctx) {
   const sink = { writes: [] };
@@ -1082,6 +1118,16 @@ function liveContext(cwd) {
     sharedRoot: () => guardCommon() && dirname(guardCommon()),
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
+    gradleDaemonArgvs: () => {
+      const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 });
+      try {
+        // pgrep exits 1 when no daemon runs.
+        return run("pgrep", ["-f", GRADLE_DAEMON_CLASS]).split("\n").filter((pid) => /^\d+$/.test(pid))
+          .map((pid) => run("ps", ["-ww", "-o", "command=", "-p", pid]).trim()).filter(Boolean);
+      } catch {
+        return [];
+      }
+    },
     serverArgv: () => {
       try {
         const pid = serverPid();

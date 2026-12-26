@@ -20,14 +20,20 @@ const RELEASE = { branch: "main", subject: "Release v0.19.79", mainCheckout: tru
   version: "0.19.79" };
 const SHA = "c".repeat(40);
 const ARGV = "/usr/bin/java -cp /repo/precompiled:/Users/x/.gradle/caches/a.jar play.server.Server";
-const ctx = (state = RELEASE, pid = "4242", argv = ARGV) => ({
+const ctx = (state = RELEASE, pid = "4242", argv = ARGV, daemons = []) => ({
   cwd: "/repo",
   forkDir: "/opt/play1",
   sharedRoot: () => "/repo",
   state: () => state,
   serverPid: () => pid,
   serverArgv: () => argv,
+  gradleDaemonArgvs: () => daemons,
 });
+// A Gradle 9.9.4 daemon's command line as this repository's gradle.properties starts one.
+const DAEMON = "/usr/bin/java -Xmx2g -XX:MaxMetaspaceSize=512m --add-opens=java.base/java.util=ALL-UNNAMED "
+  + "-Dfile.encoding=UTF-8 -javaagent:/opt/x/.gradle/wrapper/dists/gradle-9.9.4-bin/x/gradle-9.9.4/lib/agents/"
+  + "gradle-instrumentation-agent-9.9.4.jar -cp /opt/x/.gradle/wrapper/dists/gradle-9.9.4-bin/x/gradle-9.9.4/lib/"
+  + "gradle-daemon-main-9.9.4.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.4";
 const refused = (rule) => ({ rule, reason: REASONS[rule] });
 
 // The renovate cleanup as .claude/commands/renovate.md step 12 runs it; deploy.md step 7 uses <REL>.
@@ -421,17 +427,20 @@ const CASES = [
   ["printf -- '--stop' | xargs ./gradlew", "gradleStop"],
   ["java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --stop", "gradleStop"],
   ["java -jar gradle/wrapper/gradle-wrapper.jar --stop", "gradleStop"],
-  ["pkill -f GradleDaemon", "gradleStop"],
-  ["pkill -f 'org.gradle.launcher.daemon'", "gradleStop"],
-  ["kill $(pgrep -f GradleDaemon)", "gradleStop"],
+  ["./gradlew $(echo --stop)", "gradleStop"],
+  ["OPT=--stop; ./gradlew $OPT", "gradleStop"],
+  ["printf -- --stop | xargs sh -c './gradlew \"$@\"' _", "gradleStop"],
+  ["bash --rcfile /dev/null ./gradlew --stop", "gradleStop"],
+  ["sh -euo pipefail ./gradlew --stop", "gradleStop"],
+  ["bash -eo pipefail ./jclaw.sh restart", "stop"],
+  ["bash --init-file x ./jclaw.sh restart", "stop"],
+  ["pkill -f GradleDaemon", null],
   ["bash -x ./jclaw.sh restart", "stop"],
   ["bash -x ./gradlew test --rerun", null],
   ["git ls-files | xargs ./gradlew spotlessApply", null],
   ["java -jar gradle/wrapper/gradle-wrapper.jar test", null],
   ["pkill -f 'Gradle Test Executor'", null],
   ["pgrep -fl GradleDaemon", null],
-  ["JCLAW_OPERATOR_APPROVED=1 pkill -f gradle", "gradleStop"],
-  ["JCLAW_OPERATOR_APPROVED=1 pkill -f GradleDaemon", "gradleStop"],
   ["./gradlew test --rerun --tests RestartProgressScriptTest", null],
   ["./gradlew --status", null],
   ["./gradlew --no-daemon playPrecompile", null],
@@ -444,6 +453,34 @@ const CASES = [
 for (const [command, rule] of CASES) {
   test(`${rule ?? "allowed"}: ${command.replace(/\n/g, "⏎")}`, () => {
     deepStrictEqual(commandVerdict(command, ctx()), rule ? refused(rule) : null);
+  });
+}
+
+// With a Gradle daemon running: a kill that reaches it is refused, the operator's approval to stop JClaw included.
+const DAEMON_CASES = [
+  ["pkill -f GradleDaemon", "gradleStop"],
+  ["pkill -f 'org.gradle.launcher.daemon'", "gradleStop"],
+  ["pkill -f Xmx2g", "gradleStop"],
+  ["pkill GradleDaemon -f", "gradleStop"],
+  ["kill $(pgrep -f GradleDaemon)", "gradleStop"],
+  ["kill $(pgrep -d ' ' -f GradleDaemon)", "gradleStop"],
+  ["pgrep -f GradleDaemon | xargs kill", "gradleStop"],
+  ['P=GradleDaemon; JCLAW_OPERATOR_APPROVED=1 pkill -f "$P"', "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 pkill -f '[[:alpha:]]radleDaemon'", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 pkill -f gradle", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 pkill java", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 killall java", "gradleStop"],
+  ["pkill -f Xmx512m", null],
+  ["pkill -f 'Gradle Test Executor'", null],
+  ["pkill -f vitest", null],
+  ["pgrep -fl GradleDaemon", null],
+  ["JCLAW_OPERATOR_APPROVED=1 kill 4242", null],
+  ["kill 4242", "stop"],
+];
+
+for (const [command, rule] of DAEMON_CASES) {
+  test(`with a daemon, ${rule ?? "allowed"}: ${command}`, () => {
+    deepStrictEqual(commandVerdict(command, ctx(RELEASE, "4242", ARGV, [DAEMON])), rule ? refused(rule) : null);
   });
 }
 
@@ -729,6 +766,16 @@ test("the live hook reads the server's command line for pkill -f without failing
     { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" });
   strictEqual(run("pkill -f vitest").stdout, "");
   strictEqual(JSON.parse(run("pkill java").stdout).hookSpecificOutput.permissionDecisionReason, REASONS.stop);
+});
+
+test("the live hook finds the Gradle daemons running now, and refuses pkill -f GradleDaemon only while one runs", () => {
+  const run = (command) => spawnSync("node", [GUARD, "hook"],
+    { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" });
+  const running = spawnSync("pgrep", ["-f", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"]).status === 0;
+  const out = run("pkill -f GradleDaemon").stdout;
+  strictEqual(out === "" ? null : JSON.parse(out).hookSpecificOutput.permissionDecisionReason,
+    running ? REASONS.gradleStop : null);
+  strictEqual(run("pgrep -fl GradleDaemon").stdout, "");
 });
 
 test("refsVerdict passes /deploy's and /renovate's refs and refuses every other", () => {
