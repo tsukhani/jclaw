@@ -121,6 +121,11 @@ function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+const recordsIn = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJson(join(dir, f))) : []);
+
+// A NUL byte or an attribute would otherwise turn a script's change into "Binary files differ", and a driver into anything.
+const DIFF = ["--literal-pathspecs", "diff", "--text", "--no-ext-diff", "--no-textconv"];
+
 const holds = (repo, commit) => gitSays(repo.main, "cat-file", "-e", `${commit}^{commit}`);
 
 /**
@@ -174,7 +179,7 @@ function delta(repo, branch) {
   const review = readJson(recordFile(repo, "reviews", ticket.key));
   if (!review) refuse(`${ticket.key} has no recorded review.`);
   const change = changedSince(repo, review, ticket);
-  return change ? { code: 1, lines: [...change.messages, git(repo.main, "diff", change.tree, ticket.tip)].filter(Boolean) }
+  return change ? { code: 1, lines: [...change.messages, git(repo.main, ...DIFF, change.tree, ticket.tip)].filter(Boolean) }
     : { code: 0, lines: [`${ticket.key}: nothing changed since the review by ${review.by}.`] };
 }
 
@@ -199,39 +204,46 @@ const changeLine = ({ path, why }) => `${path}: ${why}`;
 
 // One whose commit git has since dropped covers nothing: there is no telling what it judged.
 const covers = (repo, record, ticket) => record && holds(repo, record.tip) && !changedSince(repo, record, ticket);
-const refusalsUpTo = (verdict) => [...(verdict?.earlier ?? []),
-  ...(verdict && !verdict.pass ? [{ tip: verdict.tip, at: verdict.at, objections: objections(verdict) }] : [])];
+
+/** Every verdict on a ticket's changes to the rules. None is ever removed, so no landing or later verdict loses a refusal. */
+const verdictsOn = (repo, key) => recordsIn(join(repo.records, "verdicts", key)).sort((a, b) => a.at.localeCompare(b.at));
+
+const refusalsOf = (repo, ticket) => verdictsOn(repo, ticket.key).filter((verdict) => !verdict.pass).map((verdict) => (
+  { tip: verdict.tip, at: verdict.at, objections: objections(verdict), sameCode: covers(repo, verdict, ticket) }));
 
 /** The change to the rules, and who let it: a reviewer this starts itself, or the operator over its refusal. */
-async function rulesFor(ctx, repo, ticket) {
+async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return {};
   const approval = readJson(recordFile(repo, "approvals", ticket.key));
-  if (covers(repo, approval, ticket)) {
-    const { at, refused, earlier } = approval;
-    return { approval: { at, changes, ...(refused && { refused }), ...(earlier && { earlier }) } };
-  }
+  if (covers(repo, approval, ticket)) return { approval: { at: approval.at, changes }, refusals: refusalsOf(repo, ticket) };
 
+  // One review of a ticket at a time, each with the verdicts before it, or of two at once one could miss the other's refusal.
+  await waitWhile(ctx, () => takeTurn(ctx, ticket.key, join(repo.records, `review-${ticket.key}.json`)), stillWorthIt);
   const jira = await fromJira(ctx, ticket.key);
   if (jira.error) refuse(`${ticket.branch} changes the rules agents work under, and what ${ticket.key} asks for could not be read: ${jira.error}.`);
-  if (!jira.history) refuse(`${ticket.branch} changes the rules agents work under, and Jira gave no history of ${ticket.key}'s text.`);
+  if (!jira.history) refuse(`${ticket.branch} changes the rules agents work under, and Jira gave no history of ${ticket.key}'s text that can be read.`);
   const wanted = `${jira.summary}\n\n${jira.description}`;
-  const last = readJson(recordFile(repo, "verdicts", ticket.key));
+  const verdicts = verdictsOn(repo, ticket.key);
+  const before = ticketAt(jira, beganAt(repo, ticket, jira, verdicts));
+  const standing = verdicts.filter((verdict) => verdict.wanted === wanted && covers(repo, verdict, ticket));
   // A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round.
-  const before = ticketAt(jira, beganAt(repo, ticket, jira, last));
-  const verdict = last?.wanted === wanted && covers(repo, last, ticket) ? last : await judge(ctx, repo, ticket, { changes, wanted, before, last });
+  const verdict = standing.find(({ pass }) => !pass) ?? standing.at(-1) ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
   if (!verdict.pass) {
     refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
       + `Fix that and land it again. The operator can overrule it with node bin/land.mjs approve ${ticket.branch} in their own terminal.`);
   }
-  const { at, tip, summary, loosenings, findings, seconds, usd, earlier } = verdict;
-  return { ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd, earlier } };
+  const { at, tip, summary, loosenings, findings, seconds, usd } = verdict;
+  return { ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd }, refusals: refusalsOf(repo, ticket) };
 }
 
 /** A file's text at a commit, "" where it has none. */
 function textAt(repo, commit, path) {
   return git(repo.main, "--literal-pathspecs", "ls-tree", "--name-only", commit, "--", path) ? git(repo.main, "show", `${commit}:${path}`) : "";
 }
+
+/** Whether a test file holds a test of a name, by its text: a name that is only part of another's is not there. */
+const hasTest = (text, name) => ['"', "'", "`"].some((quote) => text.includes(quote + name + quote));
 
 /** The *.test.mjs files a commit has for a file: those that name it. */
 function testsNaming(repo, commit, path) {
@@ -244,9 +256,10 @@ function testsNaming(repo, commit, path) {
 const WHOLE_DIFF = 300_000;
 
 function diffToJudge(repo, ticket, changes) {
-  const diff = (...paths) => git(repo.main, "--literal-pathspecs", "diff", ticket.base, ticket.tip, "--", ...paths);
+  const diff = (...paths) => git(repo.main, ...DIFF, ticket.base, ticket.tip, "--", ...paths);
   const whole = diff();
-  if (whole.length <= WHOLE_DIFF) return whole;
+  // As long as the reviewer will see it, which for a binary file is far longer.
+  if (visible(whole).length <= WHOLE_DIFF) return whole;
   const tests = changedPaths(repo, ticket, []).filter((path) => testOf(path));
   return `${git(repo.main, "diff", "--stat=200", ticket.base, ticket.tip)}\n\nToo long to give whole. The rule files and the tests:\n\n`
     + diff(...new Set([...changes.map((c) => c.path), ...tests]));
@@ -256,8 +269,8 @@ function diffToJudge(repo, ticket, changes) {
  * When work on a ticket began: its move to In Progress, its branch's first commit or a review of its rules, whichever came
  * first. A commit's date can be rewritten and the move left out, but no edit after a refusal may pass for an earlier one.
  */
-function beganAt(repo, ticket, { history }, last) {
-  const reviews = last ? [last, ...last.earlier].map((review) => Date.parse(review.at)) : [];
+function beganAt(repo, ticket, { history }, verdicts) {
+  const reviews = verdicts.map((verdict) => Date.parse(verdict.at));
   const commits = linesOf(git(repo.main, "log", "--format=%at", `${ticket.base}..${ticket.tip}`)).map((seconds) => Number(seconds) * 1000);
   return Math.min(...reviews, ...commits, ...history.filter((edit) => edit.field === "status" && edit.to === "In Progress").map((edit) => edit.at));
 }
@@ -272,19 +285,18 @@ function ticketAt({ summary, description, created, history }, time) {
   return `${then("summary", summary)}\n\n${then("description", description)}`;
 }
 
-async function judge(ctx, repo, ticket, { changes, wanted, before, last }) {
+async function judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt) {
   const enforcing = [...new Set(changes.map((c) => c.path).filter(enforces))];
   const found = new Map(enforcing.map((path) => [path, testsNaming(repo, ticket.base, path)]));
   const tests = [...new Set([...found.values()].flat())];
-  const earlier = refusalsUpTo(last);
-  await waitForQuiet(ctx);
+  await waitForQuiet(ctx, stillWorthIt);
   // Main's own tests over the branch's code: the branch's may have been weakened with it.
   const failures = tests.length === 0 ? [] : await inTemporaryTree(repo, `mains-tests-${ticket.key}`, ticket.tip, (tree) => {
     git(tree, "--literal-pathspecs", "checkout", ticket.base, "--", ...tests);
     return runTests(ctx, ticket, tree, tests.map(testOf), "mains-").flatMap(({ name, cases }) => {
       if (cases.length === 0) return [`${name}: did not run`];
       const [had, has] = [ticket.base, ticket.tip].map((commit) => textAt(repo, commit, name));
-      const gone = (c) => c.outcome !== "failed" && had.includes(c.name) && !has.includes(c.name);
+      const gone = (c) => c.outcome !== "failed" && hasTest(had, c.name) && !hasTest(has, c.name);
       return [...(has === "" ? [`${name}: the branch deletes this file`] : []),
         ...cases.filter((c) => c.outcome === "failed").map((c) => `${name}: ${c.name}: ${c.message || "no message"}`),
         ...cases.filter(gone).map((c) => `${name}: ${c.name}: passes, and the branch has no test of this name`)];
@@ -295,11 +307,11 @@ async function judge(ctx, repo, ticket, { changes, wanted, before, last }) {
   const { none, verdict } = await inTemporaryTree(repo, `rules-${ticket.key}`, ticket.tip, (tree) => reviewRules({ dir: tree, env: ctx.env,
     limitMs: ctx.reviewMs, ticket: wanted, ticketBefore: before === wanted ? undefined : before, changes: changes.map(changeLine), failures,
     untested: enforcing.filter((path) => found.get(path).length === 0), diff: diffToJudge(repo, ticket, changes),
-    earlier: earlier.map((e) => `At ${short(e.tip)}:\n${e.objections.join("\n")}`) }));
+    earlier: refusalsOf(repo, ticket).map((r) => `At ${short(r.tip)}:\n${r.objections.join("\n")}`) }));
   if (none) refuse(`${ticket.branch} changes the rules agents work under, and its reviewer gave no verdict: ${none}. Land it again.`);
   const record = { key: ticket.key, branch: ticket.branch, tip: ticket.tip, base: ticket.base, wanted, at: new Date().toISOString(),
-    ...verdict, failures, earlier };
-  writeJson(recordFile(repo, "verdicts", ticket.key), record);
+    ...verdict, failures };
+  writeJson(join(repo.records, "verdicts", ticket.key, `${Date.now()}-${ticket.tip.slice(0, 12)}.json`), record);
   return record;
 }
 
@@ -308,28 +320,29 @@ async function approve(ctx, repo, branch) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return { code: 0, lines: [`${ticket.key} loosens no rule, so it needs no approval.`] };
   if (!ctx.ask) refuse("approve asks its question in a terminal: the operator runs it in one of their own.");
-  const diff = git(repo.main, "--literal-pathspecs", "diff", ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
+  const diff = git(repo.main, ...DIFF, ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
   const below = ticket.below ? `It is stacked on ${ticket.below.key}, whose own changes are not shown.\n` : "";
-  const last = readJson(recordFile(repo, "verdicts", ticket.key));
-  const refused = covers(repo, last, ticket) && !last.pass ? objections(last) : [];
-  const earlier = refused.length > 0 ? last.earlier : refusalsUpTo(last);
-  const over = refused.length > 0 ? `Its reviewer refused it:\n${refused.join("\n")}\n` : "";
+  const refused = refusalsOf(repo, ticket).map((r) => (
+    `Its reviewer refused ${r.sameCode ? "it" : `an earlier state of it, at ${short(r.tip)}`}:\n${r.objections.join("\n")}\n`));
   const answer = await ctx.ask(visible(`${diff}\n\n${branch} changes the rules agents work under:\n${changes.map(changeLine).join("\n")}\n`
-    + `${below}${over}\nType ${ticket.key} to approve it: `));
+    + `${below}${refused.join("")}\nType ${ticket.key} to approve it: `));
   if (answer.trim() !== ticket.key) refuse(`${ticket.key} is not approved.`);
   writeJson(recordFile(repo, "approvals", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
-    changes, ...(refused.length > 0 && { refused }), ...(earlier.length > 0 && { earlier }), at: new Date().toISOString() });
+    changes, at: new Date().toISOString() });
   return { code: 0, lines: [`${ticket.key}: approved as of ${short(ticket.tip)}. Any later change to the branch needs it again.`] };
 }
 
 const refusedBefore = ({ tip, objections: [first] }) => `Its reviewer refused it before, at ${short(tip)}: ${first}`;
+const overruled = ({ approval, refusals = [] }) => (approval ? refusals.filter((r) => r.sameCode) : []);
+const earlierRefusals = (landing) => (landing.refusals ?? []).filter((r) => !overruled(landing).includes(r)).map(refusedBefore);
 const askedLater = (ruleReview) => (ruleReview?.loosenings ?? []).filter((l) => l.addedLater);
 
 /** How a change to the rules came to land, for the audit and the ticket. */
-function letBy({ approval, ruleReview } = {}) {
+function letBy(landing = {}) {
+  const { approval, ruleReview } = landing;
   if (ruleReview) return `passed by its reviewer on ${ruleReview.at.slice(0, 10)}`;
   if (!approval) return "without a review of the rules or an approval";
-  return `approved by the operator on ${approval.at.slice(0, 10)}${approval.refused ? " over its reviewer's refusal" : ""}`;
+  return `approved by the operator on ${approval.at.slice(0, 10)}${overruled(landing).length > 0 ? " over its reviewer's refusal" : ""}`;
 }
 
 // ─── The tests ───
@@ -504,11 +517,11 @@ function holderOf(ctx, file) {
 }
 
 /**
- * Takes this landing's turn, or says whose landing holds it. It saves the tests of a landing that another would make
- * worthless by moving main, and is no safeguard: that is the check of main after the tests.
+ * Takes this landing's turn at what `file` stands for, or says whose landing holds it. The turn to run the tests saves
+ * those of a landing that another would make worthless by moving main, and is no safeguard: that is the check of main
+ * after the tests.
  */
-function takeTurn(ctx, repo, key) {
-  const file = join(repo.records, "turn.json");
+function takeTurn(ctx, key, file) {
   const holder = holderOf(ctx, file);
   if (holder) return holder;
   rmSync(file, { force: true });
@@ -519,11 +532,11 @@ function takeTurn(ctx, repo, key) {
     linkSync(draft, file);
   } catch (error) {
     if (error.code !== "EEXIST") throw error;
-    return takeTurn(ctx, repo, key);
+    return takeTurn(ctx, key, file);
   } finally {
     rmSync(draft, { force: true });
   }
-  ctx.giveBack = () => rmSync(file, { force: true });
+  ctx.turns.push(file);
   return undefined;
 }
 
@@ -589,7 +602,10 @@ async function fromJira(ctx, key) {
     const { fields: { summary, description, created }, changelog } = issue.json();
     const history = changelog?.histories.flatMap((h) => h.items.map((item) => ({ at: Date.parse(h.created), field: item.field,
       from: item.fromString, to: item["toString"] }))).sort((a, b) => a.at - b.at);
-    return { summary, description: description ?? "", created: Date.parse(created), history, criteria: criteriaIn(description ?? "") };
+    const filed = Date.parse(created);
+    // Without every date there is no telling what the ticket said when.
+    const dated = history && ![filed, ...history.map((edit) => edit.at)].some(Number.isNaN);
+    return { summary, description: description ?? "", created: filed, history: dated ? history : undefined, criteria: criteriaIn(description ?? "") };
   } catch (error) {
     return { error: `Jira could not be asked: ${error.cause?.code ?? error.name}` };
   }
@@ -824,19 +840,19 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const review = reviewFor(repo, ticket, unreviewed);
   const { criteria, ...comparison } = await evidenceFor(ctx, repo, ticket);
   const failingRun = redFor(repo, ticket, noRed);
-  // Last of the checks before the tests, as it takes minutes, and before the landing's turn, so it holds up no other.
-  const rules = await rulesFor(ctx, repo, ticket);
-  // What failed before the fix has to pass with it, or its failure showed something else.
-  const showedTheBug = (failingRun.red?.tests ?? []).filter((t) => SHOWS_THE_BUG.includes(t.how)).map((t) => t.name);
-  const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
-    [...named, ...criteria.flatMap((c) => c.tests).map((reference) => testNamed(reference).name), ...showedTheBug]);
-
   const requireUnmoved = (since) => {
     if (git(ticket.worktree, "rev-parse", "HEAD") !== ticket.tip) refuse(`${branch} moved while ${since}: land it again.`);
     if (git(repo.main, "rev-parse", MAIN) !== main) refuse(`main moved while ${since}: run git rebase main in ${ticket.worktree} and land again.`);
   };
   const stillWorthIt = () => requireUnmoved("this waited");
-  await waitWhile(ctx, () => takeTurn(ctx, repo, ticket.key), stillWorthIt);
+  // Last of the checks before the tests, as it takes minutes, and before the landing's turn, so it holds up no other.
+  const rules = await rulesFor(ctx, repo, ticket, stillWorthIt);
+  // What failed before the fix has to pass with it, or its failure showed something else.
+  const showedTheBug = (failingRun.red?.tests ?? []).filter((t) => SHOWS_THE_BUG.includes(t.how)).map((t) => t.name);
+  const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
+    [...named, ...criteria.flatMap((c) => c.tests).map((reference) => testNamed(reference).name), ...showedTheBug]);
+
+  await waitWhile(ctx, () => takeTurn(ctx, ticket.key, join(repo.records, "turn.json")), stillWorthIt);
   await waitForQuiet(ctx, stillWorthIt);
   const checks = ["check", "check-arch"];
   const check = (name) => {
@@ -865,9 +881,12 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
     tests: results.map((r) => ({ name: r.name, passed: count(r, "passed"), skipped: count(r, "skipped") })) };
   writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
   // Used up: a later branch of the same ticket needs records of its own.
-  for (const kind of ["reviews", "evidence", "red", "approvals", "verdicts"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
+  for (const kind of ["reviews", "evidence", "red", "approvals"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
   const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
-  const undo = `git revert --no-edit ${short(main)}..${short(ticket.tip)}`;
+  // git reverts no merge commit without being told which side to keep, and either could be the wrong one here.
+  const undo = git(repo.main, "rev-list", "--merges", `${main}..${ticket.tip}`)
+    ? `git diff --binary ${short(ticket.tip)} ${short(main)} | git apply --3way && git commit -m "revert: ${ticket.key}"`
+    : `git revert --no-edit ${short(main)}..${short(ticket.tip)}`;
   const later = askedLater(rules.ruleReview).length > 0 ? " Its ticket was changed to ask for that after work began." : "";
   const untold = changedRules && tellOperator(ctx.env, `${ticket.key} changed the rules agents work under`,
     `${[...new Set(changedRules.map((c) => c.path))].join(", ")}.${later} To undo it: ${undo}`);
@@ -904,12 +923,13 @@ function show(repo, key) {
     ...(noRed ? [`None: ${noRed}`] : []),
     ...(approval || ruleReview ? ["", `h3. Changes to the rules agents work under, ${letBy(landing)}`,
       ...(ruleReview ?? approval).changes.map(({ path, why }) => `* ${code(path)}: ${why}`)] : []),
-    ...(approval?.refused ? ["", "The reviewer had refused it:", ...approval.refused.map((line) => `* ${line}`)] : []),
+    ...(overruled(landing).length > 0 ? ["", "The reviewer had refused it:",
+      ...overruled(landing).flatMap((r) => r.objections).map((line) => `* ${line}`)] : []),
     ...(ruleReview ? ["", ruleReview.summary,
       ...ruleReview.loosenings.map((l) => `* Loosened in ${code(l.file)}: ${l.how} The ticket asks for it`
         + `${l.addedLater ? ", in words added after work began" : ""}: "${l.askedFor}"`),
       ...ruleReview.findings.map((f) => `* Found in ${code(f.file)}: ${f.problem}`)] : []),
-    ...((ruleReview ?? approval)?.earlier ?? []).map((e) => `* ${refusedBefore(e)}`),
+    ...earlierRefusals(landing).map((line) => `* ${line}`),
     "", "h3. Run on the commit that landed", ...tests.map((t) => `* ${testLine({ ...t, name: code(t.name) })}`),
     ...landing.checks.map((check) => `* {noformat}./jclaw.sh ${check}{noformat}`),
   ] };
@@ -917,10 +937,7 @@ function show(repo, key) {
 
 // ─── What landed without a record, or loosened a rule ───
 
-function landings(repo) {
-  const dir = join(repo.records, "landed");
-  return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJson(join(dir, f))) : [];
-}
+const landings = (repo) => recordsIn(join(repo.records, "landed"));
 
 function audit(repo, from) {
   const start = from ?? git(repo.main, "describe", "--tags", "--abbrev=0", "--match", "v*", MAIN);
@@ -954,7 +971,7 @@ function audit(repo, from) {
           + [...review.replaced, review].map((r) => `${short(r.tip)} by ${r.by}`).join(", "));
       }
       for (const l of askedLater(landing.ruleReview)) lines.add(`${key} loosened a rule on words added to its ticket after work began: "${l.askedFor}"`);
-      for (const refusal of (landing.ruleReview ?? landing.approval)?.earlier ?? []) lines.add(`${key} changed a rule. ${refusedBefore(refusal)}`);
+      for (const line of earlierRefusals(landing)) lines.add(`${key} changed a rule. ${line}`);
       if (noRed) lines.add(`${key} landed with no failing run: ${noRed}`);
       if (notCompared) lines.add(`${key} landed with its criteria not compared with Jira's: ${notCompared}`);
       for (const { criterion, unverified } of criteria) {
@@ -995,7 +1012,7 @@ export async function run(args, { cwd, env = process.env, say = () => {}, ask, s
   const asked = parse(args);
   if (!asked) return { code: 2, lines: [USAGE] };
   const { command, names: [name, file], options } = asked;
-  const ctx = { env, say, ask, pollMs, waitMs, reviewMs };
+  const ctx = { env, say, ask, pollMs, waitMs, reviewMs, turns: [] };
   const tests = (options["--tests"] ?? "").split(",").map((t) => t.trim()).filter(Boolean);
   try {
     if (command === "criteria") return await printCriteria(ctx, name);
@@ -1020,7 +1037,7 @@ export async function run(args, { cwd, env = process.env, say = () => {}, ask, s
     if (error instanceof Stop) return { code: error.code, lines: [error.message] };
     throw error;
   } finally {
-    ctx.giveBack?.();
+    for (const file of ctx.turns) rmSync(file, { force: true });
   }
 }
 

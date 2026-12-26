@@ -86,12 +86,13 @@ export function reviewRules({ dir, env, limitMs, ticket, ticketBefore, changes, 
     return { none: `claude ended with status ${r.status} and no verdict: ${visible(String(answer?.result ?? "").slice(0, 200))}` };
   }
   const { summary, findings } = given;
-  const invented = given.loosenings.find((l) => l.askedFor.trim() && !holds(ticket, l.askedFor));
   const loosenings = given.loosenings.map(({ file, how, askedFor }) => (!holds(ticket, askedFor) ? { file, how, askedFor: "" }
     : { file, how, askedFor, ...(ticketBefore !== undefined && !holds(ticketBefore, askedFor) && { addedLater: true }) }));
   const pass = given.verdict === "pass" && loosenings.every((l) => l.askedFor);
-  // Only a pass is worth nothing for a wrong quote. A refusal stands, or asking again would be a way round it.
-  if (invented && given.verdict === "pass") {
+  // Only a pass that quotes something for every loosening is worth nothing for a wrong quote. A refusal stands, as does a
+  // loosening it says nothing asks for, or asking again would be a way round it.
+  const invented = given.loosenings.find((l) => !holds(ticket, l.askedFor));
+  if (invented && given.verdict === "pass" && given.loosenings.every((l) => l.askedFor.trim())) {
     return { none: `it says that the ticket asks for a loosening with words the ticket does not hold: "${visible(invented.askedFor)}"` };
   }
   return { verdict: { pass, summary, loosenings, findings,

@@ -600,10 +600,12 @@ the move to In Progress, the first commit or an earlier review, whichever came f
 the reviewer is told, and so are the operator, `show` and `audit`.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
-it too. A refusal is kept the same way, so landing again does not try another reviewer. The next one is told of it, and
-`audit` lists it. The operator gets a macOS notification of each such landing, with the command that undoes it. They can
-overrule a refusal with `approve`, which shows the diff and the refusal and wants the ticket's key typed; it needs a
-terminal, and the guard refuses an agent's call of it.
+it too. Every verdict is kept, also past a landing, so a refusal stands for the code and ticket it was about: landing
+them again does not try another reviewer, whatever the branch held in between. Each later reviewer is told of every
+refusal, and `show` and `audit` list them. Two landings of one ticket take turns at the review. The operator gets a
+macOS notification of each such landing, with the command that undoes it. They can overrule a refusal with `approve`,
+which shows the diff and the refusal and wants the ticket's key typed; it needs a terminal, and the guard refuses an
+agent's call of it.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs
@@ -615,9 +617,9 @@ change.
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
 record, and each ticket that landed unreviewed, with a review recorded again over code the one before did not cover,
-with a criterion unverified or with no failing run. A landing uses up its records, so a ticket's next branch needs its
-own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts` checks itself, nor of what landed
-before this script did.
+with a criterion unverified or with no failing run. A landing uses up its records but the verdicts, so a ticket's next
+branch needs its own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts` checks itself, nor
+of what landed before this script did.
 
 All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself or
 put a sentence into the ticket, and who made the ordinary review is only what `--by` says. Exit codes: 0 when done or
