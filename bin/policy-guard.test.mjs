@@ -1250,8 +1250,8 @@ test("a command named like a method every object has is judged as any other", ()
   }
 });
 
-test("an agent cannot approve a change to the rules itself, however it starts the script", () => {
-  for (const command of ["node bin/land.mjs approve bug/JF-7", "cd /repo && /usr/bin/node /repo/bin/land.mjs approve bug/JF-7",
+test("an agent cannot approve a change to the rules or a ticket's loosenings itself, however it starts the script", () => {
+  for (const command of ["node bin/land.mjs approve bug/JF-7", "node bin/land.mjs approve JF-7", "cd /repo && /usr/bin/node /repo/bin/land.mjs approve bug/JF-7",
     "bin/land.mjs approve bug/JF-7", "rtk node bin/land.mjs approve bug/JF-7", "echo JF-7 | node bin/land.mjs approve bug/JF-7",
     'bash -c "node bin/land.mjs approve bug/JF-7"']) deepStrictEqual(commandVerdict(command, ctx()), refused("approve"), command);
   for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",

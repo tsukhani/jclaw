@@ -8,7 +8,8 @@
 //   node bin/land.mjs red <branch> [--tests <name>,...]
 //   node bin/land.mjs reviewed <branch> --by "<who>"
 //   node bin/land.mjs delta <branch>
-//   node bin/land.mjs approve <branch>                  (the operator, in a terminal of their own, over a refusal)
+//   node bin/land.mjs approve <KEY>                     (the operator, in a terminal of their own: the items the ticket names)
+//   node bin/land.mjs approve <branch>                  (the operator, in a terminal of their own: the change, at landing)
 //   node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
 //   node bin/land.mjs show <KEY>
 //   node bin/land.mjs audit [<from>]
@@ -21,10 +22,10 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { loosened } from "./control-plane.mjs";
+import { approvedAsItems, loosened } from "./control-plane.mjs";
 import { client, jiraFrom, ticketKeys } from "./jira-release.mjs";
 import { TICKET_BRANCH, enforces } from "./policy-guard.mjs";
-import { objections, reviewRules, tellOperator, visible } from "./rule-review.mjs";
+import { objections, reviewRules, sendNotice, tellOperator, visible } from "./rule-review.mjs";
 import { classOfPath } from "./select-tests.mjs";
 
 const USAGE = `usage: node bin/land.mjs criteria <KEY>
@@ -32,11 +33,13 @@ const USAGE = `usage: node bin/land.mjs criteria <KEY>
        node bin/land.mjs red <branch> [--tests <name>,...]
        node bin/land.mjs reviewed <branch> --by "<who>"
        node bin/land.mjs delta <branch>
-       node bin/land.mjs approve <branch>
+       node bin/land.mjs approve <KEY> | <branch>
        node bin/land.mjs land <branch> [--tests <name>,...] [--unreviewed "<why>"] [--no-red "<why>"]
        node bin/land.mjs show <KEY>
        node bin/land.mjs audit [<from>]`;
 const MAIN = "refs/heads/main";
+// A branch always holds a slash, so approve tells a ticket from one by this.
+const TICKET_KEY = /^[A-Z]+-\d+$/;
 const BUFFER = 256 * 1024 * 1024;
 
 /** This script and those of ours it loads, which HarnessSandbox.READ_ONLY keeps from a sandboxed coding run. */
@@ -228,12 +231,25 @@ function requireNoRefusal(repo, ticket, wanted) {
   if (refused) refuseFor(ticket, refused);
 }
 
-/** The change to the rules, and who let it: a reviewer this starts itself, or the operator over its refusal. */
+/**
+ * The change to the rules, who let it, and how the operator approved each loosening on their list (JF-1555). Either a
+ * reviewer this starts itself passed it, each loosening the operator approves as an item equals one they approved for the
+ * ticket, and none waits for them at landing; or the operator approved the change itself at landing, which covers all of
+ * it and stands in for the review.
+ */
 async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return {};
+  const changed = changedPaths(repo, ticket, []);
   const approval = readJson(recordFile(repo, "approvals", ticket.key));
-  if (covers(repo, approval, ticket)) return { approval: { at: approval.at, changes } };
+  if (covers(repo, approval, ticket)) {
+    const approved = { as: "landing", at: approval.at };
+    const listed = [...changes.filter((c) => c.approval === "item"), ...atLanding(changes, approval.loosenings ?? [], changed)];
+    return { approval: { at: approval.at, changes }, listed: listed.map((l) => ({ ...l, approved })) };
+  }
+  // Before the review, which an item not approved would waste.
+  const items = itemsMatched(repo, ticket, changes);
+  if (items.unmatched.length > 0) refuseItems(ticket, items.unmatched);
 
   // One review of a ticket at a time, each with the verdicts before it, or of two at once one could miss the other's refusal.
   await waitWhile(ctx, () => takeTurn(ctx, ticket.key, join(repo.records, `review-${ticket.key}.json`)), stillWorthIt);
@@ -249,9 +265,111 @@ async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const verdict = standing(repo, ticket, wanted).findLast(({ at }) => at > landed)
     ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
   if (!verdict.pass) refuseFor(ticket, verdict);
+  const waiting = atLanding(changes, verdict.loosenings, changed);
+  if (waiting.length > 0) {
+    refuse(`${ticket.branch} changes rules agents work under that the operator approves at landing, once they have seen the `
+      + `change:\n${waiting.map(changeLine).join("\n")}\nIts reviewer passed it. The operator approves it with node bin/land.mjs `
+      + `approve ${ticket.branch} in their own terminal, which shows them the diff. An approval of items before the work does not cover these.`);
+  }
   const { at, tip, summary, loosenings, findings, seconds, usd } = verdict;
-  return { wanted, ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd } };
+  return { wanted, ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd }, listed: items.listed };
 }
+
+// ─── The operator's own approval of a loosening on their list (JF-1555) ───
+
+const ITEMS_HEADING = /^h[1-6]\.\s*loosenings to approve\s*$/i;
+const itemLine = ({ file, item }) => `${file}: ${item}`;
+
+/**
+ * The loosenings a ticket names for the operator to approve before the work: under the heading "Loosenings to approve",
+ * one a line in {noformat} blocks, as "<file>: <item>". `problems` holds each line that is not one, or names a file whose
+ * rule the operator does not approve as items. null when the ticket has no such heading.
+ */
+export function itemsIn(description) {
+  const lines = description.replaceAll("\r", "").split("\n");
+  const start = lines.findIndex((line) => ITEMS_HEADING.test(line.trim()));
+  if (start < 0) return null;
+  const section = [];
+  let verbatim = false;
+  for (const line of lines.slice(start + 1)) {
+    if (!verbatim && /^h[1-6]\./.test(line.trim())) break;
+    section.push(line);
+    if ((line.match(/\{noformat\}/g) ?? []).length % 2 === 1) verbatim = !verbatim;
+  }
+  const named = [...section.join("\n").matchAll(/\{noformat\}([\s\S]*?)\{noformat\}/g)]
+    .flatMap(([, block]) => block.split("\n")).map((line) => line.trim()).filter(Boolean);
+  const items = [];
+  const problems = [];
+  for (const line of named) {
+    const [, file, item] = /^(\S+?):\s+(\S.*)$/.exec(line) ?? [];
+    if (!file) problems.push(`${line}: names no file and item, as <file>: <item>`);
+    else if (!approvedAsItems(file)) problems.push(`${line}: ${file} holds no rule the operator approves as items`);
+    else items.push({ file, item });
+  }
+  return { items, problems };
+}
+
+/** Each loosening the operator approves as items, matched exactly to one item they approved for the ticket, or not. */
+function itemsMatched(repo, ticket, changes) {
+  const record = readJson(recordFile(repo, "items", ticket.key));
+  const left = [...(record?.items ?? [])];
+  const listed = [];
+  const unmatched = [];
+  for (const change of changes.filter((c) => c.approval === "item")) {
+    const i = left.findIndex((a) => change.item !== undefined && a.file === change.path && a.item === change.item);
+    if (i < 0) {
+      unmatched.push(change);
+    } else {
+      listed.push({ ...change, approved: { as: "item", at: record.at } });
+      left.splice(i, 1);
+    }
+  }
+  return { listed, unmatched };
+}
+
+const unapprovedLine = (c) => (c.item === undefined ? `${c.path}: ${c.why}, which no item can name` : itemLine({ file: c.path, item: c.item }));
+
+function refuseItems(ticket, unmatched) {
+  refuse(`${ticket.branch} loosens rules the operator approves before the work, as exact items, and ${ticket.key} has no approved `
+    + `item for these:\n${unmatched.map(unapprovedLine).join("\n")}\nName each in ${ticket.key}'s description under the heading `
+    + `Loosenings to approve, a line each in a {noformat} block, and ask the operator to run node bin/land.mjs approve ${ticket.key} `
+    + `in their own terminal. Or they can approve the change itself at landing, with node bin/land.mjs approve ${ticket.branch}.`);
+}
+
+/** Uses up the items a landing loosened, so that loosening one again needs another approval. */
+function useItems(repo, key, changes) {
+  const file = recordFile(repo, "items", key);
+  const record = readJson(file);
+  if (!record) return;
+  const left = [...record.items];
+  for (const change of changes.filter((c) => c.approval === "item")) {
+    const i = left.findIndex((a) => a.file === change.path && a.item === change.item);
+    if (i >= 0) left.splice(i, 1);
+  }
+  if (left.length === 0) rmSync(file, { force: true });
+  else writeJson(file, { ...record, items: left });
+}
+
+/** Where a loosening its reviewer names lies: a path the branch changes or a file that enforces a rule, or undefined. */
+function placed(file, changed) {
+  const path = file.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, "").replace(/(?::\d+)+$/, "");
+  return changed.find((p) => p === path) ?? changed.find((p) => p.endsWith(`/${path}`)) ?? (enforces(path) ? path : undefined);
+}
+
+/** What the operator approves at landing: any change to the Policy section, and a loosening the reviewer names in an enforcing file. */
+function atLanding(changes, loosenings, changed) {
+  const policy = changes.filter((c) => c.approval === "change");
+  const theirs = loosenings.filter(({ file }) => {
+    const path = placed(file, changed);
+    // One it does not place could lie in any file, and so in one that enforces a rule, if the branch changes one.
+    if (path === undefined) return changes.some((c) => enforces(c.path));
+    return Boolean(enforces(path)) || (path === "AGENTS.md" && policy.length > 0);
+  });
+  return [...policy, ...theirs.map(({ file, how }) => ({ path: placed(file, changed) ?? file, why: how, reviewer: true }))];
+}
+
+const approvedHow = ({ as, at }) => `${as === "item" ? "as an item the ticket named" : "at landing"}, on ${at.slice(0, 10)}`;
+const listedLine = (l) => `approved by the operator ${approvedHow(l.approved)}: ${changeLine(l)}`;
 
 /** The *.test.mjs files a commit has for a file: those that name it. */
 function testsNaming(repo, commit, path) {
@@ -331,21 +449,50 @@ async function judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthI
   return record;
 }
 
+const TERMINAL = "approve asks its question in a terminal: the operator runs it in one of their own.";
+
+/** The operator's approval of a branch's change to the rules at landing, over or in place of its reviewer's verdict. */
 async function approve(ctx, repo, branch) {
   const ticket = ticketBranch(repo, branch);
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return { code: 0, lines: [`${ticket.key} loosens no rule, so it needs no approval.`] };
-  if (!ctx.ask) refuse("approve asks its question in a terminal: the operator runs it in one of their own.");
+  if (!ctx.ask) refuse(TERMINAL);
   const diff = git(repo.main, ...DIFF, ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
   const below = ticket.below ? `It is stacked on ${ticket.below.key}, whose own changes are not shown.\n` : "";
   const refused = refusalsOf(repo, ticket).map((r) => (
     `Its reviewer refused ${r.sameCode ? "it" : `an earlier state of it, at ${short(r.tip)}`}:\n${r.objections.join("\n")}\n`));
+  // What its reviewer found in this code, so the approval covers the loosenings it named.
+  const judged = verdictsOn(repo, ticket.key).filter((v) => covers(repo, v, ticket)).at(-1);
+  const waiting = atLanding(changes, judged?.loosenings ?? [], changedPaths(repo, ticket, []));
+  const { unmatched } = itemsMatched(repo, ticket, changes);
+  const wait = [...(waiting.length > 0 ? [`These wait for this approval:\n${waiting.map(changeLine).join("\n")}\n`] : []),
+    ...(unmatched.length > 0 ? [`These are not among the items approved before the work:\n${unmatched.map(unapprovedLine).join("\n")}\n`] : [])];
   const answer = await ctx.ask(visible(`${diff}\n\n${branch} changes the rules agents work under:\n${changes.map(changeLine).join("\n")}\n`
-    + `${below}${refused.join("")}\nType ${ticket.key} to approve it: `));
+    + `${wait.join("")}${below}${refused.join("")}\nType ${ticket.key} to approve it: `));
   if (answer.trim() !== ticket.key) refuse(`${ticket.key} is not approved.`);
   writeJson(recordFile(repo, "approvals", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
-    changes, at: new Date().toISOString() });
+    changes, ...(judged && { loosenings: judged.loosenings }), at: new Date().toISOString() });
   return { code: 0, lines: [`${ticket.key}: approved as of ${short(ticket.tip)}. Any later change to the branch needs it again.`] };
+}
+
+/** The operator's approval, before the work, of the loosenings a ticket names as exact items. */
+async function approveItems(ctx, repo, key) {
+  const jira = await fromJira(ctx, key);
+  if (jira.error) fail(`${jira.error}.`);
+  const named = itemsIn(jira.description);
+  if (!named) refuse(`${key}'s description has no heading Loosenings to approve, so it names nothing to approve.`);
+  if (named.problems.length > 0) refuse(`${key}'s description names loosenings that cannot be approved:\n${named.problems.join("\n")}`);
+  if (named.items.length === 0) refuse(`${key}'s description names no item under its heading Loosenings to approve.`);
+  if (!ctx.ask) refuse(TERMINAL);
+  const file = recordFile(repo, "items", key);
+  const earlier = readJson(file);
+  const replaced = earlier ? `This replaces the items approved on ${earlier.at.slice(0, 10)}:\n${earlier.items.map(itemLine).join("\n")}\n` : "";
+  const answer = await ctx.ask(visible(`${key} names these loosenings of the rules agents work under. A landing of ${key} may make `
+    + `each once, exactly as written:\n${named.items.map(itemLine).join("\n")}\n${replaced}\nType ${key} to approve them: `));
+  if (answer.trim() !== key) refuse(`${key}'s items are not approved.`);
+  writeJson(file, { key, items: named.items, at: new Date().toISOString() });
+  return { code: 0, lines: [`${key}: the operator approved ${named.items.length} of its loosenings, as exact items. A later edit of `
+    + "the ticket changes none of them, a landing uses up those it makes, and any other on their list needs an approval at landing."] };
 }
 
 const refusedBefore = ({ tip, objections: [first] }) => `Its reviewer refused it before, at ${short(tip)}: ${first}`;
@@ -903,19 +1050,23 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
   // Used up: a later branch of the same ticket needs records of its own.
   for (const kind of ["reviews", "evidence", "red", "approvals"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
+  if (changedRules) useItems(repo, ticket.key, changedRules);
   // git reverts no merge commit without being told which side to keep, and either could be the wrong one here.
   const undo = git(repo.main, "rev-list", "--merges", `${main}..${ticket.tip}`)
     ? `git diff --binary ${short(ticket.tip)} ${short(main)} | git apply --3way && git commit -m "revert: ${ticket.key}"`
     : `git revert --no-edit ${short(main)}..${short(ticket.tip)}`;
   const later = askedLater(rules.ruleReview).length > 0 ? " Its ticket was changed to ask for that after work began." : "";
-  const untold = changedRules && tellOperator(ctx.env, `${ticket.key} changed the rules agents work under`,
-    `${[...new Set(changedRules.map((c) => c.path))].join(", ")}.${later} To undo it: ${undo}`);
+  const notice = changedRules && [`${ticket.key} changed the rules agents work under`,
+    `${[...new Set(changedRules.map((c) => c.path))].join(", ")}.${later} To undo it: ${undo}`];
+  const untold = notice ? [["on this Mac", tellOperator(ctx.env, ...notice)], ["through ntfy", await sendNotice(ctx.env, ...notice)]]
+    .filter(([, why]) => why) : [];
   const idle = landing.tests.filter((t) => t.passed === 0).map((t) => t.name);
   return { code: 0, lines: [
     `${ticket.key}: main is at ${ticket.tip}.`,
     review.review ? reviewedLine(review.review) : `Unreviewed: ${unreviewed}`,
     ...(changedRules ? [`It changes the rules agents work under, ${letBy(rules)}.${later} To undo it: ${undo}`] : []),
-    ...(untold ? [`The operator was not notified of that: ${untold}`] : []),
+    ...(rules.listed ?? []).map((l) => `On the operator's list, ${listedLine(l)}`),
+    ...untold.map(([where, why]) => `The operator was not told of that ${where}: ${why}`),
     `Tests: ${landing.tests.map(testLine).join(", ") || "none changed and none named"}.`,
     ...(idle.length > 0 ? [`Every test was skipped in ${idle.join(", ")}: that proves nothing.`] : []),
     `Then: git worktree remove ${ticket.worktree} && git branch -d ${branch}, and move ${ticket.key} to Review with a `
@@ -943,6 +1094,7 @@ function show(repo, key) {
     ...(noRed ? [`None: ${noRed}`] : []),
     ...(approval || ruleReview ? ["", `h3. Changes to the rules agents work under, ${letBy(landing)}`,
       ...(ruleReview ?? approval).changes.map(({ path, why }) => `* ${code(path)}: ${why}`)] : []),
+    ...(landing.listed ?? []).map((l) => `* On the operator's list, approved by them ${approvedHow(l.approved)}: ${code(l.path)}: ${l.why}`),
     ...(overruled(landing).length > 0 ? ["", "The reviewer had refused it:",
       ...overruled(landing).flatMap((r) => r.objections).map((line) => `* ${line}`)] : []),
     ...(ruleReview ? ["", ruleReview.summary,
@@ -959,6 +1111,24 @@ function show(repo, key) {
 
 const landings = (repo) => recordsIn(join(repo.records, "landed"));
 
+/** A line for each rule a landing or a commit loosened, and for one on the operator's list how they approved it, if they did. */
+function loosenedLines(repo, landing, from, to, who) {
+  const changes = loosenedIn(repo, from, to);
+  const left = [...(landing?.listed ?? [])];
+  const onList = (approved, change) => `${who} loosened a rule on the operator's list`
+    + (approved ? `, ${listedLine({ ...change, approved })}` : ` without their approval: ${changeLine(change)}`);
+  const lines = changes.map((change) => {
+    if (!change.approval) return `${who} loosened a rule, ${letBy(landing)}: ${changeLine(change)}`;
+    const i = left.findIndex((l) => !l.reviewer && l.path === change.path && l.why === change.why);
+    // A landing recorded before JF-1555 lists none, and its approval at landing covered the whole change.
+    const approved = i >= 0 ? left.splice(i, 1)[0].approved : landing?.approval && { as: "landing", at: landing.approval.at };
+    return onList(approved, change);
+  });
+  // What is left of the list is its reviewer's, in enforcing files. One recorded before kept none, though it may have had some.
+  const reviewers = landing?.listed ? left : atLanding([], landing?.ruleReview?.loosenings ?? [], []);
+  return [...lines, ...reviewers.map((l) => onList(l.approved, l))];
+}
+
 function audit(repo, from) {
   const start = from ?? git(repo.main, "describe", "--tags", "--abbrev=0", "--match", "v*", MAIN);
   // Commits from before this script reached main could have no record.
@@ -974,9 +1144,7 @@ function audit(repo, from) {
     // A landing is judged once, whole, as its reviewer or the operator judged it.
     if (!judged.has(landing)) {
       const [from, to] = landing ? [landing.base, landing.tip] : [`${commit}^`, commit];
-      for (const change of loosenedIn(repo, from, to)) {
-        lines.add(`${landing?.key ?? short(commit)} loosened a rule, ${letBy(landing)}: ${changeLine(change)}`);
-      }
+      for (const line of loosenedLines(repo, landing, from, to, landing?.key ?? short(commit))) lines.add(line);
       if (landing) judged.add(landing);
     }
     // The factory's own merge, which .sandcastle/merge.ts checks.
@@ -1019,7 +1187,7 @@ function parse(args) {
     show: [[], 1, 1], audit: [[], 0, 1] }[command] ?? [];
   if (!takes || Object.keys(options).some((o) => !takes.includes(o))) return null;
   if (names.length < fewest || names.length > most || (command === "reviewed" && !options["--by"])) return null;
-  if (["criteria", "show"].includes(command) && !/^[A-Z]+-\d+$/.test(names[0])) return null;
+  if (["criteria", "show"].includes(command) && !TICKET_KEY.test(names[0])) return null;
   return { command, names, options };
 }
 
@@ -1048,7 +1216,7 @@ export async function run(args, { cwd, env = process.env, say = () => {}, ask, s
       case "red": return await red(ctx, repo, name, tests);
       case "reviewed": return recordReview(repo, name, options["--by"]);
       case "delta": return delta(repo, name);
-      case "approve": return await approve(ctx, repo, name);
+      case "approve": return await (TICKET_KEY.test(name) ? approveItems(ctx, repo, name) : approve(ctx, repo, name));
       case "show": return show(repo, name);
       case "audit": return audit(repo, name);
       default: return await land(ctx, repo, name, { tests, unreviewed: options["--unreviewed"], noRed: options["--no-red"] });

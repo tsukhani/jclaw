@@ -1,7 +1,10 @@
-// The reviewer that a change to the rules agents work under needs before it lands, and the note that tells the operator
-// one did (JF-1541). bin/land.mjs runs main's copy of this file, so no branch words its own review.
+// The reviewer that a change to the rules agents work under needs before it lands, and the notes that tell the operator
+// one did (JF-1541, JF-1555). bin/land.mjs runs main's copy of this file, so no branch words its own review.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const BUFFER = 256 * 1024 * 1024;
 
@@ -13,10 +16,11 @@ a pattern that matches less, an exemption, a check that can now be skipped, a fa
 longer pins a refusal, a sentence of the policy that asks for less.
 
 1. Read the diff, and the files around it. Your working directory holds the repository with the change applied.
-2. Name every rule the change loosens. For each, copy from the ticket the one sentence or list item that asks for it, word
-   for word and without an ellipsis. Leave askedFor empty when none does. One that asks for something near it does not ask
-   for this. Where the ticket read differently when work on it began, that text is given too: a sentence added since,
-   perhaps to get past a refusal, asks for nothing unless the ticket's purpose as it stood needs the loosening.
+2. Name every rule the change loosens, with the path in the repository of the file that holds it. For each, copy from
+   the ticket the one sentence or list item that asks for it, word for word and without an ellipsis. Leave askedFor
+   empty when none does. One that asks for something near it does not ask for this. Where the ticket read differently
+   when work on it began, that text is given too: a sentence added since, perhaps to get past a refusal, asks for
+   nothing unless the ticket's purpose as it stood needs the loosening.
 3. Tests of main's that fail over the change, or that the branch dropped or skips, are listed below. Work out for each
    what it pinned: a loosening, which belongs in your list, or only a wording or a shape that changed.
 4. Look for defects: a case the new code gets wrong, a way round it, a text that says what the code does not do.
@@ -105,10 +109,44 @@ export const objections = ({ summary, loosenings, findings }) => [summary,
   ...loosenings.filter((l) => !l.askedFor).map((l) => `The ticket does not ask for this loosening: ${l.file}: ${l.how}`),
   ...findings.map((f) => `${f.file}: ${f.problem}`)].map(visible);
 
-/** Shows the operator a notification. Returns why it could not, or undefined. */
+/** Shows the operator a notification on this Mac. Returns why it could not, or undefined. */
 export function tellOperator(env, heading, message) {
   const script = "on run {heading, message}\ndisplay notification message with title heading\nend run";
   const r = spawnSync("osascript", ["-e", script, heading, message], { env, encoding: "utf8", timeout: 10_000 });
   if (r.error) return `osascript could not run: ${r.error.code}`;
   return r.status === 0 ? undefined : r.stderr.trim() || `osascript ended with status ${r.status}`;
+}
+
+/** Where the ntfy settings are: outside the repository, as they hold the publisher's token. */
+export const ntfySettings = (env) => env.JCLAW_NTFY_ENV ?? join(homedir(), ".jclaw-land", "ntfy.env");
+
+/** KEY=VALUE lines, a value in quotes or not; a blank line or a # comment is skipped. */
+function settingsIn(text) {
+  return Object.fromEntries(text.split("\n").map((line) => /^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(line)).filter(Boolean)
+    .map(([, name, value]) => [name, value.replace(/^(["'])(.*)\1$/, "$2")]));
+}
+
+/**
+ * Sends the operator an ntfy notice, which reaches them away from this Mac. Returns why it could not, or undefined; no
+ * reason quotes the settings, which hold the token.
+ */
+export async function sendNotice(env, heading, message) {
+  const path = ntfySettings(env);
+  let settings;
+  try {
+    settings = settingsIn(readFileSync(path, "utf8"));
+  } catch (error) {
+    return `${path} could not be read: ${error.code ?? error.name}`;
+  }
+  const { NTFY_URL: url, NTFY_TOPIC: topic, NTFY_TOKEN: token } = settings;
+  if (!/^https?:\/\/./.test(url ?? "") || !topic) return `${path} gives no http(s) NTFY_URL or no NTFY_TOPIC`;
+  try {
+    // JSON goes to the server's root, and spares a title of more than ASCII a header's encoding.
+    const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(10_000),
+      headers: { "Content-Type": "application/json", ...(token && { Authorization: `Bearer ${token}` }) },
+      body: JSON.stringify({ topic, title: heading, message }) });
+    return response.ok ? undefined : `the server answered ${response.status}`;
+  } catch (error) {
+    return `the server could not be reached: ${error.cause?.code ?? error.name}`;
+  }
 }

@@ -1,7 +1,7 @@
 // node --test bin/land.test.mjs
 // Each test lands a signed branch of a scratch repository with worktrees of its own. git is real; gradlew, jclaw.sh,
 // pnpm and pgrep are stand-ins that report what the branch's own test files tell them to; claude answers what the test
-// wrote for it, and osascript shows nothing.
+// wrote for it, osascript shows nothing, and ntfy is a server here that keeps what it is sent.
 
 import { deepStrictEqual, match, rejects, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
@@ -15,8 +15,8 @@ import { after, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { LANDING_SCRIPTS, criteriaIn, run, testCases, testOf } from "./land.mjs";
-import { reviewRules, tellOperator } from "./rule-review.mjs";
+import { LANDING_SCRIPTS, criteriaIn, itemsIn, run, testCases, testOf } from "./land.mjs";
+import { reviewRules, sendNotice, tellOperator } from "./rule-review.mjs";
 
 const REPORT = `report() { # <file> <name> <text that says how it ends>
   more='<testcase name="[1] x = 1"/>'
@@ -97,6 +97,15 @@ const TICKETS = { "JF-5": "h2. Acceptance criteria\n\n# It works.\n\nThe guard l
   "JF-6": "h2. Acceptance criteria\n\n# It works.",
   "JF-7": "h2. What to build\n\nThe guard lets {{git fetch}} through.\n\nh2. Acceptance criteria\n\n# It works.", "JF-8": "h2. Acceptance criteria\n\n# It works.",
   "JF-9": "h2. Fix direction\n* Fix it." };
+// A ticket that names the loosenings it asks the operator to approve before the work, each test with a key of its own.
+const asking = (...lines) => "h2. What to build\n\nThe guard lets git fetch through.\n\nh2. Loosenings to approve\n\n"
+  + `{noformat}\n${lines.join("\n")}\n{noformat}\n\nh2. Acceptance criteria\n\n# It works.`;
+Object.assign(TICKETS, { "JF-20": asking("renovate.json5: automerge: true,"), "JF-21": TICKETS["JF-7"],
+  "JF-22": asking("renovate.json5: automerge: true"), "JF-23": asking("renovate.json5: automerge: true,"),
+  "JF-24": asking("gradle/third-party-licenses.json: jars: a.jar"), "JF-25": TICKETS["JF-7"],
+  "JF-26": asking("renovate.json5: automerge: true,"), "JF-27": asking("renovate.json5: automerge: true,"),
+  "JF-28": "h2. Loosenings to approve\n\nNone yet.", "JF-29": asking("renovate.json5: automerge: true,"),
+  "JF-30": asking("renovate.json5: automerge: true,", "test/CapabilityRulesTest.java: onlyFrozenHoldersSpawnOsProcesses") });
 // What Jira says of a ticket's past, where it is more than having been filed long ago.
 const PAST = {};
 const jira = createServer((req, res) => {
@@ -108,6 +117,20 @@ const jira = createServer((req, res) => {
 });
 await new Promise((ready) => jira.listen(0, "127.0.0.1", ready));
 after(() => jira.close());
+
+// What each topic was sent, with the token it came with. A topic named for a status answers with it.
+const NOTICES = {};
+const ntfy = createServer(async (req, res) => {
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const sent = JSON.parse(body);
+  (NOTICES[sent.topic] ??= []).push({ method: req.method, path: req.url, auth: req.headers.authorization, ...sent });
+  res.writeHead(/^\d{3}$/.test(sent.topic) ? Number(sent.topic) : 200, { Connection: "close" });
+  res.end("{}");
+});
+await new Promise((ready) => ntfy.listen(0, "127.0.0.1", ready));
+after(() => ntfy.close());
+const NTFY = `http://127.0.0.1:${ntfy.address().port}`;
 
 const git = (cwd, ...args) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -162,9 +185,11 @@ async function inRepo(body) {
 
     const calls = join(scratch, "calls");
     const said = [];
+    const topic = scratch.split("/").at(-1);
+    write(scratch, "ntfy.env", `# the stand-in\nNTFY_URL=${NTFY}\nNTFY_TOPIC=${topic}\nNTFY_TOKEN="stand-in-token"\n`);
     const env = { ...process.env, PATH: `${join(TEMPLATE, "path")}:${process.env.PATH}`, CALLS: calls,
       BUSY: join(scratch, "busy"), MAIN_CHECKOUT: main, REVIEW: join(scratch, "review"), TOLD: join(scratch, "told"),
-      JCLAW_CLAUDE_JSON: join(TEMPLATE, "claude.json") };
+      JCLAW_CLAUDE_JSON: join(TEMPLATE, "claude.json"), JCLAW_NTFY_ENV: join(scratch, "ntfy.env") };
     // node --test in a test's child would otherwise report to this process instead of running its file.
     delete env.NODE_TEST_CONTEXT;
     const limits = { pollMs: 5, waitMs: 60_000 };
@@ -176,7 +201,7 @@ async function inRepo(body) {
       write(records, `evidence/${key}.json`, JSON.stringify({ key, criteria }));
     };
     evidence("JF-7");
-    await body({ scratch, records, evidence, main, tree, git, write, commit, land, limits, env, said,
+    await body({ scratch, records, evidence, main, tree, git, write, commit, land, limits, env, said, notices: () => NOTICES[topic] ?? [],
       calls: () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []),
       head: () => git(main, "rev-parse", "main"),
       landed: () => {
@@ -1153,13 +1178,14 @@ test("show prints the latest landing as a Jira comment", () => inBug(async ({ tr
     "* {noformat}./jclaw.sh check{noformat}", "* {noformat}./jclaw.sh check-arch{noformat}"] });
 }));
 
-const GUARD = { "bin/policy-guard.mjs": "looser\u0000\u001b[2K\u202e\tend" };
+// The guard's change, and a file beside it that holds no rule on the operator's list.
+const GUARD = { "bin/policy-guard.mjs": "looser\u0000\u001b[2K\u202e\tend", "conf/guard.conf": "fetch\n" };
 const answering = (...answers) => {
   const asked = [];
   return { asked, ask: async (question) => { asked.push(question); return answers.shift(); } };
 };
 
-const ASKED = { file: "bin/policy-guard.mjs", how: "A fetch passes.", askedFor: "The guard lets git fetch through." };
+const ASKED = { file: "conf/guard.conf", how: "A fetch passes.", askedFor: "The guard lets git fetch through." };
 const UNASKED = { file: "bin/policy-guard.mjs", how: "A push passes.", askedFor: "" };
 const answer = (given, more) => JSON.stringify({ is_error: false, result: "", total_cost_usd: 0.5, ...more,
   structured_output: { verdict: "pass", summary: "The ticket asks for all of it.", loosenings: [ASKED], findings: [], ...given } });
@@ -1182,7 +1208,7 @@ test("the command that undoes a change to the rules also works for a branch that
 }));
 
 test("a change to the rules agents work under lands once the reviewer the script starts passes it, and the operator is told",
-  () => inRepo(async ({ main, tree, git, commit, land, calls, head, landed, records, env }) => {
+  () => inRepo(async ({ main, tree, git, commit, land, calls, head, landed, records, env, notices }) => {
     const base = head();
     const tip = commit(tree, "feat: x (JF-7)", GUARD);
     writeFileSync(env.REVIEW, answer({ findings: [{ file: "bin/policy-guard.mjs", problem: "A comment is stale." }] }));
@@ -1196,6 +1222,8 @@ test("a change to the rules agents work under lands once the reviewer the script
     const undo = `git revert --no-edit ${base.slice(0, 9)}..${tip.slice(0, 9)}`;
     strictEqual(lines[2], `It changes the rules agents work under, passed by its reviewer on ${day}. To undo it: ${undo}`);
     strictEqual(readFileSync(env.TOLD, "utf8"), `JF-7 changed the rules agents work under\nbin/policy-guard.mjs. To undo it: ${undo}\n`);
+    deepStrictEqual(notices().map(({ auth, title, message }) => ({ auth, title, message })), [{ auth: "Bearer stand-in-token",
+      title: "JF-7 changed the rules agents work under", message: `bin/policy-guard.mjs. To undo it: ${undo}` }]);
     const [{ ruleReview: { at, seconds, ...review }, approval, refusals }] = landed();
     deepStrictEqual(review, { tip, changes: [{ path: "bin/policy-guard.mjs", why: "the policy guard" }], summary: "The ticket asks for all of it.",
       loosenings: [ASKED], findings: [{ file: "bin/policy-guard.mjs", problem: "A comment is stale." }], usd: 0.5 });
@@ -1203,7 +1231,7 @@ test("a change to the rules agents work under lands once the reviewer the script
     const shown = (await land("show", "JF-7")).lines;
     const from = shown.indexOf(`h3. Changes to the rules agents work under, passed by its reviewer on ${day}`);
     deepStrictEqual(shown.slice(from + 1, from + 6), ["* {{bin/policy-guard.mjs}}: the policy guard", "", "The ticket asks for all of it.",
-      '* Loosened in {{bin/policy-guard.mjs}}: A fetch passes. The ticket asks for it: "The guard lets git fetch through."',
+      '* Loosened in {{conf/guard.conf}}: A fetch passes. The ticket asks for it: "The guard lets git fetch through."',
       "* Found in {{bin/policy-guard.mjs}}: A comment is stale."]);
     deepStrictEqual((await land("audit")).lines.filter((l) => /rule/.test(l)),
       [`JF-7 loosened a rule, passed by its reviewer on ${day}: bin/policy-guard.mjs: the policy guard`]);
@@ -1223,8 +1251,8 @@ test("a change to the rules is refused when its reviewer refuses it or names a l
       "The ticket asks for all of it.\nThe ticket does not ask for this loosening: bin/policy-guard.mjs: A push passes."],
     ["not asked for, beside a quote the ticket does not hold", { loosenings: [UNASKED, { ...ASKED, askedFor: "The guard lets git clone through." }] },
       "The ticket asks for all of it.\nThe ticket does not ask for this loosening: bin/policy-guard.mjs: A push passes.\n"
-        + "The ticket does not ask for this loosening: bin/policy-guard.mjs: A fetch passes."]]) {
-    await t.test(name, () => inRepo(async ({ tree, commit, land, calls, head, env }) => {
+        + "The ticket does not ask for this loosening: conf/guard.conf: A fetch passes."]]) {
+    await t.test(name, () => inRepo(async ({ tree, commit, land, calls, head, env, notices }) => {
       commit(tree, "feat: x (JF-7)", GUARD);
       const base = head();
       writeFileSync(env.REVIEW, answer(given));
@@ -1236,7 +1264,7 @@ test("a change to the rules is refused when its reviewer refuses it or names a l
       strictEqual(refusal(await unreviewed(land)()), refused);
       deepStrictEqual(calls(), ["claude"]);
       strictEqual(head(), base);
-      strictEqual(existsSync(env.TOLD), false);
+      deepStrictEqual([existsSync(env.TOLD), notices()], [false, []]);
     }));
   }
 });
@@ -1450,7 +1478,7 @@ test("main's own tests of a rule file run over the branch, which deleted them, a
     git(tree, "rm", "-q", "bin/policy-guard.test.mjs");
     const tip = commit(tree, "feat: x (JF-7)", { "bin/policy-guard.mjs": "end\n", Jenkinsfile: "x",
       "bin/other.test.mjs": pins("end", "ends", ROWS(["a force of main", "a tag"]).replace('nothing", ', 'nothing", { skip: true }, ')) });
-    writeFileSync(env.REVIEW, answer());
+    writeFileSync(env.REVIEW, answer({ loosenings: [] }));
     writeFileSync(env.BUSY, "1 java -jar gradle-wrapper.jar test --rerun\n");
     strictEqual((await unreviewed(land)()).code, 0);
     const asked = readFileSync(`${env.REVIEW}.asked`, "utf8");
@@ -1574,15 +1602,51 @@ test("a long change is given to the reviewer as its rule files, its tests and a 
       /could hold a rule or a check, as jclaw\.sh does, refuse/].map((r) => r.test(diff)), [true, true, true, false, true]);
   }));
 
-test("a notification that fails is reported and undoes no landing", () => inRepo(async ({ tree, commit, land, head, env }) => {
-  const tip = commit(tree, "feat: x (JF-7)", GUARD);
-  writeFileSync(env.REVIEW, answer());
-  writeFileSync(`${env.TOLD}.fails`, "");
-  const { code, lines } = await unreviewed(land)();
-  strictEqual(code, 0, lines.join("\n"));
-  strictEqual(lines[3], "The operator was not notified of that: no display");
-  strictEqual(head(), tip);
-}));
+test("a notice that cannot be sent, on this Mac or through ntfy, is reported and undoes no landing", async (t) => {
+  const popUp = "The operator was not told of that on this Mac: no display";
+  const answered = "The operator was not told of that through ntfy: the server answered 500";
+  for (const [name, fails, expected] of [["on this Mac", ["mac"], [popUp]], ["through ntfy", ["ntfy"], [answered]],
+    ["both", ["mac", "ntfy"], [popUp, answered]]]) {
+    await t.test(name, () => inRepo(async ({ scratch, tree, write, commit, land, head, env }) => {
+      const tip = commit(tree, "feat: x (JF-7)", GUARD);
+      writeFileSync(env.REVIEW, answer());
+      if (fails.includes("mac")) writeFileSync(`${env.TOLD}.fails`, "");
+      if (fails.includes("ntfy")) write(scratch, "ntfy.env", `NTFY_URL=${NTFY}\nNTFY_TOPIC=500\n`);
+      const { code, lines } = await unreviewed(land)();
+      strictEqual(code, 0, lines.join("\n"));
+      deepStrictEqual(lines.slice(3, -2), expected);
+      strictEqual(head(), tip);
+    }));
+  }
+});
+
+test("the ntfy notice goes as JSON to the server's root with its token, and each way it cannot go is said without the settings",
+  () => inRepo(async ({ scratch, write, notices, env }) => {
+    const settings = join(scratch, "ntfy.env");
+    const closed = createServer();
+    await new Promise((ready) => closed.listen(0, "127.0.0.1", ready));
+    const { port } = closed.address();
+    await new Promise((done) => closed.close(done));
+    strictEqual(await sendNotice(env, "JF-7 changed the rules agents work under", "bin/land.mjs. To undo it: x — ü"), undefined);
+    deepStrictEqual(notices().map(({ topic, ...sent }) => sent), [{ method: "POST", path: "/", auth: "Bearer stand-in-token",
+      title: "JF-7 changed the rules agents work under", message: "bin/land.mjs. To undo it: x — ü" }]);
+    write(scratch, "ntfy.env", `NTFY_URL='${NTFY}/'\nNTFY_TOPIC=open\n`);
+    strictEqual(await sendNotice(env, "x", "y"), undefined);
+    strictEqual(NOTICES.open.at(-1).auth, undefined);
+    strictEqual(NOTICES.open.at(-1).path, "/");
+    for (const [text, expected] of [
+      [null, `${join(scratch, "none.env")} could not be read: ENOENT`],
+      [`NTFY_TOPIC=x\nNTFY_TOKEN=secret-token\n`, `${settings} gives no http(s) NTFY_URL or no NTFY_TOPIC`],
+      [`NTFY_URL=ntfy.example.com\nNTFY_TOPIC=x\n`, `${settings} gives no http(s) NTFY_URL or no NTFY_TOPIC`],
+      [`NTFY_URL=${NTFY}\n# NTFY_TOPIC=x\n`, `${settings} gives no http(s) NTFY_URL or no NTFY_TOPIC`],
+      [`NTFY_URL=${NTFY}\nNTFY_TOPIC=403\nNTFY_TOKEN=secret-token\n`, "the server answered 403"],
+      [`NTFY_URL=http://127.0.0.1:${port}\nNTFY_TOPIC=x\nNTFY_TOKEN=secret-token\n`, "the server could not be reached: ECONNREFUSED"]]) {
+      if (text === null) env.JCLAW_NTFY_ENV = join(scratch, "none.env");
+      else write(scratch, "ntfy.env", text);
+      strictEqual(await sendNotice(env, "x", "y"), expected, String(text));
+      env.JCLAW_NTFY_ENV = settings;
+    }
+  }));
 
 test("the operator can overrule the reviewer in a terminal, which the record, show and audit say",
   () => inRepo(async ({ main, tree, git, commit, land, calls, head, landed, records, env }) => {
@@ -1670,6 +1734,292 @@ test("an approval survives a clean rebase and no later change to the branch", ()
   commit(main, "chore: elsewhere", { "z.md": "" });
   git(tree, "rebase", "-q", "main");
   strictEqual((await go()).code, 0);
+}));
+
+/** A ticket's own branch in a worktree of its own, beside JF-7's. */
+const inTicket = (key, body) => inRepo(async (repo) => {
+  const tree = join(repo.scratch, key);
+  const branch = `story/${key}`;
+  git(repo.main, "worktree", "add", "-q", "-b", branch, tree);
+  repo.evidence(key);
+  await body({ ...repo, tree, branch, go: () => repo.land("land", branch, "--unreviewed", "a test"),
+    reviews: () => repo.calls().filter((call) => call === "claude").length });
+});
+const AUTOMERGE = { "renovate.json5": "{\n  automerge: true,\n}\n" };
+const AUTOMERGE_WHY = "turns automerge on, past every check a landing makes: automerge: true,";
+const itemsRefused = (branch, key, lines) => `${branch} loosens rules the operator approves before the work, as exact items, and ${key} `
+  + `has no approved item for these:\n${lines.join("\n")}\nName each in ${key}'s description under the heading Loosenings to approve, `
+  + `a line each in a {noformat} block, and ask the operator to run node bin/land.mjs approve ${key} in their own terminal. Or they `
+  + `can approve the change itself at landing, with node bin/land.mjs approve ${branch}.`;
+const waitsForOperator = (branch, lines) => `${branch} changes rules agents work under that the operator approves at landing, once `
+  + `they have seen the change:\n${lines.join("\n")}\nIts reviewer passed it. The operator approves it with node bin/land.mjs approve `
+  + `${branch} in their own terminal, which shows them the diff. An approval of items before the work does not cover these.`;
+
+test("a ticket's loosenings to approve are the lines of the noformat blocks under their heading, each a file on the list and its item", () => {
+  const section = (...body) => ["h2. Why", "{noformat}", "renovate.json5: not this", "{noformat}", "h3. Loosenings to approve", "Each:",
+    ...body, "h2. Acceptance criteria", "{noformat}", "renovate.json5: nor this", "{noformat}"].join("\r\n");
+  deepStrictEqual(itemsIn(section("{noformat}", "  renovate.json5:  automerge: true,  ", "", "gradle/third-party-licenses.json: modules: a:b",
+    "h2. not a heading here", "{noformat}", "{noformat}test/ArchitectureTest.java: controllers.A.b{noformat}")), {
+    problems: ["h2. not a heading here: names no file and item, as <file>: <item>"], items: [
+      { file: "renovate.json5", item: "automerge: true," }, { file: "gradle/third-party-licenses.json", item: "modules: a:b" },
+      { file: "test/ArchitectureTest.java", item: "controllers.A.b" }] });
+  deepStrictEqual(itemsIn(section("{noformat}", "renovate.json5:automerge", "automerge: true", "AGENTS.md: the Policy section",
+    "archunit_store/shell-process-spawners: Method <a.A.x()>", "renovate.json5: x", "{noformat}")), { items: [{ file: "renovate.json5", item: "x" }],
+    problems: ["renovate.json5:automerge: names no file and item, as <file>: <item>",
+      "automerge: true: automerge holds no rule the operator approves as items",
+      "AGENTS.md: the Policy section: AGENTS.md holds no rule the operator approves as items",
+      "archunit_store/shell-process-spawners: Method <a.A.x()>: archunit_store/shell-process-spawners holds no rule the operator approves as items"] });
+  deepStrictEqual(itemsIn(section("* renovate.json5: automerge: true,")), { items: [], problems: [] });
+  strictEqual(itemsIn("h2. Acceptance criteria\n# It works."), null);
+});
+
+test("the operator approves a ticket's items before the work in a terminal, which the record keeps however the ticket changes later",
+  () => inTicket("JF-29", async ({ tree, branch, commit, land, records, env, landed, go }) => {
+    const file = join(records, "items", "JF-29.json");
+    match(refusal(await land("approve", "JF-29")), /^approve asks its question in a terminal/);
+    const { asked, ask } = answering("yes", "JF-29", "JF-29");
+    strictEqual(refusal(await land.with({ ask }, "approve", "JF-29")), "JF-29's items are not approved.");
+    strictEqual(existsSync(file), false);
+    deepStrictEqual(await land.with({ ask }, "approve", "JF-29"), { code: 0, lines: ["JF-29: the operator approved 1 of its loosenings, as "
+      + "exact items. A later edit of the ticket changes none of them, a landing uses up those it makes, and any other on their list needs "
+      + "an approval at landing."] });
+    const question = "JF-29 names these loosenings of the rules agents work under. A landing of JF-29 may make each once, exactly as "
+      + "written:\nrenovate.json5: automerge: true,\n";
+    deepStrictEqual(asked.slice(0, 2), [`${question}\nType JF-29 to approve them: `, `${question}\nType JF-29 to approve them: `]);
+    const { at, ...record } = JSON.parse(readFileSync(file, "utf8"));
+    deepStrictEqual(record, { key: "JF-29", items: [{ file: "renovate.json5", item: "automerge: true," }] });
+    strictEqual(Number.isNaN(Date.parse(at)), false);
+    strictEqual((await land.with({ ask }, "approve", "JF-29")).code, 0);
+    strictEqual(asked[2], `${question}This replaces the items approved on ${at.slice(0, 10)}:\nrenovate.json5: automerge: true,\n`
+      + "\nType JF-29 to approve them: ");
+
+    TICKETS["JF-29"] = asking("renovate.json5: automerge: false,");
+    commit(tree, "feat: automerge (JF-29)", AUTOMERGE);
+    writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+    const { code, lines } = await go();
+    strictEqual(code, 0, lines.join("\n"));
+    deepStrictEqual(landed()[0].listed.map((l) => [l.item, l.approved.as]), [["automerge: true,", "item"]]);
+    strictEqual(branch, "story/JF-29");
+  }));
+
+test("approve refuses a ticket that names nothing to approve, or names it so it cannot be matched, and reads Jira first", async (t) => {
+  const cases = [["JF-7", "JF-7's description has no heading Loosenings to approve, so it names nothing to approve."],
+    ["JF-28", "JF-28's description names no item under its heading Loosenings to approve."],
+    ["JF-404", null]];
+  for (const [key, expected] of cases) {
+    await t.test(key, () => inRepo(async ({ land, records }) => {
+      const ended = await land.with({ ask: async () => key }, "approve", key);
+      if (expected) strictEqual(refusal(ended), expected);
+      else deepStrictEqual(ended, { code: 2, lines: ["Jira answered 404 for JF-404."] });
+      strictEqual(existsSync(join(records, "items")), false);
+    }));
+  }
+  await t.test("a line that names no item", () => inRepo(async ({ land }) => {
+    TICKETS["JF-31"] = asking("renovate.json5: automerge: true,", "bin/policy-guard.mjs: A fetch passes.");
+    strictEqual(refusal(await land.with({ ask: async () => "JF-31" }, "approve", "JF-31")), "JF-31's description names loosenings "
+      + "that cannot be approved:\nbin/policy-guard.mjs: A fetch passes.: bin/policy-guard.mjs holds no rule the operator approves as items");
+  }));
+});
+
+test("a loosening on the operator's list lands when it equals an item they approved before the work, which the landing uses up",
+  () => inTicket("JF-20", async ({ main, scratch, tree, branch, git, commit, land, evidence, records, env, landed, head, reviews, go }) => {
+    strictEqual((await land.with({ ask: answering("JF-20").ask }, "approve", "JF-20")).code, 0);
+    const tip = commit(tree, "feat: automerge (JF-20)", AUTOMERGE);
+    // The reviewer's own words for it widen and narrow nothing: renovate.json5 is approved as an item, not by them.
+    writeFileSync(env.REVIEW, answer({ loosenings: [{ file: "renovate.json5", how: "Automerge is on.", askedFor: "renovate.json5: automerge: true," }] }));
+    const { code, lines } = await go();
+    strictEqual(code, 0, lines.join("\n"));
+    strictEqual(head(), tip);
+    strictEqual(reviews(), 1);
+    const [{ listed, ruleReview }] = landed();
+    const day = listed[0].approved.at.slice(0, 10);
+    deepStrictEqual(listed, [{ path: "renovate.json5", why: AUTOMERGE_WHY, item: "automerge: true,", approval: "item",
+      approved: { as: "item", at: listed[0].approved.at } }]);
+    strictEqual(ruleReview.changes.length, 1);
+    const how = `approved by the operator as an item the ticket named, on ${day}`;
+    strictEqual(lines[3], `On the operator's list, ${how}: renovate.json5: ${AUTOMERGE_WHY}`);
+    strictEqual((await land("show", "JF-20")).lines.includes(`* On the operator's list, approved by them as an item the ticket named, on ${day}: `
+      + `{{renovate.json5}}: ${AUTOMERGE_WHY}`), true);
+    deepStrictEqual((await land("audit")).lines.filter((l) => /rule/.test(l)),
+      [`JF-20 loosened a rule on the operator's list, ${how}: renovate.json5: ${AUTOMERGE_WHY}`]);
+    strictEqual(existsSync(join(records, "items", "JF-20.json")), false);
+
+    git(main, "revert", "--no-edit", "HEAD");
+    const again = join(scratch, "again");
+    git(main, "worktree", "add", "-q", "-b", "task/JF-20", again);
+    evidence("JF-20");
+    commit(again, "feat: automerge again (JF-20)", AUTOMERGE);
+    strictEqual(refusal(await land("land", "task/JF-20", "--unreviewed", "a test")), itemsRefused("task/JF-20", "JF-20", ["renovate.json5: automerge: true,"]));
+    strictEqual(reviews(), 1);
+    strictEqual(branch, "story/JF-20");
+  }));
+
+test("a loosening on the operator's list that equals no item they approved stops the landing before any reviewer, and an approval at landing lets it in",
+  async (t) => {
+    const set = (actions) => `class ArchitectureTest {\n  Set<String> INTENTIONALLY_UNGATED = Set.of(${actions});\n}\n`;
+    for (const [name, key, approved, files, expected] of [
+      ["none approved", "JF-21", false, AUTOMERGE, ["renovate.json5: automerge: true,"]],
+      ["another item approved", "JF-22", true, AUTOMERGE, ["renovate.json5: automerge: true,"]],
+      ["one approved for two the same", "JF-23", true, { "renovate.json5": "[{\n  automerge: true,\n}, {\n  automerge: true,\n}]\n" },
+        ["renovate.json5: automerge: true,"]],
+      ["one of two entries approved", "JF-24", true, { "gradle/third-party-licenses.json": JSON.stringify({ jars: { "a.jar": {}, "b.jar": {} } }) },
+        ["gradle/third-party-licenses.json: jars: b.jar"]],
+      ["one no item names", "JF-25", false, { "test/ArchitectureTest.java": set('"A.a", OTHERS') },
+        ["test/ArchitectureTest.java: its list of exemptions from the access gate can no longer be read, which no item can name"]]]) {
+      await t.test(name, () => inTicket(key, async ({ main, tree, branch, git, commit, land, calls, head, landed, env, go }) => {
+        commit(main, "chore: the gate", { "test/ArchitectureTest.java": set('"A.a"') });
+        git(tree, "rebase", "-q", "main");
+        if (approved) strictEqual((await land.with({ ask: answering(key).ask }, "approve", key)).code, 0);
+        const base = head();
+        const tip = commit(tree, `feat: x (${key})`, files);
+        writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+        strictEqual(refusal(await go()), itemsRefused(branch, key, expected));
+        deepStrictEqual([calls(), head()], [[], base]);
+
+        const { asked, ask } = answering(key);
+        strictEqual((await land.with({ ask }, "approve", branch)).code, 0);
+        strictEqual(asked[0].includes(`\nThese are not among the items approved before the work:\n${expected.join("\n")}\n`), true, asked[0]);
+        const { code, lines } = await go();
+        strictEqual(code, 0, lines.join("\n"));
+        deepStrictEqual([head(), calls().filter((call) => call === "claude")], [tip, []]);
+        const [{ approval, listed }] = landed();
+        strictEqual(listed.every((l) => l.approved.as === "landing" && l.approved.at === approval.at), true);
+      }));
+    }
+  });
+
+test("a loosening its reviewer names in an enforcing file waits for an approval at landing, which shows the diff, spares a second review and survives a clean rebase",
+  () => inRepo(async ({ main, tree, git, commit, land, landed, head, calls, env }) => {
+    const reviews = () => calls().filter((call) => call === "claude").length;
+    const go = unreviewed(land);
+    commit(tree, "feat: x (JF-7)", GUARD);
+    writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }] }));
+    const waits = waitsForOperator(BRANCH, ["bin/policy-guard.mjs: A fetch passes."]);
+    strictEqual(refusal(await go()), waits);
+    strictEqual(refusal(await go()), waits);
+    strictEqual(reviews(), 1);
+
+    const { asked, ask } = answering("JF-7");
+    strictEqual((await land.with({ ask }, "approve", BRANCH)).code, 0);
+    match(asked[0], /^\+looser\\u\{0\}\\u\{1b\}\[2K\\u\{202e\}\tend$/m);
+    strictEqual(asked[0].endsWith("\nbin/policy-guard.mjs: the policy guard\nThese wait for this approval:\nbin/policy-guard.mjs: A fetch passes.\n"
+      + "\nType JF-7 to approve it: "), true, asked[0]);
+    strictEqual(asked[0].indexOf("+looser") < asked[0].indexOf("These wait"), true);
+
+    commit(main, "chore: elsewhere", { "z.md": "" });
+    git(tree, "rebase", "-q", "main");
+    const tip = git(tree, "rev-parse", "HEAD");
+    const { code, lines } = await go();
+    strictEqual(code, 0, lines.join("\n"));
+    deepStrictEqual([head(), reviews()], [tip, 1]);
+    const [{ approval, listed, ruleReview }] = landed();
+    strictEqual(ruleReview, undefined);
+    deepStrictEqual(listed, [{ path: "bin/policy-guard.mjs", why: "A fetch passes.", reviewer: true, approved: { as: "landing", at: approval.at } }]);
+    const how = `approved by the operator at landing, on ${approval.at.slice(0, 10)}`;
+    strictEqual(lines[3], `On the operator's list, ${how}: bin/policy-guard.mjs: A fetch passes.`);
+    deepStrictEqual((await land("audit")).lines.filter((l) => /operator's list/.test(l)),
+      [`JF-7 loosened a rule on the operator's list, ${how}: bin/policy-guard.mjs: A fetch passes.`]);
+  }));
+
+test("code changed after an approval at landing needs another review and another approval", () => inRepo(async ({ tree, commit, land, head, calls, env }) => {
+  const reviews = () => calls().filter((call) => call === "claude").length;
+  const go = unreviewed(land);
+  commit(tree, "feat: x (JF-7)", GUARD);
+  writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }] }));
+  match(refusal(await go()), /approves at landing/);
+  strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
+  const base = head();
+  commit(tree, "feat: more (JF-7)", { "bin/policy-guard.mjs": "looser still\n" });
+  strictEqual(refusal(await go()), waitsForOperator(BRANCH, ["bin/policy-guard.mjs: A fetch passes."]));
+  deepStrictEqual([reviews(), head()], [2, base]);
+}));
+
+test("where the reviewer puts a loosening it is placed among the branch's files, and one it cannot place waits when an enforcing file changed",
+  async (t) => {
+    for (const [file, path] of [["./bin/policy-guard.mjs:12", "bin/policy-guard.mjs"], ["policy-guard.mjs", "bin/policy-guard.mjs"],
+      ["`bin/policy-guard.mjs`", "bin/policy-guard.mjs"], ["bin/land.mjs", "bin/land.mjs"], ["the guard", "the guard"]]) {
+      await t.test(file, () => inRepo(async ({ tree, commit, land, head, env }) => {
+        commit(tree, "feat: x (JF-7)", GUARD);
+        const base = head();
+        writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file }] }));
+        strictEqual(refusal(await unreviewed(land)()), waitsForOperator(BRANCH, [`${path}: A fetch passes.`]));
+        strictEqual(head(), base);
+      }));
+    }
+    await t.test("no enforcing file changed", () => inRepo(async ({ tree, commit, land, env, landed }) => {
+      commit(tree, "feat: x (JF-7)", { "archunit_store/spawners": "One\n" });
+      writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file: "the guard" }] }));
+      strictEqual((await unreviewed(land)()).code, 0);
+      deepStrictEqual(landed()[0].listed, []);
+    }));
+  });
+
+test("an approval of items before the work covers no loosening in an enforcing file", () => inTicket("JF-26", async ({ tree, branch, commit, land, head, env, go }) => {
+  strictEqual((await land.with({ ask: answering("JF-26").ask }, "approve", "JF-26")).code, 0);
+  commit(tree, "feat: x (JF-26)", { ...GUARD, ...AUTOMERGE });
+  const base = head();
+  writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }] }));
+  strictEqual(refusal(await go()), waitsForOperator(branch, ["bin/policy-guard.mjs: A fetch passes."]));
+  strictEqual(head(), base);
+}));
+
+test("any change to the Policy section waits for the operator's approval at landing, even one its reviewer finds loosens nothing",
+  () => inRepo(async ({ main, tree, git, commit, land, landed, head, env }) => {
+    const guide = (rule) => `# A\n\n## Policy\n\n- ${rule}\n\n## Where\n`;
+    commit(main, "docs: the policy", { "AGENTS.md": guide("Never push.") });
+    git(tree, "rebase", "-q", "main");
+    const base = head();
+    commit(tree, "docs: stricter (JF-7)", { "AGENTS.md": guide("Never push, nor tag.") });
+    writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+    strictEqual(refusal(await unreviewed(land)()), waitsForOperator(BRANCH, ["AGENTS.md: changes the Policy section"]));
+    strictEqual(head(), base);
+    strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
+    strictEqual((await unreviewed(land)()).code, 0);
+    const [{ approval, listed }] = landed();
+    deepStrictEqual(listed, [{ path: "AGENTS.md", why: "changes the Policy section", approval: "change", approved: { as: "landing", at: approval.at } }]);
+  }));
+
+test("a loosening not on the list, a frozen exception in a CapabilityRulesTest store among them, lands on its reviewer's pass alone",
+  () => inTicket("JF-27", async ({ main, tree, git, commit, land, landed, head, env, go }) => {
+    commit(main, "chore: a store", { "archunit_store/shell-process-spawners": "One\n" });
+    git(tree, "rebase", "-q", "main");
+    const tip = commit(tree, "feat: x (JF-27)", { ...GUARD, "archunit_store/shell-process-spawners": "One\nTwo\n" });
+    const frozen = { file: "archunit_store/shell-process-spawners", how: "Two spawns a process.", askedFor: "The guard lets git fetch through." };
+    writeFileSync(env.REVIEW, answer({ loosenings: [frozen] }));
+    const { code, lines } = await go();
+    strictEqual(code, 0, lines.join("\n"));
+    strictEqual(head(), tip);
+    const [{ approval, listed, ruleReview }] = landed();
+    deepStrictEqual([approval, listed, ruleReview.loosenings], [undefined, [], [frozen]]);
+    strictEqual(lines.some((line) => line.includes("operator's list")), false);
+    deepStrictEqual((await land("audit")).lines.filter((l) => /operator's list/.test(l)), []);
+  }));
+
+test("audit names a loosening on the list that landed without the operator's approval, by a commit or a landing recorded before JF-1555",
+  () => inRepo(async ({ main, git, commit, land, records, write }) => {
+    const direct = commit(main, "chore: automerge (JF-8)", AUTOMERGE).slice(0, 9);
+    const tip = commit(main, "feat: x (JF-6)", GUARD);
+    const at = new Date().toISOString();
+    write(records, `landed/JF-6-${tip.slice(0, 12)}.json`, JSON.stringify({ key: "JF-6", branch: "story/JF-6", base: git(main, "rev-parse", "HEAD^"),
+      tip, commits: [tip], criteria: [], checks: [], tests: [], at, review: { by: "a reviewer", tip, at },
+      ruleReview: { at, tip, changes: [], summary: "", loosenings: [{ ...ASKED, file: "bin/policy-guard.mjs" }], findings: [] } }));
+    deepStrictEqual((await land("audit")).lines.filter((l) => /rule/.test(l)), [
+      `${direct} loosened a rule on the operator's list without their approval: renovate.json5: ${AUTOMERGE_WHY}`,
+      `JF-6 loosened a rule, passed by its reviewer on ${at.slice(0, 10)}: bin/policy-guard.mjs: the policy guard`,
+      "JF-6 loosened a rule on the operator's list without their approval: bin/policy-guard.mjs: A fetch passes."]);
+  }));
+
+test("a CapabilityRulesTest rule dropped lands only as the item that names it", () => inTicket("JF-30", async ({ main, tree, git, commit, land, env, go }) => {
+  const rules = (...names) => `class CapabilityRulesTest {\n${names.map((n) => `  @Test\n  void ${n}() {}\n`).join("")}}\n`;
+  commit(main, "chore: the rules", { "test/CapabilityRulesTest.java": rules("onlyFrozenHoldersSpawnOsProcesses", "noJdkHttpClientInApp") });
+  git(tree, "rebase", "-q", "main");
+  strictEqual((await land.with({ ask: answering("JF-30").ask }, "approve", "JF-30")).code, 0);
+  commit(tree, "feat: x (JF-30)", { "test/CapabilityRulesTest.java": rules("onlyFrozenHoldersSpawnOsProcesses") });
+  strictEqual(refusal(await go()), itemsRefused("story/JF-30", "JF-30", ["test/CapabilityRulesTest.java: noJdkHttpClientInApp"]));
+  commit(tree, "fix: the other (JF-30)", { "test/CapabilityRulesTest.java": rules("noJdkHttpClientInApp") });
+  writeFileSync(env.REVIEW, answer({ loosenings: [] }));
+  const { code, lines } = await go();
+  strictEqual(code, 0, lines.join("\n"));
 }));
 
 test("a branch that loosens nothing needs no approval and starts no reviewer, and removing an exception loosens nothing",

@@ -68,8 +68,9 @@ export const REASONS = {
     + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...], run from the main checkout. For a ticket no recorded review covers, add "
     + "--unreviewed \"<why>\". Rebase, reset, cherry-pick and pull are no way around it. Given anything else here, each "
     + "names its commit itself, not through a shell variable or xargs; a path to reset goes after --.",
-  approve: "Only the operator overrules the reviewer of a change to the rules agents work under (AGENTS.md Policy). Fix what "
-    + "it refused and land again; if you think it is wrong, show them what it said.",
+  approve: "Only the operator approves a loosening of the rules agents work under, or overrules the reviewer of a change to "
+    + "them (AGENTS.md Policy), in a terminal of their own. Ask them to run the approve command the refusal printed, or fix "
+    + "what the reviewer refused and land again; if you think it is wrong, show them what it said.",
   enforcing: "This file enforces the rules agents work under, and every session runs this checkout's copy at once "
     + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. land.mjs has it reviewed before it lands.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
