@@ -1,6 +1,7 @@
 import com.tngtech.archunit.core.domain.JavaAccess;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import controllers.ApiPrintersController;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.test.UnitTest;
@@ -9,7 +10,10 @@ import services.printing.PrintTargetGuard;
 import services.printing.PrinterDiscovery;
 import utils.JvmShutdown;
 
+import javax.tools.ToolProvider;
+
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -34,12 +38,12 @@ import java.util.stream.Collectors;
  */
 class PrinterReadAtStopTest extends UnitTest {
 
-    private static final String OPTIONS = "services.printing.IppClient.jobOptions(uri)";
-    private static final String RASTER = "services.printing.IppClient.rasterCapabilities(uri)";
-    private static final String FORMATS = "services.printing.IppClient.supportedFormats(uri)";
-    private static final String REACHABLE = "services.printing.PrinterDiscovery.reachable(\"127.0.0.1\", port)";
+    private static final String OPTIONS = "options";
+    private static final String RASTER = "raster capabilities";
+    private static final String FORMATS = "supported formats";
+    private static final String REACHABLE = "reachable";
     /** Waits as a name lookup does: no closed socket ends it. */
-    private static final String ENDLESS = "endless()";
+    private static final String ENDLESS = "endless";
 
     /**
      * How long each question waits when nothing ends it early. A connection's is below OkHttp's 10 s: macOS itself
@@ -66,7 +70,14 @@ class PrinterReadAtStopTest extends UnitTest {
                     var uri = "ipp://127.0.0.1:" + port + "/ipp/print";
                     Callable<Object> question = () -> {
                         questioned = Thread.currentThread();
-                        return QUESTION;
+                        return switch (args[4]) {
+                            case "options" -> services.printing.IppClient.jobOptions(uri);
+                            case "raster capabilities" -> services.printing.IppClient.rasterCapabilities(uri);
+                            case "supported formats" -> services.printing.IppClient.supportedFormats(uri);
+                            case "reachable" -> services.printing.PrinterDiscovery.reachable("127.0.0.1", port);
+                            case "endless" -> endless();
+                            default -> throw new IllegalArgumentException(args[4]);
+                        };
                     };
                     Callable<Object> request = args[2].equals("page") ? () -> utils.JvmShutdown.untilStop(question) : question;
                     if (args[3].equals("after the stop began")) {
@@ -112,8 +123,46 @@ class PrinterReadAtStopTest extends UnitTest {
             }
             """;
 
+    private static final String REGISTERED = """
+            import java.util.Map;
+
+            public class Registered {
+                static int hooks() throws Exception {
+                    var field = Class.forName("java.lang.ApplicationShutdownHooks").getDeclaredField("hooks");
+                    field.setAccessible(true);
+                    return ((Map<?, ?>) field.get(null)).size();
+                }
+
+                public static void main(String[] args) throws Exception {
+                    utils.JvmShutdown.untilStop(() -> 0);
+                    int before = hooks();
+                    System.out.println("ENDED during: " + (utils.JvmShutdown.untilStop(Registered::hooks) - before));
+                    System.out.println("ENDED answered: " + (hooks() - before));
+                    try {
+                        utils.JvmShutdown.untilStop(() -> { throw new java.io.IOException("no route to host"); });
+                    } catch (java.io.IOException e) {
+                        System.out.println("ENDED failed: " + (hooks() - before) + " " + e.getMessage());
+                    }
+                }
+            }
+            """;
+
+    private static final String CLASSES = Path.of("build/classes/java/main").toAbsolutePath() + File.pathSeparator
+            + System.getProperty("java.class.path");
+
     @TempDir
-    Path dir;
+    static Path dir;
+
+    /** Once for the class: launched from its source, each child JVM would compile it again (JF-1563). */
+    @BeforeAll
+    static void compileTheProbes() throws IOException {
+        var probe = Files.writeString(dir.resolve("Probe.java"), PROBE.replace("READ_LIMIT_MS", String.valueOf(READ_LIMIT_MS)));
+        var registered = Files.writeString(dir.resolve("Registered.java"), REGISTERED);
+        var errors = new ByteArrayOutputStream();
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, errors, "-proc:none", "-cp", CLASSES,
+                "-d", dir.toString(), probe.toString(), registered.toString()),
+                () -> "the probes compile:\n" + errors.toString(StandardCharsets.UTF_8));
+    }
 
     @Test
     void thePagesRequestsGiveUpOnAPrinterThatTakesNoConnectionWhenTheStopBegins() throws Exception {
@@ -167,33 +216,8 @@ class PrinterReadAtStopTest extends UnitTest {
 
     @Test
     void anAnsweredOrFailedQuestionLeavesNothingRegisteredForTheStop() throws Exception {
-        var source = dir.resolve("Registered.java");
-        Files.writeString(source, """
-                import java.util.Map;
-
-                public class Registered {
-                    static int hooks() throws Exception {
-                        var field = Class.forName("java.lang.ApplicationShutdownHooks").getDeclaredField("hooks");
-                        field.setAccessible(true);
-                        return ((Map<?, ?>) field.get(null)).size();
-                    }
-
-                    public static void main(String[] args) throws Exception {
-                        utils.JvmShutdown.untilStop(() -> 0);
-                        int before = hooks();
-                        System.out.println("ENDED during: " + (utils.JvmShutdown.untilStop(Registered::hooks) - before));
-                        System.out.println("ENDED answered: " + (hooks() - before));
-                        try {
-                            utils.JvmShutdown.untilStop(() -> { throw new java.io.IOException("no route to host"); });
-                        } catch (java.io.IOException e) {
-                            System.out.println("ENDED failed: " + (hooks() - before) + " " + e.getMessage());
-                        }
-                    }
-                }
-                """);
-
         assertEquals(Set.of("ENDED during: 1", "ENDED answered: 0", "ENDED failed: 0 no route to host"),
-                run(source, List.of(), null));
+                run("Registered", List.of(), null));
     }
 
     @Test
@@ -229,19 +253,17 @@ class PrinterReadAtStopTest extends UnitTest {
     /** What the child printed; {@code answering} is the printer that answers only once the child is stopping. */
     private Set<String> probe(String question, ServerSocket printer, long limitMs, String asker, String when,
                               ServerSocket answering) throws Exception {
-        var source = dir.resolve("Probe.java");
-        Files.writeString(source, PROBE.replace("QUESTION", question).replace("READ_LIMIT_MS", String.valueOf(READ_LIMIT_MS)));
-        return run(source, List.of(String.valueOf(printer.getLocalPort()), String.valueOf(limitMs), asker, when), answering);
+        return run("Probe", List.of(String.valueOf(printer.getLocalPort()), String.valueOf(limitMs), asker, when, question),
+                answering);
     }
 
     /** A set, since the JVM runs its shutdown hooks at once and their lines come in either order. */
-    private static Set<String> run(Path source, List<String> args, ServerSocket answering) throws Exception {
+    private static Set<String> run(String program, List<String> args, ServerSocket answering) throws Exception {
         var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--add-opens", "java.base/java.lang=ALL-UNNAMED", "-cp",
-                Path.of("build/classes/java/main").toAbsolutePath() + File.pathSeparator + System.getProperty("java.class.path"),
-                source.toString()));
+                dir + File.pathSeparator + CLASSES, program));
         command.addAll(args);
-        var errors = source.resolveSibling("stderr.txt");
+        var errors = dir.resolve("stderr.txt");
         var process = new ProcessBuilder(command).redirectError(errors.toFile()).start();
         var lines = new TreeSet<String>();
         try (var out = new BufferedReader(process.inputReader(StandardCharsets.UTF_8))) {

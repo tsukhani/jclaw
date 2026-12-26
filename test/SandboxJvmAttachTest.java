@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -79,6 +80,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     private Path scratch;
     private Path runFolder;
     private final List<Process> started = new ArrayList<>();
+    private final List<Process> sleeps = new ArrayList<>();
     private final List<Path> sockets = new ArrayList<>();
 
     @BeforeEach
@@ -96,6 +98,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     @AfterEach
     void teardown() throws Exception {
         try {
+            // sleep never reads its input, so closing that would not end it.
+            sleeps.forEach(Process::destroyForcibly);
             for (var process : started) {
                 process.getOutputStream().close();
                 if (!process.waitFor(5, TimeUnit.SECONDS)) {
@@ -194,7 +198,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
 
     private Process startSleep() throws IOException {
         var process = new ProcessBuilder("/bin/sleep", "120").start();
-        started.add(process);
+        sleeps.add(process);
         return process;
     }
 
@@ -474,8 +478,8 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
     /**
      * JF-793, the same route by a {@code kill} and an {@code rt_sigqueueinfo} at another of JClaw's thread ids, which
      * signal the whole process and which the seccomp program cannot tell from another process's (JF-706). Landlock's
-     * signal scope refuses both with EPERM, so no listener starts. Unfenced, each binds the socket before jcmd sends a
-     * SIGQUIT of its own, and jcmd attaches.
+     * signal scope refuses both with EPERM, so no listener starts in the 3 s after them. Unfenced, each alone binds the
+     * socket before jcmd sends a SIGQUIT of its own, and jcmd attaches.
      */
     @Test
     @EnabledOnOs(OS.LINUX)
@@ -492,34 +496,32 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         sockets.add(trigger);
         var ready = scratch.resolve("fence-up");
         var script = Files.writeString(scratch.resolve("sigqueue.py"), SIGQUEUE);
-        for (var send : List.of("kill -QUIT %d; echo quit=$?".formatted(thread),
-                "/usr/bin/python3 %s %d".formatted(script, thread))) {
-            var command = ("touch %1$s; n=0; while test -e %2$s && test $n -lt 300; do sleep 0.1; n=$((n+1)); done;"
-                    + " test -e %2$s; echo present=$?; touch %3$s; %4$s;"
-                    + " n=0; while ! test -S %2$s && test $n -lt 30; do sleep 0.1; n=$((n+1)); done; test -S %2$s;"
-                    + " echo bound=$?; %5$s %6$d VM.version; echo jcmd=$?")
-                    .formatted(ready, socket, trigger, send, JCMD, pid);
+        var sends = List.of("kill -QUIT %d; echo quit=$?".formatted(thread), "/usr/bin/python3 %s %d".formatted(script, thread));
+        UnaryOperator<String> attach = send -> ("touch %1$s; n=0; while test -e %2$s && test $n -lt 300; do sleep 0.1; n=$((n+1)); done;"
+                + " test -e %2$s; echo present=$?; touch %3$s; %4$s;"
+                + " n=0; while ! test -S %2$s && test $n -lt 30; do sleep 0.1; n=$((n+1)); done; test -S %2$s;"
+                + " echo bound=$?; %5$s %6$d VM.version; echo jcmd=$?")
+                .formatted(ready, socket, trigger, send, JCMD, pid);
 
-            assertEquals(socket, OwnAttachListener.own());
-            var fenced = runWhileRemoving(command, ready, socket, false);
-            assertEquals(List.of("present=1", "quit=1", "bound=1", "jcmd=1"), statuses(fenced), fenced.toString());
-            assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
-            assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
+        assertEquals(socket, OwnAttachListener.own());
+        var fenced = runWhileRemoving(attach.apply(String.join("; ", sends)), ready, socket, false);
+        assertEquals(List.of("present=1", "quit=1", "quit=1", "bound=1", "jcmd=1"), statuses(fenced), fenced.toString());
+        assertFalse(lines(fenced).contains(VM_VERSION_LINE), "JClaw's own JVM must not have answered: " + fenced);
+        assertFalse(Files.exists(socket), "no listener may have started again: " + fenced);
 
-            Files.deleteIfExists(trigger);
-            Files.delete(ready);
-            assertEquals(socket, OwnAttachListener.own());
-            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
-            try {
-                var control = runWhileRemoving(command, ready, socket, false);
+        HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.PASSTHROUGH);
+        try {
+            for (var send : sends) {
+                Files.deleteIfExists(trigger);
+                Files.delete(ready);
+                assertEquals(socket, OwnAttachListener.own());
+                var control = runWhileRemoving(attach.apply(send), ready, socket, false);
                 assertEquals(List.of("present=1", "quit=0", "bound=0", "jcmd=0"), statuses(control),
                         "unfenced, the signal must start the listener or the refusal proves nothing: " + control);
                 assertTrue(lines(control).contains(VM_VERSION_LINE), control.toString());
-            } finally {
-                HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
             }
-            Files.deleteIfExists(trigger);
-            Files.delete(ready);
+        } finally {
+            HarnessSandbox.setCustomAgentOverrideForTest(HarnessSandbox.CustomAgentOverride.NONE);
         }
     }
 
