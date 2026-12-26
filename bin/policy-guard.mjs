@@ -350,6 +350,10 @@ function unwrap(tokens, depth, sink, inputs) {
       shift(withValue.has(words[0]) ? 2 : 1);
     }
   };
+  // A wrapper that is a command of its own, judged beside the one it runs, with the assignments and the folder before it.
+  const kept = [];
+  const keep = () => kept.push({ assigns: new Map(assigns), words: [...words], raws: [...raws], viaXargs, inputs, chdir });
+  const inner = (text) => simpleCommands(`${chdir === null ? "" : `cd ${JSON.stringify(chdir)}; `}${text}`, depth + 1, sink);
   for (;;) {
     while (words.length && RESERVED.has(words[0])) shift();
     takeAssigns();
@@ -366,8 +370,7 @@ function unwrap(tokens, depth, sink, inputs) {
           const whole = w === "-S" || w === "--split-string";
           const split = whole ? words[1] ?? "" : w.slice(w.startsWith("-S") ? 2 : 15);
           shift(whole ? 2 : 1);
-          const into = chdir === null ? "" : `cd ${JSON.stringify(chdir)}; `;
-          return simpleCommands(`${into}${[split, ...raws].join(" ")}`, depth + 1, sink);
+          return [...kept, ...inner([split, ...raws].join(" "))];
         }
         else shift(w === "-u" ? 2 : 1);
       }
@@ -385,24 +388,31 @@ function unwrap(tokens, depth, sink, inputs) {
     }
     if (name === "rtk") { shift(); if (words[0] === "proxy") shift(); continue; }
     // These run a command on a terminal of their own, which is what land.mjs approve asks for.
-    if (name === "unbuffer" || name === "spawn") { shift(); skipOptions(); continue; }
+    if (name === "unbuffer") { keep(); shift(); skipOptions(); continue; }
+    if (name === "spawn") { shift(); skipOptions(); continue; }
     if (name === "script") {
       const { command, options } = scriptOptions(words.slice(1));
-      if (command !== null) return simpleCommands(command, depth + 1, sink);
-      if (words.length - 1 - options > 1) { shift(1 + options + 1); continue; }
+      const after = words.slice(1 + options);
+      // The file it writes the session to, a write as a redirect's target is.
+      const file = command === null ? after[0] : after.find((w) => !w.startsWith("-"));
+      if (file !== undefined) sink.writes.push(file);
+      keep();
+      if (command !== null) return [...kept, ...inner(command)];
+      if (after.length > 1) { shift(1 + options + 1); continue; }
+      kept.pop();
     }
     if (name === "expect") {
       // Its spawn line sits in the -c text or in a heredoc, read as commands so that spawn unwraps like the others.
       const c = words.findIndex((w, k) => k > 0 && w === "-c");
       const texts = [...(c > 0 && words[c + 1] !== undefined ? [words[c + 1]] : []), ...inputs.map((input) => input.body ?? "")];
-      return [{ assigns, words, raws, viaXargs, inputs, chdir }, ...texts.flatMap((text) => simpleCommands(text, depth + 1, sink))];
+      return [...kept, { assigns, words, raws, viaXargs, inputs, chdir }, ...texts.flatMap((text) => simpleCommands(text, depth + 1, sink))];
     }
     if (SHELLS.has(name)) {
       const k = words.findIndex((w, idx) => idx > 0 && /^-[a-z]*c[a-z]*$/.test(w));
-      if (k > 0 && words[k + 1] !== undefined) return simpleCommands(words[k + 1], depth + 1, sink);
+      if (k > 0 && words[k + 1] !== undefined) return [...kept, ...simpleCommands(words[k + 1], depth + 1, sink)];
     }
-    if (name === "eval") return simpleCommands(words.slice(1).join(" "), depth + 1, sink);
-    return [{ assigns, words, raws, viaXargs, inputs, chdir }];
+    if (name === "eval") return [...kept, ...simpleCommands(words.slice(1).join(" "), depth + 1, sink)];
+    return [...kept, { assigns, words, raws, viaXargs, inputs, chdir }];
   }
 }
 

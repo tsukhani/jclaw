@@ -1290,3 +1290,21 @@ test("an agent cannot approve a change to the rules or a ticket's loosenings its
   for (const command of ["node bin/land.mjs land bug/JF-7", "node bin/land.mjs reviewed bug/JF-7 --by approve",
     "echo node bin/land.mjs approve", "git commit -m 'node bin/land.mjs approve'"]) strictEqual(commandVerdict(command, ctx()), null, command);
 });
+
+test("script and unbuffer are judged themselves beside the command they run, with the assignments before them and script's file as a write", () => {
+  for (const [command, rule] of [
+    ['JCLAW_SKIP_TESTS=1 script -q -c "git push origin HEAD" /dev/null', "skipTests"],
+    ['env JCLAW_SKIP_TESTS=1 script -c "git push"', "skipTests"],
+    ['JCLAW_SKIP_TESTS=1 unbuffer git push origin HEAD', "skipTests"],
+    [`GIT_CONFIG_PARAMETERS="'core.hooksPath=/dev/null'" script -q -c "git commit -m x" /dev/null`, "hooksPath"],
+    [`GIT_CONFIG_PARAMETERS="'core.hooksPath=/dev/null'" script -q /dev/null git commit -m x`, "hooksPath"],
+    ["script -q /opt/play1/framework/x.jar ls", "fork"],
+    ['script -c "ls" /opt/play1/x', "fork"],
+    ["unbuffer cat /opt/play1/x", "fork"],
+    ["script -q bin/land.mjs ls", "enforcing"],
+    ['script -c "ls" bin/policy-guard.mjs', "enforcing"],
+  ]) deepStrictEqual(commandVerdict(command, ctx()), refused(rule), command);
+  for (const command of ["script -q /dev/null ls", "script -q session.log", "unbuffer ls", 'script -c "ls" /dev/null']) {
+    strictEqual(commandVerdict(command, ctx()), null, command);
+  }
+});
