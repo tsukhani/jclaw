@@ -146,7 +146,7 @@ test("the license lists: an added or changed entry counts; a removed one and the
   const path = "gradle/third-party-licenses.json";
   const lists = (value) => JSON.stringify({ comment: "x", ...value });
   deepStrictEqual(between(path, lists({ jars: { a: { license: "MIT" } } }), lists({ jars: { a: { license: "GPL" }, b: {} }, ownSkillAuthors: ["main"] })),
-    [["jars: a", 'jars: a = {"license":"GPL"}'], ["jars: b", "jars: b = {}"], ["ownSkillAuthors: main", "ownSkillAuthors: main"]]
+    [["jars: a", 'jars: a = {"license":"GPL"}'], ["jars: b", "jars: b"], ["ownSkillAuthors: main", "ownSkillAuthors: main"]]
       .map(([entry, item]) => ({ path, why: `adds or changes ${entry}`, item, approval: "item" })));
   deepStrictEqual(whys(path, lists({ jars: { a: {} } }), JSON.stringify({ comment: "y", jars: {} })), []);
   deepStrictEqual(whys(path, lists({ jars: { a: {} } }), lists({ jars: null })), []);
@@ -156,12 +156,56 @@ test("the license lists: an added or changed entry counts; a removed one and the
   deepStrictEqual(whys(path, null, lists({ jars: { a: {} } })), ["adds or changes jars: a"]);
 });
 
-test("a license entry's item holds its value, so another license or evidence is another item", () => {
-  const path = "gradle/third-party-licenses.json";
-  const entry = (value) => JSON.stringify({ modules: { "a:b": value } });
-  const itemOf = (before, after) => between(path, entry(before), entry(after)).map(({ item }) => item);
-  deepStrictEqual(itemOf({ license: "MIT" }, { license: "LicenseRef-x", evidence: "e" }), ['modules: a:b = {"license":"LicenseRef-x","evidence":"e"}']);
-  deepStrictEqual(itemOf({ license: "MIT", evidence: "e" }, { license: "MIT", evidence: "f" }), ['modules: a:b = {"license":"MIT","evidence":"f"}']);
+const LICENSES = "gradle/third-party-licenses.json";
+const licenseItems = (before, after) => between(LICENSES, before === null ? null : JSON.stringify(before), JSON.stringify(after))
+  .map(({ item, why, approval }) => (approval ? item : `not listed: ${why}`));
+
+test("a new license entry's item holds only the fields the rule judges it by, in each section", () => {
+  const prose = { source: "https://example.com", note: "n", licenseFile: "LICENSE", noticeFile: "NOTICE", copyright: ["c"], licenseEntry: "e" };
+  deepStrictEqual(licenseItems({}, {
+    jars: { "a-*.jar": { name: "A", license: "MIT", notBundled: true, ...prose } },
+    modules: { "g:a": { license: ["MIT", "Apache-2.0"], ...prose } },
+    js: { pkg: { license: "ISC", ...prose } },
+    jsAlsoShipped: { tailwindcss: "A dev dependency, compiled into the stylesheet." },
+    files: { "x/y.js": { name: "Y", license: "BSD-3-Clause", ...prose } },
+    skills: { s: { license: "MIT-0", ...prose } },
+    copyleftOutsideBundle: { c: { names: ["FFmpeg*"], usedBy: ["the video sidecar"], reason: "It runs as a process of its own." } },
+    permissiveLicenses: { "Vendor SDK": "Its license grants use and shipping.", "Open SDK": { evidence: "e", open: true } },
+    ownSkillAuthors: ["main"],
+    newSection: { k: "a value it may come to judge by" },
+  }), ['jars: a-*.jar = {"name":"A","license":"MIT","notBundled":true}', 'modules: g:a = {"license":["MIT","Apache-2.0"]}',
+    'js: pkg = {"license":"ISC"}', "jsAlsoShipped: tailwindcss", 'files: x/y.js = {"name":"Y","license":"BSD-3-Clause"}',
+    'skills: s = {"license":"MIT-0"}', 'copyleftOutsideBundle: c = {"names":["FFmpeg*"],"usedBy":["the video sidecar"]}',
+    "permissiveLicenses: Vendor SDK", 'permissiveLicenses: Open SDK = {"open":true}', "ownSkillAuthors: main",
+    'newSection: k = "a value it may come to judge by"']);
+});
+
+test("prose added to or changed in a license entry the rule judges as before is no item, though the reviewer still reads it", () => {
+  const lists = (modules, more = {}) => ({ comment: "x", modules: { "g:a": { license: "MIT", ...modules } }, ...more });
+  deepStrictEqual(licenseItems(lists({}), lists({ note: "added", source: "https://example.com" })), ["not listed: rewords modules: g:a"]);
+  deepStrictEqual(licenseItems(lists({ note: "a" }), lists({ note: "b" })), ["not listed: rewords modules: g:a"]);
+  deepStrictEqual(licenseItems(lists({}, { jsAlsoShipped: { t: "one note" } }), lists({}, { jsAlsoShipped: { t: "another" } })),
+    ["not listed: rewords jsAlsoShipped: t"]);
+  deepStrictEqual(licenseItems(lists({}, { copyleftOutsideBundle: { c: { names: ["x"], reason: "a" } } }),
+    lists({}, { copyleftOutsideBundle: { c: { names: ["x"], reason: "b" } } })), ["not listed: rewords copyleftOutsideBundle: c"]);
+  deepStrictEqual(licenseItems(lists({}, { permissiveLicenses: { p: "evidence" } }), lists({}, { permissiveLicenses: { p: "other evidence" } })),
+    ["not listed: rewords permissiveLicenses: p"]);
+  deepStrictEqual(licenseItems(lists({}), { ...lists({}), comment: "y" }), []);
+});
+
+test("a changed license id, a name or a use added, open set, or a jar taken out of the bundle is a new item", () => {
+  const entry = (section, value) => ({ [section]: { k: value } });
+  for (const [section, before, after, item] of [
+    ["modules", { license: "MIT", note: "a" }, { license: "LicenseRef-x", note: "b" }, 'modules: k = {"license":"LicenseRef-x"}'],
+    ["copyleftOutsideBundle", { names: ["x"], usedBy: ["a"], reason: "r" }, { names: ["x", "y"], usedBy: ["a"], reason: "r" },
+      'copyleftOutsideBundle: k = {"names":["x","y"],"usedBy":["a"]}'],
+    ["copyleftOutsideBundle", { names: ["x"], usedBy: ["a"], reason: "r" }, { names: ["x"], usedBy: ["a", "b"], reason: "r" },
+      'copyleftOutsideBundle: k = {"names":["x"],"usedBy":["a","b"]}'],
+    ["permissiveLicenses", { evidence: "e" }, { evidence: "e", open: true }, 'permissiveLicenses: k = {"open":true}'],
+    ["jars", { name: "A", license: "MIT" }, { name: "A", license: "MIT", notBundled: true }, 'jars: k = {"name":"A","license":"MIT","notBundled":true}'],
+    ["jars", { name: "A", license: "MIT" }, { name: "Vendor SDK", license: "MIT" }, 'jars: k = {"name":"Vendor SDK","license":"MIT"}']]) {
+    deepStrictEqual(licenseItems(entry(section, before), entry(section, after)), [item], `${section} ${JSON.stringify(after)}`);
+  }
 });
 
 test("the license lists gone or moved can no longer be read, and nor can a file that is no JSON", () => {
@@ -307,6 +351,19 @@ test("Renovate: automerge turned on counts, set or by a preset; turned off, or n
   deepStrictEqual(itemsOf(path, "{ automerge: true }", "{\n  // automerge: true\n  automerge: false,\n}"), []);
   // Only what Renovate would read differently counts.
   deepStrictEqual(itemsOf(path, "{ automerge: true }", "{\n\n    'automerge': true, // still\n}"), []);
+});
+
+test("Renovate's legacy automerge values that its migration turns on count, each by its value; none and another key's do not", () => {
+  const path = "renovate.json5";
+  for (const value of ["any", "minor", "patch"]) {
+    deepStrictEqual(itemsOf(path, "{}", `{ automerge: "${value}" }`), [`top level: automerge: "${value}"`], value);
+    deepStrictEqual(itemsOf(path, "{}", `{ packageRules: [{ matchPackageNames: ["x"], automerge: '${value}' }] }`),
+      [`packageRules {"matchPackageNames":["x"]}: automerge: "${value}"`], value);
+  }
+  deepStrictEqual(itemsOf(path, '{ automerge: "minor" }', '{ automerge: "patch" }'), ['top level: automerge: "patch"']);
+  for (const after of ['{ automerge: "none" }', '{ automerge: "ANY" }', '{ automergeType: "branch" }', '{ platformAutomerge: "any" }']) {
+    deepStrictEqual(itemsOf(path, "{}", after), [], after);
+  }
 });
 
 test("an automerge's item says where it sits, so one moved to the top level or a package rule matching more is another item", () => {

@@ -146,6 +146,7 @@ function json5(text) {
 const RENOVATE = /^(?:(?:\.github|\.gitlab)\/)?renovate\.json[c5]?$|^\.renovaterc(?:\.json[c5]?)?$|^package\.json$/;
 // Set outright, or by one of Renovate's presets such as ":automergeMinor".
 const AUTOMERGE_PRESET = /:automerge(?!Disabled)\w/i;
+const LEGACY_AUTOMERGE = ["any", "minor", "patch"];
 
 /** What a package rule matches, which is how far its automerge reaches. */
 const matching = (rule) => JSON.stringify(Object.fromEntries(Object.entries(rule).filter(([key]) => /^(?:match|exclude)/.test(key))
@@ -170,6 +171,8 @@ function automerges(text, path) {
     for (const [key, value] of Object.entries(node)) {
       const inner = where === "top level" ? key : `${where} > ${key}`;
       if (/automerge$/i.test(key) && value === true) found.push(`${where}: ${key}: true`);
+      // Renovate's configuration migration turns these legacy values into automerge on.
+      else if (key === "automerge" && LEGACY_AUTOMERGE.includes(value)) found.push(`${where}: ${key}: ${JSON.stringify(value)}`);
       (Array.isArray(value) ? value : [value]).forEach((entry, n) => {
         if (typeof entry === "string" && AUTOMERGE_PRESET.test(entry)) found.push(`${where}: ${key}: ${entry}`);
         else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
@@ -235,8 +238,19 @@ const ruleNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:Arch|Parame
 const disabledNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:(?:Disabled|Enabled)[\\w$]*|ArchIgnore(?![\\w$]))`, "g"));
 const policy = (text) => [/^## Policy\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(text)?.[0] ?? ""];
 
-// null when it is gone or is no JSON, so that one broken commit is listed and does not stop the audit.
-function licenses(text) {
+// The fields of an entry that thirdPartyNotices judges by, in each section; the rest is prose: a note, a reason, a source,
+// a license or notice file, evidence. A jar's or a file's name is the one a permissiveLicenses record goes by, notBundled
+// keeps a jar's record from counting as stale, and open lets a LicenseRef- license count as open. A section not here
+// is judged by the whole of each entry.
+const RULE_FIELDS = { jars: ["name", "license", "notBundled"], modules: ["license"], js: ["license"], jsAlsoShipped: [],
+  files: ["name", "license"], skills: ["license"], copyleftOutsideBundle: ["names", "usedBy"], permissiveLicenses: ["open"] };
+
+/**
+ * Each entry of the license lists, as "section: name", to what the rule judges it by and to its prose, each as JSON; a
+ * list's entry has neither. null when the file is gone or no JSON, so that one broken commit is listed and does not stop
+ * the audit.
+ */
+function licenseEntries(text) {
   if (!text) return null;
   let lists;
   try {
@@ -245,10 +259,23 @@ function licenses(text) {
     return null;
   }
   return new Map(Object.entries(lists ?? {}).flatMap(([section, entries]) => {
-    if (Array.isArray(entries)) return entries.map((entry) => [`${section}: ${entry}`, ""]);
-    return entries && typeof entries === "object" ? Object.entries(entries).map(([k, v]) => [`${section}: ${k}`, JSON.stringify(v)]) : [];
+    if (Array.isArray(entries)) return entries.map((entry) => [`${section}: ${entry}`, ["", ""]]);
+    if (!entries || typeof entries !== "object") return [];
+    return Object.entries(entries).map(([name, value]) => {
+      if (!(section in RULE_FIELDS)) return [`${section}: ${name}`, [JSON.stringify(value) ?? "", ""]];
+      const record = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      const fields = RULE_FIELDS[section];
+      const judged = Object.fromEntries(fields.filter((field) => field in record).map((field) => [field, record[field]]));
+      const prose = record === value ? Object.fromEntries(Object.entries(record).filter(([field]) => !fields.includes(field))) : value;
+      return [`${section}: ${name}`, [Object.keys(judged).length > 0 ? JSON.stringify(judged) : "", JSON.stringify(prose) ?? ""]];
+    });
   }));
 }
+const licenses = (text) => {
+  const entries = licenseEntries(text);
+  return entries && new Map([...entries].map(([entry, [judged]]) => [entry, judged]));
+};
+const licenseProse = (text) => licenseEntries(text) ?? new Map();
 
 const changed = (before, after) => [...after].filter(([k, v]) => before.get(k) !== v);
 const licensesOpened = (text) => linesOf(text).filter((line) => /\bfile\(\s*"[^"]*third-party-licenses\.json"\s*\)/.test(line)).map((line) => line.trim());
@@ -287,6 +314,10 @@ export const DATA_RULES = [
   { file: /^gradle\/third-party-licenses\.json$/, read: licenses, approval: "item",
     loosens: (before, after) => (after ? changed(before ?? new Map(), after).map(([k, v]) => ({ why: `adds or changes ${k}`, item: v ? `${k} = ${v}` : k }))
       : ["can no longer be read, as it is gone or is not JSON"]) },
+  // Prose alone, in an entry the rule judges as before: no item for the operator, though the reviewer reads it.
+  { file: /^gradle\/third-party-licenses\.json$/, read: licenseProse,
+    loosens: (before, after) => [...after].filter(([k, [judged, prose]]) => before.has(k) && before.get(k)[0] === judged && before.get(k)[1] !== prose)
+      .map(([k]) => `rewords ${k}`) },
   // The license lists as thirdPartyNotices opens them: a line that opens them no more could leave them unread.
   { file: /^gradle\/third-party-notices\.gradle\.kts$/, read: licensesOpened, approval: "item",
     loosens: (before, after) => added(after, before).map((line) => ({ why: `no longer opens the license lists by this line: ${line}`, item: line })) },

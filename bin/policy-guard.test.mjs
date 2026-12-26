@@ -1265,6 +1265,10 @@ test("an agent cannot approve a change to the rules or a ticket's loosenings its
       `script -qt 0 /dev/null node bin/land.mjs approve ${target}`, `script -qT 0 /dev/null node bin/land.mjs approve ${target}`,
       `script -t0 /dev/null node bin/land.mjs approve ${target}`, `script -q -t 0 /dev/null node bin/land.mjs approve ${target}`,
       `script -q -- /dev/null node bin/land.mjs approve ${target}`,
+      // A group's first t takes the rest of it as the value: -tt, -t0t and their like hold theirs and take no next word.
+      `script -tt /dev/null node bin/land.mjs approve ${target}`, `script -qtt /dev/null node bin/land.mjs approve ${target}`,
+      `script -tt /dev/null nice -n 5 node bin/land.mjs approve ${target}`, `script -t0t /dev/null node bin/land.mjs approve ${target}`,
+      `script -qt0t /dev/null node bin/land.mjs approve ${target}`,
       `script -aq log.txt env node bin/land.mjs approve ${target}`, `script -q -c "node bin/land.mjs approve ${target}" /dev/null`,
       `script --command="node bin/land.mjs approve ${target}" /dev/null`, `unbuffer node bin/land.mjs approve ${target}`,
       `unbuffer -p node bin/land.mjs approve ${target}`, `expect -c "spawn node bin/land.mjs approve ${target}; interact"`,

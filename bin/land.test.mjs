@@ -103,7 +103,7 @@ const asking = (...lines) => "h2. What to build\n\nThe guard lets git fetch thro
 const TOP_AUTOMERGE = "renovate.json5: top level: automerge: true";
 const NARROW_AUTOMERGE = 'renovate.json5: packageRules {"matchPackageNames":["x"]}: automerge: true';
 Object.assign(TICKETS, { "JF-20": asking(TOP_AUTOMERGE), "JF-21": TICKETS["JF-7"], "JF-22": asking(NARROW_AUTOMERGE),
-  "JF-23": asking(NARROW_AUTOMERGE), "JF-24": asking("gradle/third-party-licenses.json: jars: a.jar = {}"), "JF-25": TICKETS["JF-7"],
+  "JF-23": asking(NARROW_AUTOMERGE), "JF-24": asking("gradle/third-party-licenses.json: jars: a.jar"), "JF-25": TICKETS["JF-7"],
   "JF-26": asking(TOP_AUTOMERGE), "JF-27": asking(TOP_AUTOMERGE), "JF-28": "h2. Loosenings to approve\n\nNone yet.", "JF-29": asking(TOP_AUTOMERGE),
   "JF-30": asking(TOP_AUTOMERGE, "test/CapabilityRulesTest.java: onlyFrozenHoldersSpawnOsProcesses") });
 // What Jira says of a ticket's past, where it is more than having been filed long ago.
@@ -1870,7 +1870,7 @@ test("a loosening on the operator's list that equals no item they approved stops
       ["one for a narrow rule approved", "JF-22", true, AUTOMERGE, [TOP_AUTOMERGE], [TOP_AUTOMERGE]],
       ["one approved for two the same", "JF-23", true, twice, [NARROW_AUTOMERGE], [NARROW_AUTOMERGE, NARROW_AUTOMERGE]],
       ["one of two entries approved", "JF-24", true, { "gradle/third-party-licenses.json": JSON.stringify({ jars: { "a.jar": {}, "b.jar": {} } }) },
-        ["gradle/third-party-licenses.json: jars: b.jar = {}"], ["gradle/third-party-licenses.json: jars: a.jar = {}", "gradle/third-party-licenses.json: jars: b.jar = {}"]],
+        ["gradle/third-party-licenses.json: jars: b.jar"], ["gradle/third-party-licenses.json: jars: a.jar", "gradle/third-party-licenses.json: jars: b.jar"]],
       ["one no item names", "JF-25", false, { "test/ArchitectureTest.java": set('"A.a", OTHERS') }, [`${unread}, which no item can name`], [unread]]]) {
       await t.test(name, () => inTicket(key, async ({ main, tree, branch, git, commit, land, calls, head, landed, env, go }) => {
         commit(main, "chore: the gate", { "test/ArchitectureTest.java": set('"A.a"') });
