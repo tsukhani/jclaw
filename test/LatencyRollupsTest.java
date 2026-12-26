@@ -11,6 +11,7 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.LatencyMetricRecorder;
 import services.LatencyRollups;
 import services.LatencyRowsCache;
 import services.Tx;
@@ -137,6 +138,35 @@ class LatencyRollupsTest extends FunctionalTest {
         rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
 
         assertEquals(3L, total(since).get("count").getAsLong());
+    }
+
+    @Test
+    void aClockSetForwardAndBackNeitherServesNorRebuildsTheHourUnderWay() {
+        var since = hour.minus(1, ChronoUnit.HOURS);
+        seed("7", "verifyweb", "total", hour.plus(10, ChronoUnit.MINUTES), 10);
+        seed("7", "verifyweb", "total", hour.plus(70, ChronoUnit.MINUTES), 20);
+        assertEquals(2, rollUpAt(hour.plus(3, ChronoUnit.HOURS).plus(30, ChronoUnit.MINUTES)), "rolled up hours ahead of time");
+
+        // The clock is back in this hour: a sample saved now falls in an hour the rollup already holds.
+        seed("7", "verifyweb", "total", hour.plus(20, ChronoUnit.MINUTES), 30);
+        assertEquals(3L, total(since).get("count").getAsLong(), "this hour is read from its samples");
+        assertEquals(0, rollUpAt(hour.plus(30, ChronoUnit.MINUTES)), "nor is it rebuilt before it ends");
+        assertEquals(3L, total(since).get("count").getAsLong());
+    }
+
+    @Test
+    void aLoadTestsAgentsAreLeftOutOfTheRollup() {
+        seed("7", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 10);
+        seed("8", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 20);
+        LatencyMetricRecorder.excludeAgents(List.of("8"));
+        try {
+            rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
+        } finally {
+            LatencyMetricRecorder.excludeAgents(List.of());
+        }
+
+        assertEquals(List.of("7"), Tx.run(() -> JPA.em().createQuery("SELECT r.agentId FROM LatencyRollup r", String.class)
+                .getResultList()));
     }
 
     @Test

@@ -54,7 +54,9 @@ public final class LatencyRollups {
     public static Window read(Instant since, @Nullable String agentId, Predicate<@Nullable String> counted) {
         var into = new Into(new TreeSet<>(), new LatencyStats.Segments(), counted);
         var wholeHours = ceilHour(since);
-        var rolledUpTo = rolledUpTo();
+        var rolled = rolledUpTo();
+        // Never the hour under way, which a clock set forward and back again could have rolled up early.
+        var rolledUpTo = rolled == null ? null : earlier(rolled, AppClock.now().truncatedTo(ChronoUnit.HOURS));
         if (rolledUpTo == null || !rolledUpTo.isAfter(wholeHours)) {
             samples(since, null, agentId, into);
         } else {
@@ -79,7 +81,7 @@ public final class LatencyRollups {
         var rolledUpTo = Tx.inOwnTransaction(LatencyRollups::rolledUpTo);
         int hours = 0;
         if (seen != null && rolledUpTo != null) {
-            hours += Tx.inOwnTransaction(() -> rebuildLate(seen[0], newest, rolledUpTo));
+            hours += Tx.inOwnTransaction(() -> rebuildLate(seen[0], newest, earlier(rolledUpTo, end)));
         }
         var from = Tx.inOwnTransaction(() -> firstSampleHour(rolledUpTo));
         while (from != null && from.isBefore(end)) {
@@ -203,11 +205,13 @@ public final class LatencyRollups {
         return hours.size();
     }
 
+    /** Samples by group, a load test's agents left out: its teardown deletes them, and a row written after it would stay. */
     private static Map<String, Group> groups(List<Object[]> samples) {
         var groups = new HashMap<String, Group>();
         for (var r : samples) {
-            var hour = ((Instant) r[4]).truncatedTo(ChronoUnit.HOURS);
             var agentId = (String) r[0];
+            if (LatencyMetricRecorder.isExcluded(agentId)) continue;
+            var hour = ((Instant) r[4]).truncatedTo(ChronoUnit.HOURS);
             var channel = (String) r[1];
             var segment = (String) r[2];
             groups.computeIfAbsent(LatencyRollup.keyOf(hour, agentId, channel, segment),
