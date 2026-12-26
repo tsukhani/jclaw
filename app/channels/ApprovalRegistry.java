@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,8 +51,8 @@ final class ApprovalRegistry<D, O> {
     /**
      * The live channel prompt behind a pending approval — the seam a channel fills
      * so the registry can retire the message without knowing its transport. Telegram
-     * leaves the message untouched on resolve (its callback dispatcher edits it
-     * separately) and edits it on expire; Slack swaps to a static confirmation on
+     * leaves the message untouched on resolve (its callback dispatcher deletes or edits
+     * it separately) and edits it on expire; Slack swaps to a static confirmation on
      * both.
      */
     interface LivePrompt {
@@ -60,6 +61,11 @@ final class ApprovalRegistry<D, O> {
 
         /** Called once, on timeout/shutdown expiry. */
         void onExpired();
+
+        /** The ids of the messages the prompt took before the one with its buttons, in order. */
+        default List<String> earlierMessageIds() {
+            return List.of();
+        }
 
         /** No live message — used for test-registered entries. */
         LivePrompt NONE = new LivePrompt() {
@@ -86,11 +92,14 @@ final class ApprovalRegistry<D, O> {
      * @param resolved    whether this tap completed the pending future
      * @param outcome     the resolved outcome when {@code resolved}; empty otherwise
      * @param userMessage short status for the channel's callback ack
-     * @param messageText what the tapped message becomes when {@code resolved}; {@code userMessage} otherwise
+     * @param messageText what the tapped message becomes when {@code resolved}, unless it is deleted;
+     *                    {@code userMessage} otherwise
+     * @param earlierMessageIds {@link LivePrompt#earlierMessageIds} when {@code resolved}; empty otherwise
      */
-    record Resolution<T>(boolean resolved, Optional<T> outcome, String userMessage, String messageText) {
+    record Resolution<T>(boolean resolved, Optional<T> outcome, String userMessage, String messageText,
+                         List<String> earlierMessageIds) {
         Resolution(boolean resolved, Optional<T> outcome, String userMessage) {
-            this(resolved, outcome, userMessage, userMessage);
+            this(resolved, outcome, userMessage, userMessage, List.of());
         }
     }
 
@@ -203,9 +212,10 @@ final class ApprovalRegistry<D, O> {
             EventLogger.info(LOG_CATEGORY, null, channelName,
                     "Approval %s resolved as %s by user %s".formatted(approvalId, outcome, fromId));
             var answers = p.answers();
+            var earlier = p.prompt().earlierMessageIds();
             return denied
-                    ? new Resolution<>(true, Optional.of(outcome), answers.deniedAck(), answers.deniedMessage())
-                    : new Resolution<>(true, Optional.of(outcome), answers.approvedAck(), answers.approvedMessage());
+                    ? new Resolution<>(true, Optional.of(outcome), answers.deniedAck(), answers.deniedMessage(), earlier)
+                    : new Resolution<>(true, Optional.of(outcome), answers.approvedAck(), answers.approvedMessage(), earlier);
         }
         return new Resolution<>(false, Optional.empty(), NOT_PENDING);
     }

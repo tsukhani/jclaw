@@ -285,6 +285,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             mock.enqueueResponse("sendMessage", 400, PARSE_ERROR_400.replace("\n", ""));
             var result = TelegramChannel.forToken(token).trySend("12345", "<b>broken");
             assertTrue(result.ok(), "plain-text fallback must succeed → SendResult.OK");
+            assertEquals(1, result.messageIds().size(), "a caller can delete what it sent: " + result);
             assertEquals(2, mock.countRequests("sendMessage"),
                     "exactly two sends: rejected HTML, then plain-text retry");
             var sends = mock.requests().stream()

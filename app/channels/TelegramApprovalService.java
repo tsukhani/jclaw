@@ -7,6 +7,7 @@ import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKe
 import services.EventLogger;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -108,8 +109,11 @@ public final class TelegramApprovalService {
         }
         var channel = TelegramChannel.forToken(botToken);
         int last = parts.size() - 1;
+        var earlier = new ArrayList<String>();
         for (int i = 0; i < last; i++) {
-            if (!channel.trySend(chatId, parts.get(i)).ok()) {
+            var sent = channel.trySend(chatId, parts.get(i));
+            earlier.addAll(sent.messageIds());
+            if (!sent.ok()) {
                 EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
                         "Approval prompt part %d of %d failed to send to chat %s; no buttons shown, resolving as EXPIRED"
                                 .formatted(i + 1, parts.size(), chatId));
@@ -120,7 +124,8 @@ public final class TelegramApprovalService {
         var approvalId = ApprovalRegistry.newId();
         var keyboard = keyboard(approvalId, allowScopes);
         if (askWithButtons(botToken, chatId, approvalId, authorizedUserId, future, "⏲ Approval request expired.",
-                ApprovalRegistry.Answers.APPROVAL, () -> channel.sendMessageWithKeyboard(chatId, parts.get(last), keyboard))) {
+                ApprovalRegistry.Answers.APPROVAL, List.copyOf(earlier),
+                () -> channel.sendMessageWithKeyboard(chatId, parts.get(last), keyboard))) {
             EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Approval %s requested in chat %s".formatted(approvalId, chatId));
         } else {
@@ -136,22 +141,27 @@ public final class TelegramApprovalService {
      * entry is pending before the send (JF-1402): the user can tap the buttons as soon as Telegram delivers them, before
      * the send returns here. A send that fails expires the entry, so {@code future} completes as
      * {@link Outcome#EXPIRED} and a later tap finds nothing pending. An entry that expires once sent has its message
-     * edited to {@code expired}; the callback dispatcher edits a tapped one.
+     * edited to {@code expired}; the callback dispatcher deletes or edits a tapped one.
      *
+     * @param earlier the ids of the messages the prompt took before this one
      * @return whether the message was sent
      */
     @SuppressWarnings("java:S107") // the prompt's chat and id, who answers it, how it ends, and how it is sent
     private static boolean askWithButtons(String botToken, String chatId, String approvalId, String userId,
                                           CompletableFuture<Outcome> future, String expired,
-                                          ApprovalRegistry.Answers answers, Supplier<@Nullable Integer> send) {
+                                          ApprovalRegistry.Answers answers, List<String> earlier,
+                                          Supplier<@Nullable Integer> send) {
         var sentId = new AtomicReference<@Nullable Integer>();
         REGISTRY.register(approvalId, userId, future, new ApprovalRegistry.LivePrompt() {
             @Override public void onResolved(boolean denied) {
-                // The callback dispatcher edits the tapped message to the answer's messageText.
+                // The callback dispatcher retires the tapped message, once it has acknowledged the tap.
             }
             @Override public void onExpired() {
                 var messageId = sentId.get();
                 if (messageId != null) TelegramChannel.editMessageText(botToken, chatId, messageId, expired, null);
+            }
+            @Override public List<String> earlierMessageIds() {
+                return earlier;
             }
         }, answers);
         var messageId = send.get();
@@ -166,8 +176,8 @@ public final class TelegramApprovalService {
     /**
      * Ask {@code askerId} a yes/no question in {@code chatId} and its forum topic {@code threadId} (JF-1398): one
      * message, {@code html}, with Yes and No buttons that only the asker's tap resolves, through the same registry and
-     * callbacks as an approval. The tapped message keeps the question and adds the answer; one that expires says no
-     * one answered. Resolves as {@link Outcome#EXPIRED} at once when {@code html} is over
+     * callbacks as an approval. The tapped message is deleted in a private chat, and elsewhere keeps the question and
+     * adds the answer; one that expires says no one answered. Resolves as {@link Outcome#EXPIRED} at once when {@code html} is over
      * {@link #CONFIRMATION_MAX_CHARS} or the message did not send.
      *
      * @param threadId the forum topic to ask in, or null outside one
@@ -192,7 +202,7 @@ public final class TelegramApprovalService {
         var approvalId = ApprovalRegistry.newId();
         var keyboard = confirmationKeyboard(approvalId);
         if (askWithButtons(botToken, chatId, approvalId, askerId, future, html + UNANSWERED,
-                new ApprovalRegistry.Answers("Confirmed.", html + CONFIRMED, "Declined.", html + DECLINED),
+                new ApprovalRegistry.Answers("Confirmed.", html + CONFIRMED, "Declined.", html + DECLINED), List.of(),
                 () -> TelegramChannel.forToken(botToken).sendMessageWithKeyboard(chatId, html, keyboard, null, threadId))) {
             EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Confirmation %s asked of user %s in chat %s".formatted(approvalId, askerId, chatId));
@@ -236,7 +246,7 @@ public final class TelegramApprovalService {
      */
     public static Resolution resolve(String approvalId, TelegramApprovalCallback.Decision decision, String fromId) {
         var r = REGISTRY.resolve(approvalId, decision, fromId);
-        return new Resolution(r.resolved(), r.outcome(), r.userMessage(), r.messageText());
+        return new Resolution(r.resolved(), r.outcome(), r.userMessage(), r.messageText(), r.earlierMessageIds());
     }
 
     /**
@@ -338,7 +348,9 @@ public final class TelegramApprovalService {
      * @param outcome    the resolved outcome when {@code resolved}; empty
      *                   otherwise
      * @param userMessage short message for {@code answerCallbackQuery}
-     * @param messageText what the tapped message becomes when {@code resolved}
+     * @param messageText what the tapped message becomes when {@code resolved}, unless it is deleted
+     * @param earlierMessageIds the ids of the messages the prompt took before the tapped one
      */
-    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage, String messageText) {}
+    public record Resolution(boolean resolved, Optional<Outcome> outcome, String userMessage, String messageText,
+                             List<String> earlierMessageIds) {}
 }

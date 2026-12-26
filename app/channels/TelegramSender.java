@@ -280,6 +280,11 @@ class TelegramSender {
         return adminSender.deleteMessage(chatId, messageId);
     }
 
+    /** Delete {@code messageIds} from {@code chatId} in one call. */
+    public boolean deleteMessages(String chatId, List<Integer> messageIds) {
+        return adminSender.deleteMessages(chatId, messageIds);
+    }
+
     /** JCLAW-387 (C1): send a native Telegram poll to {@code chatId}. */
     public boolean sendPoll(@Nullable String chatId, @Nullable String question,
                             @Nullable List<String> options, @Nullable Boolean isAnonymous,

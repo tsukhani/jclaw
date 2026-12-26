@@ -29,7 +29,7 @@ import java.util.function.Consumer;
  * <ul>
  *   <li>{@code Message}-returning methods ({@code sendMessage},
  *       {@code editMessageText}, {@code sendPhoto}) → minimal valid Message.
- *   <li>{@code Boolean}-returning methods ({@code deleteMessage},
+ *   <li>{@code Boolean}-returning methods ({@code deleteMessage}, {@code deleteMessages},
  *       {@code sendChatAction}) → {@code {ok:true,result:true}}.
  *   <li>Anything else → {@code {ok:true,result:true}}.
  * </ul>
@@ -188,6 +188,7 @@ public final class MockTelegramServer implements AutoCloseable {
         // and our test assertions use camelCase.
         String m = methodName.toLowerCase();
         if (m.equals("deletemessage")
+                || m.equals("deletemessages")
                 || m.equals("sendchataction")
                 || m.equals("setwebhook")
                 || m.equals("deletewebhook")

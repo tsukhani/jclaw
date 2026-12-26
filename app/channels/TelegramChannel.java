@@ -223,6 +223,11 @@ public class TelegramChannel implements Channel {
         return forToken(botToken).sender.deleteMessage(chatId, messageId);
     }
 
+    /** Delete {@code messageIds} from {@code chatId} in one call. Returns false (logged) on any API failure. */
+    public static boolean deleteMessages(String botToken, String chatId, List<Integer> messageIds) {
+        return forToken(botToken).sender.deleteMessages(chatId, messageIds);
+    }
+
     /**
      * JCLAW-387 (A3): send {@code text} as a reply to {@code replyToMessageId},
      * natively quoting the {@code quote} excerpt of the replied-to message via

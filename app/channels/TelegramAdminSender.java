@@ -10,6 +10,7 @@ import org.telegram.telegrambots.meta.api.methods.send.SendChatAction;
 import org.telegram.telegrambots.meta.api.methods.updates.DeleteWebhook;
 import org.telegram.telegrambots.meta.api.methods.updates.SetWebhook;
 import org.telegram.telegrambots.meta.api.methods.updatingmessages.DeleteMessage;
+import org.telegram.telegrambots.meta.api.methods.updatingmessages.DeleteMessages;
 import org.telegram.telegrambots.meta.api.objects.commands.BotCommand;
 import org.telegram.telegrambots.meta.api.objects.polls.input.InputPollOption;
 import org.telegram.telegrambots.meta.api.objects.reactions.ReactionType;
@@ -152,6 +153,18 @@ final class TelegramAdminSender {
         } catch (TelegramApiException e) {
             EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
                     "deleteMessage failed: %s".formatted(e.getMessage()));
+            return false;
+        }
+    }
+
+    /** Delete {@code messageIds} from {@code chatId} in one call. Returns false (logged) on any API failure. */
+    boolean deleteMessages(String chatId, List<Integer> messageIds) {
+        try {
+            ctx.client().execute(DeleteMessages.builder().chatId(chatId).messageIds(messageIds).build());
+            return true;
+        } catch (TelegramApiException e) {
+            EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
+                    "deleteMessages failed: %s".formatted(e.getMessage()));
             return false;
         }
     }

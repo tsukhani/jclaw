@@ -419,10 +419,10 @@ final class TelegramMessageSender {
     SendResult trySend(String peerId, String text,
                        @Nullable ReplyParameters replyParams, @Nullable Integer messageThreadId) {
         try {
-            executeTextSend(peerId, text, replyParams, messageThreadId, "HTML");
+            var sent = executeTextSend(peerId, text, replyParams, messageThreadId, "HTML");
             EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Message sent to chat %s".formatted(peerId));
-            return SendResult.OK;
+            return sent;
         } catch (TelegramApiRequestException e) {
             var params = e.getParameters();
             if (params != null && params.getRetryAfter() != null && params.getRetryAfter() > 0) {
@@ -459,8 +459,10 @@ final class TelegramMessageSender {
      * {@code "HTML"}) sets it. Link-preview suppression and the reply/topic params
      * ride along uniformly so the plain-text fallback retry is otherwise identical
      * to the rejected HTML send. Throws on any API failure for the caller to map.
+     *
+     * @return a success carrying the message's id
      */
-    private void executeTextSend(String peerId, String text, @Nullable ReplyParameters replyParams,
+    private SendResult executeTextSend(String peerId, String text, @Nullable ReplyParameters replyParams,
                                  @Nullable Integer messageThreadId,
                                  @Nullable String parseMode) throws TelegramApiException {
         var builder = SendMessage.builder()
@@ -474,12 +476,14 @@ final class TelegramMessageSender {
         var sent = ctx.client().execute(builder.build());
         // JCLAW-383: remember the id so notify=own recognizes a later group
         // reaction on this message as a reaction on a bot message.
-        if (sent != null) ctx.recordSent(peerId, sent.getMessageId());
+        if (sent == null) return SendResult.OK;
+        ctx.recordSent(peerId, sent.getMessageId());
+        return SendResult.sent(List.of(String.valueOf(sent.getMessageId())));
     }
 
     /**
      * JCLAW-359: plain-text fallback after an HTML parse rejection. Re-sends the
-     * same text with no {@code parse_mode}; returns {@link SendResult#OK} when the
+     * same text with no {@code parse_mode}; returns a success when the
      * retry lands, {@link SendResult#FAILED} otherwise (never recurses — a parse
      * error is impossible without {@code parse_mode}).
      */
@@ -487,10 +491,10 @@ final class TelegramMessageSender {
                                       @Nullable ReplyParameters replyParams,
                                       @Nullable Integer messageThreadId) {
         try {
-            executeTextSend(peerId, text, replyParams, messageThreadId, null);
+            var sent = executeTextSend(peerId, text, replyParams, messageThreadId, null);
             EventLogger.info(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Plain-text fallback sent to chat %s".formatted(peerId));
-            return SendResult.OK;
+            return sent;
         } catch (TelegramApiException e) {
             EventLogger.warn(LOG_CATEGORY, null, CHANNEL_NAME,
                     "Plain-text fallback also failed: %s".formatted(e.getMessage()));

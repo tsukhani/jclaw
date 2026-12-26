@@ -28,6 +28,7 @@ import tools.ConfirmationRequestTool;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,7 @@ class ConfirmationRequestToolTest extends UnitTest {
 
     private static final String BOT_TOKEN = "confirm-bot-token";
     private static final String OWNER = "777";
+    private static final int PRIVATE_PROMPT_ID = 41;
     private static final String ASKER = "4242";
     private static final String OTHER_MEMBER = "5151";
     private static final String GROUP = "-100500";
@@ -102,6 +104,74 @@ class ConfirmationRequestToolTest extends UnitTest {
 
         assertEquals(YES, answer.get(5, TimeUnit.SECONDS));
         assertEquals(List.of(GROUP_PROMPT + "\n\n✓ Confirmed."), edits());
+        assertEquals(List.of(), deletions(), "the group still sees what was decided");
+    }
+
+    @Test
+    void aYesInAPrivateChatIsAcknowledgedThenTheQuestionIsDeleted() throws Exception {
+        var answer = ask(OWNER, OWNER, null, QUESTION, null);
+        var prompt = awaitPrompt();
+
+        tapInPrivateChat(yes(prompt));
+
+        assertEquals(YES, answer.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("sendmessage", "answercallbackquery", "deletemessages"), methods());
+        assertEquals(List.of("Confirmed."), acks());
+        assertEquals(List.of(OWNER + ":[" + PRIVATE_PROMPT_ID + "]"), deletions());
+    }
+
+    @Test
+    void aNoInAPrivateChatIsAcknowledgedThenTheQuestionIsDeleted() throws Exception {
+        var answer = ask(OWNER, OWNER, null, QUESTION, null);
+        var prompt = awaitPrompt();
+
+        tapInPrivateChat(no(prompt));
+
+        assertEquals("They tapped No: declined. Do not go ahead.", answer.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("sendmessage", "answercallbackquery", "deletemessages"), methods());
+        assertEquals(List.of("Declined."), acks());
+        assertEquals(List.of(OWNER + ":[" + PRIVATE_PROMPT_ID + "]"), deletions());
+    }
+
+    @Test
+    void aPrivateQuestionTelegramWillNotDeleteLosesItsButtonsAndShowsTheAnswer() throws Exception {
+        server.respondWith("deleteMessages", 400,
+                "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: message can't be deleted\"}");
+        var answer = ask(OWNER, OWNER, null, QUESTION, null);
+        var prompt = awaitPrompt();
+
+        tapInPrivateChat(yes(prompt));
+
+        assertEquals(YES, answer.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(prompt.get("text").getAsString() + "\n\n✓ Confirmed."), edits());
+        assertFalse(bodies("editMessageText").getFirst().has("reply_markup"), "an edit without a keyboard drops the buttons");
+    }
+
+    @Test
+    void aPrivateQuestionNoOneAnswersInTimeSaysSoAndIsNotDeleted() throws Exception {
+        ConfigService.set(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "1");
+        var answer = ask(OWNER, OWNER, null, QUESTION, null);
+        var prompt = awaitPrompt();
+        answer.get(10, TimeUnit.SECONDS);
+
+        tapInPrivateChat(yes(prompt));
+
+        assertEquals(List.of(prompt.get("text").getAsString() + "\n\n⏲ No answer in time."), edits());
+        assertEquals(List.of(), deletions(), "a late tap deletes nothing either");
+    }
+
+    /** Telegram calls a small group "group" and a larger one "supergroup". */
+    @Test
+    void aSmallGroupsQuestionStaysWithTheAnswerToo() throws Exception {
+        var answer = ask(GROUP, ASKER, "Ada <Lovelace>", QUESTION, null);
+        var prompt = awaitPrompt();
+
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent,
+                new InboundCallback("cb-group", GROUP, "group", ASKER, 1, yes(prompt)));
+
+        assertEquals(YES, answer.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of(GROUP_PROMPT + "\n\n✓ Confirmed."), edits());
+        assertEquals(List.of(), deletions());
     }
 
     @Test
@@ -317,6 +387,11 @@ class ConfirmationRequestToolTest extends UnitTest {
                 new InboundCallback("cb-" + fromId, GROUP, "supergroup", fromId, 1, data));
     }
 
+    private void tapInPrivateChat(String data) {
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent,
+                new InboundCallback("cb-private", OWNER, "private", OWNER, PRIVATE_PROMPT_ID, data));
+    }
+
     private static String approvalId(JsonObject prompt) {
         return yes(prompt).substring("a:o:".length());
     }
@@ -352,6 +427,17 @@ class ConfirmationRequestToolTest extends UnitTest {
 
     private List<String> edits() {
         return bodies("editMessageText").stream().map(b -> b.get("text").getAsString()).toList();
+    }
+
+    /** What was deleted, as {@code chat:[messages]}. */
+    private List<String> deletions() {
+        return bodies("deleteMessages").stream()
+                .map(b -> b.get("chat_id").getAsString() + ":" + b.get("message_ids")).toList();
+    }
+
+    /** Every Bot API method called, in order. */
+    private List<String> methods() {
+        return server.requests().stream().map(r -> r.method().toLowerCase(Locale.ROOT)).toList();
     }
 
     private List<String> acks() {

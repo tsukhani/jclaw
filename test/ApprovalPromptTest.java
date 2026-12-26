@@ -3,10 +3,12 @@ import agents.DangerousActionGate;
 import agents.DangerousActionGate.Decision;
 import agents.ParallelToolExecutor;
 import agents.ToolRegistry;
+import channels.InboundCallback;
 import channels.SlackApprovalCallback;
 import channels.SlackApprovalService;
 import channels.TelegramApprovalCallback;
 import channels.TelegramApprovalService;
+import channels.TelegramCallbackDispatcher;
 import channels.TelegramChannel;
 import com.google.gson.JsonParser;
 import com.slack.api.model.block.ActionsBlock;
@@ -38,6 +40,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -818,6 +821,48 @@ class ApprovalPromptTest extends UnitTest {
         }
         assertEquals(TelegramApprovalService.Outcome.APPROVED_ONCE,
                 requested.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS));
+    }
+
+    // ── What an answered Telegram prompt leaves in the chat ────────────
+
+    @Test
+    void anAnsweredTelegramPromptLeavesNoneOfItsMessages() throws Exception {
+        for (var answer : List.of(Map.entry("a:o:", Decision.PROCEED), Map.entry("a:d:", Decision.ABORT))) {
+            int before = server.requests().size();
+
+            assertEquals(answer.getValue(), tapAPromptOfThreeMessages(answer.getKey()));
+
+            var after = server.requests().subList(before + 3, server.requests().size());
+            assertEquals(List.of("answercallbackquery", "deletemessages"),
+                    after.stream().map(r -> r.method().toLowerCase(Locale.ROOT)).toList(), "tapped " + answer.getKey());
+            assertEquals("[11,12,13]",
+                    JsonParser.parseString(after.getLast().body()).getAsJsonObject().get("message_ids").toString());
+        }
+    }
+
+    @Test
+    void aTelegramPromptThatCannotBeDeletedKeepsItsArgumentsAndSaysTheAnswerWhereItsButtonsWere() throws Exception {
+        server.respondWith("deleteMessages", 400, TELEGRAM_REFUSED_IT);
+
+        assertEquals(Decision.PROCEED, tapAPromptOfThreeMessages("a:o:"));
+
+        var edits = server.requests().stream().filter(r -> r.method().equalsIgnoreCase("editMessageText"))
+                .map(r -> JsonParser.parseString(r.body()).getAsJsonObject()).toList();
+        assertEquals(List.of("13:Approved."),
+                edits.stream().map(e -> e.get("message_id").getAsInt() + ":" + e.get("text").getAsString()).toList());
+    }
+
+    /** Asks for a call whose arguments take messages 11, 12 and 13, taps {@code button} on the last, and gives the verdict. */
+    private Decision tapAPromptOfThreeMessages(String button) throws Exception {
+        for (int id = 11; id <= 13; id++) {
+            server.enqueueResponse("sendMessage", 200, TELEGRAM_TOOK_IT.replace("\"message_id\":1,", "\"message_id\":" + id + ","));
+        }
+        var agent = telegramAgent();
+        var convId = conversation(agent, "telegram", TG_USER);
+        var verdict = async(() -> DangerousActionGate.guard(agent, convId, DANGEROUS_TOOL, numbered(TG_FIRST + TG_LATER + 1000)));
+        var tap = new InboundCallback("cb", TG_USER, "private", TG_USER, 13, button + awaitTelegramApprovalId());
+        TelegramCallbackDispatcher.dispatch(BOT_TOKEN, agent, tap);
+        return verdict.get(5, TimeUnit.SECONDS);
     }
 
     @Test

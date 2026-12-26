@@ -9,6 +9,8 @@ import services.ModelOverrideResolver;
 import services.Tx;
 import slash.Commands;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -130,8 +132,9 @@ public final class TelegramCallbackDispatcher {
      * Gating on the bound user happens inside
      * {@link TelegramApprovalService#resolve}; a tap from the wrong user is
      * rejected with an alert and the pending request stays open. On a
-     * successful resolution the originating message's keyboard is replaced
-     * with a plain confirmation so it can't be tapped twice.
+     * successful resolution in a private chat the prompt is deleted (JF-1552);
+     * in a group, where others see what was decided, or when Telegram refuses
+     * the deletion, its keyboard is replaced with the answer.
      */
     private static void handleApproval(String botToken, InboundCallback cb,
                                        TelegramApprovalCallback.Payload payload) {
@@ -144,8 +147,19 @@ public final class TelegramCallbackDispatcher {
         }
         TelegramChannel.answerCallbackQuery(botToken, cb.callbackId(),
                 resolution.userMessage(), false);
-        TelegramChannel.editMessageText(botToken, cb.chatId(), cb.messageId(),
-                resolution.messageText(), null);
+        if (!deletePrivatePrompt(botToken, cb, resolution.earlierMessageIds())) {
+            TelegramChannel.editMessageText(botToken, cb.chatId(), cb.messageId(),
+                    resolution.messageText(), null);
+        }
+    }
+
+    /** One call for the whole prompt, so a refusal cannot leave some of its messages behind with no answer. */
+    private static boolean deletePrivatePrompt(String botToken, InboundCallback cb, List<String> earlierMessageIds) {
+        if (!"private".equals(cb.chatType()) || cb.chatId() == null || cb.messageId() == null) return false;
+        var prompt = new ArrayList<Integer>();
+        for (var id : earlierMessageIds) prompt.add(Integer.valueOf(id));
+        prompt.add(cb.messageId());
+        return TelegramChannel.deleteMessages(botToken, cb.chatId(), prompt);
     }
 
     // ── Handlers ───────────────────────────────────────────────────────
