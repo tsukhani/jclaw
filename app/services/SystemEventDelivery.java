@@ -6,6 +6,7 @@ import channels.SlackWebApi;
 import channels.TelegramChannel;
 import channels.WhatsAppChannelFactory;
 import io.opentelemetry.context.Context;
+import mcp.McpElicitations;
 import models.Agent;
 import models.ChannelType;
 import models.SlackBinding;
@@ -392,17 +393,31 @@ public final class SystemEventDelivery {
     private static Result restartResult(SystemEvent event, Instant now) {
         var file = RestartService.statusFile();
         var read = RestartNarrator.readProgress(file, now.getEpochSecond());
+        var startedAt = RestartNarrator.startedAt(file);
         // A record from before the hand-off is an earlier restart's; a dev-mode restart writes none.
-        if (read.isEmpty() || RestartNarrator.startedAt(file) < event.occurredAt().getEpochSecond()) {
+        if (read.isEmpty() || startedAt < event.occurredAt().getEpochSecond()) {
             return unrecorded();
         }
         var progress = read.get();
         return switch (progress.state()) {
-            case "done" -> new Result(Outcome.SUCCEEDED, "The restart succeeded.");
+            case "done" -> new Result(Outcome.SUCCEEDED,
+                    restartSucceeded(event, startedAt, progress.finishedAt()));
             case "failed" -> new Result(Outcome.FAILED, progress.failure().isBlank()
                     ? "The restart failed." : "The restart failed: " + sentence(progress.failure()));
             default -> new Result(Outcome.PENDING, "");
         };
+    }
+
+    /**
+     * Gives the whole time, since the stop a notice names comes only once the open requests have ended (JF-1553). A
+     * restart that began after that stop is a later one, run because the first failed, and its time is not this one's.
+     * A hard stop records no stop, so whose time it is cannot be told; the notice then counts from the hand-off anyway.
+     */
+    private static String restartSucceeded(SystemEvent event, long startedAt, long finishedAt) {
+        return finishedAt > startedAt && startedAt <= event.wentDownAt().getEpochSecond()
+                ? "The restart took %s in all and succeeded."
+                        .formatted(McpElicitations.spoken(Duration.ofSeconds(finishedAt - startedAt)))
+                : "The restart succeeded.";
     }
 
     private static Result upgradeResult(SystemEvent event) {

@@ -88,7 +88,7 @@ class RestartNoticeBootTest extends FunctionalTest {
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
                 + local(before) + " and was back at " + local(JVM_START) + " (Asia/Kuala_Lumpur). The restart "
-                + "succeeded."), contents(conversationId));
+                + "took 1 second in all and succeeded."), contents(conversationId));
         var event = SystemEvents.allForTest().getFirst();
         assertEquals(JVM_START, event.deliveredAt());
         assertEquals(List.of(), SystemEvents.claim(Instant.MAX, JVM_START.toEpochMilli() + 1),

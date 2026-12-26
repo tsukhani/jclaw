@@ -43,6 +43,7 @@ import services.Tx;
 import services.UpgradeService;
 import services.database.DatabaseService;
 import utils.AppClock;
+import utils.RestartNarrator;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -78,7 +79,7 @@ class SystemEventDeliveryTest extends UnitTest {
     private static final Instant STOPPED = HANDED_OFF.plusSeconds(2);
     private static final Instant BACK = HANDED_OFF.plusSeconds(30);
     private static final ZoneId KUALA_LUMPUR = ZoneId.of("Asia/Kuala_Lumpur");
-    private static final String SUCCEEDED = "The restart succeeded.";
+    private static final String SUCCEEDED = "The restart took 30 seconds in all and succeeded.";
 
     private record Sent(String chatId, String text) {}
 
@@ -154,10 +155,10 @@ class SystemEventDeliveryTest extends UnitTest {
         var succeeded = new Result(Outcome.SUCCEEDED, SUCCEEDED);
 
         assertEquals("JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.",
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.",
                 SystemEventDelivery.notice(restart, succeeded, BACK, KUALA_LUMPUR, true));
         assertEquals("JClaw is back after the restart agent main asked for. It went down at 08:00:02 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.",
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.",
                 SystemEventDelivery.notice(restart, succeeded, BACK, KUALA_LUMPUR, false));
     }
 
@@ -200,10 +201,51 @@ class SystemEventDeliveryTest extends UnitTest {
         writeRestartStatus(HANDED_OFF, "running", "");
         assertEquals(new Result(Outcome.PENDING, ""), SystemEventDelivery.resultOf(restart, BACK));
         writeRestartStatus(HANDED_OFF.plusSeconds(2), "done", "");
-        assertEquals(new Result(Outcome.SUCCEEDED, SUCCEEDED), SystemEventDelivery.resultOf(restart, BACK));
+        assertEquals(new Result(Outcome.SUCCEEDED, "The restart succeeded."), SystemEventDelivery.resultOf(restart, BACK));
         writeRestartStatus(HANDED_OFF.plusSeconds(2), "failed", "JClaw did not answer within 120 s");
         assertEquals(new Result(Outcome.FAILED, "The restart failed: JClaw did not answer within 120 s."),
                 SystemEventDelivery.resultOf(restart, BACK));
+    }
+
+    @Test
+    void aRestartsTimeIsTheOneItsProgressReportAddsUpTo() throws IOException {
+        var start = HANDED_OFF.getEpochSecond();
+        write(RestartService.statusFile(), """
+                {"startedAt":%d,"state":"done","reason":"","finishedAt":%d,"phases":[
+                {"id":"stop","label":"Stopping JClaw","start":%d,"end":%d},
+                {"id":"start","label":"Starting JClaw","start":%d,"end":%d}]}""".formatted(
+                start, start + 15, start, start + 9, start + 9, start + 15));
+
+        var report = RestartNarrator.readProgress(RestartService.statusFile(), start + 60).orElseThrow();
+        assertEquals(List.of(9L, 6L), report.steps().stream().map(RestartNarrator.Step::seconds).toList());
+        assertEquals(new Result(Outcome.SUCCEEDED, "The restart took 15 seconds in all and succeeded."),
+                SystemEventDelivery.resultOf(event(Kind.RESTART), BACK));
+    }
+
+    @Test
+    void aRestartWhoseRecordGivesNoTimeOnlySaysItSucceeded() throws IOException {
+        var restart = event(Kind.RESTART);
+        var start = HANDED_OFF.getEpochSecond();
+        var sentences = new LinkedHashMap<Long, String>();
+        for (var finishedAt : List.of(0L, start - 1, start, start + 1)) {
+            write(RestartService.statusFile(), """
+                    {"startedAt":%d,"state":"done","reason":"","finishedAt":%d,"phases":[]}""".formatted(start, finishedAt));
+            sentences.put(finishedAt, SystemEventDelivery.resultOf(restart, BACK).text());
+        }
+
+        assertEquals(Map.of(0L, "The restart succeeded.", start - 1, "The restart succeeded.",
+                start, "The restart succeeded.", start + 1, "The restart took 1 second in all and succeeded."), sentences);
+    }
+
+    @Test
+    void aRestartThatBeganOnlyOnceJClawWasDownIsAnotherAndItsTimeIsNotGiven() throws IOException {
+        var restart = new SystemEvent("r", Kind.RESTART, HANDED_OFF, "main", 42L, null, STOPPED, null, List.of(),
+                null, null);
+
+        writeRestartStatus(STOPPED, "done", "");
+        assertEquals("The restart took 28 seconds in all and succeeded.", SystemEventDelivery.resultOf(restart, BACK).text());
+        writeRestartStatus(STOPPED.plusSeconds(1), "done", "");
+        assertEquals("The restart succeeded.", SystemEventDelivery.resultOf(restart, BACK).text());
     }
 
     @Test
@@ -469,9 +511,9 @@ class SystemEventDeliveryTest extends UnitTest {
         }
 
         var askerNotice = "JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         var ownerNotice = "JClaw is back after the restart agent " + asking.name + " asked for. It went down at "
-                + "08:00:02 and was back at %s (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:02 and was back at %s (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertEquals(List.of("conversation:" + web.id, "telegram:" + asking.id + ":111"), afterFirstBoot.deliveredTo());
         assertNull(afterFirstBoot.deliveredAt());
         assertEquals(List.of("restart JClaw", askerNotice), contents(web), "the asker is not told again");
@@ -501,7 +543,7 @@ class SystemEventDeliveryTest extends UnitTest {
         AwaitFixture.awaitIdle(asker.id);
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertEquals(1, heldAtDelivery, "the asker's notice alone, since its conversation is the owner's DM");
         assertEquals(List.of(new WhatsAppSent(binding.id, "60123456789@s.whatsapp.net", notice)), whatsAppSent);
         assertEquals(List.of("restart JClaw", notice), contents(asker));
@@ -575,7 +617,7 @@ class SystemEventDeliveryTest extends UnitTest {
         }
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertEquals(List.of(new Sent("111", notice)), sent);
         assertEquals(List.of("xoxb-351-button -> U444: " + notice), slackSent);
         assertEquals(List.of("hello?"), contents(guest));
@@ -655,7 +697,7 @@ class SystemEventDeliveryTest extends UnitTest {
         }
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertEquals(1, publishedWhileSending.size(), "system.back went out before the direct message was sent");
         assertEquals(notice, publishedWhileSending.getFirst().get("notice"));
         assertEquals(publishedWhileSending.getFirst(), servedWhileSending, "a tab connecting meanwhile is served it");
@@ -808,7 +850,7 @@ class SystemEventDeliveryTest extends UnitTest {
         AwaitFixture.awaitIdle(web.id);
 
         assertEquals(List.of("restart JClaw", "JClaw is back after the restart you asked for. It went down at "
-                + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). The restart succeeded."), contents(web));
+                + "08:00:00 and was back at 08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded."), contents(web));
     }
 
     @Test
@@ -890,7 +932,7 @@ class SystemEventDeliveryTest extends UnitTest {
         awaitEnded(noticeThread.get());
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertEquals(List.of(), whileSending.deliveredTo(), "nobody is marked told before their send ends");
         assertNull(whileSending.deliveredAt());
         assertEquals(List.of("xoxb-351-blocked -> U444: " + notice), slackSent);
@@ -929,7 +971,7 @@ class SystemEventDeliveryTest extends UnitTest {
         }
 
         var notice = "JClaw is back after the restart you asked for. It went down at 08:00:00 and was back at "
-                + "08:00:30 (Asia/Kuala_Lumpur). The restart succeeded.";
+                + "08:00:30 (Asia/Kuala_Lumpur). The restart took 30 seconds in all and succeeded.";
         assertTrue(heldWhileSending, "the asker is held while its notice is sent");
         assertFalse(ConversationQueue.isBusy(asker.id), "its hold ends once its notice is told");
         assertEquals(List.of(new Sent("111", notice)), sent, "the owner's chat is the asker's, so told once");

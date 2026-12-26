@@ -272,7 +272,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
     // --- JF-354, JF-351: the conversation that asked for the restart is told JClaw is back ---
 
     private static final String BACK = "JClaw is back after the restart you asked for.";
-    private static final String SUCCEEDED = "The restart succeeded.";
+    private static final String SUCCEEDED = "The restart took 42 seconds in all and succeeded.";
     /** When the boot sweep runs in these tests: after the previous process, before anything this one writes. */
     private static final Instant BACK_AT = PREVIOUS_PROCESS.plusMillis(2);
 
@@ -622,7 +622,7 @@ class InboundRecoverySweepTest extends TransactionalUnitTest {
         Files.createDirectories(RestartService.statusFile().getParent());
         Files.writeString(RestartService.statusFile(), """
                 {"startedAt":%d,"state":"%s","finishedAt":%d,"phases":[]}""".formatted(
-                PREVIOUS_PROCESS.getEpochSecond(), state, "done".equals(state) ? BACK_AT.getEpochSecond() : 0));
+                PREVIOUS_PROCESS.getEpochSecond(), state, "done".equals(state) ? PREVIOUS_PROCESS.getEpochSecond() + 42 : 0));
     }
 
     /**

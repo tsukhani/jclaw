@@ -39,9 +39,9 @@ const RESTARTED: SystemBack = {
   downAt: '2030-01-01T00:00:02Z',
   backAt: '2030-01-01T00:00:30Z',
   outcome: 'succeeded',
-  result: 'The restart succeeded.',
+  result: 'The restart took 32 seconds in all and succeeded.',
   notice: 'JClaw is back after the restart you asked for. It went down at 08:00:02 and was back at 08:00:30 '
-    + '(Asia/Kuala_Lumpur). The restart succeeded.',
+    + '(Asia/Kuala_Lumpur). The restart took 32 seconds in all and succeeded.',
 }
 const ROLLED_BACK: SystemBack = {
   id: '0b7d4e21-upgrade',
