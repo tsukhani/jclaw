@@ -198,11 +198,12 @@ public final class McpAllowlist {
                 removed += deleteAndEvict(QUERY_SKILL_NAME, skillName);
             }
         }
-        List<Agent> subagents = Agent.find("parentAgent is not null").fetch();
-        for (var agent : subagents) {
-            if (runningAgentIds.contains(agent.id)) continue;
-            removed += revokeForAgent(agent);
-        }
+        // A single delete for all settled subagents: one per subagent took 0.1 s of a start with 257 of them (JF-1550).
+        var settled = "skillName like ?1 and agent in (select a from Agent a where a.parentAgent is not null";
+        // JPQL has no empty IN list.
+        removed += runningAgentIds.isEmpty()
+                ? deleteAndEvict(settled + ")", SKILL_PREFIX + "%")
+                : deleteAndEvict(settled + " and a.id not in ?2)", SKILL_PREFIX + "%", runningAgentIds);
         return removed + McpGrants.revokeSettledCopies(runningAgentIds);
     }
 

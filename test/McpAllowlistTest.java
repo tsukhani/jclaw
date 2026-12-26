@@ -10,11 +10,13 @@ import models.McpServer;
 import models.SubagentRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import play.db.DB;
 import play.test.Fixtures;
 import play.test.UnitTest;
 import services.ConversationService;
 import services.Tx;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Set;
 
@@ -480,9 +482,76 @@ class McpAllowlistTest extends UnitTest {
         assertEquals(0, Tx.run(() -> mcpToolRows(copyId)));
     }
 
+    @Test
+    void theSweepRemovesOnlyTheMcpGrantsOfSubagentsWithNoRunInFlight() {
+        var ids = Tx.run(() -> {
+            mcpServer(SERVER);
+            var parent = newAgent("parent");
+            var settled = newSubagent("parent-sub-settled", parent);
+            var running = newSubagent("parent-sub-running", parent);
+            for (var agent : List.of(parent, settled, running)) {
+                grant(agent, "mcp:" + SERVER, "search");
+                grant(agent, "mcp:" + SERVER, "fetch");
+                grant(agent, "a-skill", "browser");
+            }
+            return List.of(parent.id, settled.id, running.id);
+        });
+
+        assertEquals(2, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER), Set.of(ids.get(2)))));
+
+        Tx.run(() -> {
+            assertEquals(List.of("a-skill browser", "mcp:jf906svc fetch", "mcp:jf906svc search"), grantsOf(ids.get(0)));
+            assertEquals(List.of("a-skill browser"), grantsOf(ids.get(1)));
+            assertEquals(List.of("a-skill browser", "mcp:jf906svc fetch", "mcp:jf906svc search"), grantsOf(ids.get(2)));
+        });
+    }
+
+    @Test
+    void theSweepSendsNoMoreStatementsForMoreSubagents() throws SQLException {
+        var parentId = Tx.run(() -> {
+            mcpServer(SERVER);
+            var parent = newAgent("parent");
+            grant(newSubagent("parent-sub-first", parent), "mcp:" + SERVER, "search");
+            return parent.id;
+        });
+        var withOne = grantStatementsOf(() -> assertEquals(1, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER)))));
+        Tx.run(() -> {
+            Agent parent = Agent.findById(parentId);
+            for (int i = 0; i < 12; i++) grant(newSubagent("parent-sub-" + i, parent), "mcp:" + SERVER, "search");
+        });
+
+        var withMany = grantStatementsOf(() -> assertEquals(12, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER)))));
+
+        assertTrue(withOne > 0, "the sweep deletes the grant");
+        assertEquals(withOne, withMany);
+    }
+
     // ==================== helpers ====================
 
     private static final String SERVER = "jf906svc";
+
+    private static List<String> grantsOf(Long agentId) {
+        return AgentSkillAllowedTool.<AgentSkillAllowedTool>find("agent.id = ?1 order by skillName, toolName", agentId)
+                .<AgentSkillAllowedTool>fetch().stream().map(row -> row.skillName + " " + row.toolName).toList();
+    }
+
+    /** How many statements {@code action} sent that delete from the allowlist table. */
+    private static long grantStatementsOf(Runnable action) throws SQLException {
+        try (var conn = DB.getDataSource().getConnection(); var st = conn.createStatement()) {
+            st.execute("SET QUERY_STATISTICS TRUE");
+            try {
+                action.run();
+                try (var sent = st.executeQuery("SELECT COALESCE(SUM(EXECUTION_COUNT), 0) FROM"
+                        + " INFORMATION_SCHEMA.QUERY_STATISTICS WHERE REGEXP_LIKE(SQL_STATEMENT,"
+                        + " 'delete from agent_skill_allowed_tool', 'i')")) {
+                    sent.next();
+                    return sent.getLong(1);
+                }
+            } finally {
+                st.execute("SET QUERY_STATISTICS FALSE");
+            }
+        }
+    }
 
     private static void run(Agent parent, Agent child, SubagentRun.Status status) {
         var run = new SubagentRun();
