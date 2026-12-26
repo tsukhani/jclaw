@@ -2,6 +2,7 @@ package services;
 
 import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
+import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import utils.SandboxHiddenRoots;
 import utils.WorkspacePathGuard;
@@ -10,9 +11,11 @@ import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NotDirectoryException;
 import java.nio.file.Path;
 import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributeView;
@@ -20,10 +23,12 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Where a coding-harness run works: one folder per run, under a parent directory. The parent is
@@ -199,7 +204,7 @@ public final class CodingRunFolders {
         var existing = true;
         try {
             for (var p : missing) existing = !makes(p, made);
-            if (!Files.isDirectory(dir)) throw new FileAlreadyExistsException(dir.toString());
+            if (!Files.isDirectory(dir)) throw new IOException(notAFolder(dir));
             requireNoLinkTo(dir);
             return new Folder(dir, existing, List.copyOf(made));
         } catch (IOException e) {
@@ -223,7 +228,11 @@ public final class CodingRunFolders {
         try (var above = held(folder.getParent())) {
             if (above == null) return makes(folder);
             var draft = folder.resolveSibling(DRAFT_PREFIX + UUID.randomUUID());
-            Files.createDirectory(draft);
+            try {
+                Files.createDirectory(draft);
+            } catch (FileSystemException e) {
+                throw refused("write in", Objects.requireNonNull(folder.getParent()), e);
+            }
             var landed = entry(above, draft.getFileName());
             if (landed == null || landed.fileKey() == null) {
                 removeStray(draft);
@@ -286,27 +295,61 @@ public final class CodingRunFolders {
         return new IOException("a link was put on the way to " + folder + " while the folder was opened");
     }
 
+    /** {@code e} in words that name {@code folder}: the path it carries itself is one JClaw made up. */
+    private static IOException refused(String use, Path folder, FileSystemException e) {
+        return new IOException(switch (e) {
+            case AccessDeniedException _ -> "JClaw may not %s the folder %s".formatted(use, folder);
+            case NotDirectoryException _ -> notAFolder(folder);
+            default -> "JClaw could not %s the folder %s: %s".formatted(use, folder, Objects.requireNonNullElse(e.getReason(), "it is gone"));
+        }, e);
+    }
+
+    private static String notAFolder(Path path) {
+        return path + " is not a folder";
+    }
+
     /**
-     * {@code folder} held open, so that what is done in it is done there wherever its path leads by then, and reached from
-     * the root through folders alone: resolving its path looks up one name after another, between which a link can come and
-     * go. Null where this system cannot hold a folder open.
+     * {@code folder} held open, so that what is done in it is done there wherever its path leads by then, and reached
+     * through folders alone: resolving its path looks up one name after another, between which a link can come and go. The
+     * way starts at the first folder JClaw's user could change, so one above that it may only pass through, as some systems
+     * keep {@code /home}, is not opened. Null where this system cannot hold a folder open.
      *
-     * @throws IOException when a link is on the way
+     * @throws IOException when a link is on the way, or a folder there cannot be read
      */
     @MustBeClosed
     private static @Nullable SecureDirectoryStream<Path> held(@Nullable Path folder) throws IOException {
         if (folder == null) return null;
         var parent = folder.getParent();
-        if (parent != null) {
-            try (var above = held(parent)) {
-                if (above == null) return null;
-                var name = folder.getFileName();
-                return reachedByNoLink(above.newDirectoryStream(name.resolve(".")), entry(above, name), folder);
-            } catch (AccessDeniedException _) {
-                // A folder above may be passed through but not read, as some systems keep /home: start below it.
-            }
+        if (parent == null || !couldChangeWayTo(parent)) return opened(folder, null);
+        try (var above = held(parent)) {
+            return above == null ? null : opened(folder, above);
         }
-        return reachedByNoLink(Files.newDirectoryStream(folder.resolve(".")), entry(folder), folder);
+    }
+
+    /**
+     * Whether a process of JClaw's user, as an agent's command is, could put a link in {@code folder} or on the way to it;
+     * true where nothing says which user that is.
+     */
+    private static boolean couldChangeWayTo(Path folder) {
+        return HarnessSandbox.uid() < 0 || Stream.iterate(folder, Objects::nonNull, Path::getParent).anyMatch(p -> {
+            var entry = entry(p);
+            return entry == null || !entry.isDirectory() || HarnessSandbox.couldWrite(p, HarnessSandbox.uid());
+        });
+    }
+
+    /** {@code folder} opened by its name in {@code above}, or by its path where that is null, as {@link #held} gives it. */
+    @MustBeClosed
+    private static @Nullable SecureDirectoryStream<Path> opened(Path folder, @Nullable SecureDirectoryStream<Path> above)
+            throws IOException {
+        var entry = above == null ? entry(folder) : entry(above, folder.getFileName());
+        // Refused for what it is, whether or not what it leads to can be read.
+        if (entry != null && entry.isSymbolicLink()) throw linkPutOnTheWayTo(folder);
+        try {
+            return reachedByNoLink(above == null ? Files.newDirectoryStream(folder.resolve("."))
+                    : above.newDirectoryStream(folder.getFileName().resolve(".")), entry, folder);
+        } catch (FileSystemException e) {
+            throw refused("read", folder, e);
+        }
     }
 
     /**

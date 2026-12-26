@@ -25,11 +25,13 @@ import utils.SandboxHiddenRoots;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -335,7 +337,8 @@ class AcpWorkdirTest extends TransactionalUnitTest {
                     spawnRaw("workdir-unusable", "{\"task\":\"where-are-you\",\"runtime\":\"acp\"}")).getAsJsonObject();
 
             assertEquals("FAILED", run.get("status").getAsString(), run.toString());
-            assertTrue(run.get("error").getAsString().contains("no folder could be created"), run.toString());
+            assertEquals("no folder could be created for the coding run under '" + blocker.resolve("coding") + "' ("
+                    + blocker.toRealPath() + " is not a folder); check acp.workdir in Settings, Coding", run.get("error").getAsString());
             assertFalse(run.toString().contains(System.getProperty("user.dir")),
                     "the harness must not have started in the server's own directory: " + run);
             JPA.em().clear();
@@ -344,6 +347,27 @@ class AcpWorkdirTest extends TransactionalUnitTest {
             assertEquals("acp", row.runtime, "a run that failed before it got a folder is still recorded as a coding run");
         } finally {
             Files.deleteIfExists(blocker);
+        }
+    }
+
+    /** With the sandbox off, as with it on: JClaw makes and removes a run's folder in the open folder above. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aRunInAFolderJClawMayNotReadFailsNamingTheFolder() throws Exception {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root may read every folder");
+        var workdir = Files.createTempDirectory("jclaw-acp-wd-").toRealPath();
+        var there = Files.createDirectory(workdir.resolve("there"));
+        try {
+            ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, workdir.toString());
+            Files.setPosixFilePermissions(there, PosixFilePermissions.fromString("-wx------"));
+
+            var run = JsonParser.parseString(spawnRaw("folder-unreadable", inFolder("there"))).getAsJsonObject();
+
+            assertEquals("coding folder 'there' could not be opened: JClaw may not read the folder " + there,
+                    run.get("error").getAsString());
+        } finally {
+            Files.setPosixFilePermissions(there, PosixFilePermissions.fromString("rwx------"));
+            deleteTree(workdir);
         }
     }
 

@@ -68,7 +68,7 @@ the operator's ruling of 2026-12-27, over starting such a run with the secret hi
 links, the place they lead to is refused in the same way, and so is a folder that holds one of the links. Two paths are the
 same where the file system says so, and a missing name is compared in the spellings macOS treats as one. The reason names the
 folder, the secret, each link and what to use instead: a folder of the run's own, such as a project folder.
-`SubagentAcpRunner` asks before it makes the folder and `wrap` again at the launch, ahead of the link check below. A run's
+`refuseBeforeFolderIsMade` asks before the folder is made and `wrap` again at the launch, ahead of the link check below. A run's
 own folder lies below its parent folder, so the home folder still works as `subagent.acp.workdir`. A secret inside a path a
 harness declares is hidden (`homeSecretMasks`), though no harness declares one that holds any. The check takes about 1 ms
 (macOS, a folder 12 levels deep). `CodingRunHomeSecretsTest` runs it on both platforms, over a stand-in home folder.
@@ -88,30 +88,32 @@ confined.
 
 **So is one whose folder a link leads to JClaw's own program (JF-1545).** The same check refuses a run whose folder leads
 through a link into a folder JClaw's program runs from, or to one that holds such a folder:
-`HarnessSandbox.ownProgramFolders`, which the Main Agent's fence keeps read-only too, is the application folder, on a
-source checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and
-`JavaRuntimeService.runtimeFolders` adds the Java JClaw runs on and the one its next start may take. A run's default folder,
-a link to an ordinary folder and a folder written inside JClaw's own with no link all work. A link that cannot be followed
-is refused, since nothing says where the run would write (`SandboxHiddenRoots.resolved`). `SandboxHiddenRoots.canonical`
-gives a folder of macOS's data volume the name it has at the root, which is the one Seatbelt matches, so every check
-compares one name.
+`HarnessSandbox.ownProgramFolders`, which the Main Agent's fence keeps read-only too, is the application folder, on a source
+checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and `JavaRuntimeService.runtimeFolders`
+adds the Java JClaw runs on and the one its next start may take. A run's default folder, a link to an ordinary folder and a
+folder written inside JClaw's own with no link all work. A link that cannot be followed is refused, since nothing says where
+the run would write (`SandboxHiddenRoots.resolved`). These folders are compared as the home secrets above are (`isIn`): by
+what the file system says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives
+a folder of macOS's data volume the name it has at the root, which is the one Seatbelt matches.
 
 **A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
 `HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,
-and on Linux whether bwrap starts), and only then makes the folder, at that same path. `wrap` judges the first two again at
-the launch, so a new reason to refuse a run for its folder goes in both. What only the launch refuses, a run left
-unconfined whose fence cannot start included, loses the folders that were made for it, unless they hold something by then
-(`CodingRunFolders.Folder.removeMade`). `CodingRunFolderLinkTest` runs each case confined, with a stand-in for JClaw's
-folder.
+whether this system has a sandbox, and on Linux whether bwrap starts), and only then makes the folder, at that same path.
+`wrap` judges the first two again at the launch, so a new reason to refuse a run for its folder goes in both. What only the
+launch refuses, a run left unconfined whose fence cannot start included, loses the folders that were made for it, unless
+they hold something by then (`CodingRunFolders.Folder.removeMade`). `CodingRunFolderLinkTest` runs each case confined, with
+a stand-in for JClaw's folder.
 
 **JClaw makes and removes that folder through the folder above it, held open, never by its path.** JClaw is not sandboxed,
 another process may put a link on the way between any two calls, and even `toRealPath` looks up one name after another. So
-`CodingRunFolders` opens the folder above from the root down, checking at each step that it opened a folder and no link
-(`held`), makes the new one under a name nothing else has, fails the run when that name is not in the open folder, and only
-then renames it to its own there (`SecureDirectoryStream.move`). It removes only an empty folder whose key is that of the one
-it made (`SecureDirectoryStream.deleteDirectory`, which refuses a file). Where Java cannot hold a folder open, as on Windows,
-the folder is made by its path and never removed. `CodingRunFoldersTest` swaps a folder on the way for a link while each
-runs.
+`CodingRunFolders` opens the folder above by going down from the first folder JClaw's user could change, checking at each
+step that it opened a folder and no link (`held`), makes the new one under a name nothing else has, fails the run when that
+name is not in the open folder, and only then renames it to its own there (`SecureDirectoryStream.move`). Above the first
+folder that user owns or can write in, none of its processes can put a link, and JClaw may be allowed to pass through a
+folder there and not to read it, as some systems keep `/home`. A folder from there down that JClaw cannot read fails the
+run, sandboxed or not, with a reason that names it. It removes only an empty folder whose key is that of the one it made
+(`SecureDirectoryStream.deleteDirectory`, which refuses a file). Where Java cannot hold a folder open, as on Windows, the
+folder is made by its path and never removed. `CodingRunFoldersTest` swaps a folder on the way for a link while each runs.
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the

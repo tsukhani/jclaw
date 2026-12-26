@@ -446,7 +446,7 @@ JClaw records the folder on the run. When you named the folder, it is the first 
 
 Two rules protect your files:
 
-- **JClaw never falls back to another folder.** If it cannot create the run's folder, the run fails and says why. A typo in **acp.workdir** or a drive that is not connected causes this.
+- **JClaw never falls back to another folder.** If it cannot create the run's folder, the run fails and says why. A typo in **acp.workdir** or a drive that is not connected causes this. So does a folder JClaw may not read: the parent folder, the run's own, or one above them that your account owns or can write in. The error names the folder.
 - **JClaw never deletes a coding folder a run worked in.** Deleting a run, a chat, or a task removes the run's record and log. The folder and the files in it stay until you remove them. JClaw removes only an empty folder that it made for a run it then refused to start.
 
 :::tip Running JClaw from a source checkout

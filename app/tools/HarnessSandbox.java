@@ -668,17 +668,20 @@ public final class HarnessSandbox {
     /** {@code argv} in this platform's sandbox, with {@code root} as it was resolved for the check that let it start. */
     private static List<String> inPlatformSandbox(List<String> argv, Allowance root, Allowances resolved, String configKey,
                                                   ProgramLock programs) {
-        var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        if (os.contains("mac") || os.contains("darwin")) {
+        if (onMac()) {
             requireBinary(SANDBOX_EXEC, configKey);
             return macos(argv, root, resolved, configKey, programs);
         }
-        if (os.contains("linux")) {
+        if (onLinux()) {
             requireBinary(BWRAP, configKey);
             return linuxArgv(argv, root, resolved.withTrustFolder(), configKey,
                     linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids(), programs);
         }
-        throw new SandboxUnavailableException(
+        throw noSandboxHere(configKey);
+    }
+
+    private static SandboxUnavailableException noSandboxHere(String configKey) {
+        return new SandboxUnavailableException(
                 ("%s is enabled but this platform (%s) has no supported sandbox "
                         + "— native Windows needs AppContainer/Job Objects (unimplemented); on Windows "
                         + "run JClaw under WSL2. Disable the sandbox or move to a supported host.")
@@ -820,7 +823,7 @@ public final class HarnessSandbox {
 
     /**
      * Refuses the coding run {@link #wrap(List, File, Path, HarnessAdapter, boolean)} would refuse in {@code session}, for
-     * where that folder or its harness's {@code state} leads or because bwrap cannot start here. For a caller to ask
+     * where that folder or its harness's {@code state} leads or because no sandbox can start here. For a caller to ask
      * before it makes the folder, which would otherwise be made wherever a link led (JF-1545).
      *
      * @param session the run's folder, which need not exist
@@ -837,6 +840,7 @@ public final class HarnessSandbox {
         if (linked != null) throw new SandboxUnavailableException(linked);
         // Not sandbox-exec, which every Mac has and whose lookup starts a process each time; a bwrap that started is kept.
         if (onLinux()) requireBinary(BWRAP, ACP_SANDBOX_KEY);
+        else if (!onMac()) throw noSandboxHere(ACP_SANDBOX_KEY);
     }
 
     /**
@@ -849,6 +853,11 @@ public final class HarnessSandbox {
         if (Play.frameworkPath != null) folders.add(SandboxHiddenRoots.canonical(Play.frameworkPath.toPath()));
         if (!home.isBlank()) folders.add(SandboxHiddenRoots.canonical(absHome(home, ".gradle")));
         return folders;
+    }
+
+    private static boolean onMac() {
+        var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.contains("mac") || os.contains("darwin");
     }
 
     private static boolean onLinux() {
@@ -4392,8 +4401,8 @@ public final class HarnessSandbox {
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
             var java = JavaRuntimeService.runtimeFolders().stream().map(SandboxHiddenRoots::canonical);
             return Stream.concat(ownProgramFolders(home).stream(), java)
-                    .filter(program -> program.startsWith(real)
-                            || real.startsWith(program) && !(real.startsWith(workspaces) && workspaces.startsWith(program)))
+                    .filter(program -> isIn(program, real)
+                            || isIn(real, program) && !(isIn(real, workspaces) && isIn(workspaces, program)))
                     .findFirst().orElse(null);
         }
 

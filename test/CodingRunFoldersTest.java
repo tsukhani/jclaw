@@ -5,7 +5,9 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.test.UnitTest;
 import services.CodingRunFolders;
+import tools.HarnessSandbox;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
@@ -13,7 +15,7 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.invoke.MethodHandle;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.file.FileAlreadyExistsException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -30,9 +32,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /** One folder per coding run under a parent directory, and a named folder a run continues in. */
 class CodingRunFoldersTest extends UnitTest {
@@ -91,22 +95,162 @@ class CodingRunFoldersTest extends UnitTest {
         assertTrue(Files.isDirectory(run.dir()));
     }
 
-    /** As some systems keep {@code /home}. */
+    private static void allow(Path folder, String permissions) throws IOException {
+        Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(permissions));
+    }
+
+    /** {@code folder}'s run fails with {@code reason} and leaves {@code within} as it was. */
+    private static void assertNotOpened(String reason, Path coding, String name, Path within) throws IOException {
+        var before = in(within);
+        var e = assertThrows(IOException.class, () -> CodingRunFolders.open(coding, "task", name));
+        assertEquals(reason, e.getMessage());
+        assertEquals(before, in(within));
+    }
+
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
-    void aFolderBelowOneThatMayBePassedThroughButNotReadIsMadeAndRemoved() throws Exception {
-        var passed = Files.createDirectory(parent.resolve("passed"));
-        var coding = Files.createDirectory(passed.resolve("coding"));
-        Files.setPosixFilePermissions(passed, PosixFilePermissions.fromString("--x--x--x"));
-        try {
-            var folder = CodingRunFolders.open(coding, "task", "named");
-            assertEquals(List.of(coding.resolve("named")), in(coding));
-            assertFalse(folder.existing());
-            assertTrue(removeMade(folder));
-            assertEquals(List.of(), in(coding));
-        } finally {
-            Files.setPosixFilePermissions(passed, PosixFilePermissions.fromString("rwx------"));
+    void aFolderOfTheUsersOwnThatJClawMayNotReadFailsTheRunNamingIt() throws Exception {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root may read every folder");
+        var way = Files.createDirectory(parent.resolve("way"));
+        var coding = Files.createDirectory(way.resolve("coding"));
+        var there = Files.createDirectory(coding.resolve("there"));
+        for (var closed : List.of(way, coding, there)) {
+            allow(closed, "-wx--x--x");
+            try {
+                for (var name : closed.equals(there) ? new String[] {"there"} : new String[] {"there", "named", null}) {
+                    var e = assertThrows(IOException.class, () -> CodingRunFolders.open(coding, "task", name));
+                    assertEquals("JClaw may not read the folder " + closed, e.getMessage());
+                }
+            } finally {
+                allow(closed, "rwx------");
+            }
+            assertEquals(List.of(there), in(coding), "something was made below " + closed);
         }
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aFolderJClawMayNotWriteInFailsTheRunNamingIt() throws Exception {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root may write in every folder");
+        var coding = Files.createDirectory(parent.resolve("coding"));
+        allow(coding, "r-x------");
+        try {
+            assertNotOpened("JClaw may not write in the folder " + coding, coding, null, coding);
+        } finally {
+            allow(coding, "rwx------");
+        }
+    }
+
+    @Test
+    void aFileWhereAFolderShouldBeFailsTheRunNamingIt() throws Exception {
+        var file = Files.createFile(parent.resolve("file"));
+
+        assertNotOpened(file + " is not a folder", file, "named", parent);
+        assertNotOpened(file + " is not a folder", file.resolve("coding"), null, parent);
+        assertNotOpened(file + " is not a folder", parent, "file", parent);
+    }
+
+    /** A program that opens the folder {@code args[1]} in {@code args[0]}, removes it again, and prints what each left there. */
+    public static final class OpensAndRemoves {
+        public static void main(String[] args) throws Exception {
+            var coding = Path.of(args[0]);
+            try {
+                var folder = CodingRunFolders.open(coding, "task", args[1]);
+                System.out.println(List.of(coding.toFile().list()) + " " + folder.existing());
+                var removed = CodingRunFolders.Folder.class.getMethod("removeMade").invoke(folder);
+                System.out.println(List.of(coding.toFile().list()) + " " + removed);
+            } catch (IOException e) {
+                System.out.println(e.getMessage());
+            }
+        }
+    }
+
+    /** What {@link OpensAndRemoves} prints for the folder "named" in {@link #parent}, started where a sandbox denies {@code rules}. */
+    private String openedWhereDenied(String... rules) throws Exception {
+        var closed = List.of("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + String.join("", rules));
+        var opened = ran(closed, Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                String.join(File.pathSeparator, Path.of("build/classes/java/main").toAbsolutePath().toString(),
+                        Path.of("build/classes/java/test").toAbsolutePath().toString(), System.getProperty("java.class.path")),
+                OpensAndRemoves.class.getName(), parent.toString(), "named");
+        assertEquals(0, opened.exit());
+        return opened.output();
+    }
+
+    /**
+     * As some systems keep {@code /home}. The sandbox stands in for a folder's mode, since a test can make no folder of
+     * another user's: the temp folder lies below {@code /private}, which is root's.
+     */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aFolderBelowOneOfRootsThatJClawMayOnlyPassThroughIsMadeAndRemoved() throws Exception {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root could change every folder on the way");
+        assertTrue(parent.startsWith("/private"), parent.toString());
+        var rule = "(deny file-read-data (literal \"/private\"))";
+        assertNotEquals(0, ran(List.of("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)" + rule), "/bin/ls", "/private").exit(),
+                "the stand-in lets /private be listed");
+
+        assertEquals("[named] false\n[] true\n", openedWhereDenied(rule));
+    }
+
+    /** Its owner could make it writable, and then put a link on the way. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aFolderOfTheUsersOwnThatJClawMayNeitherReadNorWriteInIsNotPassedOver() throws Exception {
+        var above = parent.getParent();
+        var own = Stream.iterate(above, p -> p != null && HarnessSandbox.couldWrite(p, HarnessSandbox.uid()), Path::getParent)
+                .map("(literal \"%s\")"::formatted).collect(Collectors.joining());
+        assumeFalse(own.isEmpty(), "the temp folder is another user's");
+
+        assertEquals("JClaw could not read the folder " + above + ": Operation not permitted\n",
+                openedWhereDenied("(deny file-read-data (literal \"" + above + "\"))", "(deny file-write* " + own + ")"));
+        assertEquals(List.of(), in(parent));
+    }
+
+    private record Ended(int exit, String output) {}
+
+    private static Ended ran(List<String> within, String... command) throws Exception {
+        var argv = new ArrayList<>(within);
+        argv.addAll(List.of(command));
+        var process = new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "still running: " + argv);
+        return new Ended(process.exitValue(), output);
+    }
+
+    /** Opening one waits for a writer that never comes. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aFifoInPlaceOfTheFolderAboveHoldsTheRunUpNoTime() throws Exception {
+        var coding = fifo(parent.resolve("coding"));
+
+        var opening = CompletableFuture.runAsync(() -> assertDoesNotThrow(
+                () -> assertNotOpened(coding + " is not a folder", coding, "named", parent)));
+
+        opening.get(30, TimeUnit.SECONDS);
+    }
+
+    private static Path fifo(Path path) throws Exception {
+        assertEquals(0, new ProcessBuilder("mkfifo", path.toString()).start().waitFor());
+        return path;
+    }
+
+    @Test
+    void aRunThatFailsHalfwayLeavesNoneOfTheFoldersMadeAboveItsOwn() throws Exception {
+        var tooLong = parent.resolve("made/" + "x".repeat(300));
+
+        assertThrows(IOException.class, () -> CodingRunFolders.open(tooLong, "task", null));
+
+        assertEquals(List.of(), in(parent));
+    }
+
+    @Test
+    void aNewFolderTakesNoNameALinkToNowhereHas() throws Exception {
+        var link = Files.createSymbolicLink(parent.resolve("task"), parent.resolve("nowhere"));
+
+        var folder = CodingRunFolders.open(parent, "task", null);
+
+        assertEquals(parent.resolve("task-2"), folder.dir());
+        assertEquals(List.of(link, folder.dir()), in(parent));
     }
 
     @Test
@@ -173,6 +317,28 @@ class CodingRunFoldersTest extends UnitTest {
 
             assertEquals("a link was put on the way to " + coding + " while the folder was opened", e.getMessage());
             assertEquals(List.of(), in(outside));
+        }
+    }
+
+    /** What the link leads to may not be listed, so nothing there can be looked at to tell that it is another folder. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aLinkToAFolderThatCannotBeReadPutOnTheWayAfterItWasJudgedFailsTheRunLeavingNothing() throws Exception {
+        var behind = Files.createDirectory(outside.resolve("coding"));
+        for (var name : new String[] {"named", null}) {
+            var way = Files.createDirectory(parent.resolve("way-" + name));
+            var coding = Files.createDirectory(way.resolve("coding"));
+            allow(outside, "-wx--x--x");
+            try {
+                var e = assertThrows(IOException.class, () -> openJudged(coding, name, _ -> {
+                    assertTrue(way.toFile().renameTo(parent.resolve("aside-" + name).toFile()));
+                    assertDoesNotThrow(() -> Files.createSymbolicLink(way, outside));
+                }));
+                assertEquals("a link was put on the way to " + way + " while the folder was opened", e.getMessage());
+            } finally {
+                allow(outside, "rwx------");
+            }
+            assertEquals(List.of(), in(behind), "made behind the link");
         }
     }
 
@@ -402,7 +568,7 @@ class CodingRunFoldersTest extends UnitTest {
     void aNameTakenByAFileWhileTheFolderIsJudgedFailsTheRunLeavingNothingBesideIt() throws Exception {
         var taken = parent.resolve("taken");
 
-        var e = assertThrows(FileAlreadyExistsException.class, () -> openJudged(parent, "taken", dir -> {
+        var e = assertThrows(IOException.class, () -> openJudged(parent, "taken", dir -> {
             try {
                 Files.writeString(dir, "another's");
             } catch (IOException x) {
@@ -410,7 +576,7 @@ class CodingRunFoldersTest extends UnitTest {
             }
         }));
 
-        assertEquals(taken.toString(), e.getMessage());
+        assertEquals(taken + " is not a folder", e.getMessage());
         assertEquals(List.of(taken), in(parent));
         assertEquals("another's", Files.readString(taken));
     }
@@ -422,7 +588,7 @@ class CodingRunFoldersTest extends UnitTest {
         var coding = Files.createDirectory(parent.resolve("coding"));
         var folder = CodingRunFolders.open(coding, "task", "made");
         Files.move(coding, parent.resolve("aside"));
-        assertEquals(0, new ProcessBuilder("mkfifo", coding.toString()).start().waitFor());
+        fifo(coding);
 
         var removal = CompletableFuture.supplyAsync(() -> {
             try {

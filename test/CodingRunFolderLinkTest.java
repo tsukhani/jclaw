@@ -45,10 +45,11 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
     private File checkout;
     private String userHome;
-    /** Holds {@link #jclaw}, {@link #ordinary} and {@link #home}, under the checkout: a Linux run has a {@code /tmp} of its own. */
+    /** Holds {@link #jclaw} and {@link #ordinary}, under the checkout: a Linux run has a {@code /tmp} of its own. */
     private Path base;
     private Path jclaw;
     private Path ordinary;
+    /** Beside {@link #base}, since a run is refused a folder that holds the home folder whatever else is in it. */
     private Path home;
 
     @BeforeEach
@@ -65,11 +66,12 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
         checkout = Play.applicationPath;
         userHome = System.getProperty("user.home");
-        base = Files.createDirectories(checkout.toPath()
+        var own = Files.createDirectories(checkout.toPath()
                 .resolve("tmp/test-coding-run-folder-link/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
+        base = Files.createDirectory(own.resolve("base"));
+        home = Files.createDirectory(own.resolve("home"));
         jclaw = Files.createDirectory(base.resolve("jclaw"));
         ordinary = holdingAHarness(base.resolve("ordinary"));
-        home = Files.createDirectory(base.resolve("home"));
         for (var name : List.of(".git", "data")) Files.createDirectory(jclaw.resolve(name));
         holdingAHarness(jclaw.resolve("bin"));
         Play.applicationPath = jclaw.toFile();
@@ -82,7 +84,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, SubagentSpawnTool.ACP_WORKDIR_KEY)) ConfigService.set(key, "");
         EventLogger.clear();
-        deleteTree(base);
+        deleteTree(base.getParent());
     }
 
     /** {@code folder}, made with the stand-in harness every run starts in its own folder and the file it reads. */
@@ -233,7 +235,10 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         var ssh = Files.createDirectory(home.resolve(".ssh"));
         var keys = Files.createSymbolicLink(base.resolve("keys"), underTheDataVolume(ssh));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, keys.toString());
-        assertRefusedMakingNothingIn(ssh, inFolder("authorized_keys"), leadsIntoHidden(keys.resolve("authorized_keys"), ssh));
+        assertRefusedMakingNothingIn(ssh, inFolder("authorized_keys"), "sandbox: " + keys.resolve("authorized_keys")
+                + ", the folder the coding run would work in, is or lies in " + ssh + " (links on the way: " + keys + "), a place"
+                + " for secrets that a confined run may not read. Give the run a folder of its own, such as a project folder, and"
+                + " start it again");
 
         var staging = Files.createDirectories(WorkspaceFiles.skillStagingRoot()).toRealPath();
         var skills = Files.createSymbolicLink(base.resolve("skills"), underTheDataVolume(staging));
@@ -325,8 +330,8 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertLinkRefused(base, jclaw);
         assertLinkRefused(framework, framework);
         assertLinkRefused(framework.resolve("framework"), framework);
+        assertLinkRefused(gradle, gradle);
         assertLinkRefused(gradle.resolve("caches"), gradle);
-        assertLinkRefused(home, gradle);
         assertLinkRefused(java, java);
         assertLinkRefused(java.resolve("bin"), java);
         assertLinkRefused(ownJava, ownJava);
@@ -344,6 +349,27 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
             assertRefusedMakingNothingIn(base, inFolder(folder),
                     changesTheProgram(up.resolve(folder), base.resolve(folder), base.resolve(folder)));
         }
+    }
+
+    /** Of a folder that is not there yet, only its name can tell. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunIsRefusedAFolderOfJClawsProgramNotThereYetInEverySpellingMacOsTakesForItsName() throws Exception {
+        assumeASandbox();
+        assumeTrue(Files.exists(base.resolve("JCLAW")), "this volume tells letter cases apart");
+        System.setProperty("user.home", home.toString());
+        for (var spelled : List.of("JRE", "Jre.Staged", "jre.\u017ftaged")) {
+            var program = base.resolve(spelled.equals("JRE") ? "jre" : "jre.staged");
+            assertRefusedInAnotherSpelling(base, spelled, program);
+        }
+        assertRefusedInAnotherSpelling(home, ".GRADLE", home.resolve(".gradle"));
+    }
+
+    private void assertRefusedInAnotherSpelling(Path parent, String spelled, Path program) throws Exception {
+        var link = Files.createSymbolicLink(base.resolve("link-" + UUID.randomUUID()), parent);
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, link.toString());
+        assertRefusedMakingNothingIn(parent, inFolder(spelled),
+                changesTheProgram(link.resolve(spelled), parent.resolve(spelled), program));
     }
 
     private void assertLinkRefused(Path target, Path program) throws Exception {
@@ -411,6 +437,22 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
                 ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
                 var fenced = assertRefusedLeavingNothing(request);
                 assertTrue(fenced.contains("bwrap"), fenced);
+            }
+        } finally {
+            System.setProperty("os.name", os);
+        }
+    }
+
+    @Test
+    void aRunRefusedWhereTheSystemHasNoSandboxCreatesNothing() throws Exception {
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        var os = System.getProperty("os.name");
+        try {
+            System.setProperty("os.name", "Windows 11");
+            for (var request : List.of(inFolder("not-made-yet"), NEW_FOLDER)) {
+                assertRefusedMakingNothingIn(base, request, "subagent.acp.sandbox is enabled but this platform (Windows 11) has"
+                        + " no supported sandbox \u2014 native Windows needs AppContainer/Job Objects (unimplemented); on Windows"
+                        + " run JClaw under WSL2. Disable the sandbox or move to a supported host.");
             }
         } finally {
             System.setProperty("os.name", os);
