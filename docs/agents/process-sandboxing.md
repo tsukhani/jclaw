@@ -785,7 +785,7 @@ command or commit (the operator's ruling D6a on JF-339), and Claude Code runs th
 gitignored `settings.local.json`'s included, as the operator on every tool call in the checkout or a worktree under
 `.claude/worktrees/` (the operator's ruling of 2026-12-05 on JF-339); `JclawEditFence.READ_ONLY` still names them, for a
 fence built around another checkout. `JclawEditFence.readOnly` can be read but not written: `.githooks/`, which git runs
-at the next commit, `bin/policy-guard.mjs`, the hook the tracked settings name, and `bin/land.mjs` with the three other
+at the next commit, `bin/policy-guard.mjs`, the hook the tracked settings name, and `bin/land.mjs` with the four other
 scripts it loads, which every session lands a ticket with from the main checkout (JF-1498). `bin/land.test.mjs` fails when
 `READ_ONLY` leaves out a script a landing loads. A developer's fence keeps none of them, so there `land` and `approve`
 themselves refuse on a copy that differs from `main`. Every other path git

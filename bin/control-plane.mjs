@@ -1,6 +1,6 @@
 // Which changes loosen the rules agents work under (JF-1494): any change to a file that enforces one, and only a
-// loosening of a rule kept as data. bin/land.mjs lands such a change with the operator's approval alone, and the
-// factory (.sandcastle/plan.ts) leaves it to a human.
+// loosening of a rule kept as data. bin/land.mjs lands such a change only once a reviewer it starts itself passes it
+// (JF-1541), and the factory (.sandcastle/merge.ts) leaves it to a human.
 import { enforces } from "./policy-guard.mjs";
 
 const linesOf = (text) => text.split("\n").filter((line) => line.trim() && !/^\s*(?:#|\/\/)/.test(line));

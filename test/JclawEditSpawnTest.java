@@ -333,8 +333,8 @@ class JclawEditSpawnTest extends UnitTest {
      * pre-commit hook load, and what a tool the operator runs in the checkout loads on its own.
      */
     private static final List<String> NAMED = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
-            "bin/land.mjs", "bin/control-plane.mjs", "bin/jira-release.mjs", "bin/select-tests.mjs", "lib", "precompiled",
-            "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules", ".mcp.json",
+            "bin/land.mjs", "bin/control-plane.mjs", "bin/jira-release.mjs", "bin/rule-review.mjs", "bin/select-tests.mjs", "lib",
+            "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules", ".mcp.json",
             ".agents", ".vscode", ".idea", "frontend/.env");
 
     /** The test-result folders the run writes in place, though git ignores them. */

@@ -130,12 +130,13 @@ class JclawEditSandboxTest extends UnitTest {
         assertFalse(fence.developer());
         assertEquals(List.of(checkout.resolve(".githooks"), checkout.resolve("bin/policy-guard.mjs"),
                 checkout.resolve("bin/land.mjs"), checkout.resolve("bin/control-plane.mjs"),
-                checkout.resolve("bin/jira-release.mjs"), checkout.resolve("bin/select-tests.mjs"),
+                checkout.resolve("bin/jira-release.mjs"), checkout.resolve("bin/rule-review.mjs"),
+                checkout.resolve("bin/select-tests.mjs"),
                 checkout.resolve("lib"), checkout.resolve("precompiled"), checkout.resolve("frontend/node_modules"),
                 checkout.resolve("public/spa"), checkout.resolve("public/apps"),
                 checkout.resolve(".sandcastle/node_modules"), checkout.resolve(".mcp.json"), checkout.resolve(".agents"),
                 checkout.resolve(".vscode"), checkout.resolve(".idea"), checkout.resolve("frontend/.env")),
-                fence.readOnly().subList(0, 17));
+                fence.readOnly().subList(0, 18));
         assertEquals(List.of(checkout.resolve(".gradle"), checkout.resolve("build"), checkout.resolve("tmp"),
                 checkout.resolve("frontend/.nuxt")), fence.ownCopies());
         assertEquals(List.of(checkout.resolve("bin"), checkout.resolve("frontend"), checkout.resolve("public"),
@@ -267,7 +268,7 @@ class JclawEditSandboxTest extends UnitTest {
     }
 
     private static final List<String> LANDING_SCRIPTS = List.of("bin/land.mjs", "bin/control-plane.mjs",
-            "bin/jira-release.mjs", "bin/select-tests.mjs");
+            "bin/jira-release.mjs", "bin/rule-review.mjs", "bin/select-tests.mjs");
 
     /** Reads each landing script, then tries to write, replace, move and delete it, and says how each try ended. */
     private static String tamperWithLandingScripts() {

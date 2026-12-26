@@ -68,10 +68,10 @@ export const REASONS = {
     + "lands: node bin/land.mjs land <branch> [--tests <class or file>,...], run from the main checkout. For a ticket no recorded review covers, add "
     + "--unreviewed \"<why>\". Rebase, reset, cherry-pick and pull are no way around it. Given anything else here, each "
     + "names its commit itself, not through a shell variable or xargs; a path to reset goes after --.",
-  approve: "Only the operator approves a change to the rules agents work under (AGENTS.md Policy). Stop, show them what "
-    + "land.mjs listed, and ask them to run node bin/land.mjs approve <branch> in their own terminal.",
+  approve: "Only the operator overrules the reviewer of a change to the rules agents work under (AGENTS.md Policy). Fix what "
+    + "it refused and land again; if you think it is wrong, show them what it said.",
   enforcing: "This file enforces the rules agents work under, and every session runs this checkout's copy at once "
-    + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. It lands with the operator's approval.",
+    + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. land.mjs has it reviewed before it lands.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
   gradleStop: "gradle --stop, or a kill that reaches a Gradle daemon, is not scoped to this checkout: the daemons serve "
@@ -516,7 +516,7 @@ export const ENFORCING = {
   "the policy guard": ["bin/policy-guard.mjs"],
   "the policy guard's registration": [".claude/settings.json", ".codex/"],
   "a git hook": [".githooks/"],
-  "the landing check": ["bin/land.mjs", "bin/control-plane.mjs"],
+  "the landing check": ["bin/land.mjs", "bin/control-plane.mjs", "bin/rule-review.mjs"],
   "the factory's merge check": [".sandcastle/main.ts", ".sandcastle/merge.ts", ".sandcastle/plan.ts"],
   "the release pipeline": ["Jenkinsfile"],
   "a release check": ["bin/candidate-", "bin/jira-release.mjs", "bin/secret-scan-range.mjs", "bin/select-tests.mjs",

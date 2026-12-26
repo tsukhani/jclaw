@@ -1304,8 +1304,8 @@ public final class HarnessSandbox {
          * folders and the {@code .env} Nuxt reads.
          */
         public static final List<String> READ_ONLY = List.of(".git", ".githooks", ".claude", "bin/policy-guard.mjs",
-                "bin/land.mjs", "bin/control-plane.mjs", "bin/jira-release.mjs", "bin/select-tests.mjs",
-                "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules",
+                "bin/land.mjs", "bin/control-plane.mjs", "bin/jira-release.mjs", "bin/rule-review.mjs",
+                "bin/select-tests.mjs", "lib", "precompiled", "frontend/node_modules", "public/spa", "public/apps", ".sandcastle/node_modules",
                 ".mcp.json", ".agents", ".vscode", ".idea", "frontend/.env");
 
         /** {@link #ownCopies}, inside the checkout. */
