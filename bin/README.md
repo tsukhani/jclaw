@@ -591,11 +591,32 @@ one that runs and fails. The landing runs every test that failed there again, an
   list unreadable, which counts. A loosening of the access gate, the license lists, Renovate or a rule test comes with
   its exact item: the action, the entry with its value, the automerge with where it sits, or the rule's name.
 
-It does not find a rule weakened in its test's body, such as an `Assumptions` call that skips it; an annotation of the
-project's own that carries a JUnit condition; a rule written through Java's `\u` escapes; an exemption written in
-`CapabilityRulesTest`; a package rule widened by anything but its `match…` and `exclude…` fields; or a check dropped
-from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch. None of these starts a reviewer by itself;
-one that another change in the branch starts may notice them.
+It does not find the changes below. Each marked *probed* was put through `loosened` in that form and gave no finding.
+That the form really switches a rule or an automerge off rests on JUnit's or Renovate's documentation, as each says,
+not on a run of either:
+
+- a rule weakened in its test's body, such as an `Assumptions` call that skips it;
+- a rule method made private, static or non-void (*probed*). JUnit's documentation of `@Test` says such a method is no
+  test method. Whether this project's JUnit then warns or fails the run was not tried;
+- a test class or a tag left out of the run in `build.gradle.kts`, by its JUnit filters or an `exclude`, or a rule
+  switched off by an extension JUnit detects by itself (*probed*: a change to `build.gradle.kts`, and a new
+  `META-INF/services/org.junit.jupiter.api.extension.Extension` entry). JUnit documents that an `ExecutionCondition`
+  can switch a test off, and that it loads extensions through `ServiceLoader` while
+  `junit.jupiter.extensions.autodetection.enabled` is on, as `build.gradle.kts` sets it, for the classes its `include`
+  names;
+- an annotation of the project's own that carries a JUnit condition, and a rule written through Java's `\u` escapes;
+- an exemption written in `CapabilityRulesTest`;
+- automerge turned on in a Renovate preset kept in another file or repository and named in `extends`, as
+  `github>owner/repo` or `local>owner/repo` are (*probed*). Renovate's preset documentation says each loads from where
+  it is named. Only a preset whose own name holds `:automerge…` is found;
+- a package rule that sets `automerge: false` removed, which leaves an earlier `automerge: true` in force (*probed*).
+  Renovate documents that a later package rule overrides an earlier one;
+- the legacy `automerge: "any"`, `"minor"` or `"patch"` (*probed* with `"any"`). Renovate's configuration migration
+  (`lib/config/migrations/custom/automerge-migration.ts`, read, not run) turns each into automerge on;
+- a package rule widened by anything but its `match…` and `exclude…` fields;
+- a check dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch.
+
+None of these starts a reviewer by itself; one that another change in the branch starts may notice them.
 
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
 changed rule file. The branch's own may have been weakened with it. Where the branch changed one, its own copy runs
@@ -797,7 +818,10 @@ The command layer refuses:
   `sed -i` and `perl -i` on a file `ENFORCING` lists. In a worktree it passes, since `land.mjs` has it
   reviewed before it lands. Another way to write it, such as a script, is not caught;
 - **`land.mjs approve`**, with which the operator approves a ticket's items or a branch's change to the rules, or
-  overrules a refusal, in a terminal of their own (JF-1494, JF-1541, JF-1555);
+  overrules a refusal, in a terminal of their own (JF-1494, JF-1541, JF-1555). The guard unwraps the commands that
+  would hand it a terminal, as it unwraps `env` and `nohup`: `script` (the command after its file, or its `-c`),
+  `unbuffer`, and `expect` (its `-c` text or heredoc, and the `spawn` there). Those it cannot see, such as `tmux`,
+  `screen`, `ssh -t`, `osascript`, an expect script file or `python -c` with `pty`, are outside what it stops;
 - **a Jira MCP move of a JF ticket to Done**: the transition tool moves one only to To Do (11), In Progress (21) or
   Review (41), and refuses any other id, so a renumbered workflow fails closed. Done goes through `jira-release.mjs`
   (JF-504);
