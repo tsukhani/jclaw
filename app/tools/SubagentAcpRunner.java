@@ -1107,4 +1107,16 @@ final class SubagentAcpRunner {
         }
         return adapter;
     }
+
+    /**
+     * The state a sandboxed start would open to the configured harness now ({@link HarnessAdapter#sandboxAllowances}), as
+     * {@link #executeChildRun} picks the start: none in batch mode, unless the harness speaks ACP here.
+     */
+    static List<String> stateOpenedAtStart() {
+        var adapter = resolveAdapter();
+        if (adapter == null || adapter.sandboxAllowances().isEmpty()) return List.of();
+        var opens = !SubagentSpawnTool.DEFAULT_ACP_MODE.equals(resolveAcpMode())
+                || AcpCapabilityCatalog.stdioAcpLaunchCommand(resolveHarnessId()) != null;
+        return opens ? adapter.sandboxAllowances() : List.of();
+    }
 }

@@ -443,9 +443,9 @@ export type JclawEditRecordState = 'pending' | 'approved' | 'start_failed' | 'de
 // A type, not an interface, so it fits Message.metadata's Record<string, unknown>.
 export type JclawEditRecordMetadata = {
   state: JclawEditRecordState
-  /** Why it lapsed ({@code deadline}, {@code stopped}, {@code restart}) or was not asked ({@code outside_content}, {@code sandbox}, {@code not_web_chat}, {@code linux}, {@code dev_mode}, {@code not_git_checkout}). */
+  /** Why it lapsed ({@code deadline}, {@code stopped}, {@code restart}) or was not asked ({@code outside_content}, {@code sandbox}, {@code not_confinable}, {@code not_web_chat}, {@code linux}, {@code dev_mode}, {@code not_git_checkout}). */
   reason?: string
-  /** Why an approved run did not start, in the operator's words; or why no sandbox starts. */
+  /** Why an approved run did not start, in the operator's words; or why no sandbox starts, or why the one here cannot confine the run. */
   detail?: string
   /** Where a not_web_chat turn came from: telegram, slack, whatsapp, voice, app or api. */
   origin?: string

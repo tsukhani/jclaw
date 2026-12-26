@@ -8,15 +8,23 @@ import play.test.UnitTest;
 import services.ConfigService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
+import utils.BuiltInSkills;
 import utils.TestJvm;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -52,8 +60,13 @@ class HarnessStateLinkTest extends UnitTest {
     @AfterEach
     void tearDown() throws Exception {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        ConfigService.delete(HarnessSandbox.HOME_READS_KEY);
         ShellSandboxDefaults.reset();
-        try (var files = Files.walk(root)) {
+        removeAll(root);
+    }
+
+    private static void removeAll(Path folder) throws IOException {
+        try (var files = Files.walk(folder)) {
             for (var p : files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
         }
     }
@@ -79,7 +92,14 @@ class HarnessStateLinkTest extends UnitTest {
     }
 
     private static String run(List<String> argv, Path cwd) throws Exception {
-        var process = new ProcessBuilder(argv).directory(cwd.toFile()).redirectErrorStream(true).start();
+        return run(argv, cwd, System.getenv());
+    }
+
+    private static String run(List<String> argv, Path cwd, Map<String, String> environment) throws Exception {
+        var builder = new ProcessBuilder(argv).directory(cwd.toFile()).redirectErrorStream(true);
+        builder.environment().clear();
+        builder.environment().putAll(environment);
+        var process = builder.start();
         var out = new String(process.getInputStream().readAllBytes());
         assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the run finished");
         return out;
@@ -152,7 +172,18 @@ class HarnessStateLinkTest extends UnitTest {
         }
     }
 
-    /** At its real path on both platforms; the home folder a Linux run gets is empty, so the link itself is not in it. */
+    @Test
+    void aStatePathLinkedToASecretOfAHomeFolderInTheWriteRootAddsNothingToEitherSandbox() throws Exception {
+        var below = Files.createDirectories(data.resolve("coding/run"));
+        var inside = Files.createDirectories(below.resolve("home"));
+        Files.createSymbolicLink(inside.resolve(".claude"), Files.createDirectories(inside.resolve(".ssh")));
+
+        assertEquals(HarnessSandbox.linuxArgv(List.of("true"), below.toFile(), List.of(), inside.toString(), hidden, false, false),
+                HarnessSandbox.linuxArgv(List.of("true"), below.toFile(), List.of(".claude"), inside.toString(), hidden, false, false));
+        assertEquals(HarnessSandbox.macosProfile(below.toFile(), List.of(), inside.toString(), hidden, false),
+                HarnessSandbox.macosProfile(below.toFile(), List.of(".claude"), inside.toString(), hidden, false));
+    }
+
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
     void aRunReadsStateLinkedToAFolderOfTheOperatorsOwn() throws Exception {
@@ -192,26 +223,156 @@ class HarnessStateLinkTest extends UnitTest {
                 read(settings) + read(data.resolve("key.txt"))));
     }
 
-    /** A path in a read-only allowance needs no lock of its own, and one the run is not shown is no such allowance. */
+    /**
+     * It reads there and no more: were the write rule at the folder the link leads to, a run that swapped its own state
+     * folder for a link would choose what the next run writes.
+     */
     @Test
-    void onLinuxAProgramStaysLockedWhereAnAllowanceThatIsNotBoundLeadsToIt() throws Exception {
-        var below = Files.createDirectories(data.resolve("coding/run"));
-        var server = Files.writeString(Files.createDirectories(below.resolve("server")).resolve("start.sh"), "true\n");
-        var link = Files.createSymbolicLink(home.resolve(".claude"), server.getParent());
-        var lock = new HarnessSandbox.ProgramLock(
-                List.of(new HarnessSandbox.LockedPath(server, HarnessSandbox.LockedPath.Shape.PRESENT)),
-                List.of(server.getParent()), false);
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aStatePathLinkedToAFolderOfTheOperatorsOwnLetsARunWriteNothingThere() throws Exception {
+        var own = Files.createDirectories(home.resolve("documents"));
+        var file = Files.writeString(own.resolve("a.txt"), "mine\n");
+        var link = Files.createSymbolicLink(home.resolve(".claude"), own);
 
-        assertEquals(lock, HarnessSandbox.confinedLinuxLock(lock, below.toFile(), List.of(declared(link)), home.toString(),
-                hidden));
-        assertEquals(new HarnessSandbox.ProgramLock(List.of(), List.of(), false), HarnessSandbox.confinedLinuxLock(lock,
-                below.toFile(), List.of(server.getParent().toString()), home.toString(), hidden), "bound read-only");
+        confined(workspace, List.of(".claude"), home, hidden, write(file) + write(link.resolve("a.txt")));
+        assertEquals("mine\n", Files.readString(file));
+    }
+
+    /**
+     * The path judged is the one the argv and the profile name: the loop ends once the sandbox was built often enough
+     * over the file and over the link, so neither state of it goes unmeasured.
+     */
+    @Test
+    void aStatePathSwappedForALinkWhileTheSandboxIsBuiltOpensNothingInAHiddenFolder() throws Exception {
+        var state = Files.writeString(home.resolve(".claude.json"), "mine\n");
+        var key = data.resolve("key.txt");
+        var stop = new AtomicBoolean();
+        var swaps = CompletableFuture.runAsync(() -> swapUntil(stop, state, key));
+        try {
+            for (int opened = 0, left = 0; (opened < 1000 || left < 1000) && !swaps.isDone(); ) {
+                var argv = linuxArgv(List.of(".claude.json"));
+                assertFalse(argv.contains(key.toString()), "bound on Linux: " + argv);
+                assertFalse(macProfile(List.of(".claude.json")).contains(key.toString()), "named in the macOS profile");
+                if (argv.contains(state.toString())) opened++;
+                else left++;
+            }
+        } finally {
+            stop.set(true);
+        }
+        swaps.get(30, TimeUnit.SECONDS);
+    }
+
+    /** Puts a link to {@code target} and a plain file at {@code state} in turn, each in one step, until {@code stop}. */
+    private void swapUntil(AtomicBoolean stop, Path state, Path target) {
+        var next = root.resolve("next");
+        try {
+            while (!stop.get()) {
+                Files.move(Files.createSymbolicLink(next, target), state, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(Files.writeString(next, "mine\n"), state, StandardCopyOption.ATOMIC_MOVE);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** At the path the link leads to, which the write root's own bind has already opened. */
+    @Test
+    void theBindOfAnAllowanceThatLeadsIntoTheRunsOwnWriteRootGoesOnTopOfIt() throws Exception {
+        var below = Files.createDirectories(data.resolve("coding/run"));
+        var own = Files.createDirectories(below.resolve("own/tool"));
+        var link = Files.createSymbolicLink(below.resolve("linked"), own.getParent());
+
+        var expected = new ArrayList<>(HarnessSandbox.linuxArgv(List.of("true"), below.toFile(), List.of(),
+                home.toString(), hidden, false, false));
+        var writable = Collections.indexOfSubList(expected, List.of("--bind", below.toString(), below.toString()));
+        assertTrue(writable > 0, expected.toString());
+        expected.addAll(writable + 3, List.of("--ro-bind-try", own.toString(), own.toString()));
+        assertEquals(expected, HarnessSandbox.linuxArgv(List.of("true"), below.toFile(),
+                List.of(link.resolve("tool").toString()), home.toString(), hidden, false, false));
+    }
+
+    /** {@code script}'s output as a custom agent's command in {@code agent}, with {@link #home} as the home folder. */
+    private String asCustomAgent(Path agent, String script) throws Exception {
+        var ready = HarnessSandbox.availability();
+        assumeTrue(ready.available(), "no sandbox on this host: " + ready.reason());
+        var savedHome = System.getProperty("user.home");
+        try {
+            System.setProperty("user.home", home.toString());
+            var confined = HarnessSandbox.wrapCustomAgentShell(shell(script), agent.toFile(), Map.of("PATH", "/usr/bin:/bin"));
+            return run(confined.argv(), agent, confined.env());
+        } finally {
+            System.setProperty("user.home", savedHome);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void anAllowanceThatLeadsIntoTheRunsOwnWriteRootStaysBoundThere() throws Exception {
+        var agent = Files.createDirectories(WorkspaceFiles.workspaceRoot().resolve("jf1515-" + UUID.randomUUID())).toRealPath();
+        try {
+            var skill = Files.writeString(Files.createDirectories(agent.resolve("own").resolve(BuiltInSkills.NAMES.getFirst()))
+                    .resolve("SKILL.md"), "shipped\n");
+            var link = Files.createSymbolicLink(agent.resolve("skills"), agent.resolve("own"));
+            var linked = link.resolve(skill.getParent().getFileName()).resolve("SKILL.md");
+
+            assertEquals("shipped\nNOT-WRITTEN\nNOT-WRITTEN\nWROTE\n", asCustomAgent(agent,
+                    read(linked) + write(linked) + write(skill) + write(agent.resolve("mine.txt"))));
+            assertEquals("shipped\n", Files.readString(skill));
+        } finally {
+            removeAll(agent);
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aCustomAgentReadsAFolderListedForItButNothingInAHiddenFolderOneIsLinkedTo() throws Exception {
+        var logs = Files.createDirectories(application("logs").resolve("jf1515-" + UUID.randomUUID()));
+        try {
+            var key = Files.writeString(logs.resolve("key.txt"), SECRET + "\n");
+            var link = Files.createSymbolicLink(home.resolve("linked"), logs);
+            var tools = Files.writeString(Files.createDirectories(home.resolve("tools")).resolve("a.txt"), "mine\n");
+            ConfigService.set(HarnessSandbox.HOME_READS_KEY, link + "," + tools.getParent());
+
+            assertEquals("mine\nNOT-READ\nNOT-READ\n", asCustomAgent(workspace,
+                    read(tools) + read(key) + read(link.resolve("key.txt"))));
+        } finally {
+            removeAll(logs);
+        }
+    }
+
+    /**
+     * A program in a read-only allowance needs no lock of its own, whether a link led there or not, and one in an
+     * allowance the run is not given keeps its lock: here a home secret in the folder the run writes.
+     */
+    @Test
+    void onLinuxAProgramGoesWithoutItsLockOnlyWhereAnAllowanceIsBoundReadOnlyOverIt() throws Exception {
+        var below = Files.createDirectories(data.resolve("coding/run"));
+        var server = Files.createDirectories(below.resolve("server"));
+        var linked = Files.createSymbolicLink(home.resolve(".claude"), server);
+        var none = new HarnessSandbox.ProgramLock(List.of(), List.of(), false);
+        for (var allowance : List.of(server, linked)) {
+            assertEquals(none, HarnessSandbox.confinedLinuxLock(lockOn(server), below.toFile(), List.of(allowance.toString()),
+                    home.toString(), hidden), allowance.toString());
+            var argv = HarnessSandbox.linuxArgv(List.of("true"), below.toFile(), List.of(allowance.toString()),
+                    home.toString(), hidden, false, false);
+            assertTrue(Collections.indexOfSubList(argv, List.of("--ro-bind-try", server.toString(), server.toString())) > 0,
+                    argv.toString());
+        }
+
+        var secret = Files.createDirectories(home.resolve(".ssh"));
+        var unbound = Files.createSymbolicLink(home.resolve(".pi"), secret);
+        assertEquals(lockOn(secret), HarnessSandbox.confinedLinuxLock(lockOn(secret), home.toFile(),
+                List.of(unbound.toString()), home.toString(), hidden));
+    }
+
+    private static HarnessSandbox.ProgramLock lockOn(Path folder) {
+        return new HarnessSandbox.ProgramLock(List.of(new HarnessSandbox.LockedPath(folder.resolve("start.sh"),
+                HarnessSandbox.LockedPath.Shape.PRESENT)), List.of(folder), false);
     }
 
     private static String refusal(Path state, Path folder) {
         return "sandbox: " + state + ", where the coding harness keeps its state, leads through a link into " + folder
-                + ", which a confined run may not read. Make it a real file or folder, or link it to one elsewhere, and"
-                + " start the run again";
+                + ", which a confined run may not read. Make it a real file or folder, and start the run again";
     }
 
     private static Path application(String name) throws Exception {
@@ -235,6 +396,39 @@ class HarnessStateLinkTest extends UnitTest {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         assertEquals(List.of("true"), HarnessSandbox.wrap(List.of("true"), workspace.toFile(), List.of(folder.toString()),
                 HarnessSandbox.ACP_SANDBOX_KEY, true), "a run the key leaves alone is shown no state path");
+    }
+
+    /** JClaw's own {@code .git} and {@code .claude}, which only a confined run is refused. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aConfinedRunWhoseHarnessKeepsItsStateBehindALinkIntoJclawsRepositoryIsRefused() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
+        for (var name : List.of(".git", ".claude")) {
+            var folder = application(name);
+            assertTrue(Files.exists(folder), "the suite runs in a checkout, which has a " + name);
+            var state = Files.createSymbolicLink(home.resolve("state" + name), folder);
+            var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                    () -> CodingRunProbe.confined(workspace, List.of(state.toString()), "true"));
+            assertEquals(refusal(state, folder), refused.getMessage());
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aConfinedRunWhoseHarnessKeepsItsStateInItsOwnFolderBelowAHiddenOneStarts() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
+        var below = Files.createDirectories(application("logs").resolve("jf1515-" + UUID.randomUUID()));
+        try {
+            var settings = Files.writeString(Files.createDirectories(below.resolve("state")).resolve("settings.json"), "mine\n");
+            var link = Files.createSymbolicLink(home.resolve(".claude"), settings.getParent());
+
+            assertEquals(new CodingRunProbe.Outcome(0, "mine\n"),
+                    CodingRunProbe.confined(below, List.of(link.toString()), "cat '" + settings + "'"));
+        } finally {
+            removeAll(below);
+        }
     }
 
     @Test

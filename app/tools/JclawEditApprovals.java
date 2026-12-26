@@ -307,12 +307,13 @@ public final class JclawEditApprovals {
                 return new Failure("JClaw's folder is no longer a git checkout, so git cannot show the operator what the"
                         + " run changed.", "JClaw's folder is no longer a Git checkout");
             }
-            var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(), harnessAllowances());
-            if (unconfined != null) {
-                return new Failure("its sandbox cannot start here: " + unconfined + ".",
-                        "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
-            }
-            return null;
+            var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(),
+                    SubagentAcpRunner.stateOpenedAtStart());
+            if (unconfined == null) return null;
+            return unconfined.noSandbox()
+                    ? new Failure("its sandbox cannot start here: " + unconfined.reason() + ".",
+                            "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)")
+                    : new Failure("its sandbox cannot confine it: " + unconfined.reason() + ".", unconfined.reason());
         }
     }
 
@@ -323,8 +324,8 @@ public final class JclawEditApprovals {
      * else what the agent is told; nothing is asked or started then. A turn that is not the operator's (a subagent's,
      * a task's, a channel guest's) is told why and leaves no record. Linux ({@link HarnessSandbox#jclawEditOnLinux}),
      * JClaw's folder not being a git checkout, JClaw in DEV mode, the operator's own turn elsewhere than the web chat, a
-     * conversation that read outside content and a host where no sandbox starts each leave a {@code not_asked} record,
-     * in that order, so the operator sees why nothing was asked.
+     * conversation that read outside content, and a host where no sandbox starts or the one that does cannot confine
+     * this run, each leave a {@code not_asked} record, in that order, so the operator sees why nothing was asked.
      */
     static @Nullable String refusalHere(Agent spawning, String task) {
         if (spawning.parentAgent != null || SubagentRegistry.inSubagentTurn()) return unasked(spawning, "it is a subagent's turn");
@@ -385,13 +386,18 @@ public final class JclawEditApprovals {
             notAsked(conversationId, spawning, task, JclawEditRecords.OUTSIDE_CONTENT, null, null);
             return unasked(spawning, "this conversation has read outside content, which could have written the request");
         }
-        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(), harnessAllowances());
+        var unconfined = HarnessSandbox.jclawEditUnavailable(SubagentAcpRunner.resolveAcpCommand(),
+                SubagentAcpRunner.stateOpenedAtStart());
         if (unconfined != null) {
-            notAsked(conversationId, spawning, task, JclawEditRecords.SANDBOX, null, unconfined);
+            var missing = unconfined.noSandbox();
+            notAsked(conversationId, spawning, task,
+                    missing ? JclawEditRecords.SANDBOX : JclawEditRecords.NOT_CONFINABLE, null, unconfined.reason());
             EventLogger.warn(SubagentSpawnTool.SUBAGENT_CHANNEL, spawning.name, null,
-                    "Refused a coding run that would edit JClaw's own files: its sandbox cannot start here: " + unconfined);
-            return "Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start on this"
-                    + " computer: " + unconfined + ". The operator was not asked, and no coding run started.";
+                    "Refused a coding run that would edit JClaw's own files: its sandbox "
+                            + (missing ? "cannot start here: " : "cannot confine it: ") + unconfined.reason());
+            return "Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot "
+                    + (missing ? "start on this computer: " : "confine this one: ") + unconfined.reason()
+                    + ". The operator was not asked, and no coding run started.";
         }
         return null;
     }

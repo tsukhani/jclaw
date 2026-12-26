@@ -166,6 +166,8 @@ function notAskedLine(meta: JclawEditRecordMetadata): string {
       return notWebChatLine(meta.origin)
     case 'sandbox':
       return 'JClaw cannot start the coding-run sandbox on this computer, so it cannot confine this run. Nothing started. Settings › Coding shows why.'
+    case 'not_confinable':
+      return `JClaw cannot confine this run: ${meta.detail ?? 'its sandbox refused it'}. Nothing started.`
     case 'linux':
       return 'JClaw does not run one on Linux. Its sandbox there cannot stop the run from making a .git folder, or from'
         + ' creating a path it may only read while that path does not exist yet, and a coding harness, or the Node.js it'
@@ -207,6 +209,9 @@ export function outcomeAnnouncement(meta: JclawEditRecordMetadata): string | nul
       if (meta.reason === 'not_web_chat') return `JClaw did not ask: the request came ${originPhrase(meta.origin)}. Nothing started.`
       if (meta.reason === 'sandbox') {
         return 'JClaw did not ask: it cannot start the coding-run sandbox on this computer. Nothing started.'
+      }
+      if (meta.reason === 'not_confinable') {
+        return `JClaw did not ask, because it cannot confine this run: ${meta.detail ?? 'its sandbox refused it'}. Nothing started.`
       }
       if (meta.reason === 'linux') {
         return 'JClaw did not ask: it does not run a coding run that edits JClaw on Linux. Nothing started.'

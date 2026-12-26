@@ -17,6 +17,8 @@ const DEADLINE = '2026-12-05T06:27:00Z'
 const ANSWERED = '2026-12-05T06:24:00Z'
 const BEFORE = Date.parse(DEADLINE) - 60_000
 const NOT_HELD: SelfEditStanding = { held: false }
+const LINKED = '/home/op/.claude, where the coding harness keeps its state, leads through a link into /srv/jclaw/logs, which'
+  + ' a confined run may not read. Make it a real file or folder, and start the run again'
 
 function meta(fields: Partial<JclawEditRecordMetadata>): JclawEditRecordMetadata {
   return { state: 'pending', deadline: DEADLINE, harnessName: 'Claude Code', ...fields }
@@ -125,6 +127,8 @@ describe('recordView — the transcript record of each outcome', () => {
     })
     expect(notAsked({ reason: 'sandbox' }).line)
       .toBe('JClaw cannot start the coding-run sandbox on this computer, so it cannot confine this run. Nothing started. Settings › Coding shows why.')
+    expect(notAsked({ reason: 'not_confinable', detail: LINKED }).line)
+      .toBe(`JClaw cannot confine this run: ${LINKED}. Nothing started.`)
     expect(notAsked({ reason: 'not_web_chat', origin: 'telegram' }).line)
       .toBe('You asked from Telegram. JClaw asks about runs like this only in the web chat, so ask there.')
     expect(notAsked({ reason: 'not_web_chat', origin: 'whatsapp' }).line)
@@ -183,6 +187,8 @@ describe('outcomeAnnouncement — what the dock\'s status says', () => {
       .toBe('JClaw did not ask: this conversation has read outside content. Nothing started.')
     expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'sandbox' })))
       .toBe('JClaw did not ask: it cannot start the coding-run sandbox on this computer. Nothing started.')
+    expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'not_confinable', detail: LINKED })))
+      .toBe(`JClaw did not ask, because it cannot confine this run: ${LINKED}. Nothing started.`)
     expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'not_web_chat', origin: 'telegram' })))
       .toBe('JClaw did not ask: the request came from Telegram. Nothing started.')
     expect(outcomeAnnouncement(meta({ state: 'not_asked', reason: 'not_web_chat', origin: 'api' })))

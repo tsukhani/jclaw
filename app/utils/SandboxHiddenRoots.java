@@ -97,9 +97,13 @@ public final class SandboxHiddenRoots {
      * parent is the checkout and whose model-chosen folder is {@code data}).
      */
     public static @Nullable Path beneath(String path, List<Path> hidden) {
-        var c = canonical(path);
-        if (hidden.stream().anyMatch(r -> r.startsWith(c))) return null;
-        return hidden.stream().anyMatch(c::startsWith) ? c : null;
+        return beneath(canonical(path), hidden);
+    }
+
+    /** {@link #beneath(String, List)} for a path {@link #canonical} already gave, without touching the filesystem again. */
+    public static @Nullable Path beneath(Path canonical, List<Path> hidden) {
+        if (hidden.stream().anyMatch(r -> r.startsWith(canonical))) return null;
+        return hidden.stream().anyMatch(canonical::startsWith) ? canonical : null;
     }
 
     /** {@code path} normalized without touching the filesystem, or null when it is not a valid path. */

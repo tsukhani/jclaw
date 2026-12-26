@@ -24,6 +24,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.test.UnitTest;
+import services.AcpCapabilityCatalog;
 import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
@@ -873,25 +874,25 @@ class JclawEditSpawnTest extends UnitTest {
     }
 
     private static String gitCannotList(Path checkout) {
-        return "sandbox: git could not list what " + checkout + " ignores, which the run may not change";
+        return "git could not list what " + checkout + " ignores, which the run may not change";
     }
 
     /** A {@code .git} holding only {@code HEAD} passes for a checkout, while git takes it for no repository (JF-877). */
     @Test
     @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
-    void aCheckoutGitCannotListIsRefusedBeforeAskingAndTheRecordNamesTheSandbox() throws Exception {
+    void aCheckoutGitCannotListIsRefusedBeforeAskingAndTheRecordSaysSo() throws Exception {
         confineCodingRuns();
         var checkout = Files.createDirectories(dir.resolve("checkout/.git")).getParent();
         Files.writeString(checkout.resolve(".git/HEAD"), "ref: refs/heads/main\n");
         var chat = chat("web");
-        assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start on"
-                        + " this computer: " + gitCannotList(checkout) + ". The operator was not asked, and no coding run"
+        assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot confine"
+                        + " this one: " + gitCannotList(checkout) + ". The operator was not asked, and no coding run"
                         + " started.",
                 spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean()))).get(30, TimeUnit.SECONDS));
         assertNothingStarted(chat);
         var record = records(chat.conversationId()).getFirst();
         assertEquals(List.of(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
-                "reason", "sandbox", "detail", gitCannotList(checkout))), records(chat.conversationId()));
+                "reason", "not_confinable", "detail", gitCannotList(checkout))), records(chat.conversationId()));
 
         gitInit(checkout);
         var asked = chat("web");
@@ -900,31 +901,66 @@ class JclawEditSpawnTest extends UnitTest {
         reply.get(10, TimeUnit.SECONDS);
     }
 
+    /** Why {@code state} is not opened to an approved run, in the operator's words, once it is a link to {@code folder}. */
+    private static String linkedState(Path state, Path folder) {
+        return state + ", where the coding harness keeps its state, leads through a link into " + folder
+                + ", which a confined run may not read. Make it a real file or folder, and start the run again";
+    }
+
+    /** JClaw's {@code logs/}, which an approved run's fence hides. */
+    private static Path hiddenLogs() throws Exception {
+        return Files.createDirectories(Play.applicationPath.toPath().resolve("logs")).toRealPath();
+    }
+
+    @FunctionalInterface
+    private interface InHome {
+        void run(Path home) throws Exception;
+    }
+
+    /** {@code body} with an empty folder as the home folder and Claude Code as the harness, spoken to over no protocol. */
+    private void asClaudeCodeInAHomeOfItsOwn(InHome body) throws Exception {
+        confineCodingRuns();
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
+        AcpCapabilityCatalog.setLaunchCommandForTest("claude", "");
+        var home = Files.createDirectories(dir.resolve("home"));
+        var savedHome = System.getProperty("user.home");
+        try {
+            System.setProperty("user.home", home.toString());
+            body.run(home);
+        } finally {
+            System.setProperty("user.home", savedHome);
+            AcpCapabilityCatalog.clearLaunchCommandsForTest();
+        }
+    }
+
     /**
-     * JF-1515: the start would refuse a harness whose state is linked into a hidden folder, so the operator is not asked.
-     * A developer's run, with the coding sandbox off, opens no state path, so there the operator is asked as ever.
+     * JF-1515: a start that streams or speaks ACP opens the harness's state, and would refuse one linked into a hidden
+     * folder, so the operator is not asked. A developer's run, with the coding sandbox off, opens none, so there the
+     * operator is asked as ever.
      */
     @Test
     @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
     void aHarnessWhoseStateIsLinkedIntoAFolderTheFenceHidesIsRefusedBeforeAskingAndTheRecordNamesTheLink()
             throws Exception {
-        confineCodingRuns();
-        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
         var checkout = Files.createDirectories(dir.resolve("checkout"));
         gitInit(checkout);
-        var logs = Files.createDirectories(Play.applicationPath.toPath().resolve("logs")).toRealPath();
-        var home = Files.createDirectories(dir.resolve("home"));
-        var state = Files.createSymbolicLink(home.resolve(".claude"), logs);
-        var why = "sandbox: " + state + ", where the coding harness keeps its state, leads through a link into " + logs
-                + ", which a confined run may not read. Make it a real file or folder, or link it to one elsewhere, and"
-                + " start the run again";
-        var chat = chat("web");
-        var savedHome = System.getProperty("user.home");
-        try {
-            System.setProperty("user.home", home.toString());
-            assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot start"
-                            + " on this computer: " + why + ". The operator was not asked, and no coding run started.",
-                    spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean()))).get(30, TimeUnit.SECONDS));
+        asClaudeCodeInAHomeOfItsOwn(home -> {
+            var why = linkedState(Files.createSymbolicLink(home.resolve(".claude"), hiddenLogs()), hiddenLogs());
+            for (var start : List.of("streamed", "over ACP")) {
+                ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, start.equals("streamed") ? "json" : "batch");
+                AcpCapabilityCatalog.setLaunchCommandForTest("claude", start.equals("streamed") ? "" : harness.toString());
+                var chat = chat("web");
+                assertEquals("Error: a coding run that edits JClaw's own files runs only in its sandbox, which cannot"
+                                + " confine this one: " + why + ". The operator was not asked, and no coding run started.",
+                        spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean()))).get(30, TimeUnit.SECONDS), start);
+                assertNothingStarted(chat);
+                var record = records(chat.conversationId()).getFirst();
+                assertEquals(List.of(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
+                        "reason", "not_confinable", "detail", why, "harness", "claude", "harnessName", "Claude Code")),
+                        records(chat.conversationId()), start);
+                assertEquals(List.of("JClaw did not ask the operator to approve a coding run that edits JClaw's own files:"
+                        + " its sandbox cannot confine it: " + why + "."), recordLines(chat.conversationId()), start);
+            }
 
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
             var asked = chat("web");
@@ -933,14 +969,42 @@ class JclawEditSpawnTest extends UnitTest {
             assertTrue(request.developer());
             answer(request.id(), "decline");
             reply.get(10, TimeUnit.SECONDS);
-        } finally {
-            System.setProperty("user.home", savedHome);
-        }
-        assertNothingStarted(chat);
-        var record = records(chat.conversationId()).getFirst();
-        assertEquals(List.of(with(raised(chat, (String) record.get("turn"), 1L, "call-1"), "state", "not_asked",
-                "reason", "sandbox", "detail", why, "harness", "claude", "harnessName", "Claude Code")),
-                records(chat.conversationId()));
+        });
+    }
+
+    /** JF-1515: batch mode opens none of the harness's state, so a link there keeps no run from the operator. */
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void inBatchModeAHarnessWhoseStateIsLinkedIntoAHiddenFolderIsAskedAboutAndStarts() throws Exception {
+        asClaudeCodeInAHomeOfItsOwn(home -> {
+            Files.createSymbolicLink(home.resolve(".claude"), hiddenLogs());
+            var result = approveAndRun(chat("web"));
+            assertEquals("COMPLETED", result.get("status").getAsString(), result.toString());
+            assertTrue(Files.exists(sentinel), "the harness ran");
+        });
+    }
+
+    /** JF-1515: the operator reads what to change, not that the sandbox is missing, which Settings would not bear out. */
+    @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832: on Linux the request is refused before asking")
+    void aStatePathLinkedIntoAHiddenFolderWhileTheRequestWaitedStartsNothingAndTheRecordNamesTheLink() throws Exception {
+        var checkout = Files.createDirectories(dir.resolve("checkout"));
+        gitInit(checkout);
+        asClaudeCodeInAHomeOfItsOwn(home -> {
+            ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "json");
+            var state = home.resolve(".claude");
+            var why = linkedState(state, hiddenLogs());
+            var chat = chat("web");
+            var reply = spawn(chat, EDIT, inFolder(checkout, turn(chat, new AtomicBoolean())));
+            var request = awaitRequest(chat.conversationId());
+            Files.createSymbolicLink(state, hiddenLogs());
+            assertEquals(new JclawEditApprovals.Outcome.Answered("approve"), answer(request.id(), "approve"));
+            assertEquals("Error: the operator approved the coding run that edits JClaw's own files, but it did not start:"
+                    + " its sandbox cannot confine it: " + why + ". No coding run started.", reply.get(30, TimeUnit.SECONDS));
+            assertEquals(with(pendingRecord(chat, request), "state", "start_failed", "answeredAt", T1.toString(),
+                    "detail", why, "harness", "claude", "harnessName", "Claude Code"), records(chat.conversationId()).getLast());
+            assertNothingStarted(chat);
+        });
     }
 
     /** The one line that states what git ignores counts as git does, where an ignored link leads to an ignored path too. */
@@ -1233,8 +1297,7 @@ class JclawEditSpawnTest extends UnitTest {
                     } catch (IOException e) {
                         throw new UncheckedIOException(e);
                     }
-                }, "its sandbox cannot start here: " + gitCannotList(checkout) + ".",
-                "JClaw could not start the coding-run sandbox on this computer (Settings › Coding shows why)");
+                }, "its sandbox cannot confine it: " + gitCannotList(checkout) + ".", gitCannotList(checkout));
         assertEquals(0L, runsStartedBy(chat));
     }
 

@@ -46,16 +46,20 @@ into which dyld loads no `DYLD_` library and to which it passes none on, and the
 them unconfined too (measured on macOS 27.2.1 with SIP on). `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox`
 and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the route, each with an unconfined control.
 
-**An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden folder only
-where its path as written lies there, as a harness's `~/.claude` does in a home folder kept inside one; a link in the
-home folder's own path does not count. One that leads through a link to or into a hidden folder, or a `DENY_READ_HOME`
-secret, is left out of the bwrap argv and of the Seatbelt profile alike (`HarnessSandbox.shownAllowances`), and
-`confinedLinuxLock` and `homeSecretMasks` count only what is opened. A coding run whose harness declares such a path is
-refused before it starts, and an approved edit of JClaw before the operator is asked, with the path and what to change
-(`linkedStateRejection`): started without its sign-in or settings, a harness would not say why. State linked to any
-other folder, as a dotfile manager keeps it, is opened at the folder's real path: on macOS the run reads it through the
-link too, while on Linux its home folder is an empty one that does not hold the link. `HarnessStateLinkTest` runs each
-case confined on both platforms.
+**An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden
+folder only where its path as written lies there, as a harness's `~/.claude` does in a home folder kept inside one (a
+link in the home folder's own path does not count), or where its link leads into the run's own write root, which the run
+sees anyway. Any other that leads through a link to or into a hidden folder, or a `DENY_READ_HOME` secret, is left out of
+the bwrap argv and of the Seatbelt profile alike, a custom agent's `shell.sandbox.homeReads` folder on Linux included.
+`HarnessSandbox.Allowances` resolves each allowance once per launch, and the link check, the binds, the reopened folders,
+`confinedLinuxLock` and `homeSecretMasks` all take that one path. Only the macOS write rule names the path as written:
+were it to follow a link, a run that swapped its own state folder for one would choose what the next run writes
+(measured).
+
+A coding run that would open such a path is refused with the path and what to change
+(`Allowances.linkedStateRejection`), an approved edit of JClaw before the operator is asked: started without its sign-in
+or settings, a harness would not say why. Batch mode opens no state (`SubagentAcpRunner.stateOpenedAtStart`), so a link
+there refuses nothing. `HarnessStateLinkTest` runs each case confined on both platforms.
 
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
@@ -774,7 +778,10 @@ folder above an unchanged entry bound onto itself right after the checkout, sinc
 writable there, while the macOS rule covers it either way; JF-832 closes this for now by refusing the run on Linux). Without those denies the run could signal and attach to
 JVMs whose memory holds what the hidden folders hide, and act through any local service. It fails closed: where no
 sandbox starts, the operator is not asked at all (`HarnessSandbox.jclawEditUnavailable`, D18, which also checks that git
-lists what the checkout ignores and, on macOS, that the run's folders can be named and made), and one lost while the request waits fails the run on approval. The
+lists what the checkout ignores, that no state path the start would open is linked into a hidden folder and, on macOS,
+that the run's folders can be named and made), and one lost while the request waits fails the run on approval. The record
+sends the operator to Settings › Coding only where no sandbox starts (reason `sandbox`); one that starts but cannot
+confine this run (reason `not_confinable`) is put in the record's own words, which Settings does not have. The
 fence is worked out again at launch and keeps what the approved one kept read-only (`JclawEditFence.keeping`, through
 `Approval.fence`), so nothing the prompt listed as read-only becomes the run's when it goes while the request waits,
 and an ignored path made meanwhile is kept too.
