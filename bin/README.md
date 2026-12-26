@@ -579,8 +579,9 @@ one that runs and fails. The landing runs every test that failed there again, an
   `conf/archunit.properties` but a `freeze.` switch at false; an entry added or changed in
   `gradle/third-party-licenses.json`; automerge turned on in `renovate.json5`; a rule removed from `ArchitectureTest`,
   `CapabilityRulesTest` or a conformance test, or disabled by an annotation such as `@Disabled`, each by its name, so a
-  rule renamed counts as one dropped; and any change to AGENTS.md's Policy section. Each comes with its exact item where
-  its rule has one: the exception, the action, the license entry, the automerge line or the rule's name.
+  rule renamed counts as one dropped; and any change to AGENTS.md's Policy section. A loosening of the access gate, the
+  license lists, Renovate or a rule test comes with its exact item: the action, the entry, the automerge line or the
+  rule's name.
 
 It does not find a rule weakened in its test's body, an exemption written in `CapabilityRulesTest`, or a check
 dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch: those are the reviewer's to notice.
