@@ -673,12 +673,13 @@ approval, which `land` checks with no reviewer's judgment:
 - before the work, as exact items: automerge turned on in a Renovate configuration file (where it sits: `top level`, or
   the whole object that holds it, such as a package rule or `lockFileMaintenance`, as canonical JSON, then the key or
   preset, below), an action exempted from the access gate in `test/ArchitectureTest.java` (the action), a rule dropped
-  from or switched off in `CapabilityRulesTest` (its name), an entry added to or changed in
-  `gradle/third-party-licenses.json` (its section and name, then the fields the notices script judges it by, below), and
-  a line of the notices script that opens that file (the line). Each acts as soon as it lands or crosses a trust or
-  license line, and each is one item `control-plane.mjs` reports, which can be named before the code exists and matched
-  with no judgment. An approval for automerge in one package rule does not cover it at the top level, in a rule that
-  matches more, or in the same rule edited, and one for a license entry does not cover another license id;
+  from or switched off in `CapabilityRulesTest` (its name), an entry added to `gradle/third-party-licenses.json`, or a
+  change to a field of one that the notices script judges (its section and name, then those fields, below), a change to
+  its prose alone going to the reviewer, and a line of the notices script that opens that file (the line). Each acts as
+  soon as it lands or crosses a trust or license line, and each is one item `control-plane.mjs` reports, which can be
+  named before the code exists and matched with no judgment. An approval for automerge in one package rule does not
+  cover it at the top level, in a rule that matches more, or in the same rule edited, and one for a license entry does
+  not cover another license id;
 - at landing, once the operator has seen the change: a loosening the reviewer names in an enforcing file or in
   AGENTS.md. That code or text does not exist before the work, and it acts as soon as it lands. A reviewer's loosening
   `land` cannot place in a file of the branch waits too, when the branch changes either.
