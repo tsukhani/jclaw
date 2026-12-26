@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { DATA_RULES, loosened } from "./control-plane.mjs";
+import { DATA_RULES, approvedAsItems, loosened } from "./control-plane.mjs";
 import { ENFORCING, enforces } from "./policy-guard.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -40,7 +40,7 @@ test("every listed file is tracked, so a renamed one cannot drop out unnoticed",
 test("each rule kept as data still reads something of its file as it stands, so a renamed list cannot empty it", () => {
   for (const { file, read } of DATA_RULES) {
     // These watch for what no file holds today: automerge turned on, and a disabled rule.
-    if (["automerges", "disabled"].includes(read.name)) continue;
+    if (["automerges", "disabledNames"].includes(read.name)) continue;
     const held = TRACKED.filter((path) => file.test(path)).map((path) => read(readFileSync(join(ROOT, path), "utf8")));
     strictEqual(held.some((all) => (typeof all === "number" ? all > 0 : [...all].some((entry) => entry !== ""))), true, String(file));
   }
@@ -106,13 +106,14 @@ test("the frozen rules: one dropped or reworded counts, and another one frozen d
 test("the access gate's exemptions: another action counts; a removed one and any other edit do not", () => {
   const set = (...actions) => `int x = 1;\nSet<String> INTENTIONALLY_UNGATED = Set.of(${actions.map((a) => `"${a}"`).join(",\n")});\nString y = "z";`;
   const path = "test/ArchitectureTest.java";
-  deepStrictEqual(whys(path, set("A.a"), set("A.a", "B.b")), ["exempts B.b from the access gate"]);
+  deepStrictEqual(between(path, set("A.a"), set("A.a", "B.b")), [{ path, why: "exempts B.b from the access gate", item: "B.b", approval: "item" }]);
   deepStrictEqual(whys(path, set("A.a", "B.b"), set("A.a")), []);
   deepStrictEqual(whys(path, set("A.a"), `${set("A.a")}\nString more = "text";`), []);
   const unreadable = ["its list of exemptions from the access gate can no longer be read"];
   for (const after of [null, "class ArchitectureTest {}", set("A.a").replace('"A.a"', '"A.a", OTHERS'), set("A.a").replace("Set.of", "names")]) {
     deepStrictEqual(whys(path, set("A.a"), after), unreadable, String(after));
   }
+  deepStrictEqual(between(path, set("A.a"), null), [{ path, why: unreadable[0], approval: "item" }]);
   deepStrictEqual(whys(path, set("A.a"), set()), []);
 });
 
@@ -134,40 +135,85 @@ test("ArchUnit's switches: one turned on, or a false one dropped, counts; one tu
 test("the license lists: an added or changed entry counts; a removed one and the comment do not", () => {
   const path = "gradle/third-party-licenses.json";
   const lists = (value) => JSON.stringify({ comment: "x", ...value });
-  deepStrictEqual(whys(path, lists({ jars: { a: { license: "MIT" } } }), lists({ jars: { a: { license: "GPL" }, b: {} }, ownSkillAuthors: ["main"] })),
-    ["adds or changes jars: a", "adds or changes jars: b", "adds or changes ownSkillAuthors: main"]);
+  deepStrictEqual(between(path, lists({ jars: { a: { license: "MIT" } } }), lists({ jars: { a: { license: "GPL" }, b: {} }, ownSkillAuthors: ["main"] })),
+    [["jars: a"], ["jars: b"], ["ownSkillAuthors: main"]].map(([item]) => ({ path, why: `adds or changes ${item}`, item, approval: "item" })));
   deepStrictEqual(whys(path, lists({ jars: { a: {} } }), JSON.stringify({ comment: "y", jars: {} })), []);
   deepStrictEqual(whys(path, lists({ jars: { a: {} } }), lists({ jars: null })), []);
   const broken = ["cannot be compared, as one side of the change is not JSON"];
-  deepStrictEqual(whys(path, lists({}), "{"), broken);
+  deepStrictEqual(between(path, lists({}), "{"), [{ path, why: broken[0], approval: "item" }]);
   deepStrictEqual(whys(path, "{", lists({})), broken);
 });
 
-test("a rule's test removed counts, its whole file's included, and one added or moved within it does not", () => {
+test("a rule's test removed counts by its name, its whole file's included, and one added or moved within it does not", () => {
   const path = "test/WallClockConformanceTest.java";
   const [one, two] = ["  @Test\n  void one() {}\n", "  @ParameterizedTest\n  void two() {}\n"];
-  deepStrictEqual(whys(path, one + two, one), ["drops 1 of its 2 rules"]);
-  deepStrictEqual(whys(path, one + two, null), ["drops 2 of its 2 rules"]);
+  deepStrictEqual(between(path, one + two, one), [{ path, why: "drops its rule two", item: "two" }]);
+  deepStrictEqual(whys(path, one + two, null), ["drops its rule one", "drops its rule two"]);
   deepStrictEqual(whys(path, one, one + two), []);
   deepStrictEqual(whys(path, one + two, two + one), []);
   deepStrictEqual(whys("test/AgentServiceTest.java", one, null), []);
 });
 
-test("a rule disabled counts, and one enabled again does not", () => {
+test("a rule's test dropped beside one added, or renamed, counts as dropped", () => {
+  const path = "test/WallClockConformanceTest.java";
+  const rule = (name) => `  @Test\n  void ${name}() {}\n`;
+  deepStrictEqual(whys(path, rule("one") + rule("two"), rule("one") + rule("three")), ["drops its rule two"]);
+  deepStrictEqual(whys(path, rule("one"), rule("first")), ["drops its rule one"]);
+  deepStrictEqual(whys(path, rule("one") + rule("one"), rule("one")), ["drops its rule one"]);
+});
+
+test("a rule's name is read past the annotations above it, whatever their arguments, and one that cannot be read still counts", () => {
+  const path = "test/CapabilityRulesTest.java";
+  for (const [rule, name] of [["@Test void inline() {}", "inline"], ['@ParameterizedTest(name = "{0} (a")\n@MethodSource("x")\npublic void each(String s) {}', "each"],
+    ["@ArchTest\nstatic final ArchRule frozen = noClasses();", "frozen"], ["@Test\n@Timeout(\n  value = 5)\nList<String> listed() {}", "listed"],
+    ["@Test\n// void notThis() {}\nvoid this_() {}", "this_"]]) {
+    deepStrictEqual(between(path, rule, ""), [{ path, why: `drops its rule ${name}`, item: name, approval: "item" }], rule);
+  }
+  deepStrictEqual(between(path, "@Test\n", ""), [{ path, why: "drops a rule whose name cannot be read", approval: "item" }]);
+});
+
+test("a rule disabled counts by its name, and one enabled again does not", () => {
   const rule = "@Test\nvoid rule() {}";
   for (const path of ["test/ArchitectureTest.java", "test/CapabilityRulesTest.java", "test/WallClockConformanceTest.java"]) {
-    strictEqual(whys(path, rule, `@Disabled("later")\n${rule}`).includes("disables a rule"), true, path);
-    strictEqual(whys(path, `@Disabled\n${rule}`, rule).includes("disables a rule"), false, path);
-    for (const other of ["@DisabledOnOs(OS.MAC)", "@DisabledIfEnvironmentVariable(named = \"CI\")", "@ArchIgnore"]) {
-      strictEqual(whys(path, rule, `${other}\n${rule}`).includes("disables a rule"), true, other);
+    strictEqual(whys(path, rule, `@Disabled("later")\n${rule}`).includes("disables its rule rule"), true, path);
+    strictEqual(whys(path, `@Disabled\n${rule}`, rule).includes("disables its rule rule"), false, path);
+    for (const other of ["@DisabledOnOs(OS.MAC)", "@DisabledIfEnvironmentVariable(\n  named = \"CI\")", "@ArchIgnore"]) {
+      strictEqual(whys(path, rule, `${other}\n${rule}`).includes("disables its rule rule"), true, other);
     }
   }
+  const other = "@Test\nvoid other() {}";
+  // The same annotation line on another rule is another rule disabled.
+  deepStrictEqual(whys("test/WallClockConformanceTest.java", `@Disabled\n${rule}\n${other}`, `${rule}\n@Disabled\n${other}`), ["disables its rule other"]);
+  deepStrictEqual(whys("test/WallClockConformanceTest.java", rule, `@Disabled\nclass WallClockConformanceTest {\n${rule}\n}`),
+    ["disables its rule WallClockConformanceTest"]);
   deepStrictEqual(whys("test/AgentServiceTest.java", rule, `@Disabled\n${rule}`), []);
+});
+
+test("only CapabilityRulesTest's rules are on the operator's list, each by its name", () => {
+  const rule = "@Test\nvoid rule() {}";
+  deepStrictEqual(between("test/CapabilityRulesTest.java", rule, `@Disabled\n${rule}`),
+    [{ path: "test/CapabilityRulesTest.java", why: "disables its rule rule", item: "rule", approval: "item" }]);
+  for (const path of ["test/ArchitectureTest.java", "test/WallClockConformanceTest.java"]) {
+    deepStrictEqual(between(path, rule, `@Disabled\n${rule}`), [{ path, why: "disables its rule rule", item: "rule" }], path);
+  }
+});
+
+test("the operator approves the access gate, CapabilityRulesTest, the license lists and Renovate as items, and nothing else", () => {
+  for (const path of ["test/ArchitectureTest.java", "test/CapabilityRulesTest.java", "gradle/third-party-licenses.json", "renovate.json5"]) {
+    strictEqual(approvedAsItems(path), true, path);
+  }
+  for (const path of ["test/WallClockConformanceTest.java", "archunit_store/shell-process-spawners", "archunit_store/stored.rules",
+    "conf/archunit.properties", "AGENTS.md", "bin/policy-guard.mjs", "renovate.json"]) strictEqual(approvedAsItems(path), false, path);
+  const store = "archunit_store/shell-process-spawners";
+  deepStrictEqual(between(store, "", "Method <a.A.x()> calls <B> in (A.java:10)"),
+    [{ path: store, why: "freezes another exception: Method <a.A.x()> calls <B> in (A.java)" }]);
 });
 
 test("Renovate: automerge turned on counts; turned off, or named in a comment, it does not", () => {
   const path = "renovate.json5";
-  deepStrictEqual(whys(path, "automerge: false,", "automerge: true,"), ["turns automerge on, past every check a landing makes"]);
+  deepStrictEqual(between(path, "automerge: false,", "  automerge: true,"),
+    [{ path, why: "turns automerge on, past every check a landing makes: automerge: true,", item: "automerge: true,", approval: "item" }]);
+  deepStrictEqual(whys(path, "automerge: true,", "    automerge: true,"), []);
   deepStrictEqual(whys(path, "", '"platformAutomerge": true').length, 1);
   deepStrictEqual(whys(path, 'extends: ["config:recommended"],', 'extends: ["config:recommended", ":automergeMinor"],').length, 1);
   deepStrictEqual(whys(path, "", 'extends: [":automergeDisabled"],'), []);
@@ -176,7 +222,8 @@ test("Renovate: automerge turned on counts; turned off, or named in a comment, i
 
 test("AGENTS.md: a change to the Policy section counts, and one elsewhere does not", () => {
   const guide = (policy, rest) => `# A\n\n## Policy\n\n- ${policy}\n### Sub\nx\n\n## Where\n\n${rest}\n`;
-  deepStrictEqual(whys("AGENTS.md", guide("Never push.", "a"), guide("Push.", "a")), ["changes the Policy section"]);
+  deepStrictEqual(between("AGENTS.md", guide("Never push.", "a"), guide("Push.", "a")),
+    [{ path: "AGENTS.md", why: "changes the Policy section", approval: "change" }]);
   deepStrictEqual(whys("AGENTS.md", guide("Never push.", "a"), guide("Never push.", "b")), []);
   deepStrictEqual(whys("AGENTS.md", guide("Never push.", "a"), "# A\n"), ["changes the Policy section"]);
 });

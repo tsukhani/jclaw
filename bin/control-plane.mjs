@@ -1,6 +1,7 @@
 // Which changes loosen the rules agents work under (JF-1494): any change to a file that enforces one, and only a
 // loosening of a rule kept as data. bin/land.mjs lands such a change only once a reviewer it starts itself passes it
-// (JF-1541), and the factory (.sandcastle/merge.ts) leaves it to a human.
+// (JF-1541), and a loosening on the operator's list only once they approve it (JF-1555); the factory
+// (.sandcastle/merge.ts) leaves it to a human.
 import { enforces } from "./policy-guard.mjs";
 
 const linesOf = (text) => text.split("\n").filter((line) => line.trim() && !/^\s*(?:#|\/\/)/.test(line));
@@ -26,10 +27,43 @@ function ungated(text) {
   return names === undefined || /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
 }
 // Set outright, or by one of Renovate's presets such as ":automergeMinor".
-const automerges = (text) => linesOf(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line));
+const automerges = (text) => linesOf(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line))
+  .map((line) => line.trim());
 const RULE_TESTS = /^test\/(?:ArchitectureTest|CapabilityRulesTest|\w+ConformanceTest)\.java$/;
-const ruleTests = (text) => linesOf(text).filter((line) => /^\s*@(?:Arch|Parameterized)?Test\b/.test(line)).length;
-const disabled = (text) => linesOf(text).filter((line) => /@(?:Disabled|ArchIgnore)/.test(line));
+
+/** Where the parenthesis that opens `text` closes, past any in a string. */
+function closing(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"') {
+      while (++i < text.length && text[i] !== '"') if (text[i] === "\\") i++;
+    } else if (text[i] === "(") {
+      depth++;
+    } else if (text[i] === ")" && --depth === 0) {
+      return i;
+    }
+  }
+  return text.length;
+}
+
+/** The name of the class, method or field that the annotations opening `text` stand on, or "" when none can be read. */
+function declared(text) {
+  let rest = text;
+  for (let mark; (mark = /^\s*@[\w.]+\s*/.exec(rest));) {
+    rest = rest.slice(mark[0].length);
+    if (rest.startsWith("(")) rest = rest.slice(closing(rest) + 1);
+  }
+  const kept = /^\s*(?:[\w$.<>?,[\]]+\s+)*?(?:class|interface|record|enum)\s+(\w+)|^\s*(?:[\w$.<>?,[\]]+\s+)*?(\w+)\s*[(=]/.exec(rest);
+  return kept?.[1] ?? kept?.[2] ?? "";
+}
+
+// By name, not by count, so a rule dropped beside one added still counts. A rule renamed counts as dropped.
+function namesAt(text, marks) {
+  const code = linesOf(text).join("\n");
+  return [...code.matchAll(marks)].map(({ index }) => declared(code.slice(index)));
+}
+const ruleNames = (text) => namesAt(text, /^\s*@(?:Arch|Parameterized)?Test\b/gm);
+const disabledNames = (text) => namesAt(text, /@(?:Disabled|ArchIgnore)/g);
 const policy = (text) => [/^## Policy\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(text)?.[0] ?? ""];
 
 // null when it is no JSON, so that one broken commit is listed and does not stop the audit.
@@ -51,12 +85,25 @@ const changed = (before, after) => [...after].filter(([k, v]) => before.get(k) !
 
 const FREEZE_OFF = /^freeze\.[\w.]+=false$/;
 
-/** The rules kept as data: which files, how to read one, and what in a change to it loosens the rule. */
+const ruleOf = (name) => (name ? { why: `drops its rule ${name}`, item: name } : "drops a rule whose name cannot be read");
+const disabling = (name) => (name ? { why: `disables its rule ${name}`, item: name } : "disables a rule whose name cannot be read");
+/** A rule test's two ways to lose a rule. */
+const ruleTest = (file, approval) => [
+  { file, read: ruleNames, approval, loosens: (before, after) => added(after, before).map(ruleOf) },
+  { file, read: disabledNames, approval, loosens: (before, after) => added(before, after).map(disabling) },
+];
+
+/**
+ * The rules kept as data: which files, how to read one, and what in a change to it loosens the rule. A loosening is its
+ * reason, or `{why, item}` with the exact item it loosens. `approval` puts a rule on the operator's list (JF-1555):
+ * "item" for one they approve before the work, as the item the ticket names, since it acts as soon as it lands or
+ * crosses a trust or license line; "change" for one they approve at landing, having seen the change.
+ */
 export const DATA_RULES = [
   { file: /^archunit_store\/(?!stored\.rules$)/, read: violations, newWithRule: true,
     loosens: (before, after) => added(before, after).map((line) => `freezes another exception: ${line}`) },
-  { file: /^test\/ArchitectureTest\.java$/, read: ungated,
-    loosens: (before, after) => (after ? added(before ?? [], after).map((action) => `exempts ${action} from the access gate`)
+  { file: /^test\/ArchitectureTest\.java$/, read: ungated, approval: "item",
+    loosens: (before, after) => (after ? added(before ?? [], after).map((action) => ({ why: `exempts ${action} from the access gate`, item: action }))
       : before ? ["its list of exemptions from the access gate can no longer be read"] : []) },
   { file: /^archunit_store\/stored\.rules$/, read: linesOf,
     loosens: (before, after) => added(after, before).map((line) => `drops or rewords a frozen rule: ${line.slice(0, 120)}`) },
@@ -67,20 +114,24 @@ export const DATA_RULES = [
     loosens: (before, after) => [
       ...added(before, after).filter((line) => !FREEZE_OFF.test(line)).map((line) => `sets ${line}`),
       ...added(after, before).filter((line) => FREEZE_OFF.test(line)).map((line) => `drops ${line}`)] },
-  { file: /^gradle\/third-party-licenses\.json$/, read: licenses,
-    loosens: (before, after) => (before && after ? changed(before, after).map(([k]) => `adds or changes ${k}`)
+  { file: /^gradle\/third-party-licenses\.json$/, read: licenses, approval: "item",
+    loosens: (before, after) => (before && after ? changed(before, after).map(([k]) => ({ why: `adds or changes ${k}`, item: k }))
       : ["cannot be compared, as one side of the change is not JSON"]) },
-  { file: RULE_TESTS, read: ruleTests,
-    loosens: (before, after) => (after < before ? [`drops ${before - after} of its ${before} rules`] : []) },
-  { file: RULE_TESTS, read: disabled,
-    loosens: (before, after) => added(before, after).map(() => "disables a rule") },
-  { file: /^renovate\.json5$/, read: automerges,
-    loosens: (before, after) => added(before, after).map(() => "turns automerge on, past every check a landing makes") },
-  { file: /^AGENTS\.md$/, read: policy,
+  ...ruleTest(/^test\/CapabilityRulesTest\.java$/, "item"),
+  ...ruleTest(/^test\/(?:ArchitectureTest|\w+ConformanceTest)\.java$/),
+  { file: /^renovate\.json5$/, read: automerges, approval: "item",
+    loosens: (before, after) => added(before, after).map((line) => ({ why: `turns automerge on, past every check a landing makes: ${line}`, item: line })) },
+  { file: /^AGENTS\.md$/, read: policy, approval: "change",
     loosens: (before, after) => added(before, after).map(() => "changes the Policy section") },
 ];
 
-/** What loosens a rule between two commits, as {path, why}. `git` runs git in the repository and returns its output. */
+/** Whether the operator approves a loosening of this file's rule before the work, as the exact item a ticket names. */
+export const approvedAsItems = (path) => DATA_RULES.some(({ file, approval }) => approval === "item" && file.test(path));
+
+/**
+ * What loosens a rule between two commits, as {path, why}, with the exact `item` where its rule gives one and the
+ * `approval` of a rule on the operator's list. `git` runs git in the repository and returns its output.
+ */
 export function loosened(git, from, to) {
   // Without renames a file moved away counts as deleted, so it is still judged by its old name.
   const entries = git("diff", "--name-status", "--no-renames", "-z", from, to).split("\0");
@@ -93,10 +144,11 @@ export function loosened(git, from, to) {
   }
   // A new list may belong to a new rule, or to a strict one that this change freezes: only another rule test tells.
   const addsRule = files.filter(({ path }) => RULE_TESTS.test(path))
-    .reduce((n, { before, after }) => n + ruleTests(after) - ruleTests(before), 0) > 0;
+    .reduce((n, { before, after }) => n + ruleNames(after).length - ruleNames(before).length, 0) > 0;
   return files.flatMap(({ status, path, rules, before, after }) => [
-    enforces(path) ?? [],
+    [enforces(path) ?? []].flat().map((why) => ({ path, why })),
     rules.filter(({ newWithRule }) => !(newWithRule && status === "A" && addsRule))
-      .flatMap(({ read, loosens }) => loosens(read(before), read(after))),
-  ].flat(2).map((why) => ({ path, why })));
+      .flatMap(({ read, loosens, approval }) => loosens(read(before), read(after)).map((found) => (
+        { path, ...(typeof found === "string" ? { why: found } : found), ...(approval && { approval }) }))),
+  ].flat());
 }
