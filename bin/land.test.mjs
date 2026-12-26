@@ -3,7 +3,7 @@
 // pnpm and pgrep are stand-ins that report what the branch's own test files tell them to; claude answers what the test
 // wrote for it, and osascript shows nothing.
 
-import { deepStrictEqual, match, strictEqual } from "node:assert";
+import { deepStrictEqual, match, rejects, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
@@ -103,7 +103,7 @@ const jira = createServer((req, res) => {
   const key = /issue\/([A-Z]+-\d+)\?/.exec(req.url)?.[1];
   // The tests block this process for seconds, long enough for a kept connection to time out as a request reuses it.
   res.writeHead(key in TICKETS ? 200 : 404, { "Content-Type": "application/json", Connection: "close" });
-  const { created = "2020-01-01T00:00:00.000+0000", changelog = { histories: [] } } = PAST[key] ?? {};
+  const { created = "2020-01-01T00:00:00.000+0000", changelog = { total: 0, histories: [] } } = PAST[key] ?? {};
   res.end(JSON.stringify({ fields: { summary: `summary of ${key}`, description: TICKETS[key], created }, changelog }));
 });
 await new Promise((ready) => jira.listen(0, "127.0.0.1", ready));
@@ -1393,6 +1393,15 @@ test("a refusal recorded while the tests ran stops the landing, or is on record 
   }));
 });
 
+test("a verdict that cannot be read stops an approved landing before main moves", () => inRepo(async ({ tree, commit, land, head, records, landed }) => {
+  const base = head();
+  commit(tree, "feat: x (JF-7)", GUARD);
+  strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
+  const say = (line) => { if (line.startsWith("check-arch")) write(records, "verdicts/JF-7/9.json", '{ "pass": '); };
+  await rejects(land.with({ say }, "land", BRANCH, "--unreviewed", "a test"), SyntaxError);
+  deepStrictEqual([head(), landed()], [base, []]);
+}));
+
 test("two landings of one ticket at once start one reviewer, and its refusal is the answer of both", () => inRepo(async ({ tree, commit, land, calls, said, env }) => {
   commit(tree, "feat: x (JF-7)", GUARD);
   writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "A push gets through." }));
@@ -1449,7 +1458,7 @@ test("main's own tests of a rule file run over the branch, which deleted them, a
     strictEqual(partOf(asked, "failing-or-deleted-tests-of-main"), "bin/empty.test.mjs: did not run\n"
       + ["refuses a force", "refuses a tag", "refuses nothing"].map((name) => `bin/other.test.mjs: ${name}: passes, and the branch runs no test of this name\n`).join("")
       + "bin/policy-guard.test.mjs: the branch deletes this file\nbin/policy-guard.test.mjs: refuses a push: strict is gone");
-    strictEqual(partOf(asked, "rule-files-main-has-no-test-for"), "Jenkinsfile");
+    strictEqual(partOf(asked, "rule-files-no-bin-test-of-main-names"), "Jenkinsfile");
     strictEqual(readFileSync(`${env.REVIEW}.at`, "utf8").split("\n").slice(1).join("\n"), `${tip}\n`);
   }));
 
@@ -1543,6 +1552,7 @@ test("a loosening the ticket came to ask for only after work began is marked, fo
   }));
   const undated = { ...edit(later, "status", "To Do", "In Progress"), created: "soon" };
   for (const [name, past] of [["without a history", { changelog: null }], ["with a date that cannot be read", { changelog: { histories: [undated] } }],
+    ["with a part of its edits", { changelog: { total: 2, histories: [edit(ago, "summary", "a", "b")] } }],
     ["filed at no date", { created: "x" }]]) await t.test(name, () => inRepo(async ({ main, scratch, git, commit, land, evidence, calls }) => {
     PAST["JF-5"] = past;
     git(main, "worktree", "add", "-q", "-b", "story/JF-5", join(scratch, "five"));
@@ -1560,7 +1570,8 @@ test("a long change is given to the reviewer as its rule files, its tests and a 
     writeFileSync(env.REVIEW, answer());
     strictEqual((await unreviewed(land)()).code, 0);
     const diff = partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "diff");
-    deepStrictEqual([/^ big\.txt +\| 40000 \++$/m, /^\+looser/m, /^\+import \{ test \}/m, /^\+padding/m].map((r) => r.test(diff)), [true, true, true, false]);
+    deepStrictEqual([/^ big\.txt +\| 40000 \++$/m, /^\+looser/m, /^\+import \{ test \}/m, /^\+padding/m,
+      /could hold a rule or a check, as jclaw\.sh does, refuse/].map((r) => r.test(diff)), [true, true, true, false, true]);
   }));
 
 test("a notification that fails is reported and undoes no landing", () => inRepo(async ({ tree, commit, land, head, env }) => {

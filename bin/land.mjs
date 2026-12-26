@@ -13,7 +13,8 @@
 //   node bin/land.mjs show <KEY>
 //   node bin/land.mjs audit [<from>]
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync,
+  writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -118,7 +119,10 @@ function readJson(path) {
 
 function writeJson(path, value) {
   mkdirSync(resolve(path, ".."), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+  // Whole or not at all, since a later landing reads it.
+  const draft = `${path}.${process.pid}`;
+  writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(draft, path);
 }
 
 const recordsIn = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJson(join(dir, f))) : []);
@@ -265,7 +269,8 @@ function diffToJudge(repo, ticket, changes) {
   // As long as the reviewer will see it, which for a binary file is far longer.
   if (visible(whole).length <= WHOLE_DIFF) return whole;
   const tests = changedPaths(repo, ticket, []).filter((path) => testOf(path));
-  return `${git(repo.main, "diff", "--stat=200", ticket.base, ticket.tip)}\n\nToo long to give whole. The rule files and the tests:\n\n`
+  return `${git(repo.main, "diff", "--stat=200", ticket.base, ticket.tip)}\n\nToo long to give whole. If a file of which only the size `
+    + "of its change is given could hold a rule or a check, as jclaw.sh does, refuse and ask for a smaller change. The rule files and the tests:\n\n"
     + diff(...new Set([...changes.map((c) => c.path), ...tests]));
 }
 
@@ -614,8 +619,8 @@ async function fromJira(ctx, key) {
     const history = changelog?.histories.flatMap((h) => h.items.map((item) => ({ at: Date.parse(h.created), field: item.field,
       from: item.fromString, to: item["toString"] }))).sort((a, b) => a.at - b.at);
     const filed = Date.parse(created);
-    // Without every date there is no telling what the ticket said when.
-    const dated = history && ![filed, ...history.map((edit) => edit.at)].some(Number.isNaN);
+    // Without every edit and its date there is no telling what the ticket said when.
+    const dated = history && !(changelog.total > changelog.histories.length) && ![filed, ...history.map((edit) => edit.at)].some(Number.isNaN);
     return { summary, description: description ?? "", created: filed, history: dated ? history : undefined, criteria: criteriaIn(description ?? "") };
   } catch (error) {
     return { error: `Jira could not be asked: ${error.cause?.code ?? error.name}` };
@@ -884,14 +889,16 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   mainIsFree();
   // The turn at a ticket's review is no safeguard either, so another landing may have had it refused meanwhile.
   if (rules.ruleReview) requireNoRefusal(repo, ticket, wanted);
+  const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
+  // Read before main moves: a record that cannot be read must stop the landing, not leave it without one of its own.
+  const refusals = changedRules && refusalsOf(repo, ticket);
   const commits = linesOf(git(repo.main, "rev-list", `${main}..${ticket.tip}`));
   const merged = spawnSync("git", ["-C", repo.main, "merge", "--ff-only", ticket.tip], { encoding: "utf8", env: ctx.env });
   if (merged.status !== 0) refuse(`the fast-forward was refused: ${merged.stderr.trim()}`);
   if (git(repo.main, "rev-parse", MAIN) !== ticket.tip) fail(`main is not at ${ticket.tip} after the merge.`);
 
-  const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
   const landing = { key: ticket.key, branch, base: main, tip: ticket.tip, commits, ...review, criteria: evidence,
-    ...comparison, ...failingRun, ...rules, ...(changedRules && { refusals: refusalsOf(repo, ticket) }), checks, at: new Date().toISOString(),
+    ...comparison, ...failingRun, ...rules, ...(refusals && { refusals }), checks, at: new Date().toISOString(),
     tests: results.map((r) => ({ name: r.name, passed: count(r, "passed"), skipped: count(r, "skipped") })) };
   writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
   // Used up: a later branch of the same ticket needs records of its own.
