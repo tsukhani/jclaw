@@ -132,7 +132,7 @@ Deleting a conversation cascade-deletes every subagent run spawned from it. That
 - **Slack**: per-app bindings (one Slack app per agent). Each routes to its own agent.
 - **WhatsApp**: per-number bindings (one WhatsApp number per agent). Each routes to its own agent.
 
-Each card shows its current status: `<N> active` (one or more enabled bindings) or `not configured` (no bindings yet).
+Each card shows its current status: `<N> active` (one or more enabled bindings) or `not configured` (no enabled bindings). A Telegram or Slack bot JClaw could not connect counts as `<N> offline` instead.
 
 The Main Agent ignores groups. Nothing stops its bot joining a group or channel, since Telegram, Slack and WhatsApp decide who joins, but once there it answers no one, not even you, and says nothing about why. On every channel it answers only your own direct messages, and on Slack your own replies under the posts JClaw delivers, such as task results. Add a custom agent's bot to a group or channel instead. On WhatsApp it uses only WhatsApp-Web, never the Cloud API. [Who a bot answers](/guide#conversations-and-channels-who-a-bot-answers) has the details.
 
@@ -185,7 +185,9 @@ You need:
 - Your numeric Telegram user id (**telegramUserId**). DM `@userinfobot`, and it replies with it. Save stays disabled until you fill this in.
 - An [agent](/agents) you want this bot to run as.
 
-The bot receives messages as soon as you save and enable the binding. **Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
+The bot receives messages as soon as you save and enable the binding. When JClaw cannot connect a polling bot, at startup or after a save, the binding's card says since when it is offline and why. If the reason can pass, such as a network outage, the card adds **JClaw keeps trying to connect it.** JClaw then tries again by itself, first after 15 seconds and then less and less often, but at least every 5 minutes, until the bot works or you turn the binding off. If Telegram refuses the token, the card says **JClaw does not try again: check the bot's settings.** JClaw checks every polling bot's token every 5 minutes, and turns off a binding whose token Telegram refuses. Put the right token in with **Edit binding**, then turn the binding on again. With [Alerts](/guide#settings-alerts) on, JClaw also messages you about a bot that stays offline.
+
+**Test** on a binding's card checks the token against Telegram at once. It reports **OK — connected as @**_bot username_, or Telegram's error. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. For a webhook binding it also reports the pending-update count and the last webhook delivery error, if any. Telegram shows JClaw's [slash commands](/guide#chat) (`/new`, `/reset`, `/compact`, …) in its native autocomplete dropdown automatically.
 
 While an agent works on a reply, the bot's reply message lists the tools it has finished using: "Working…", then one tool name a line, the last eight. The reply's first words replace the list. It shows only the names, never what a tool was given or what it found. If the turn ends with no reply, because it was stopped, failed, or handed its work to a helper, the message is deleted.
 
@@ -226,7 +228,9 @@ The transport must match the **Socket Mode** switch in the Slack app's own setti
 - To **Events API**: turn Socket Mode off, paste the binding's two Request URLs into **Event Subscriptions** and **Interactivity & Shortcuts**, and check that **signingSecret** matches the Signing Secret under **Basic Information → App Credentials**.
 - To **Socket Mode**: turn Socket Mode on, and give the binding an **appToken** with the `connections:write` scope (**Basic Information → App-Level Tokens**).
 
-Save and toggle **Enabled** on; the bot serves immediately. **Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. When the token passes, **Test** also checks that the app has the `users:read` scope, which the Queue needs to show who sent a waiting message, and says so when it is missing: add `users:read` under **OAuth & Permissions → Bot Token Scopes**, then reinstall the app to the workspace, because Slack grants a new scope only when the app is reinstalled. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. A pass also fills in the card's **Bot user**.
+Save and toggle **Enabled** on; the bot serves immediately. When JClaw cannot open a Socket Mode connection, the binding's card says since when the bot is offline and why, and JClaw tries again by itself, as for a [Telegram](/guide#conversations-and-channels-telegram) bot. It does not try again when Slack refuses the app, for example because its **appToken** is wrong or was revoked.
+
+**Test** on the binding's card checks the bot token against Slack (`auth.test`). It reports **OK — connected as** the bot user id and workspace, or Slack's error. When the token passes, **Test** also checks that the app has the `users:read` scope, which the Queue needs to show who sent a waiting message, and says so when it is missing: add `users:read` under **OAuth & Permissions → Bot Token Scopes**, then reinstall the app to the workspace, because Slack grants a new scope only when the app is reinstalled. If JClaw itself refuses the test, or the test gets no answer, the card shows JClaw's reason, or the request and its status. A pass also fills in the card's **Bot user**.
 
 ### WhatsApp
 

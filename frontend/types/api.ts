@@ -55,6 +55,13 @@ export interface Agent {
   serviceAgent: boolean
 }
 
+/** A bot JClaw could not connect: since when, why the last try failed, and whether JClaw tries again by itself. */
+export interface BotOffline {
+  since: string
+  reason: string
+  retrying: boolean
+}
+
 /**
  * One Telegram bot-agent-user binding, as surfaced by
  * {@code GET /api/channels/telegram/bindings}. The full bot token and webhook
@@ -81,6 +88,8 @@ export interface TelegramBindingSummary {
   enabled: boolean
   createdAt: string | null
   updatedAt: string | null
+  /** Set while an enabled polling bot is not connected. */
+  offline: BotOffline | null
 }
 
 /**
@@ -116,6 +125,8 @@ export interface SlackBindingSummary {
    *  channels for name-based delivery (missing channels:read/groups:read). Null when fine, and
    *  absent on the list endpoint (computed only on save). */
   deliveryScopeWarning?: string | null
+  /** Set while an enabled Socket Mode bot is not connected. */
+  offline: BotOffline | null
 }
 
 /** JCLAW-1410: whether a Cloud API binding's Meta app is subscribed to the number's

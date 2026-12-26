@@ -6,6 +6,7 @@ import Channels from '~/pages/channels/index.vue'
 
 // Mutable so individual tests can vary the Tailscale Funnel status + bindings.
 let tailscaleResponse: Record<string, unknown> = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
+let telegramBindingsResponse: unknown[] = []
 let slackBindingsResponse: unknown[] = []
 let whatsappBindingsResponse: unknown[] = []
 const WIREGUARD_OFF = { enabled: false, publicBaseUrl: null, installed: true, state: 'off', reason: null, checkedAt: null, since: null }
@@ -17,7 +18,7 @@ let wireguardPosts: unknown[] = []
 let tailscaleGets = 0
 let wireguardGets = 0
 
-registerEndpoint('/api/channels/telegram/bindings', () => [])
+registerEndpoint('/api/channels/telegram/bindings', () => telegramBindingsResponse)
 registerEndpoint('/api/channels/slack/bindings', () => slackBindingsResponse)
 registerEndpoint('/api/channels/whatsapp/bindings', () => whatsappBindingsResponse)
 registerEndpoint('/api/tailscale', () => {
@@ -46,6 +47,7 @@ beforeEach(() => {
   // (possibly different) responses below.
   clearNuxtData()
   tailscaleResponse = { enabled: false, available: false, installed: true, publicUrl: null, error: null }
+  telegramBindingsResponse = []
   slackBindingsResponse = []
   whatsappBindingsResponse = []
   wireguardResponse = WIREGUARD_OFF
@@ -87,6 +89,20 @@ describe('channels page — binding-link cards (JCLAW-441/444) + Tailscale Funne
     expect(slackLink).toBeDefined()
     const whatsappLink = component.findAll('a').find(a => a.attributes('href') === '/channels/whatsapp')
     expect(whatsappLink).toBeDefined()
+  })
+
+  it('counts a bot JClaw could not connect as offline, not as active (JF-1547)', async () => {
+    const offline = { since: '2026-12-27T03:00:00Z', reason: 'connection reset by peer', retrying: true }
+    telegramBindingsResponse = [{ id: 1, enabled: true, offline }, { id: 2, enabled: true, offline: null }]
+    slackBindingsResponse = [{ id: 3, enabled: true, offline }]
+    whatsappBindingsResponse = [{ id: 4, enabled: false }]
+    const component = await mountSuspended(Channels)
+    const badge = (channel: string) => component.find(`a[href="/channels/${channel}"] span.font-mono`)
+    expect(badge('telegram').text()).toBe('1 active, 1 offline')
+    expect(badge('telegram').classes()).toContain('text-red-700')
+    expect(badge('slack').text()).toBe('1 offline')
+    expect(badge('whatsapp').text()).toBe('not configured')
+    component.unmount()
   })
 
   it('shows the app-level Tailscale Funnel toggle', async () => {

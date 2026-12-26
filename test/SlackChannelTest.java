@@ -399,7 +399,8 @@ class SlackChannelTest extends UnitTest {
             var failure = "Socket Mode connect failed for binding " + bindingId + ": ";
             var events = EventLogger.captureForTest(SlackSocketModeRunner::reconcile);
 
-            assertEquals(List.of(failure + "Slack's apps.connections.open" + REFUSED),
+            assertEquals(List.of(failure + "Slack's apps.connections.open" + REFUSED
+                            + " [recoverable: JClaw tries again in 300 s]"),
                     events.stream().map(EventLogger.Captured::message).filter(m -> m.startsWith(failure)).toList());
             assertFalse(SlackSocketModeRunner.activeBindingIds().contains(bindingId));
         } finally {
@@ -410,6 +411,7 @@ class SlackChannelTest extends UnitTest {
                 if (a != null) AgentService.delete(a);
                 return null;
             });
+            SlackSocketModeRunner.reconcile(); // ends the retry's wait
         }
     }
 }

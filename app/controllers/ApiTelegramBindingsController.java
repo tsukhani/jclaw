@@ -1,5 +1,6 @@
 package controllers;
 
+import channels.BotOffline;
 import channels.ChannelTransport;
 import channels.TelegramBotIdentity;
 import channels.TelegramPollingRunner;
@@ -69,7 +70,8 @@ public class ApiTelegramBindingsController extends ApiBindingController {
                                 boolean enabled,
                                 String replyToMode, String errorReplyPolicy,
                                 Long notifierCooldownMs,
-                                @Nullable String createdAt, @Nullable String updatedAt) {
+                                @Nullable String createdAt, @Nullable String updatedAt,
+                                @Nullable BotOffline offline) {
         static BindingView of(TelegramBinding b) {
             return new BindingView(b.id,
                     b.agent != null ? b.agent.id : null,
@@ -82,7 +84,8 @@ public class ApiTelegramBindingsController extends ApiBindingController {
                     b.enabled,
                     b.replyToMode, b.errorReplyPolicy, b.notifierCooldownMs,
                     b.createdAt != null ? b.createdAt.toString() : null,
-                    b.updatedAt != null ? b.updatedAt.toString() : null);
+                    b.updatedAt != null ? b.updatedAt.toString() : null,
+                    TelegramPollingRunner.offline(b.id));
         }
 
         /** The webhook URL preview surfaced for the Edit UI (JCLAW-338/339):

@@ -4,9 +4,13 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.slack.api.socket_mode.SocketModeClient;
 import models.SlackBinding;
+import org.jspecify.annotations.Nullable;
 import services.EventLogger;
 import services.Tx;
+import utils.AppClock;
 
+import java.io.IOException;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Objects;
@@ -14,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * JCLAW-351: Slack Socket Mode transport. Each enabled {@code SOCKET}-transport binding
@@ -24,8 +29,9 @@ import java.util.function.Consumer;
  * connections; {@link #stop()} closes them at shutdown.
  *
  * <p>Events arrive over the socket in the same shape as the Events API webhook, so both
- * dispatch through {@link SlackInbound}. The SDK owns reconnection
- * ({@code setAutoReconnectEnabled(true)}); we only track the live handle per binding.
+ * dispatch through {@link SlackInbound}. The SDK owns the reconnection of an open connection
+ * ({@code setAutoReconnectEnabled(true)}), {@link BotConnector} the opening of one; we track the live
+ * handle per binding.
  */
 public final class SlackSocketModeRunner {
 
@@ -38,6 +44,62 @@ public final class SlackSocketModeRunner {
     private static final ConcurrentHashMap<Long, String> ACTIVE = new ConcurrentHashMap<>();
     /** bindingId → the live connection handle (the {@link SocketModeClient}, a Closeable). */
     private static final ConcurrentHashMap<Long, AutoCloseable> HANDLES = new ConcurrentHashMap<>();
+
+    /**
+     * The codes {@code apps.connections.open} refuses an app with that only the operator can clear
+     * (https://docs.slack.dev/reference/methods/apps.connections.open). Any other failure is tried again.
+     */
+    private static final Set<String> REFUSALS = Set.of("access_denied", "accesslimited", "account_inactive",
+            "deprecated_endpoint", "ekm_access_denied", "enterprise_is_restricted", "forbidden_team", "invalid_auth",
+            "method_deprecated", "missing_scope", "no_permission", "not_allowed_token_type", "not_authed",
+            "org_login_required", "team_access_not_granted", "token_expired", "token_revoked",
+            "two_factor_setup_required");
+    /** How the SDK's IllegalStateException ends for a refusal: {@code … (error: invalid_auth)}. */
+    private static final Pattern REFUSAL_CODE = Pattern.compile("\\(error: (\\w+)\\)");
+
+    /**
+     * Opens each connection, and again by itself after a passing failure (JF-1547): the SDK reconnects a connection it
+     * has, but gives up for good when the first call, for the socket's URL, fails.
+     */
+    private static final BotConnector<SocketModeClient> CONNECTOR = new BotConnector<>("Slack",
+            "Socket Mode connect failed for binding %d", SlackSocketModeRunner.class, new BotConnector.Link<>() {
+                @Override
+                public SocketModeClient open(BotConnector.Bot bot) throws Exception {
+                    return connect(bot);
+                }
+
+                @Override
+                public void opened(BotConnector.Bot bot, SocketModeClient client) {
+                    HANDLES.put(bot.bindingId(), client);
+                    ACTIVE.put(bot.bindingId(), bot.credential());
+                    EventLogger.info(LOG_CATEGORY, bot.agentName(), LOG_SOURCE,
+                            "Socket Mode connected for binding %s".formatted(bot.bindingId()));
+                }
+
+                @Override
+                public void discard(BotConnector.Bot bot, SocketModeClient client) {
+                    close(bot.bindingId(), client);
+                }
+
+                @Override
+                public boolean isRefusal(Throwable failure) {
+                    var code = REFUSAL_CODE.matcher(String.valueOf(failure.getMessage()));
+                    return code.find() && REFUSALS.contains(code.group(1));
+                }
+
+                @Override
+                public String failureText(Throwable failure) {
+                    return BotConnector.rootText(failure);
+                }
+
+                @Override
+                public @Nullable String savedCredential(Long bindingId) {
+                    return Tx.run(() -> {
+                        SlackBinding b = SlackBinding.findById(bindingId);
+                        return b != null && b.enabled && b.transport == ChannelTransport.SOCKET ? b.appToken : null;
+                    });
+                }
+            });
 
     private SlackSocketModeRunner() {}
 
@@ -57,7 +119,12 @@ public final class SlackSocketModeRunner {
         if (stopping.getAsBoolean()) return;
         var desired = Tx.run(() -> SlackBinding.findAllEnabledByTransport(ChannelTransport.SOCKET));
         var desiredById = new HashMap<Long, SlackBinding>();
-        for (var b : desired) desiredById.put(b.id, b);
+        var credentials = new HashMap<Long, String>();
+        for (var b : desired) {
+            desiredById.put(b.id, b);
+            if (b.appToken != null) credentials.put(b.id, b.appToken);
+        }
+        CONNECTOR.want(credentials);
 
         // Close active connections that vanished or had their app token rotated.
         for (var entry : new HashMap<>(ACTIVE).entrySet()) {
@@ -69,15 +136,17 @@ public final class SlackSocketModeRunner {
             }
         }
         // Open any desired binding not currently active.
+        var now = AppClock.now();
         for (var target : desired) {
             if (!ACTIVE.containsKey(target.id)) {
-                register(target);
+                register(target, now);
             }
         }
     }
 
     /** Close all live connections. Safe to call at app shutdown. */
     public static synchronized void stop() {
+        CONNECTOR.stop();
         for (var bindingId : new HashSet<>(HANDLES.keySet())) {
             unregister(bindingId);
         }
@@ -88,39 +157,49 @@ public final class SlackSocketModeRunner {
         return new HashSet<>(ACTIVE.keySet());
     }
 
+    /** Why the binding's bot could not be connected, or null while it is connected or off. */
+    public static @Nullable BotOffline offline(Long bindingId) {
+        return CONNECTOR.offline(bindingId);
+    }
+
+    private static void register(SlackBinding binding, Instant now) {
+        if (binding.appToken == null || binding.appToken.isBlank()) {
+            EventLogger.warn(LOG_CATEGORY, binding.agent != null ? binding.agent.name : null, LOG_SOURCE,
+                    "Slack binding %s uses SOCKET transport but has no app token; skipping".formatted(binding.id));
+            return;
+        }
+        CONNECTOR.connect(new BotConnector.Bot(binding.id, binding.agent != null ? binding.agent.name : "?",
+                binding.appToken), now);
+    }
+
     /**
      * Open a {@link SocketModeClient} for the binding's app token over the lightweight
      * Java-WebSocket backend, wire the message listener, and connect. The
      * {@link SocketModeClient} is a {@link java.io.Closeable}, so it serves as the teardown
      * handle directly. The SDK owns reconnection ({@code setAutoReconnectEnabled}).
      */
-    private static void register(SlackBinding binding) {
-        if (binding.appToken == null || binding.appToken.isBlank()) {
-            EventLogger.warn(LOG_CATEGORY, binding.agent != null ? binding.agent.name : null, LOG_SOURCE,
-                    "Slack binding %s uses SOCKET transport but has no app token; skipping".formatted(binding.id));
-            return;
-        }
-        var bindingId = binding.id;
+    private static SocketModeClient connect(BotConnector.Bot bot) throws IOException {
+        var client = SlackChannel.sdk(bot.credential())
+                .socketMode(bot.credential(), SocketModeClient.Backend.JavaWebSocket);
         try {
-            var client = SlackChannel.sdk().socketMode(binding.appToken, SocketModeClient.Backend.JavaWebSocket);
             client.setAutoReconnectEnabled(true);
             client.addWebSocketMessageListener(message ->
-                    routeMessage(bindingId, client::sendSocketModeResponse, message));
+                    routeMessage(bot.bindingId(), client::sendSocketModeResponse, message));
             client.connect();
-            HANDLES.put(binding.id, client);
-            ACTIVE.put(binding.id, binding.appToken);
-            EventLogger.info(LOG_CATEGORY, binding.agent != null ? binding.agent.name : null, LOG_SOURCE,
-                    "Socket Mode connected for binding %s".formatted(binding.id));
-        } catch (Exception e) {
-            EventLogger.error(LOG_CATEGORY, null, LOG_SOURCE,
-                    "Socket Mode connect failed for binding %s: %s".formatted(binding.id, e.getMessage()));
+            return client;
+        } catch (Throwable t) {
+            close(bot.bindingId(), client);
+            throw t;
         }
     }
 
     private static void unregister(Long bindingId) {
         ACTIVE.remove(bindingId);
         var handle = HANDLES.remove(bindingId);
-        if (handle == null) return;
+        if (handle != null) close(bindingId, handle);
+    }
+
+    private static void close(Long bindingId, AutoCloseable handle) {
         try {
             handle.close();
             EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,

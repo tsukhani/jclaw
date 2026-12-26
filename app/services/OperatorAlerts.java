@@ -35,7 +35,8 @@ import java.util.function.UnaryOperator;
  * task after too many in a row, an MCP server moved to the handshake protocol, stored credentials that
  * do not decrypt at boot, a persona file whose changes wait for the operator's approval, a Python
  * sidecar or the browser tool's Chromium failing to start, then starting again, a host dependency
- * of a feature that is on stopping or working again ({@link DependencyHealth}), and a model its provider has stopped
+ * of a feature that is on stopping or working again ({@link DependencyHealth}), an agent's Telegram or Slack bot that
+ * JClaw cannot connect, then its connection ({@code channels.BotConnector}), and a model its provider has stopped
  * listing that is still in use, or was removed while chats had chosen it ({@link PricingRefreshService}).
  *
  * <p>{@link #KEY} holds the destination as a delivery spec ({@code telegram:<chat id>}), sent
@@ -71,7 +72,7 @@ public final class OperatorAlerts {
     public static final Duration REPEAT_WINDOW = Duration.ofMinutes(15);
 
     private static final int MAX_ERROR_CHARS = 300;
-    private static final DateTimeFormatter NEXT_RUN = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z");
+    private static final DateTimeFormatter TO_THE_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z");
 
     /** One per breaker, from its opening, or its record's restore, until it ends. */
     private static final class Outage {
@@ -602,10 +603,40 @@ public final class OperatorAlerts {
      */
     public static String dependencyAlert(String dependency, String feature, @Nullable String failure) {
         if (failure == null) return "JClaw: %s works again; %s will no longer fail.".formatted(dependency, feature);
-        var reason = failure.strip().replaceAll("\\s+", " ");
-        if (reason.endsWith(".")) reason = reason.substring(0, reason.length() - 1);
         return "JClaw alert: %s stopped working: %s. %s will fail until it is fixed.".formatted(dependency,
-                shorten(reason), feature.isEmpty() ? feature : Character.toUpperCase(feature.charAt(0)) + feature.substring(1));
+                clause(failure), feature.isEmpty() ? feature : Character.toUpperCase(feature.charAt(0)) + feature.substring(1));
+    }
+
+    /**
+     * Called while the {@code channel} bot of {@code agentName} stays offline because JClaw cannot connect it (JF-1547).
+     *
+     * @return whether the outage was announced, which takes a destination
+     */
+    public static boolean onBotOffline(String channel, String agentName, Instant since, String reason, boolean retrying) {
+        if (destination() == null) return false;
+        send(botOfflineAlert(channel, agentName, since.atZone(TimezoneResolver.appZone()), reason, retrying), true);
+        return true;
+    }
+
+    /**
+     * Called when a bot whose outage was announced connects. It says since when the bot was offline, because the alert
+     * before it may not have arrived: the channel that was down can be the one alerts go to.
+     */
+    public static void onBotOnline(String channel, String agentName, Instant since) {
+        send(botOnlineAlert(channel, agentName, since.atZone(TimezoneResolver.appZone())), true);
+    }
+
+    public static String botOfflineAlert(String channel, String agentName, ZonedDateTime since, String reason,
+                                         boolean retrying) {
+        return "JClaw alert: the %s bot of agent '%s' has been offline since %s: %s. %s"
+                .formatted(channel, agentName, TO_THE_MINUTE.format(since), clause(reason), retrying
+                        ? "JClaw keeps trying to connect it."
+                        : "JClaw does not try again: check the bot's settings on the Channels page.");
+    }
+
+    public static String botOnlineAlert(String channel, String agentName, ZonedDateTime since) {
+        return "JClaw: the %s bot of agent '%s' is online again. It had been offline since %s."
+                .formatted(channel, agentName, TO_THE_MINUTE.format(since));
     }
 
     /** Called once a boot when stored credentials do not decrypt under this installation's secret (JCLAW-1455). */
@@ -629,7 +660,7 @@ public final class OperatorAlerts {
     public static String occurrenceAlert(String taskName, @Nullable String agentName, String reason, String error,
                                          ZonedDateTime next) {
         return "JClaw alert: task '%s'%s failed (%s): %s. It runs again at %s."
-                .formatted(taskName, agentLabel(agentName), reason, shorten(error), NEXT_RUN.format(next));
+                .formatted(taskName, agentLabel(agentName), reason, shorten(error), TO_THE_MINUTE.format(next));
     }
 
     /** Called when a restart cut off a one-shot task's run, which then never runs again (JF-355). */
@@ -654,7 +685,7 @@ public final class OperatorAlerts {
         return ("JClaw alert: task '%s'%s was cut off when JClaw stopped, before its run finished. That run is not"
                 + " repeated, so nothing it already did happens twice. It runs again at %s.")
                 .formatted(taskName, agentLabel(agentName),
-                        next != null ? NEXT_RUN.format(next) : "its next scheduled time");
+                        next != null ? TO_THE_MINUTE.format(next) : "its next scheduled time");
     }
 
     /** Sent in place of {@link #onOccurrenceFailed} when the failed occurrence paused the task. */
@@ -682,6 +713,12 @@ public final class OperatorAlerts {
 
     private static String agentLabel(@Nullable String agentName) {
         return agentName != null ? " (agent " + agentName + ")" : "";
+    }
+
+    /** {@code reason} on one line, shortened, to go before a full stop. */
+    private static String clause(String reason) {
+        var line = reason.strip().replaceAll("\\s+", " ");
+        return shorten(line.endsWith(".") ? line.substring(0, line.length() - 1) : line);
     }
 
     private static String shorten(String text) {

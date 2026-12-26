@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CheckIcon, ClipboardDocumentIcon } from '@heroicons/vue/24/outline'
-import type { SlackBindingSummary, TelegramBindingSummary, WhatsAppBindingSummary } from '~/types/api'
+import type { BotOffline, SlackBindingSummary, TelegramBindingSummary, WhatsAppBindingSummary } from '~/types/api'
 import { compactTime } from '~/utils/compact-time'
 import type { WireGuardStatus } from '~/composables/useWireGuardStatus'
 
@@ -117,14 +117,21 @@ async function copyPublicUrl() {
   }
 }
 
-const telegramActiveCount = computed(() =>
-  (telegramBindings.value ?? []).filter(b => b.enabled).length)
-const slackActiveCount = computed(() =>
-  (slackBindings.value ?? []).filter(b => b.enabled).length)
-// JCLAW-444: WhatsApp moved from a single app-global config to per-agent bindings
-// (its own detail page), so it counts active bindings like Telegram/Slack.
-const whatsappActiveCount = computed(() =>
-  (whatsappBindings.value ?? []).filter(b => b.enabled).length)
+// JCLAW-444: WhatsApp has per-agent bindings too, but reports no bot as offline.
+function bindingBadge(bindings: { enabled: boolean, offline?: BotOffline | null }[] | null | undefined) {
+  const enabled = (bindings ?? []).filter(b => b.enabled)
+  if (!enabled.length) return { text: 'not configured', color: 'text-fg-muted' }
+  const offline = enabled.filter(b => b.offline).length
+  const active = enabled.length - offline
+  if (!offline) return { text: `${active} active`, color: 'text-green-700 dark:text-green-400' }
+  return {
+    text: active ? `${active} active, ${offline} offline` : `${offline} offline`,
+    color: 'text-red-700 dark:text-red-400',
+  }
+}
+const telegramBadge = computed(() => bindingBadge(telegramBindings.value))
+const slackBadge = computed(() => bindingBadge(slackBindings.value))
+const whatsappBadge = computed(() => bindingBadge(whatsappBindings.value))
 
 // Re-pull the bindings summaries when the user returns from a detail page so the
 // per-channel badges reflect any add/remove they did there.
@@ -155,9 +162,9 @@ onActivated(() => {
             Telegram
           </h2>
           <span
-            :class="telegramActiveCount > 0 ? 'text-green-700 dark:text-green-400' : 'text-fg-muted'"
+            :class="telegramBadge.color"
             class="text-xs font-mono"
-          >{{ telegramActiveCount > 0 ? `${telegramActiveCount} active` : 'not configured' }}</span>
+          >{{ telegramBadge.text }}</span>
         </div>
         <span class="text-xs text-fg-muted">
           Manage bindings →
@@ -173,9 +180,9 @@ onActivated(() => {
             Slack
           </h2>
           <span
-            :class="slackActiveCount > 0 ? 'text-green-700 dark:text-green-400' : 'text-fg-muted'"
+            :class="slackBadge.color"
             class="text-xs font-mono"
-          >{{ slackActiveCount > 0 ? `${slackActiveCount} active` : 'not configured' }}</span>
+          >{{ slackBadge.text }}</span>
         </div>
         <span class="text-xs text-fg-muted">
           Manage bindings →
@@ -191,9 +198,9 @@ onActivated(() => {
             WhatsApp
           </h2>
           <span
-            :class="whatsappActiveCount > 0 ? 'text-green-700 dark:text-green-400' : 'text-fg-muted'"
+            :class="whatsappBadge.color"
             class="text-xs font-mono"
-          >{{ whatsappActiveCount > 0 ? `${whatsappActiveCount} active` : 'not configured' }}</span>
+          >{{ whatsappBadge.text }}</span>
         </div>
         <span class="text-xs text-fg-muted">
           Manage bindings →

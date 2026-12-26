@@ -62,8 +62,8 @@ describe('Settings page — Alerts', () => {
 
     expect(component.find('[data-testid="alerts-summary"]').text().replace(/\s+/g, ' ')).toBe(
       'A message on a channel you choose when work that runs without you fails: an LLM provider or MCP server stops'
-      + ' answering, and again when it recovers, a local sidecar or the browser fails to start, a run of a recurring'
-      + ' task fails, or a program a feature you turned on needs, such as ffmpeg, stops working, and again when it'
+      + ' answering, and again when it recovers, a local sidecar or the browser fails to start, a Telegram or'
+      + ' Slack bot cannot connect, a run of a recurring task fails, or a program a feature you turned on needs, such as ffmpeg, stops working, and again when it'
       + ' works, or a model your provider stopped listing is still in use. Alerts are sent through the main agent\'s'
       + ' channel connections.')
   })

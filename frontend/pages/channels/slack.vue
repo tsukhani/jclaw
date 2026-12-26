@@ -22,6 +22,7 @@ const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<SlackBindingSummary[]>('/api/channels/slack/bindings'),
   useFetch<Agent[]>('/api/agents'),
 ])
+useOfflineBotRefresh(bindings, refresh)
 // The Channels page's Funnel or WireGuard address, loaded lazily, only pre-fills the webhook URL.
 const { defaultPublicBase } = usePublicBaseUrl()
 
@@ -577,6 +578,11 @@ const SETUP_EVENTS = ['message.channels', 'message.groups', 'message.im', 'messa
             />
           </button>
         </div>
+        <BotOfflineNotice
+          v-if="b.offline"
+          :offline="b.offline"
+          :data-testid="`bot-offline-${b.id}`"
+        />
         <!-- JCLAW-441: health-probe result. ok → green summary with the bot user
              + team; not-ok → the error reason. -->
         <div

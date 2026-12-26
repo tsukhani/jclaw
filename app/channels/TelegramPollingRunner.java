@@ -3,6 +3,7 @@ package channels;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import models.Agent;
 import models.TelegramBinding;
+import org.jspecify.annotations.Nullable;
 import org.telegram.telegrambots.longpolling.BotSession;
 import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
 import org.telegram.telegrambots.longpolling.interfaces.BackOff;
@@ -13,13 +14,16 @@ import org.telegram.telegrambots.meta.TelegramUrl;
 import org.telegram.telegrambots.meta.api.methods.GetMe;
 import org.telegram.telegrambots.meta.api.methods.updates.GetUpdates;
 import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import services.EventLogger;
 import services.Tx;
+import utils.AppClock;
 import utils.ChannelErrorTemplates;
 import utils.ErrorRendering;
 import utils.Strings;
 import utils.VirtualThreads;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,6 +43,7 @@ import java.util.function.Predicate;
  * session per enabled POLLING-transport binding. {@link #reconcile()} is
  * idempotent: run it at startup (see {@code ChannelRunnerJob}) and after every
  * mutation to {@link TelegramBinding} (see {@code ApiTelegramBindingsController}).
+ * {@link BotConnector} tries a registration that fails for a passing reason again.
  *
  * <p>Per-binding consumers carry the binding id so {@link #dispatch} knows which
  * binding received the update, without depending on the token-to-binding lookup
@@ -96,6 +101,53 @@ public final class TelegramPollingRunner {
     private static volatile Predicate<String> tokenRejectedCheck =
             TelegramPollingRunner::tokenRejectedByTelegram;
 
+    /** A registered bot, as its app and session, which a stop or a new start may have replaced by the time it is closed. */
+    private record Registration(TelegramBotsLongPollingApplication app, @Nullable BotSession session, int offset) {}
+
+    /** Registers each bot, and again by itself after a passing failure (JF-1547). */
+    private static final BotConnector<Registration> CONNECTOR = new BotConnector<>("Telegram",
+            "Failed to register binding %d", TelegramPollingRunner.class, new BotConnector.Link<>() {
+                @Override
+                public Registration open(BotConnector.Bot bot) throws Exception {
+                    return register(bot);
+                }
+
+                @Override
+                public void opened(BotConnector.Bot bot, Registration registration) {
+                    ACTIVE.put(bot.bindingId(), bot.credential());
+                    // JCLAW-429: keep the session so unregisterInternal can shut down its
+                    // executor (the SDK never does). The in-memory test app returns null.
+                    if (registration.session() != null) SESSIONS.put(bot.bindingId(), registration.session());
+                    EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
+                            "Registered polling session for binding %d (offset seeded from %d)".formatted(
+                                    bot.bindingId(), registration.offset()));
+                }
+
+                @Override
+                public void discard(BotConnector.Bot bot, Registration registration) {
+                    unregisterFromSdk(registration.app(), bot.bindingId(), bot.credential(), registration.session());
+                }
+
+                @Override
+                public boolean isRefusal(Throwable failure) {
+                    return TelegramReactionNotifier.ERR_NON_RECOVERABLE.equals(
+                            TelegramReactionNotifier.classifyPollingError(failure));
+                }
+
+                @Override
+                public String failureText(Throwable failure) {
+                    return TelegramReactionNotifier.registrationFailureText(failure);
+                }
+
+                @Override
+                public @Nullable String savedCredential(Long bindingId) {
+                    return Tx.run(() -> {
+                        TelegramBinding b = TelegramBinding.findById(bindingId);
+                        return b != null && b.enabled && b.transport == ChannelTransport.POLLING ? b.botToken : null;
+                    });
+                }
+            });
+
     private TelegramPollingRunner() {}
 
     /**
@@ -115,7 +167,12 @@ public final class TelegramPollingRunner {
         var desired = Tx.run(() ->
                 TelegramBinding.findAllEnabledByTransport(ChannelTransport.POLLING));
         var desiredById = new HashMap<Long, TelegramBinding>();
-        for (var b : desired) desiredById.put(b.id, b);
+        var credentials = new HashMap<Long, String>();
+        for (var b : desired) {
+            desiredById.put(b.id, b);
+            if (b.botToken != null) credentials.put(b.id, b.botToken);
+        }
+        CONNECTOR.want(credentials);
 
         var app = APP.updateAndGet(existing -> existing != null
                 ? existing : newPollingApp());
@@ -137,9 +194,10 @@ public final class TelegramPollingRunner {
         // safe because no two bindings share one: bot_token_lookup is unique and the binding API checks
         // the lookup under every key.
         var toStart = new ArrayList<Runnable>();
+        var now = AppClock.now();
         for (var target : desired) {
             if (!ACTIVE.containsKey(target.id)) {
-                toStart.add(() -> registerInternal(app, target));
+                toStart.add(() -> registerInternal(target, now));
             }
         }
         VirtualThreads.runAll("telegram-register", toStart);
@@ -185,6 +243,7 @@ public final class TelegramPollingRunner {
 
     /** Stop all active sessions. Safe to call at app shutdown. */
     public static synchronized void stop() {
+        CONNECTOR.stop();
         var app = APP.getAndSet(null);
         if (app != null) {
             for (var entry : new HashMap<>(ACTIVE).entrySet()) {
@@ -203,6 +262,11 @@ public final class TelegramPollingRunner {
     /** Test/admin introspection: set of binding ids with live polling sessions. */
     public static Set<Long> activeBindingIds() {
         return new HashSet<>(ACTIVE.keySet());
+    }
+
+    /** Why the binding's bot could not be registered, or null while it is registered or off. */
+    public static @Nullable BotOffline offline(Long bindingId) {
+        return CONNECTOR.offline(bindingId);
     }
 
     /** Test helper: is the SDK app currently running? */
@@ -224,11 +288,12 @@ public final class TelegramPollingRunner {
     }
 
     /**
-     * Test-only state reset (JCLAW-316). Clears {@link #ACTIVE} and
-     * {@link #SESSIONS}, restores the real token-rejection probe, and nulls the
+     * Test-only state reset (JCLAW-316). Clears {@link #ACTIVE},
+     * {@link #SESSIONS} and every retry, restores the real token-rejection probe, and nulls the
      * {@link #APP} reference so each test starts clean.
      */
     static void clearForTest() {
+        CONNECTOR.stop();
         ACTIVE.clear();
         // JCLAW-429: drop the session map so each test starts clean.
         SESSIONS.clear();
@@ -237,15 +302,21 @@ public final class TelegramPollingRunner {
         APP.set(null);
     }
 
-    private static void registerInternal(TelegramBotsLongPollingApplication app, TelegramBinding binding) {
-        final Long bindingId = binding.id;
-        final String token = binding.botToken;
-        if (token == null) {
-            EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE, "Not polling binding %d: %s".formatted(bindingId,
-                    TelegramBinding.unreadableBotToken(binding.agent != null ? binding.agent.name : "?")));
+    private static void registerInternal(TelegramBinding binding, Instant now) {
+        var agentName = binding.agent != null ? binding.agent.name : "?";
+        if (binding.botToken == null) {
+            EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE, "Not polling binding %d: %s".formatted(binding.id,
+                    TelegramBinding.unreadableBotToken(agentName)));
             return;
         }
+        CONNECTOR.connect(new BotConnector.Bot(binding.id, agentName, binding.botToken), now);
+    }
 
+    private static Registration register(BotConnector.Bot bot) throws TelegramApiException {
+        var app = APP.get();
+        if (app == null) throw new IllegalStateException("Telegram polling has stopped");
+        var bindingId = bot.bindingId();
+        var token = bot.credential();
         try {
             // JCLAW-361: seed the getUpdates start offset from the durable
             // per-bot store and persist the high-water update id as we consume.
@@ -259,25 +330,11 @@ public final class TelegramPollingRunner {
                     TelegramOffsetStore.persist(token, update.getUpdateId());
                 }
             };
-            BotSession session = app.registerBot(token, () -> TelegramUrl.DEFAULT_URL,
-                    seedingGetUpdatesGenerator(persistedOffset), consumer);
-            ACTIVE.put(bindingId, token);
-            // JCLAW-429: keep the session so unregisterInternal can shut down its
-            // executor (the SDK never does). The in-memory test app returns null.
-            if (session != null) SESSIONS.put(bindingId, session);
-            EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
-                    "Registered polling session for binding %d (offset seeded from %d)".formatted(
-                            bindingId, persistedOffset));
-        } catch (Exception e) {
-            // JCLAW-387 D2: classify the registration failure + name its recovery
-            // curve. A recoverable failure (network/5xx/429/409) clears on the
-            // SDK's own getUpdates backoff or the next reconcile; a non-recoverable
-            // one (401/403/404) needs an operator. No competing retry is added —
-            // the SDK owns the poll loop.
-            EventLogger.error(LOG_CATEGORY, null, LOG_SOURCE,
-                    "Failed to register binding %d: %s [%s]".formatted(
-                            bindingId, e.getMessage(), TelegramReactionNotifier.describePollingErrorCurve(e)));
+            return new Registration(app, app.registerBot(token, () -> TelegramUrl.DEFAULT_URL,
+                    seedingGetUpdatesGenerator(persistedOffset), consumer), persistedOffset);
+        } catch (Throwable t) {
             forgetFailedRegistration(app, token);
+            throw t;
         }
     }
 
@@ -323,30 +380,34 @@ public final class TelegramPollingRunner {
 
     private static void unregisterInternal(TelegramBotsLongPollingApplication app,
                                             Long bindingId, String token) {
+        ACTIVE.remove(bindingId);
+        unregisterFromSdk(app, bindingId, token, SESSIONS.remove(bindingId));
+        TelegramChannel.evictToken(token);
+        EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
+                "Unregistered polling session for binding %d".formatted(bindingId));
+    }
+
+    private static void unregisterFromSdk(TelegramBotsLongPollingApplication app, Long bindingId, @Nullable String token,
+                                          @Nullable BotSession session) {
         try {
             if (token != null) app.unregisterBot(token);
         } catch (Exception e) {
             EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                     "Unregister failed for binding %d: %s".formatted(bindingId, e.getMessage()));
         }
-        ACTIVE.remove(bindingId);
         // JCLAW-429: the SDK's unregisterBot calls BotSession.stop() (cancels the
         // poll) but never shuts down the per-session ScheduledExecutorService — so
         // without this every unregister leaks a pool-N thread. shutdown()
         // (not shutdownNow) so an in-flight dispatch isn't interrupted mid-DB
         // write; stop() already canceled the poll, so the executor is idle.
-        var leaked = SESSIONS.remove(bindingId);
-        if (leaked != null) {
+        if (session != null) {
             try {
-                leaked.getExecutor().shutdown();
+                session.getExecutor().shutdown();
             } catch (Exception e) {
                 EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
                         "Executor shutdown failed for binding %d: %s".formatted(bindingId, e.getMessage()));
             }
         }
-        TelegramChannel.evictToken(token);
-        EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
-                "Unregistered polling session for binding %d".formatted(bindingId));
     }
 
     // ===== JCLAW-436: standalone token health-probe =====
@@ -415,6 +476,7 @@ public final class TelegramPollingRunner {
      */
     private static synchronized void disableAndUnregisterRejected(TokenTarget target) {
         disableBindingForInvalidToken(target.id());
+        CONNECTOR.forget(target.id());
         var app = APP.get();
         if (app != null && ACTIVE.containsKey(target.id())) {
             unregisterInternal(app, target.id(), target.token());

@@ -139,16 +139,21 @@ public class SlackChannel implements Channel {
      * one, else {@link #sdk}'s.
      */
     static MethodsClient methods(@Nullable String botToken) {
-        var standIn = botToken == null ? null : STAND_INS_FOR_TEST.get(botToken);
-        return (standIn != null ? standIn : sdk()).methods(botToken);
+        return sdk(botToken).methods(botToken);
+    }
+
+    /** The SDK a call made with {@code token} goes through, a bot's or, for a Socket Mode connection, an app's. */
+    static Slack sdk(@Nullable String token) {
+        var standIn = token == null ? null : STAND_INS_FOR_TEST.get(token);
+        return standIn != null ? standIn : sdk();
     }
 
     /**
-     * The SDK every Slack call goes through, a Socket Mode connection's included. In test mode it is
+     * The SDK of every token no test installed a stand-in for. In test mode it is
      * {@link RefusedInTestMode}'s, so a test that forgot {@link #installForTest} reaches no Slack server, as made-up
      * tokens did on every run, logging Slack's {@code invalid_auth} (JF-1456).
      */
-    static Slack sdk() {
+    private static Slack sdk() {
         return Play.runningInTestMode() ? RefusedInTestMode.SLACK : slack;
     }
 

@@ -34,6 +34,7 @@ const [{ data: bindings, refresh }, { data: agents }] = await Promise.all([
   useFetch<TelegramBindingSummary[]>('/api/channels/telegram/bindings'),
   useFetch<Agent[]>('/api/agents'),
 ])
+useOfflineBotRefresh(bindings, refresh)
 // The Channels page's Funnel or WireGuard address, loaded lazily, only pre-fills the webhook URL.
 const { defaultPublicBase } = usePublicBaseUrl()
 
@@ -472,6 +473,11 @@ async function testBinding(binding: TelegramBindingSummary) {
             />
           </button>
         </div>
+        <BotOfflineNotice
+          v-if="b.offline"
+          :offline="b.offline"
+          :data-testid="`bot-offline-${b.id}`"
+        />
         <!-- JCLAW-362: health-probe result. ok → green summary with the bot
              username; not-ok → the error reason. Webhook bindings also surface
              pending-update count and the last delivery error when present. -->

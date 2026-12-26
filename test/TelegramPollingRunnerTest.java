@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
+import org.telegram.telegrambots.longpolling.exceptions.TelegramApiErrorResponseException;
 import org.telegram.telegrambots.longpolling.util.LongPollingSingleThreadUpdateConsumer;
 import org.telegram.telegrambots.meta.api.methods.updates.GetUpdates;
 import org.telegram.telegrambots.meta.api.objects.Update;
@@ -801,17 +802,19 @@ class TelegramPollingRunnerTest extends FunctionalTest {
                 "a null error is conservatively recoverable");
     }
 
+    /** What registerBot throws for an error status, which carries it nowhere but at the head of its toString. */
     @Test
-    void describePollingErrorCurveReflectsClassification() {
-        var auth = new org.telegram.telegrambots.meta.exceptions.TelegramApiRequestException(
-                "boom",
-                org.telegram.telegrambots.meta.api.objects.ApiResponse.builder()
-                        .ok(false).errorCode(401).errorDescription("unauthorized").build());
-        assertTrue(TelegramReactionNotifier.describePollingErrorCurve(auth).contains("non-recoverable"),
-                "an auth failure's curve description names it non-recoverable");
-        assertTrue(TelegramReactionNotifier.describePollingErrorCurve(
-                        new java.net.ConnectException("refused")).contains("recoverable"),
-                "a network failure's curve description names it recoverable");
+    void classifyPollingErrorReadsTheStatusARegistrationWasAnsweredWith() {
+        for (int code : new int[] {401, 403, 404}) {
+            assertEquals(TelegramReactionNotifier.ERR_NON_RECOVERABLE,
+                    TelegramReactionNotifier.classifyPollingError(new TelegramApiErrorResponseException(code, "")), "HTTP " + code);
+        }
+        for (int code : new int[] {400, 409, 429, 500, 502}) {
+            assertEquals(TelegramReactionNotifier.ERR_RECOVERABLE,
+                    TelegramReactionNotifier.classifyPollingError(new TelegramApiErrorResponseException(code, "")), "HTTP " + code);
+        }
+        assertEquals(TelegramReactionNotifier.ERR_RECOVERABLE, TelegramReactionNotifier.classifyPollingError(
+                new TelegramApiErrorResponseException("401: a message is no status", new IOException("connection reset"))));
     }
 
     // ===== stop() =====

@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Slack's Web API on 127.0.0.1, where {@link SlackChannel#installForTest} points every call made with a token it
@@ -27,6 +28,7 @@ public final class SlackWebApiStandIn implements AutoCloseable {
     private final List<String> methods = new CopyOnWriteArrayList<>();
     private final List<String> texts = new CopyOnWriteArrayList<>();
     private final Map<String, String> answers = new ConcurrentHashMap<>();
+    private volatile Consumer<String> beforeAnswer = _ -> { };
 
     public SlackWebApiStandIn() {
         try {
@@ -46,6 +48,7 @@ public final class SlackWebApiStandIn implements AutoCloseable {
                         texts.add(URLDecoder.decode(field.substring(field.indexOf('=') + 1), StandardCharsets.UTF_8));
                     }
                 }
+                beforeAnswer.accept(method);
                 var body = answers.getOrDefault(method, "{\"ok\":true,\"ts\":\"1700.000300\"}")
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -68,6 +71,12 @@ public final class SlackWebApiStandIn implements AutoCloseable {
     /** Answers each call of {@code method}, as {@code files.getUploadURLExternal}, with {@code json}; returns this. */
     public SlackWebApiStandIn answering(String method, String json) {
         answers.put(method, json);
+        return this;
+    }
+
+    /** Runs {@code hook} with each call's method, once the call is recorded and before it is answered; returns this. */
+    public SlackWebApiStandIn beforeAnswer(Consumer<String> hook) {
+        beforeAnswer = hook;
         return this;
     }
 

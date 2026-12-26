@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import { mockNuxtImport, mountSuspended, registerEndpoint } from '@nuxt/test-utils/runtime'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createFetchError } from 'ofetch'
@@ -46,6 +46,7 @@ function binding(overrides: Record<string, unknown> = {}) {
     notifierCooldownMs: null,
     createdAt: null,
     updatedAt: null,
+    offline: null,
     ...overrides,
   }
 }
@@ -1172,5 +1173,58 @@ describe('the binding form says why a save was refused (JF-1190)', () => {
         c.unmount()
       }
     })
+  })
+})
+
+describe('telegram bindings page — a bot JClaw could not connect (JF-1547)', () => {
+  const OFFLINE = { since: '2025-03-04T10:00:00Z', reason: 'connection reset by peer', retrying: true }
+  const notice = (c: VueWrapper) => c.find('[data-testid="bot-offline-7"]')
+
+  afterEach(() => vi.useRealTimers())
+
+  it('says on its card since when, why and that JClaw keeps trying, and only on that card', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING', enabled: true, offline: OFFLINE }),
+      binding({ id: 8, transport: 'POLLING', enabled: true, agentName: 'helper', offline: null })]
+    const c = await mountSuspended(Telegram)
+    expect(notice(c).text()).toBe('Offline since 4 Mar 2025: connection reset by peer. JClaw keeps trying to connect it.')
+    expect(notice(c).attributes('role')).toBe('status')
+    expect(c.find('[data-testid="bot-offline-8"]').exists()).toBe(false)
+    c.unmount()
+  })
+
+  it('says that a bot the channel refused is not tried again', async () => {
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING', enabled: true,
+      offline: { ...OFFLINE, reason: 'Telegram refused it.', retrying: false } })]
+    const c = await mountSuspended(Telegram)
+    expect(notice(c).text()).toBe('Offline since 4 Mar 2025: Telegram refused it. '
+      + 'JClaw does not try again: check the bot\'s settings.')
+    c.unmount()
+  })
+
+  it('drops the notice by itself once the bot is connected, and stops asking', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING', enabled: true, offline: OFFLINE })]
+    const c = await mountSuspended(Telegram)
+    const intervals = vi.getTimerCount()
+    expect(notice(c).exists()).toBe(true)
+
+    vi.advanceTimersByTime(14_999)
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING', enabled: true, offline: null })]
+    await flushPromises()
+    expect(notice(c).exists()).toBe(true)
+    vi.advanceTimersByTime(1)
+
+    await vi.waitFor(() => expect(notice(c).exists()).toBe(false))
+    expect(vi.getTimerCount()).toBe(intervals - 1)
+    c.unmount()
+  })
+
+  it('stops asking when the page is left while a bot is offline', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    bindingsResponse = [binding({ id: 7, transport: 'POLLING', enabled: true, offline: OFFLINE })]
+    const c = await mountSuspended(Telegram)
+    const intervals = vi.getTimerCount()
+    c.unmount()
+    expect(vi.getTimerCount()).toBe(intervals - 1)
   })
 })

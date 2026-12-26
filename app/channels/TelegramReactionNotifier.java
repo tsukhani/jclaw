@@ -4,6 +4,7 @@ import agents.AgentRunner;
 import agents.DangerousActionGate;
 import models.Agent;
 import org.jspecify.annotations.Nullable;
+import org.telegram.telegrambots.longpolling.exceptions.TelegramApiErrorResponseException;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.User;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
@@ -16,6 +17,7 @@ import services.EventLogger;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Transport-agnostic Telegram helpers shared by the two inbound dispatch sites —
@@ -296,19 +298,13 @@ public final class TelegramReactionNotifier {
         return sb.append('.').toString();
     }
 
-    // ===== JCLAW-387 D2: own the polling-error classification (NOT the backoff) =====
+    // ===== JCLAW-387 D2: the polling-error classification =====
     //
-    // Scope note: the telegrambots long-polling SDK owns the getUpdates
-    // network loop AND its own backoff/retry — JClaw never sees a per-poll network
-    // error to retry. We deliberately do NOT add a competing retry loop (that would
-    // fight the SDK's own backoff and risk double-polling → HTTP 409). What JClaw
-    // CAN own cleanly is the *classification* of the polling-related errors that DO
-    // surface on its side — registration (registerInternal) — into
-    // recoverable vs non-recoverable, plus a log line that names the recovery curve.
-    // This is observability over the SDK's curve, not a replacement for it.
+    // The SDK retries a failed getUpdates poll itself, on its own backoff, and JClaw never sees one: a second loop there
+    // would double-poll and draw HTTP 409. What fails on JClaw's side is a registration, before any poll. JClaw retries
+    // that (BotConnector) unless this says an operator must act.
 
-    /** Recoverable: a transient condition the SDK's own retry/backoff (or the
-     *  next reconcile) will clear without operator action. */
+    /** Recoverable: a transient condition another try clears without operator action. */
     public static final String ERR_RECOVERABLE = "recoverable";
     /** Non-recoverable: a config/auth condition that won't clear by retrying;
      *  needs an operator (bad token, bot blocked, binding misconfigured). */
@@ -345,24 +341,31 @@ public final class TelegramReactionNotifier {
             if (c instanceof TelegramApiRequestException req) {
                 return req.getErrorCode();
             }
+            if (c instanceof TelegramApiErrorResponseException e && httpStatus(e) != null) return httpStatus(e);
             if (c.getCause() == c) break; // self-referential chain guard
         }
         return null;
     }
 
+    private static final Pattern LEADING_STATUS = Pattern.compile("(\\d{3}):");
+
     /**
-     * One-line description of how a classified polling error recovers, for the
-     * log. Recoverable errors recover on the SDK's own backoff curve (network /
-     * 5xx / 429) or, for registration, on the next reconcile; non-recoverable
-     * errors need operator action. Public for the classification-contract test.
+     * The status Telegram answered a registration's deleteWebhook with, or null when it never answered. The SDK gives it
+     * no getter: it is only at the head of {@code toString()}, where -1 stands for no answer.
      */
-    public static String describePollingErrorCurve(Throwable t) {
-        String cls = classifyPollingError(t);
-        if (ERR_NON_RECOVERABLE.equals(cls)) {
-            return "non-recoverable (auth/config) — will NOT clear on retry; operator action required";
+    private static @Nullable Integer httpStatus(TelegramApiErrorResponseException e) {
+        var status = LEADING_STATUS.matcher(e.toString());
+        return status.lookingAt() ? Integer.valueOf(status.group(1)) : null;
+    }
+
+    /** Why a registration failed, for the log, the operator's alert and the binding's card. */
+    public static String registrationFailureText(Throwable t) {
+        if (t instanceof TelegramApiErrorResponseException e && httpStatus(e) != null) {
+            // The rest of the status line, which HTTP/2 leaves out.
+            var phrase = e.getMessage() == null ? "" : e.getMessage();
+            return "Telegram answered %d %s".formatted(httpStatus(e), phrase).strip();
         }
-        return "recoverable — SDK owns the getUpdates backoff curve; "
-                + "registration retries on the next reconcile";
+        return BotConnector.rootText(t);
     }
 
 }

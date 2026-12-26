@@ -1,5 +1,6 @@
 package controllers;
 
+import channels.BotOffline;
 import channels.ChannelTransport;
 import channels.SlackSocketModeRunner;
 import channels.SlackWebApi;
@@ -65,7 +66,8 @@ public class ApiSlackBindingsController extends ApiBindingController {
                                 String botUserId, String teamId,
                                 boolean enabled, String replyToMode,
                                 @Nullable String createdAt, @Nullable String updatedAt,
-                                @Nullable String deliveryScopeWarning) {
+                                @Nullable String deliveryScopeWarning,
+                                @Nullable BotOffline offline) {
         static BindingView of(SlackBinding b) {
             return of(b, null);
         }
@@ -87,7 +89,8 @@ public class ApiSlackBindingsController extends ApiBindingController {
                     b.enabled, b.replyToMode,
                     b.createdAt != null ? b.createdAt.toString() : null,
                     b.updatedAt != null ? b.updatedAt.toString() : null,
-                    deliveryScopeWarning);
+                    deliveryScopeWarning,
+                    SlackSocketModeRunner.offline(b.id));
         }
 
         /** The Events API Request URL to register in the Slack app dashboard:
