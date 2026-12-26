@@ -601,11 +601,11 @@ the reviewer is told, and so are the operator, `show` and `audit`.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
 it too. Every verdict is kept, also past a landing, so a refusal stands for the code and ticket it was about: landing
-them again does not try another reviewer, whatever the branch held in between. Each later reviewer is told of every
-refusal, and `show` and `audit` list them. Two landings of one ticket take turns at the review. The operator gets a
-macOS notification of each such landing, with the command that undoes it. They can overrule a refusal with `approve`,
-which shows the diff and the refusal and wants the ticket's key typed; it needs a terminal, and the guard refuses an
-agent's call of it.
+them again does not try another reviewer, whatever the branch held in between. A pass serves one landing, so a change
+that was undone needs another. Each later reviewer is told of every refusal, and `show` and `audit` list them. Two
+landings of one ticket take turns at the review. The operator gets a macOS notification of each such landing, with the
+command that undoes it. They can overrule a refusal with `approve`, which shows the diff and the refusal and wants the
+ticket's key typed; it needs a terminal, and the guard refuses an agent's call of it.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs

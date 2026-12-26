@@ -1331,6 +1331,19 @@ test("a refusal outlives another landing of its ticket and other states of the b
   strictEqual(partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "earlier-refusals-of-this-ticket").startsWith(`At ${refused.slice(0, 9)}:\nA push`), true);
 }));
 
+test("a change to the rules that was undone needs another reviewer to land again", () => inRepo(async ({ main, tree, git, commit, land, evidence, calls, env }) => {
+  commit(tree, "feat: x (JF-7)", GUARD);
+  writeFileSync(env.REVIEW, answer());
+  strictEqual((await unreviewed(land)()).code, 0);
+  git(main, "revert", "--no-edit", "HEAD");
+  git(tree, "reset", "-q", "--hard", "main");
+  commit(tree, "feat: x again (JF-7)", GUARD);
+  evidence("JF-7");
+  writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "It was undone." }));
+  match(refusal(await unreviewed(land)()), /its reviewer refused it:\nIt was undone\.\n/);
+  strictEqual(calls().filter((call) => call === "claude").length, 2);
+}));
+
 test("two landings of one ticket at once start one reviewer, and its refusal is the answer of both", () => inRepo(async ({ tree, commit, land, calls, said, env }) => {
   commit(tree, "feat: x (JF-7)", GUARD);
   writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "A push gets through." }));

@@ -227,8 +227,10 @@ async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const verdicts = verdictsOn(repo, ticket.key);
   const before = ticketAt(jira, beganAt(repo, ticket, jira, verdicts));
   const standing = verdicts.filter((verdict) => verdict.wanted === wanted && covers(repo, verdict, ticket));
+  // A pass serves one landing, or a change the operator undid could land again on it.
+  const used = landings(repo).filter(({ key }) => key === ticket.key).map(({ ruleReview }) => ruleReview?.at);
   // A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round.
-  const verdict = standing.find(({ pass }) => !pass) ?? standing.at(-1) ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
+  const verdict = standing.find(({ pass }) => !pass) ?? standing.findLast(({ at }) => !used.includes(at)) ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
   if (!verdict.pass) {
     refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
       + `Fix that and land it again. The operator can overrule it with node bin/land.mjs approve ${ticket.branch} in their own terminal.`);
