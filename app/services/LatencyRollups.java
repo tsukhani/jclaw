@@ -78,7 +78,7 @@ public final class LatencyRollups {
                 .getSingleResult());
         if (newest == null) return 0;
         var seen = seenIds();
-        var rolledUpTo = Tx.inOwnTransaction(LatencyRollups::rolledUpTo);
+        var rolledUpTo = Tx.inOwnTransaction(() -> unrollUnended(end));
         int hours = 0;
         if (seen != null && rolledUpTo != null) {
             hours += Tx.inOwnTransaction(() -> rebuildLate(seen[0], newest, earlier(rolledUpTo, end)));
@@ -90,15 +90,39 @@ public final class LatencyRollups {
             hours += Tx.inOwnTransaction(() -> rollUp(dayFrom, to, newest));
             from = Tx.inOwnTransaction(() -> firstSampleHour(to));
         }
-        ConfigService.set(SEEN_KEY, (seen == null ? newest : seen[1]) + "," + newest);
+        // The first run looks back to 0 next time: a save open while it read the ids has nothing older to fall behind.
+        ConfigService.set(SEEN_KEY, (seen == null ? 0 : seen[1]) + "," + newest);
         return hours;
     }
 
-    /** Deletes one agent's samples and their rollup rows, in the caller's transaction: a load test's teardown. */
+    /**
+     * Deletes the rows of hours from {@code end} on, which only a clock set forward could have rolled up before they
+     * ended, so they are rolled up whole once they end; returns the end of the latest hour rolled up after that.
+     */
+    private static @Nullable Instant unrollUnended(Instant end) {
+        var rolledUpTo = rolledUpTo();
+        if (rolledUpTo == null || !rolledUpTo.isAfter(end)) return rolledUpTo;
+        JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.hourStart >= :end").setParameter("end", end).executeUpdate();
+        return rolledUpTo();
+    }
+
+    /**
+     * Deletes one agent's samples and their rollup rows in the caller's transaction, a load test's teardown, and its rollup
+     * rows again once that commits, after any run still writing rows it read before the delete.
+     */
     public static void deleteAgent(String agentId) {
-        JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.agentId = :agentId").setParameter("agentId", agentId)
-                .executeUpdate();
         JPA.em().createQuery("DELETE FROM LatencyMetric m WHERE m.agentId = :agentId").setParameter("agentId", agentId)
+                .executeUpdate();
+        deleteAgentRows(agentId);
+        Tx.afterCommit(() -> purgeAgent(agentId));
+    }
+
+    private static synchronized void purgeAgent(String agentId) {
+        Tx.inOwnTransaction(() -> deleteAgentRows(agentId));
+    }
+
+    private static void deleteAgentRows(String agentId) {
+        JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.agentId = :agentId").setParameter("agentId", agentId)
                 .executeUpdate();
     }
 

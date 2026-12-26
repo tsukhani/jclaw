@@ -84,10 +84,15 @@ class LatencyRollupsTest extends FunctionalTest {
         seed("7", "verifyweb", "total", hour.plus(1, ChronoUnit.MINUTES), 30);
 
         assertEquals(2, rollUpAt(hour.plus(30, ChronoUnit.MINUTES)));
-        assertEquals(0, rollUpAt(hour.plus(40, ChronoUnit.MINUTES)), "nothing is rolled up twice");
-        assertEquals(0, rollUpAt(hour.plus(64, ChronoUnit.MINUTES)), "an hour waits five minutes past its end");
-        assertEquals(1, rollUpAt(hour.plus(65, ChronoUnit.MINUTES)));
+        var ended = List.of(hour.minus(2, ChronoUnit.HOURS), hour.minus(1, ChronoUnit.HOURS));
+        rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
+        assertEquals(ended, rolledHours());
+        assertEquals(List.of("10", "20"), buckets(), "a later run counts no sample twice");
+        rollUpAt(hour.plus(64, ChronoUnit.MINUTES));
+        assertEquals(ended, rolledHours(), "an hour waits five minutes past its end");
+        rollUpAt(hour.plus(65, ChronoUnit.MINUTES));
         assertEquals(List.of(hour.minus(2, ChronoUnit.HOURS), hour.minus(1, ChronoUnit.HOURS), hour), rolledHours());
+        assertEquals(List.of("10", "20", "30"), buckets());
     }
 
     @Test
@@ -101,7 +106,7 @@ class LatencyRollupsTest extends FunctionalTest {
         seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS).plus(30, ChronoUnit.MINUTES), 2_000);
         assertEquals(3L, total(since).get("count").getAsLong(), "until the next run, the rollup still holds three");
 
-        assertEquals(1, rollUpAt(hour.plus(40, ChronoUnit.MINUTES)), "the one hour it fell in is rebuilt");
+        rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
         var total = total(since);
         assertEquals(4L, total.get("count").getAsLong());
         assertEquals(2_600L, total.get("sum_ms").getAsLong());
@@ -151,7 +156,32 @@ class LatencyRollupsTest extends FunctionalTest {
         seed("7", "verifyweb", "total", hour.plus(20, ChronoUnit.MINUTES), 30);
         assertEquals(3L, total(since).get("count").getAsLong(), "this hour is read from its samples");
         assertEquals(0, rollUpAt(hour.plus(30, ChronoUnit.MINUTES)), "nor is it rebuilt before it ends");
+        assertEquals(List.of(), rolledHours(), "the hours rolled up early are taken back");
         assertEquals(3L, total(since).get("count").getAsLong());
+
+        rollUpAt(hour.plus(65, ChronoUnit.MINUTES));
+        assertEquals(List.of(hour), rolledHours());
+        assertEquals(List.of("10,30"), buckets(), "once it ends, the hour is rolled up whole");
+    }
+
+    /** A save that committed below the newest id the first run read, as one still open while it read would. */
+    @Test
+    void theFirstRunLeavesNoSaveStillOpenWhileItReadTheIdsBehind() {
+        var since = hour.minus(3, ChronoUnit.HOURS);
+        seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS), 100);
+        long open = Tx.run(() -> JPA.em().createQuery("SELECT MAX(m.id) FROM LatencyMetric m", Long.class).getSingleResult());
+        Tx.run(() -> LatencyMetric.delete("id = ?1", open));
+        seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS), 200);
+        rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
+        Tx.run(() -> JPA.em().createNativeQuery("INSERT INTO latency_metrics (id, agent_id, channel, segment, latency_ms,"
+                        + " created_at) VALUES (?1, '7', 'verifyweb', 'total', 300, ?2)")
+                .setParameter(1, open).setParameter(2, hour.minus(2, ChronoUnit.HOURS).plus(5, ChronoUnit.MINUTES))
+                .executeUpdate());
+
+        rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
+
+        assertEquals(2L, total(since).get("count").getAsLong());
+        assertEquals(500L, total(since).get("sum_ms").getAsLong());
     }
 
     @Test
@@ -167,6 +197,28 @@ class LatencyRollupsTest extends FunctionalTest {
 
         assertEquals(List.of("7"), Tx.run(() -> JPA.em().createQuery("SELECT r.agentId FROM LatencyRollup r", String.class)
                 .getResultList()));
+    }
+
+    /** A run that read the agent's samples before the teardown deleted them, and wrote their rows before it committed. */
+    @Test
+    void aLoadTestsTeardownRemovesRowsARunWroteWhileItWasOpen() {
+        seed("8", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 20);
+        Tx.run(() -> {
+            LatencyRollups.deleteAgent("8");
+            Tx.inOwnTransaction(() -> {
+                var row = new LatencyRollup();
+                row.rollupKey = LatencyRollup.keyOf(hour.minus(1, ChronoUnit.HOURS), "8", "verifyweb", "total");
+                row.hourStart = hour.minus(1, ChronoUnit.HOURS);
+                row.agentId = "8";
+                row.channel = "verifyweb";
+                row.segment = "total";
+                row.sumMs = 20;
+                row.buckets = "20";
+                row.save();
+            });
+        });
+
+        assertEquals(List.of(), rolledHours());
     }
 
     @Test
@@ -226,6 +278,12 @@ class LatencyRollupsTest extends FunctionalTest {
                 m.save();
             }
         });
+    }
+
+    /** Every rollup row's buckets, oldest hour first. */
+    private static List<String> buckets() {
+        return Tx.run(() -> JPA.em().createQuery("SELECT r.buckets FROM LatencyRollup r ORDER BY r.hourStart", String.class)
+                .getResultList());
     }
 
     private static List<Instant> rolledHours() {
