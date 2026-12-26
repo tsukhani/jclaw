@@ -21,59 +21,223 @@ function added(before, after) {
 // a listed method whose own parameters changed, which half of a month's new lines were.
 const violations = (text) => linesOf(text).map((line) => line.replace(/:\d+\)/g, ")").replace(/\$\d+/g, "$")
   .replace(/^(\w+ <[^(\s]*)\([^)]*\)/, "$1()"));
-// null when the list is gone or no longer written as names in quotes, which is no way to tell what it exempts.
+
+const blank = (part) => part.replace(/[^\n]/g, " ");
+
+/**
+ * Java source as `code`, its comments and text blocks blanked, and as `masked`, its string and character literals
+ * blanked too. Both keep every position, so what is found in the one is read from the other. A comment or a text block
+ * can then stand for no annotation, rule or declaration, and a "/*" in a string hides nothing.
+ */
+function java(text) {
+  const code = [];
+  const masked = [];
+  const NEXT = /[/"']/g;
+  for (let i = 0; i < text.length;) {
+    const start = i;
+    const quote = text[i];
+    if (text.startsWith("//", i)) {
+      i = text.indexOf("\n", i) + 1 || text.length;
+    } else if (text.startsWith("/*", i)) {
+      i = text.indexOf("*/", i + 2) + 2 || text.length;
+    } else if (text.startsWith('"""', i)) {
+      for (i += 3; i < text.length && !text.startsWith('"""', i); i += text[i] === "\\" ? 2 : 1);
+      i = Math.min(text.length, i + 3);
+    } else if (quote === '"' || quote === "'") {
+      for (i++; i < text.length && text[i] !== quote && text[i] !== "\n"; i += text[i] === "\\" ? 2 : 1);
+      if (text[i] === quote) i++;
+      const literal = text.slice(start, i);
+      code.push(literal);
+      masked.push(blank(literal));
+      continue;
+    } else {
+      NEXT.lastIndex = i + 1;
+      i = NEXT.exec(text)?.index ?? text.length;
+      code.push(text.slice(start, i));
+      masked.push(text.slice(start, i));
+      continue;
+    }
+    // A comment or a text block.
+    code.push(blank(text.slice(start, i)));
+    masked.push(blank(text.slice(start, i)));
+  }
+  return { code: code.join(""), masked: masked.join("") };
+}
+
+// null when it is gone, declared other than once outside comments, or no longer written as names in quotes: no way to
+// tell what it exempts.
 function ungated(text) {
-  const names = /INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(text)?.[1];
+  const { code, masked } = java(text);
+  const declarations = [...masked.matchAll(/(?<![\w$])INTENTIONALLY_UNGATED\s*=(?!=)/g)];
+  if (declarations.length !== 1) return null;
+  const names = /^INTENTIONALLY_UNGATED\s*=\s*Set\.of\(([\s\w".,]*)\);/.exec(code.slice(declarations[0].index))?.[1];
   return names === undefined || /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
 }
+
+const ESCAPES = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", 0: "\0" };
+
+/** The value of a JSON5 text, which takes in JSON and JSONC too, as Renovate reads its files. Throws when it is none. */
+function json5(text) {
+  let i = 0;
+  const fail = () => { throw new SyntaxError(`no JSON5 at ${i}`); };
+  const take = (pattern) => {
+    pattern.lastIndex = i;
+    const found = pattern.exec(text);
+    if (found) i = pattern.lastIndex;
+    return found?.[0];
+  };
+  const space = () => take(/(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y);
+  const string = () => {
+    const quote = text[i++];
+    let out = "";
+    while (text[i] !== quote) {
+      if (i >= text.length || text[i] === "\n") fail();
+      if (text[i] !== "\\") {
+        out += text[i++];
+      } else if (/[\r\n]/.test(text[++i])) {
+        i += text.startsWith("\r\n", i) ? 2 : 1;
+      } else if (text[i] === "x" || text[i] === "u") {
+        const digits = text.slice(i + 1, i + (text[i] === "x" ? 3 : 5));
+        if (!/^[\da-f]+$/i.test(digits)) fail();
+        out += String.fromCharCode(parseInt(digits, 16));
+        i += digits.length + 1;
+      } else {
+        out += ESCAPES[text[i]] ?? text[i];
+        i++;
+      }
+    }
+    i++;
+    return out;
+  };
+  const value = () => {
+    space();
+    const open = text[i];
+    if (open === "{" || open === "[") {
+      const close = open === "{" ? "}" : "]";
+      // No prototype, so a key such as __proto__ is one more key.
+      const out = open === "{" ? Object.create(null) : [];
+      for (i++, space(); text[i] !== close; space()) {
+        if (open === "[") {
+          out.push(value());
+        } else {
+          const key = /["']/.test(text[i]) ? string() : take(/[$A-Za-z_][$\w]*/y) ?? fail();
+          space();
+          if (text[i++] !== ":") fail();
+          out[key] = value();
+        }
+        space();
+        if (text[i] === ",") i++;
+        else if (text[i] !== close) fail();
+      }
+      i++;
+      return out;
+    }
+    if (open === '"' || open === "'") return string();
+    const word = take(/(?:true|false|null)(?![$\w])|[+-]?(?:Infinity|NaN|0x[\da-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)/iy) ?? fail();
+    return { true: true, false: false, null: null }[word] ?? Number(word);
+  };
+  const out = value();
+  space();
+  return i < text.length ? fail() : out;
+}
+
+// Renovate reads the first of these it finds, and package.json only for its "renovate" section (its configuration
+// options, "Locations for configuration filenames").
+const RENOVATE = /^(?:(?:\.github|\.gitlab)\/)?renovate\.json[c5]?$|^\.renovaterc(?:\.json[c5]?)?$|^package\.json$/;
 // Set outright, or by one of Renovate's presets such as ":automergeMinor".
-const automerges = (text) => linesOf(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line));
+const AUTOMERGE_PRESET = /:automerge(?!Disabled)\w/i;
+
+/** What a package rule matches, which is how far its automerge reaches. */
+const matching = (rule) => JSON.stringify(Object.fromEntries(Object.entries(rule).filter(([key]) => /^(?:match|exclude)/.test(key))
+  .sort(([a], [b]) => a.localeCompare(b))));
+
+/**
+ * Each place a Renovate configuration turns automerge on, with where it sits: top level, an object such as
+ * lockFileMaintenance, or a package rule by what it matches. null when the file is gone or not JSON5, either of which
+ * could hand the configuration to another file.
+ */
+function automerges(text, path) {
+  if (!text && path === "package.json") return [];
+  let config;
+  try {
+    config = json5(text);
+  } catch {
+    return null;
+  }
+  if (path === "package.json") config = config?.renovate;
+  const found = [];
+  const walk = (node, where) => {
+    for (const [key, value] of Object.entries(node)) {
+      const inner = where === "top level" ? key : `${where} > ${key}`;
+      if (/automerge$/i.test(key) && value === true) found.push(`${where}: ${key}: true`);
+      (Array.isArray(value) ? value : [value]).forEach((entry, n) => {
+        if (typeof entry === "string" && AUTOMERGE_PRESET.test(entry)) found.push(`${where}: ${key}: ${entry}`);
+        else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          walk(entry, !Array.isArray(value) ? inner : key === "packageRules" ? `${inner} ${matching(entry)}` : `${inner}[${n}]`);
+        }
+      });
+    }
+  };
+  if (config && typeof config === "object") walk(config, "top level");
+  return found;
+}
 const RULE_TESTS = /^test\/(?:ArchitectureTest|CapabilityRulesTest|\w+ConformanceTest)\.java$/;
 
-/** Where the parenthesis that opens `text` closes, past any in a string. */
+/** Where the parenthesis that opens `text` closes. */
 function closing(text) {
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === '"') {
-      while (++i < text.length && text[i] !== '"') if (text[i] === "\\") i++;
-    } else if (text[i] === "(") {
-      depth++;
-    } else if (text[i] === ")" && --depth === 0) {
-      return i;
-    }
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return i;
   }
   return text.length;
 }
 
-/** The name of the class, method or field that the annotations opening `text` stand on, or "" when none can be read. */
+// An annotation by its last name, as @org.junit.jupiter.api.Disabled or "@ Disabled" is one too.
+const ANNOTATION = String.raw`(?<![\w$])@\s*(?:[\w$]+\s*\.\s*)*`;
+
+/**
+ * The name of the class, method or field that the annotations opening `text` stand on, past more annotations among its
+ * modifiers and its type, or "" when none can be read.
+ */
 function declared(text) {
   let rest = text;
-  for (let mark; (mark = /^\s*@[\w.]+\s*/.exec(rest));) {
-    rest = rest.slice(mark[0].length);
-    if (rest.startsWith("(")) rest = rest.slice(closing(rest) + 1);
+  for (let step = 0; step < 64; step++) {
+    const mark = /^\s*@\s*[\w$]+(?:\s*\.\s*[\w$]+)*\s*/.exec(rest);
+    if (mark) {
+      rest = rest.slice(mark[0].length);
+      if (rest.startsWith("(")) rest = rest.slice(closing(rest) + 1);
+      continue;
+    }
+    const name = /^\s*(?:class|interface|record|enum)\s+([\w$]+)/.exec(rest) ?? /^\s*([\w$]+)\s*[(=]/.exec(rest);
+    if (name) return name[1];
+    const word = /^\s*[\w$.<>?,[\]]+/.exec(rest);
+    if (!word) return "";
+    rest = rest.slice(word[0].length);
   }
-  const kept = /^\s*(?:[\w$.<>?,[\]]+\s+)*?(?:class|interface|record|enum)\s+(\w+)|^\s*(?:[\w$.<>?,[\]]+\s+)*?(\w+)\s*[(=]/.exec(rest);
-  return kept?.[1] ?? kept?.[2] ?? "";
+  return "";
 }
 
-/** Each mark's line, then the name of what it stands on, a NUL between. */
+/** Each mark in the code, as its line, then the name of what it stands on, a NUL between. */
 function marked(text, marks) {
-  const code = linesOf(text).join("\n");
-  return [...code.matchAll(marks)].map(({ index }) => {
+  const { code, masked } = java(text);
+  return [...masked.matchAll(marks)].map(({ index }) => {
     const end = code.indexOf("\n", index);
-    return `${code.slice(code.lastIndexOf("\n", index) + 1, end < 0 ? undefined : end)}\0${declared(code.slice(index))}`;
+    const line = code.slice(code.lastIndexOf("\n", index) + 1, end < 0 ? undefined : end).replace(/\s+/g, " ").trim();
+    return `${line}\0${declared(masked.slice(index))}`;
   });
 }
 const nameOf = (entry) => entry.slice(entry.indexOf("\0") + 1);
 // By name, not by count, so a rule dropped beside one added still counts. A rule renamed counts as dropped.
-const ruleNames = (text) => marked(text, /^\s*@(?:Arch|Parameterized)?Test\b/gm).map(nameOf);
-// By its line too, so another annotation, or another reason given, still counts as it did before names were read.
-const disabledNames = (text) => marked(text, /@(?:Disabled|ArchIgnore)/g);
+const ruleNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:Arch|Parameterized)?Test(?![\\w$])`, "g")).map(nameOf);
+// JUnit's conditions switch a rule off as @Disabled does. By its line too, so another such annotation, or another reason,
+// on a rule already switched off counts.
+const disabledNames = (text) => marked(text, new RegExp(`${ANNOTATION}(?:(?:Disabled|Enabled)[\\w$]*|ArchIgnore(?![\\w$]))`, "g"));
 const policy = (text) => [/^## Policy\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(text)?.[0] ?? ""];
 
-// null when it is no JSON, so that one broken commit is listed and does not stop the audit.
+// null when it is gone or is no JSON, so that one broken commit is listed and does not stop the audit.
 function licenses(text) {
-  if (!text) return new Map();
+  if (!text) return null;
   let lists;
   try {
     lists = JSON.parse(text);
@@ -87,6 +251,7 @@ function licenses(text) {
 }
 
 const changed = (before, after) => [...after].filter(([k, v]) => before.get(k) !== v);
+const licensesOpened = (text) => linesOf(text).filter((line) => /\bfile\(\s*"[^"]*third-party-licenses\.json"\s*\)/.test(line)).map((line) => line.trim());
 
 const FREEZE_OFF = /^freeze\.[\w.]+=false$/;
 
@@ -120,13 +285,16 @@ export const DATA_RULES = [
       ...added(before, after).filter((line) => !FREEZE_OFF.test(line)).map((line) => `sets ${line}`),
       ...added(after, before).filter((line) => FREEZE_OFF.test(line)).map((line) => `drops ${line}`)] },
   { file: /^gradle\/third-party-licenses\.json$/, read: licenses, approval: "item",
-    loosens: (before, after) => (before && after ? changed(before, after).map(([k]) => ({ why: `adds or changes ${k}`, item: k }))
-      : ["cannot be compared, as one side of the change is not JSON"]) },
+    loosens: (before, after) => (after ? changed(before ?? new Map(), after).map(([k, v]) => ({ why: `adds or changes ${k}`, item: v ? `${k} = ${v}` : k }))
+      : ["can no longer be read, as it is gone or is not JSON"]) },
+  // The license lists as thirdPartyNotices opens them: a line that opens them no more could leave them unread.
+  { file: /^gradle\/third-party-notices\.gradle\.kts$/, read: licensesOpened, approval: "item",
+    loosens: (before, after) => added(after, before).map((line) => ({ why: `no longer opens the license lists by this line: ${line}`, item: line })) },
   ...ruleTest(/^test\/CapabilityRulesTest\.java$/, "item"),
   ...ruleTest(/^test\/(?:ArchitectureTest|\w+ConformanceTest)\.java$/),
-  { file: /^renovate\.json5$/, read: automerges, approval: "item",
-    loosens: (before, after) => added(before, after).map((line) => line.trim())
-      .map((line) => ({ why: `turns automerge on, past every check a landing makes: ${line}`, item: line })) },
+  { file: RENOVATE, read: automerges, approval: "item",
+    loosens: (before, after) => (after ? added(before ?? [], after).map((place) => ({ why: `turns automerge on, past every check a landing makes: ${place}`, item: place }))
+      : ["is gone or is no JSON5, so whether Renovate now automerges cannot be told"]) },
   { file: /^AGENTS\.md$/, read: policy,
     loosens: (before, after) => added(before, after).map(() => "changes the Policy section") },
 ];
@@ -154,7 +322,7 @@ export function loosened(git, from, to) {
   return files.flatMap(({ status, path, rules, before, after }) => [
     [enforces(path) ?? []].flat().map((why) => ({ path, why })),
     rules.filter(({ newWithRule }) => !(newWithRule && status === "A" && addsRule))
-      .flatMap(({ read, loosens, approval }) => loosens(read(before), read(after)).map((found) => (
+      .flatMap(({ read, loosens, approval }) => loosens(read(before, path), read(after, path)).map((found) => (
         { path, ...(typeof found === "string" ? { why: found } : found), ...(approval && { approval }) }))),
   ].flat());
 }

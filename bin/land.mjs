@@ -352,10 +352,15 @@ function useItems(repo, key, changes) {
 
 const approvedAtLanding = (path) => Boolean(enforces(path)) || path === "AGENTS.md";
 
-/** Where a loosening its reviewer names lies: a path the branch changes, an enforcing file or AGENTS.md, or undefined. */
+/**
+ * Where a loosening its reviewer names lies: a path the branch changes, an enforcing file or AGENTS.md, or undefined. A
+ * name that ends more than one changed path lies in the one approved at landing, if any, or is not placed.
+ */
 function placed(file, changed) {
   const path = file.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, "").replace(/(?::\d+)+$/, "");
-  return changed.find((p) => p === path) ?? changed.find((p) => p.endsWith(`/${path}`)) ?? (approvedAtLanding(path) ? path : undefined);
+  const ending = changed.filter((p) => p.endsWith(`/${path}`));
+  return changed.find((p) => p === path) ?? (ending.length === 1 ? ending[0] : ending.find(approvedAtLanding))
+    ?? (ending.length === 0 && approvedAtLanding(path) ? path : undefined);
 }
 
 /** What the operator approves at landing: each loosening the reviewer names in an enforcing file or in AGENTS.md. */
@@ -456,13 +461,15 @@ async function approve(ctx, repo, branch) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return { code: 0, lines: [`${ticket.key} loosens no rule, so it needs no approval.`] };
   if (!ctx.ask) refuse(TERMINAL);
-  const diff = git(repo.main, ...DIFF, ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
+  const changed = changedPaths(repo, ticket, []);
+  // What its reviewer found in this code, so the approval covers the loosenings it named.
+  const judged = verdictsOn(repo, ticket.key).filter((v) => covers(repo, v, ticket)).at(-1);
+  const waiting = atLanding(changes, judged?.loosenings ?? [], changed);
+  const shown = new Set([...changes.map((c) => c.path), ...waiting.map((w) => w.path).filter((path) => changed.includes(path))]);
+  const diff = git(repo.main, ...DIFF, ticket.base, ticket.tip, "--", ...shown);
   const below = ticket.below ? `It is stacked on ${ticket.below.key}, whose own changes are not shown.\n` : "";
   const refused = refusalsOf(repo, ticket).map((r) => (
     `Its reviewer refused ${r.sameCode ? "it" : `an earlier state of it, at ${short(r.tip)}`}:\n${r.objections.join("\n")}\n`));
-  // What its reviewer found in this code, so the approval covers the loosenings it named.
-  const judged = verdictsOn(repo, ticket.key).filter((v) => covers(repo, v, ticket)).at(-1);
-  const waiting = atLanding(changes, judged?.loosenings ?? [], changedPaths(repo, ticket, []));
   const { unmatched } = itemsMatched(repo, ticket, changes);
   const wait = [...(waiting.length > 0 ? [`These wait for this approval:\n${waiting.map(changeLine).join("\n")}\n`] : []),
     ...(unmatched.length > 0 ? [`These are not among the items approved before the work:\n${unmatched.map(unapprovedLine).join("\n")}\n`] : [])];
@@ -1118,7 +1125,8 @@ function loosenedLines(repo, landing, from, to, who) {
     + (approved ? `, ${listedLine({ ...change, approved })}` : ` without their approval: ${changeLine(change)}`);
   const lines = changes.map((change) => {
     if (!change.approval) return `${who} loosened a rule, ${letBy(landing)}: ${changeLine(change)}`;
-    const i = left.findIndex((l) => !l.reviewer && l.path === change.path && l.why === change.why);
+    // By the item where there is one, as the wording of a reason may change after the operator approved it.
+    const i = left.findIndex((l) => !l.reviewer && l.path === change.path && (change.item === undefined ? l.why === change.why : l.item === change.item));
     // A landing recorded before JF-1555 lists none, and its approval at landing covered the whole change.
     const approved = i >= 0 ? left.splice(i, 1)[0].approved : landing?.approval && { as: "landing", at: landing.approval.at };
     return onList(approved, change);
