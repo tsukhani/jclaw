@@ -1679,6 +1679,89 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(expected, locked);
     }
 
+    /**
+     * JF-1483: npm's runner is known by the file a link leads to too: under a link of another name npm's cache, settings
+     * and project files are locked as npm's own. npm 12.2.1's npx-cli.js ran as npx through a link named npm, and its
+     * npm-cli.js as npm through one named npx, so each link's lock is that file's.
+     */
+    @Test
+    void npmUnderAnotherNameHasItsFilesLockedAsNpms() throws IOException {
+        var expected = new LinkedHashMap<String, Set<LockedPath>>();
+        var locked = new LinkedHashMap<String, Set<LockedPath>>();
+        var readAs = new LinkedHashMap<String, String>();
+        for (var link : npmLinks().entrySet()) {
+            var usual = link.getValue();
+            expected.put(link.getKey().toString(), swapped(npmLock(usual.toString()), usual, link.getKey()));
+            locked.put(link.getKey().toString(), Set.copyOf(npmLock(link.getKey().toString()).locked()));
+            readAs.put(link.getKey().getFileName().toString(), readAs(link.getKey()));
+        }
+        assertEquals(expected, locked);
+        assertEquals(Map.of("mynpx", "npx", "npm", "npx", "mynpm", "npm", "npx", "npm"), readAs);
+
+        var shim = executable(root.resolve("shims/mise"), ELF);
+        readAs.clear();
+        for (var name : List.of("npx", "npm", "node")) {
+            readAs.put(name, readAs(Files.createSymbolicLink(shim.resolveSibling(name), shim)));
+        }
+        assertEquals(Map.of("npx", "npx", "npm", "npm", "node", "neither"), readAs, "a shim goes by its link's name");
+    }
+
+    /** JF-1483: and so where a script's {@code #!} line runs npm's runner through such a link. */
+    @Test
+    void npmUnderAnotherNameOnAShebangLineHasItsFilesLockedAsNpms() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var script = root.resolve("srv/server");
+        var expected = new LinkedHashMap<String, Set<LockedPath>>();
+        var locked = new LinkedHashMap<String, Set<LockedPath>>();
+        for (var link : npmLinks().entrySet()) {
+            var usual = link.getValue();
+            executable(script, "#!" + env + " -S " + usual + " " + String.join(" ", npmWords()) + "\n");
+            expected.put(link.getKey().toString(), swapped(npmLock(script.toString()), usual, link.getKey()));
+            executable(script, "#!" + env + " -S " + link.getKey() + " " + String.join(" ", npmWords()) + "\n");
+            locked.put(link.getKey().toString(), Set.copyOf(npmLock(script.toString()).locked()));
+        }
+        assertEquals(expected, locked);
+    }
+
+    /** Words npm and npx read differently: npx's package is exec, and the prefix after it that package's own option. */
+    private List<String> npmWords() {
+        return List.of("exec", "tsx", "--prefix", root.resolve("prefix").toString());
+    }
+
+    /** Which of npm's programs the lock took {@code command} for, given {@link #npmWords}. */
+    private String readAs(Path command) {
+        var lock = npmLock(command.toString());
+        if (!lock.covers(home.resolve(".npm/_npx/0123"))) return "neither";
+        return lock.covers(root.resolve("prefix/bin/tsx")) ? "npm" : "npx";
+    }
+
+    /** Links of other names to npm's two files, each with the link of the usual name to the same file. */
+    private Map<Path, Path> npmLinks() throws IOException {
+        // A --prefix that is not there is locked whole, whichever package the words name.
+        Files.createDirectories(root.resolve("prefix/bin"));
+        var links = new LinkedHashMap<Path, Path>();
+        for (var named : Map.of("mynpx", "npx", "npm", "npx", "mynpm", "npm", "npx", "npm").entrySet()) {
+            var file = executable(root.resolve("lib/npm/bin").resolve(named.getValue() + "-cli.js"), "#!/usr/bin/env node\n");
+            var usual = Files.createDirectories(root.resolve("usual")).resolve(named.getValue());
+            if (!Files.exists(usual)) Files.createSymbolicLink(usual, file);
+            links.put(Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve(named.getKey()), file), usual);
+        }
+        return links;
+    }
+
+    private ProgramLock npmLock(String command) {
+        var path = Map.of("PATH", root.resolve("elsewhere").toString());
+        return commandLock(host(), path, Stream.concat(Stream.of(command), npmWords().stream()).toArray(String[]::new));
+    }
+
+    /** {@code lock}'s paths with the link {@code usual} given as {@code link}. */
+    private static Set<LockedPath> swapped(ProgramLock lock, Path usual, Path link) {
+        var paths = new HashSet<>(lock.locked());
+        assertTrue(paths.remove(new LockedPath(usual, Shape.LINK)), usual + " is locked");
+        paths.add(new LockedPath(link, Shape.LINK));
+        return Set.copyOf(paths);
+    }
+
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
     private static List<String> interpreter(String head, boolean mac) {
         var shebang = shebang(head, mac);
@@ -2156,6 +2239,21 @@ class LoosenedServerProgramsTest extends UnitTest {
                 .getOrDefault("npm_config_cache", "the operator's"), running.get(1)));
     }
 
+    /** JF-1483: and so does one that starts npx through a link of another name. */
+    @Test
+    void aFencedServerStartedThroughALinkToNpxGetsRunnerFilesOfItsOwn() throws IOException {
+        var mynpx = Files.createSymbolicLink(root.resolve("mynpx"), executable(root.resolve("npm/bin/npx-cli.js"), ELF));
+        var fenced = new Start(mynpx.toString(), List.of("-y", "a-mcp"), Map.of(), false);
+        var unfenced = new Start(mynpx.toString(), List.of("-y", "b-mcp"), Map.of(), true);
+        var own = root.resolve("own");
+
+        var running = LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, fenced, Set.of()),
+                new Loosened(8, unfenced, Set.of())), host(), own);
+
+        assertEquals(List.of(own.resolve("7/npm").toString(), unfenced), List.of(running.getFirst().env()
+                .getOrDefault("npm_config_cache", "the operator's"), running.get(1)));
+    }
+
     /** Where no other loosened server's start uses what its runner writes, a server keeps the operator's caches. */
     @Test
     void aFencedServerWhoseRunnerSharesNothingKeepsTheOperatorsCaches() throws IOException {
@@ -2613,6 +2711,25 @@ class LoosenedServerProgramsTest extends UnitTest {
         }
         var node = new Start(env, List.of("node", "server.js"), path, true);
         assertNull(LoosenedServerPrograms.startRefusal("jf797", node, null, host(), here), "a program that is no runner");
+    }
+
+    /**
+     * JF-1483: a server started through a link of another name to npx, in a folder no command can write, is held to that
+     * record as npx is, and saving it again is all it needs.
+     */
+    @Test
+    void aServerStartedThroughALinkToNpxIsHeldToTheProjectFilesItsSaveRecorded() throws IOException {
+        var system = root.resolve("system");
+        var file = executable(system.resolve("npm/bin/npx-cli.js"), ELF);
+        var mynpx = Files.createSymbolicLink(system.resolve("mynpx"), file);
+        Predicate<Path> writable = p -> p.startsWith(root) && !p.startsWith(system);
+        var start = new Start(mynpx.toString(), List.of("-y", "tsx"), Map.of(), true);
+        var project = Files.writeString(root.resolve("package.json"), "");
+
+        assertEquals(NO_RECORD + " Check " + project + ", then save the server again.",
+                LoosenedServerPrograms.startRefusal("jf797", start, null, host(), writable));
+        var record = LoosenedServerPrograms.projectFilesFound(start, host(), writable);
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", start, record, host(), writable), "saved again");
     }
 
     /**

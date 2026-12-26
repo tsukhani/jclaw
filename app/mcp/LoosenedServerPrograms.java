@@ -114,8 +114,10 @@ public final class LoosenedServerPrograms {
     /** execvp's search path where the environment has none: macOS's {@code _PATH_DEFPATH}. */
     private static final String DEFAULT_PATH = "/usr/bin:/bin";
 
-    private static final Set<String> NPM_RUNNERS = Set.of("npx", "npm");
-    private static final Set<String> UV_RUNNERS = Set.of("uvx", "uv");
+    /** npm's programs by the name of the file: its npx-cli.js runs as npx under any name (npm 11.21.3 and 12.2.1). */
+    private static final Map<String, String> NPM_RUNNERS =
+            Map.of("npx", "npx", "npm", "npm", "npx-cli.js", "npx", "npm-cli.js", "npm");
+    private static final Map<String, String> UV_RUNNERS = Map.of("uvx", "uvx", "uv", "uv");
 
     /**
      * The options of uvx, uv tool run and uv run, uv's own among them, from each one's {@code --help} in uv 0.9.9 and
@@ -887,13 +889,22 @@ public final class LoosenedServerPrograms {
         return path != null && path.startsWith("/") ? path : null;
     }
 
-    /**
-     * Which of uv's programs {@code run} starts: the one its name leads to on any of its PATHs, since uv 0.9.9's uv run
-     * through a link named uvx acted as uv; else the name it is called by, which a shim such as mise's dispatches on.
-     */
+    private static @Nullable String npmRunner(Run run) {
+        return runner(run, NPM_RUNNERS);
+    }
+
     private static @Nullable String uvRunner(Run run) {
-        var given = baseName(run.program());
-        return namesLedTo(run).filter(UV_RUNNERS::contains).findFirst().orElse(UV_RUNNERS.contains(given) ? given : null);
+        return runner(run, UV_RUNNERS);
+    }
+
+    /**
+     * Which of {@code runners} {@code run} starts: the one its name leads to on any of its PATHs, since uv 0.9.9's uv run
+     * through a link named uvx acted as uv, and npm 12.2.1's npx through one named npm as npx; else the one it is called
+     * by, which a shim such as mise's dispatches on.
+     */
+    private static @Nullable String runner(Run run, Map<String, String> runners) {
+        return namesLedTo(run).flatMap(name -> Stream.ofNullable(runners.get(name))).findFirst()
+                .orElse(runners.get(baseName(run.program())));
     }
 
     /** The one of {@code names} that names {@code run}'s program, or the file it leads to on any of its PATHs; or null. */
@@ -1451,7 +1462,8 @@ public final class LoosenedServerPrograms {
                 folders.addAll(namedFolders(optionOrSetting(run, "--directory", "UV_WORKING_DIRECTORY"), run.folder()));
             }
             for (var arg : run.args()) fileArgument(arg, folders);
-            if (NPM_RUNNERS.contains(baseName(run.program()))) npmFiles(run, command, folders);
+            var npm = npmRunner(run);
+            if (npm != null) npmFiles(run, npm, command, folders);
             if (uv != null) {
                 uvFiles(run, uv, folders, depth);
                 namedPython(run, uv, depth);
@@ -1590,9 +1602,8 @@ public final class LoosenedServerPrograms {
          * and the program npx runs from its {@code bin} for the command, for each prefix npm may take; and its project
          * files in each folder it may start from and every one above ({@link #NPM_PROJECT_FILES}).
          */
-        private void npmFiles(Run run, @Nullable Path command, List<Path> folders) {
+        private void npmFiles(Run run, String runner, @Nullable Path command, List<Path> folders) {
             ownCaches = true;
-            var runner = baseName(run.program());
             var env = run.env();
             var args = run.args();
             var base = run.folder();

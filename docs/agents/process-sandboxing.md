@@ -941,19 +941,20 @@ env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line 
 the program is locked there, not on the server's `PATH`. What that program starts in its turn, such as the interpreter
 its own `#!` line names, npm's node or uv's Python, is locked on the `PATH` env leaves it (`Run.inherited`), which `-P`
 does not change (measured on macOS 27.3). JClaw's own `PATH` finds the command of a server run unfenced and nothing that
-command starts, whose `PATH` is the server's. One reader, `EnvReader`, reads env's words on a `#!` line and in a server's
-own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string all name
-`python3` (JF-859). `Collector.follow` takes each env, on a line or as the server's command, to what it runs, an env
-under env too, so `env FOO=1 node server.js` locks what `node server.js` does and `env npx` what `npx` does, npm's files
-included (JF-1483); the refusals at a save below read the runs it collected, so they judge what the lock holds. env is known by the file a link leads to and by its name: `env`, or the name a package gives it
+command starts, whose `PATH` is the server's. One reader, `EnvReader`, reads env's words on a `#!` line and in a
+server's own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string all
+name `python3` (JF-859). `Collector.follow` takes each env, on a line or as the server's command, to what it runs, an
+env under env too, so `env FOO=1 node server.js` locks what `node server.js` does and `env npx` what `npx` does, npm's
+files included (JF-1483); the refusals at a save below read the runs it collected, so they judge what the lock holds.
+env is known by the file a link leads to and by its name: `env`, or the name a package gives it
 beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev image's),
 uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other name is not
 known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and the script's
-own, in the environment and the folder env gives it. The script goes by the name it was started with, as the kernel hands
-it on, so where a relative path started it and the line's `-C` or uv's `--directory` has it read from another folder, the
-file there is locked (measured on macOS 27.3, with uv 0.9.9 there, and in the dev image). So everything below that a server's arguments name or a runner
-reads is locked for the words of a `#!` line too, such as the module in `env -S node --require /srv/x.js` or uv's cache
-and project files for `env -S uv run`.
+own, in the environment and the folder env gives it. The script goes by the name it was started with, as the kernel
+hands it on, so where a relative path started it and the line's `-C` or uv's `--directory` has it read from another
+folder, the file there is locked (measured on macOS 27.3, with uv 0.9.9 there, and in the dev image). So everything
+below that a server's arguments name or a runner reads is locked for the words of a `#!` line too, such as the module
+in `env -S node --require /srv/x.js` or uv's cache and project files for `env -S uv run`.
 Each link a lookup passes through is locked where the process could repoint it, among the folders above too, such as a
 `current` folder link or Homebrew's `opt/<formula>`, and followed to its end, so a link the process cannot replace that
 leads through one it can locks the second, up to the 40 links Linux follows in one lookup (macOS follows 32; each
@@ -965,7 +966,9 @@ Linuxbrew's, the home folder, `~/.local`, `~/go`, `~/.cargo`, `~/.bun`, `~/.deno
 holding `conda-meta`) its `bin` and `lib`, not its other environments or package cache; `~/.volta` is locked whole,
 since its programs are shims running what its `tools` folder holds. Also the same name in every `PATH` folder ahead of
 where it was found, or in every folder where it was found nowhere; each argument naming a file, a `--name=value` one's
-value included, against JClaw's working folder and the folder uv's `--directory` names. For `npx` and `npm`: their
+value included, against JClaw's working folder and the folder uv's `--directory` names. For `npx` and `npm`, told
+apart by the file the command leads to (`npmRunner`), since npm's `npx-cli.js` ran as npx and its `npm-cli.js` as npm
+under any name (measured, npm 11.21.3 and 12.2.1), else by the name it is called by: their
 cache and user and global configuration; for each global prefix npm may take (`--prefix`, `npm_config_prefix`,
 `PREFIX`, the `prefix` in npm's own `npmrc` as Homebrew writes it or the user's, and the folder above the `bin` of the
 `node` on the server's `PATH`) its `lib/node_modules`, `etc/npmrc` and the program `bin` holds for the command, which
@@ -1195,15 +1198,17 @@ venv's packages, where a copy of that file in the link's place did, as did a ven
 with Python 3.14.4's venv and with uv 0.14.0's, on the system's Python and on uv's 3.13.18). A program in the venv's own
 `bin`, such as an installed server's, starts as it is, since the lock then holds the whole venv, unless the venv is on
 uv's own Python, which it reaches through a link in uv's data. It can stop too where env or the line runs npm's or uv's
-runner and the server has no record, or one that lacks a project
-file already there, until the operator saves it. An env in front changes nothing there: on made-up nvm, fnm, asdf, mise, Volta, Linuxbrew and pyenv layouts,
-and in the dev image's own system folders, a start was refused where the same words without it were, and nowhere else. A folder uv's `--directory` or
-`--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
-measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
-`-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`
-reads them as its own (measured with npm 12.2.1). Where an option ahead of the package is one `npxOwnArgs` does not
-know, or a value option is followed by a word starting with `-`, every word is read instead, since npx's `npx-cli.js`
-then gives the option the next word unless npm's own definitions call it a switch. On Linux bwrap leaves such a missing folder on the host, empty,
+runner, or the command is one under a link of another name, and the server has no record, or one that lacks a project
+file already there, until the operator saves it. An env in front changes nothing there: on made-up nvm, fnm, asdf, mise,
+Volta, Linuxbrew and pyenv layouts,
+and in the dev image's own system folders, a start was refused where the same words without it were, and nowhere
+else. A folder uv's `--directory` or `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or
+npm's `-C` (which the options override, measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole
+as a missing folder (`namedFolders`); npx's `-C` and `--prefix` count only ahead of its package, since npx hands the
+package every word after it, where `npm exec` reads them as its own (measured with npm 12.2.1). Where an option ahead
+of the package is one `npxOwnArgs` does not know, or a value option is followed by a word starting with `-`, every
+word is read instead, since npx's `npx-cli.js` then gives the option the next word unless npm's own definitions call
+it a switch. On Linux bwrap leaves such a missing folder on the host, empty,
 which the operator accepted; one that is there keeps the lock on each
 project file in it. Accepted as open: a program a runner other than npm's and uv's starts (`pnpm dlx`,
 `bunx`, `pipx run`), whose cache and settings are added once such a server is used; and a file a free-form argument
@@ -1211,9 +1216,9 @@ names that is not there yet, since no rule tells which arguments name files. uv 
 folder, where uv 0.9.9 took versioned names such as `python3.13` from a folder ahead of its `python3` (measured with a
 link put ahead on `PATH`), and from its own data. So the operator ruled that a uv run
 (`uvx`, `uv tool run` or `uv run`, found as the command-line refusal finds a shell, `env` included, and told apart, by
-the lock on uv's own files too (`uvRunner`), by the file the command leads to, since uv 0.9.9's `uv` run through a link named `uvx` acted as `uv`, else by the name
-it is called by, on which a shim such as mise's dispatches) is loosened only
-where an absolute path names its Python: the save is a 400 telling the operator to name it with `--python`
+the lock on uv's own files too (`uvRunner`), by the file the command leads to, since uv 0.9.9's `uv` run through a
+link named `uvx` acted as `uv`, else by the name it is called by, on which a shim such as mise's dispatches) is
+loosened only where an absolute path names its Python: the save is a 400 telling the operator to name it with `--python`
 (`LoosenedServerPrograms.uvPythonRefusal`), and that path is locked as the server's program is, for a folder its
 `bin/python3` and `bin/python`, which uv 0.9.9 ran from it. A version, a name, a relative path, an empty value and no
 request are refused; the `python3` and `python` locks in the folders ahead stay. uv's options are read as the clap
