@@ -8,6 +8,8 @@ import services.database.DatabaseService;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -113,6 +115,23 @@ public final class SandboxHiddenRoots {
         } catch (InvalidPathException _) {
             return null;
         }
+    }
+
+    /**
+     * {@code path}, absolute, spelled as its folders list it and no link in it followed, since macOS opens a name in another
+     * letter case or Unicode form too; a missing tail is kept as written, and so is all of it where a folder cannot be listed.
+     */
+    public static Path spelled(Path path) {
+        for (var p = path; p != null; p = p.getParent()) {
+            try {
+                return p.toRealPath(LinkOption.NOFOLLOW_LINKS).resolve(p.relativize(path));
+            } catch (NoSuchFileException _) {
+                // Nothing lists this name yet: spell the folder above it.
+            } catch (IOException _) {
+                return path;
+            }
+        }
+        return path;
     }
 
     /** {@link #canonical(Path)} of a path given as a string. */

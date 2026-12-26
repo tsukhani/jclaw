@@ -61,6 +61,19 @@ A coding run that would open such a path is refused with the path and what to ch
 or settings, a harness would not say why. Batch mode opens no state (`SubagentAcpRunner.stateOpenedAtStart`), so a link
 there refuses nothing. `HarnessStateLinkTest` runs each case confined on both platforms.
 
+**A coding run whose folder a link leads into a hidden folder is refused (JF-1528).** Under `subagent.acp.sandbox`,
+`HarnessSandbox.wrap` compares where the run's folder leads with the path that names it (`CodingRunFolders.asNamed`: the
+run's name under `subagent.acp.workdir` or `<workspace>/<agent>/coding`), since `CodingRunFolders` may follow a link
+before it hands the folder on. Where a link makes the two differ and the folder lies in a hidden folder or a
+`DENY_READ_HOME` secret, the run is refused in every mode, with that path and what to change. A folder written below a
+hidden one, a home folder reached through a link and a link to an ordinary folder all work. So does another spelling of
+the same path, which is no link: macOS opens a name in another letter case or Unicode form, and where the two paths
+differ, `SandboxHiddenRoots.spelled` gives the one as its folders list it, for a harness's state too. The folder is
+resolved once per launch, and the check, the Linux bind, the reopened folder and `confinedLinuxLock` take that one path;
+the macOS write rule names the folder as `CodingRunFolders` gave it. An approved edit of JClaw needs no such check: it
+works in the checkout, which holds hidden folders and so is never reopened below one. `AcpWorkdirTest` runs each case
+confined.
+
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
 operator's own web chat or voice mode):

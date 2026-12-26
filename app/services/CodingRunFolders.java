@@ -47,9 +47,27 @@ public final class CodingRunFolders {
 
     /** The parent directory for {@code agentName}'s runs, or {@code null} when nothing names one. */
     public static @Nullable Path parent(@Nullable String agentName) {
-        var configured = ConfigService.get(SubagentSpawnTool.ACP_WORKDIR_KEY);
-        if (configured != null && !configured.isBlank()) return expand(configured.strip());
+        var configured = configuredParent();
+        if (configured != null) return configured;
         return agentName == null ? null : AgentService.workspacePath(agentName).resolve("coding");
+    }
+
+    private static @Nullable Path configuredParent() {
+        var configured = ConfigService.get(SubagentSpawnTool.ACP_WORKDIR_KEY);
+        return configured == null || configured.isBlank() ? null : expand(configured.strip());
+    }
+
+    /**
+     * The path that names {@code dir}, the folder {@link #open} gave a run of {@code agentName}'s for {@code name}, with no
+     * link followed: {@link #parent} follows one at the agent's workspace, and {@code open} any on the way to a named folder.
+     */
+    public static Path asNamed(@Nullable String agentName, @Nullable String name, Path dir) {
+        var parent = configuredParent();
+        if (parent == null) {
+            if (agentName == null) return dir;
+            parent = WorkspaceFiles.workspacePathAsNamed(agentName).resolve("coding");
+        }
+        return parent.resolve(name == null ? dir.getFileName().toString() : name);
     }
 
     /** Why {@code name} cannot name a run's folder, or {@code null} when it can. */

@@ -6,6 +6,8 @@ import models.SubagentRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.Play;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
@@ -15,6 +17,7 @@ import services.ConversationService;
 import services.EventLogger;
 import services.KeptSkillFiles;
 import services.Tx;
+import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import tools.SubagentSpawnTool;
 import utils.SandboxHiddenRoots;
@@ -66,7 +69,180 @@ class AcpWorkdirTest extends TransactionalUnitTest {
     void teardown() throws Exception {
         EventLogger.clear();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, "");
         if (harness != null) Files.deleteIfExists(harness);
+    }
+
+    /** A new folder in {@code within}, whose {@code below} holds the stand-in harness and what it reads. */
+    private static Path holding(Path within, String below) throws Exception {
+        var made = Files.createDirectories(within.resolve("jf1528-" + UUID.randomUUID())).toRealPath();
+        var folder = Files.createDirectories(made.resolve(below));
+        Files.writeString(folder.resolve("harness.sh"),
+                "cat > /dev/null\necho \"$(cat key.txt)\"\n{ echo mine > new.txt; } 2>/dev/null && echo wrote\n");
+        Files.writeString(folder.resolve("key.txt"), "jf1528-key\n");
+        return made;
+    }
+
+    /** Has every run start {@code harness.sh} in its own folder, confined, with {@code parent} as {@code acp.workdir}. */
+    private static void confineRunsOf(String parent) {
+        var ready = HarnessSandbox.availability();
+        assumeTrue(ready.available(), "no working sandbox here: " + ready.reason());
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, "/bin/sh harness.sh");
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, parent);
+    }
+
+    private static String inFolder(String name) {
+        return "{\"task\":\"read it\",\"runtime\":\"acp\",\"folder\":\"" + name + "\"}";
+    }
+
+    private void assertRefused(String agent, String request, Path named, Path hidden, Path behind) throws Exception {
+        var run = JsonParser.parseString(spawnRaw(agent, request)).getAsJsonObject();
+
+        assertEquals("FAILED", run.get("status").getAsString(), run.toString());
+        assertEquals("sandbox: " + named + ", the folder the coding run would work in, leads through a link into " + hidden
+                + ", which a confined run may not read. Replace the link with a real folder, and start the run again",
+                run.get("error").getAsString());
+        assertFalse(run.toString().contains("jf1528-key"), run.toString());
+        assertFalse(Files.exists(behind.resolve("new.txt")), "the run wrote in " + behind);
+    }
+
+    @Test
+    void aConfinedRunWhoseParentFolderIsALinkIntoAHiddenFolderIsRefused() throws Exception {
+        confineRunsOf("");
+        var logs = SandboxHiddenRoots.canonical(Play.applicationPath.toPath().resolve("logs"));
+        var made = holding(logs, "vault");
+        var workspace = Files.createDirectories(AgentService.workspacePath("jf1528-parent"));
+        try {
+            var coding = Files.createSymbolicLink(workspace.resolve("coding"), made);
+            assertRefused("jf1528-parent", inFolder("vault"), coding.resolve("vault"), logs, made.resolve("vault"));
+        } finally {
+            deleteTree(workspace);
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunWhoseOwnFolderIsALinkIntoAHiddenFolderIsRefused() throws Exception {
+        var parent = Files.createDirectories(WorkspaceFiles.workspaceRoot()).toRealPath();
+        confineRunsOf(parent.toString());
+        var staging = SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot());
+        var made = holding(staging, "vault");
+        var link = parent.resolve(made.getFileName());
+        try {
+            Files.createSymbolicLink(link, made.resolve("vault"));
+            assertRefused("jf1528-own", inFolder(link.getFileName().toString()), link, staging, made.resolve("vault"));
+        } finally {
+            Files.deleteIfExists(link);
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunOfAnAgentWhoseWorkspaceIsALinkIntoAHiddenFolderIsRefused() throws Exception {
+        assertRefusedBehindALinkedWorkspace("jf1528-agent", inFolder("vault"), "vault");
+    }
+
+    @Test
+    void aConfinedRunInANewFolderOfAnAgentWhoseWorkspaceIsALinkIntoAHiddenFolderIsRefused() throws Exception {
+        assertRefusedBehindALinkedWorkspace("jf1528-agent-new", "{\"task\":\"read it\",\"runtime\":\"acp\"}", "read-it");
+    }
+
+    private void assertRefusedBehindALinkedWorkspace(String agent, String request, String folder) throws Exception {
+        confineRunsOf("");
+        var staging = SandboxHiddenRoots.canonical(WorkspaceFiles.skillStagingRoot());
+        var made = holding(staging, "coding/vault");
+        var workspace = Files.createDirectories(WorkspaceFiles.workspaceRoot()).toRealPath().resolve(agent);
+        try {
+            Files.createSymbolicLink(workspace, made);
+            assertRefused(agent, request, workspace.resolve("coding").resolve(folder), staging, made.resolve("coding").resolve(folder));
+        } finally {
+            Files.deleteIfExists(workspace);
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunWhoseParentFolderIsALinkIntoASecretFolderOfTheHomeFolderIsRefused() throws Exception {
+        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("tmp")), ".ssh/vault");
+        var home = System.getProperty("user.home");
+        try {
+            var code = Files.createSymbolicLink(made.resolve("code"), made.resolve(".ssh"));
+            confineRunsOf("~/code");
+            System.setProperty("user.home", made.toString());
+            assertRefused("jf1528-secret", inFolder("vault"), code.resolve("vault"), made.resolve(".ssh"), made.resolve(".ssh/vault"));
+        } finally {
+            System.setProperty("user.home", home);
+            deleteTree(made);
+        }
+    }
+
+    /** macOS opens a file by its name in another letter case, or with an accent in its other Unicode form. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunWorksInAFolderBelowAHiddenOneNamedInAnotherLetterCase() throws Exception {
+        var logs = Files.createDirectories(Play.applicationPath.toPath().resolve("logs"));
+        var made = holding(logs, "vault");
+        try {
+            var otherCase = made.getParent().resolveSibling("LOGS").resolve(made.getFileName());
+            assumeTrue(Files.exists(otherCase), "this volume tells letter cases apart");
+            confineRunsOf(otherCase.toString());
+            assertEquals("jf1528-key\nwrote", spawn("jf1528-case", inFolder("VAULT")).get("reply").getAsString().strip());
+        } finally {
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunWorksInAFolderBelowAHiddenOneNamedWithItsAccentInTheOtherUnicodeForm() throws Exception {
+        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "caf\u00e9");
+        try {
+            confineRunsOf(made.toString());
+            assertEquals("jf1528-key\nwrote", spawn("jf1528-accent", inFolder("cafe\u0301")).get("reply").getAsString().strip());
+        } finally {
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunWorksInAFolderWrittenBelowAHiddenOne() throws Exception {
+        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "vault");
+        try {
+            confineRunsOf(made.toString());
+            assertEquals("jf1528-key\nwrote", spawn("jf1528-below", inFolder("vault")).get("reply").getAsString().strip());
+        } finally {
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunWorksInAHomeFolderReachedThroughALinkIntoAHiddenFolder() throws Exception {
+        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "home/code/vault");
+        var address = Files.createDirectories(Play.applicationPath.toPath().resolve("tmp")).toRealPath()
+                .resolve(made.getFileName());
+        var home = System.getProperty("user.home");
+        try {
+            Files.createSymbolicLink(address, made.resolve("home"));
+            confineRunsOf("~/code");
+            System.setProperty("user.home", address.toString());
+            assertEquals("jf1528-key\nwrote", spawn("jf1528-home", inFolder("vault")).get("reply").getAsString().strip());
+        } finally {
+            System.setProperty("user.home", home);
+            Files.deleteIfExists(address);
+            deleteTree(made);
+        }
+    }
+
+    @Test
+    void aConfinedRunWorksInAFolderBehindALinkToAnOrdinaryFolder() throws Exception {
+        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("tmp")), "ordinary/vault");
+        try {
+            confineRunsOf(Files.createSymbolicLink(made.resolve("linked"), made.resolve("ordinary")).toString());
+            assertEquals("jf1528-key\nwrote", spawn("jf1528-ordinary", inFolder("vault")).get("reply").getAsString().strip());
+        } finally {
+            deleteTree(made);
+        }
     }
 
     /**

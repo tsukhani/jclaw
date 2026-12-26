@@ -608,6 +608,15 @@ public final class HarnessSandbox {
     }
 
     /**
+     * {@link #wrap(List, File, HarnessAdapter, boolean)} for a run whose folder is named {@code named}, where a link on the
+     * way to {@code session} may have been followed already.
+     */
+    public static List<String> wrap(List<String> argv, File session, Path named, HarnessAdapter adapter,
+                                    boolean trustedOrigin) {
+        return wrap(argv, session, named, adapter.sandboxAllowances(), ACP_SANDBOX_KEY, trustedOrigin, ProgramLock.NONE);
+    }
+
+    /**
      * JCLAW-1153: wrap {@code argv} for a caller that has no {@link HarnessAdapter} —
      * a native tool that spawns a process. Identical to the adapter overload except
      * that the extra write grants come from {@code allowances} directly, the
@@ -628,24 +637,34 @@ public final class HarnessSandbox {
 
     private static List<String> wrap(List<String> argv, @Nullable File writeRoot, List<String> allowances,
                                      String configKey, boolean trustedOrigin, ProgramLock programs) {
+        return wrap(argv, writeRoot, writeRoot == null ? null : writeRoot.toPath(), allowances, configKey, trustedOrigin,
+                programs);
+    }
+
+    private static List<String> wrap(List<String> argv, @Nullable File writeRoot, @Nullable Path named,
+                                     List<String> allowances, String configKey, boolean trustedOrigin,
+                                     ProgramLock programs) {
         if (!appliesTo(configKey, trustedOrigin)) return argv;
-        if (writeRoot == null) {
+        if (writeRoot == null || named == null) {
             throw new SandboxUnavailableException(
                     "sandboxing requires a session working directory, but none was resolved");
         }
         var resolved = Allowances.of(allowances, System.getProperty("user.home", ""));
+        var root = Allowance.writeRoot(writeRoot, named, resolved.home());
         if (configKey.equals(ACP_SANDBOX_KEY)) {
-            var linked = resolved.linkedStateRejection(writeRoot, SandboxHiddenRoots.confined());
+            var hidden = SandboxHiddenRoots.confined();
+            var linked = resolved.linkedFolderRejection(root, named, hidden);
+            if (linked == null) linked = resolved.linkedStateRejection(root, hidden);
             if (linked != null) throw new SandboxUnavailableException(linked);
         }
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("mac") || os.contains("darwin")) {
             requireBinary(SANDBOX_EXEC, configKey);
-            return macos(argv, writeRoot, resolved, configKey, programs);
+            return macos(argv, root, resolved, configKey, programs);
         }
         if (os.contains("linux")) {
             requireBinary(BWRAP, configKey);
-            return linuxArgv(argv, writeRoot, resolved.withTrustFolder(), configKey,
+            return linuxArgv(argv, root, resolved.withTrustFolder(), configKey,
                     linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")), confinedRunPids(), programs);
         }
         throw new SandboxUnavailableException(
@@ -692,9 +711,10 @@ public final class HarnessSandbox {
             readOnly.addAll(builtInSkillFolders(writeRoot));
             var allowances = Allowances.of(readOnly, home).withTrustFolder();
             var present = linuxHiddenRoots(ownSecretFolders(), hidden);
-            makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, present));
+            var root = Allowance.writeRoot(writeRoot);
+            makeMissingPinnedFolders(confinedLinuxLock(programs, root, allowances, present));
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
-            return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), writeRoot,
+            return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), root,
                     allowances, present, deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT,
                     linuxOwnRuntimeHere(pathEnv), confinedRunPids(), programs), writeRoot)), inside.environment());
         }
@@ -1606,7 +1626,7 @@ public final class HarnessSandbox {
             var fence = JclawEditFence.current();
             // A developer's run starts behind the coding-run fence, which opens no allowance.
             var linked = fence.developer() ? null : Allowances.of(allowances, System.getProperty("user.home", ""))
-                    .linkedStateRejection(fence.checkout().toFile(), fence.hidden());
+                    .linkedStateRejection(Allowance.writeRoot(fence.checkout().toFile()), fence.hidden());
             if (linked != null) return linked;
             if (mechanism.equals(BWRAP)) {
                 confinedRunPids();
@@ -1710,7 +1730,7 @@ public final class HarnessSandbox {
         if (!ready.available()) throw new SandboxUnavailableException(ready.reason());
         var home = System.getProperty("user.home", "");
         var resolved = Allowances.of(allowances, home);
-        var linked = resolved.linkedStateRejection(fence.checkout().toFile(), fence.hidden());
+        var linked = resolved.linkedStateRejection(Allowance.writeRoot(fence.checkout().toFile()), fence.hidden());
         if (linked != null) throw new SandboxUnavailableException(linked);
         if (ready.mechanism().equals(BWRAP)) {
             // The tmpfs over each needs its mount point, and one missing would let the run make it on the host. One
@@ -1799,8 +1819,8 @@ public final class HarnessSandbox {
 
     private static String jclawEditMacosProfile(JclawEditFence fence, Allowances allowances, List<Path> declaredSockets,
                                                 MacUserFolders folders, String attachName, long jvmPid) {
-        var sb = new StringBuilder(keyConfinedMacosProfile(fence.checkout().toFile(), allowances, fence.hidden(),
-                false, declaredSockets, folders, attachName, jvmPid, ProgramLock.NONE));
+        var sb = new StringBuilder(keyConfinedMacosProfile(Allowance.writeRoot(fence.checkout().toFile()), allowances,
+                fence.hidden(), false, declaredSockets, folders, attachName, jvmPid, ProgramLock.NONE));
         for (var p : fence.unchanged()) sb.append(rule("deny", "file-write* file-link", p.toString()));
         var above = fence.aboveUnchanged();
         if (!above.isEmpty()) {
@@ -1842,8 +1862,8 @@ public final class HarnessSandbox {
         var reads = allowances.with(fence.readOnly());
         var emptied = new ArrayList<>(fence.hidden());
         emptied.addAll(fence.ownCopies());
-        var out = new ArrayList<>(inOwnUserNamespace(linuxArgv(argv, fence.checkout().toFile(), reads,
-                emptied, false, asRoot, ownRuntime, pids, ProgramLock.NONE)));
+        var out = new ArrayList<>(inOwnUserNamespace(linuxArgv(argv, Allowance.writeRoot(fence.checkout().toFile()),
+                reads, emptied, false, asRoot, ownRuntime, pids, ProgramLock.NONE)));
         var checkout = fence.checkout().toString();
         for (int i = 0; i + 2 < out.size(); i++) {
             if ("--bind".equals(out.get(i)) && checkout.equals(out.get(i + 1)) && checkout.equals(out.get(i + 2))) {
@@ -3163,7 +3183,7 @@ public final class HarnessSandbox {
         }
     }
 
-    private static List<String> macos(List<String> argv, File session, Allowances allowances, String configKey,
+    private static List<String> macos(List<String> argv, Allowance session, Allowances allowances, String configKey,
                                       ProgramLock programs) {
         // Only a harness declares sockets: the Main Agent's confined shell gets none (the operator's ruling, JF-682).
         var sockets = configKey.equals(ACP_SANDBOX_KEY) ? declaredSockets(allowances) : List.<Path>of();
@@ -3411,16 +3431,16 @@ public final class HarnessSandbox {
      */
     public static String macosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
                                       boolean denyNetwork, @Nullable List<String> homeReads) {
-        return macosProfile(writeRoot, Allowances.of(allowances, home), hidden, denyNetwork, homeReads);
+        return macosProfile(Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden, denyNetwork, homeReads);
     }
 
-    private static String macosProfile(File writeRoot, Allowances allowances, List<Path> hidden, boolean denyNetwork,
+    private static String macosProfile(Allowance writeRoot, Allowances allowances, List<Path> hidden, boolean denyNetwork,
                                        @Nullable List<String> homeReads) {
         var home = allowances.home();
         var sb = new StringBuilder("(version 1)\n(allow default)\n");
         if (denyNetwork) sb.append("(deny network*)\n");
         sb.append("(deny file-write* (subpath \"/\"))\n");
-        sb.append(writeAllow(writeRoot.getAbsolutePath()));
+        sb.append(writeAllow(writeRoot.written()));
         for (var temp : MAC_SHARED_TEMP) {
             sb.append(writeAllow(temp));
         }
@@ -3428,12 +3448,12 @@ public final class HarnessSandbox {
         var opened = allowances.opened(writeRoot, hidden);
         // As written, never where a link leads: a run that swapped its state for one would choose what the next writes.
         for (var a : opened) sb.append(writeAllow(a.written()));
-        var workspace = writeRoot.getAbsolutePath();
-        var metadata = homeReads == null ? new LinkedHashSet<String>() : appendHiddenHome(sb, workspace, home, homeReads);
+        var metadata = homeReads == null ? new LinkedHashSet<String>()
+                : appendHiddenHome(sb, writeRoot.written(), home, homeReads);
         for (var root : hidden) {
             sb.append(rule("deny", "file-read* file-write*", root.toString()));
         }
-        var reopened = SandboxHiddenRoots.beneath(workspace, hidden);
+        var reopened = SandboxHiddenRoots.beneath(writeRoot.real(), hidden);
         if (reopened != null) {
             sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
             appendHiddenAncestorsMetadata(sb, reopened, hidden, metadata);
@@ -3492,12 +3512,12 @@ public final class HarnessSandbox {
     public static String keyConfinedMacosProfile(File writeRoot, List<String> allowances, String home, List<Path> hidden,
                                                  boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
                                                  @Nullable String attachName, long jvmPid, ProgramLock programs) {
-        return keyConfinedMacosProfile(writeRoot, Allowances.of(allowances, home), hidden, denyNetwork, declaredSockets,
-                folders, attachName, jvmPid, programs);
+        return keyConfinedMacosProfile(Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden, denyNetwork,
+                declaredSockets, folders, attachName, jvmPid, programs);
     }
 
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
-    private static String keyConfinedMacosProfile(File writeRoot, Allowances allowances, List<Path> hidden,
+    private static String keyConfinedMacosProfile(Allowance writeRoot, Allowances allowances, List<Path> hidden,
                                                   boolean denyNetwork, List<Path> declaredSockets, MacUserFolders folders,
                                                   @Nullable String attachName, long jvmPid, ProgramLock programs) {
         var unnameable = macFolderRejection(folders);
@@ -3789,15 +3809,15 @@ public final class HarnessSandbox {
      */
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String configKey,
                                          List<String> ownRuntime, LinuxPids pids) {
-        return linuxArgv(argv, writeRoot, Allowances.of(allowances, System.getProperty("user.home", "")), configKey,
-                ownRuntime, pids, ProgramLock.NONE);
+        return linuxArgv(argv, Allowance.writeRoot(writeRoot), Allowances.of(allowances, System.getProperty("user.home", "")),
+                configKey, ownRuntime, pids, ProgramLock.NONE);
     }
 
     /**
      * {@link #linuxArgv(List, File, List, String, List, LinuxPids)} with {@code programs} locked inside the write root
      * ({@link #confinedLinuxLock}), each folder it pins there made first ({@link #makeMissingPinnedFolders}).
      */
-    private static List<String> linuxArgv(List<String> argv, File writeRoot, Allowances allowances, String configKey,
+    private static List<String> linuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances, String configKey,
                                           List<String> ownRuntime, LinuxPids pids, ProgramLock programs) {
         var hidden = linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined());
         makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, hidden));
@@ -3910,12 +3930,12 @@ public final class HarnessSandbox {
     public static List<String> linuxArgv(List<String> argv, File writeRoot, List<String> allowances, String home,
                                          List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime,
                                          LinuxPids pids, ProgramLock programs) {
-        return linuxArgv(argv, writeRoot, Allowances.of(allowances, home), hidden, denyNetwork, asRoot, ownRuntime, pids,
-                programs);
+        return linuxArgv(argv, Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden, denyNetwork, asRoot,
+                ownRuntime, pids, programs);
     }
 
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
-    private static List<String> linuxArgv(List<String> argv, File writeRoot, Allowances allowances, List<Path> hidden,
+    private static List<String> linuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances, List<Path> hidden,
                                           boolean denyNetwork, boolean asRoot, List<String> ownRuntime, LinuxPids pids,
                                           ProgramLock programs) {
         var home = allowances.home();
@@ -3937,8 +3957,8 @@ public final class HarnessSandbox {
         out.addAll(List.of("--tmpfs", home.isBlank() ? home : SandboxHiddenRoots.canonical(home).toString()));
         var reopened = new ArrayList<String>();
         // rebind the write root read-write over the read-only root
-        addBind(out, reopened, "--bind", SandboxHiddenRoots.canonical(writeRoot.getAbsolutePath()), hidden);
-        var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden) != null ? reopened : out;
+        addBind(out, reopened, "--bind", writeRoot.real(), hidden);
+        var afterWriteRoot = SandboxHiddenRoots.beneath(writeRoot.real(), hidden) != null ? reopened : out;
         for (var pin : lock.pinned()) afterWriteRoot.addAll(programPin(pin, lock));
         var opened = allowances.opened(writeRoot, hidden);
         for (var a : opened) addBind(out, reopened, "--ro-bind-try", a.real(), hidden);
@@ -3965,14 +3985,14 @@ public final class HarnessSandbox {
      */
     public static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, List<String> allowances, String home,
                                                 List<Path> hidden) {
-        return confinedLinuxLock(lock, writeRoot, Allowances.of(allowances, home), hidden);
+        return confinedLinuxLock(lock, Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden);
     }
 
-    private static ProgramLock confinedLinuxLock(ProgramLock lock, File writeRoot, Allowances allowances,
+    private static ProgramLock confinedLinuxLock(ProgramLock lock, Allowance writeRoot, Allowances allowances,
                                                  List<Path> hidden) {
         if (lock.locked().isEmpty() && lock.pinned().isEmpty()) return lock;
-        var root = SandboxHiddenRoots.canonical(writeRoot.toPath());
-        if (hidden.stream().anyMatch(root::startsWith) && SandboxHiddenRoots.beneath(root.toString(), hidden) == null) {
+        var root = writeRoot.real();
+        if (hidden.stream().anyMatch(root::startsWith) && SandboxHiddenRoots.beneath(root, hidden) == null) {
             return new ProgramLock(List.of(), List.of(), lock.ownCaches());
         }
         var hiddenInside = hidden.stream().filter(h -> h.startsWith(root)).toList();
@@ -4076,19 +4096,33 @@ public final class HarnessSandbox {
     }
 
     /**
-     * One allowance: {@code written}, absolute, its path as its caller gave it; {@code real}, where that led when it was
-     * resolved; and {@code linked}, whether a link in it, not in the home folder's own path, makes the two differ.
+     * One allowance, or the run's write root: {@code written}, absolute, its path as its caller gave it; {@code real},
+     * where that led when it was resolved; and {@code linked}, whether a link in the path that names it, not in the home
+     * folder's own path, makes the two differ.
      */
     private record Allowance(String written, Path real, boolean linked) {
 
         static Allowance of(String allowance, String home) {
             var written = absHome(home, allowance);
+            return of(written, SandboxHiddenRoots.lexical(written), home);
+        }
+
+        static Allowance writeRoot(File dir) {
+            return writeRoot(dir, dir.toPath(), "");
+        }
+
+        /** {@code named} is the folder's path before any link was followed, which {@code dir} may no longer show. */
+        static Allowance writeRoot(File dir, Path named, String home) {
+            return of(dir.getAbsolutePath(), named.toAbsolutePath().normalize(), home);
+        }
+
+        private static Allowance of(String written, @Nullable Path path, String home) {
             var real = SandboxHiddenRoots.canonical(written);
-            var path = SandboxHiddenRoots.lexical(written);
             var homePath = SandboxHiddenRoots.lexical(home);
             var unlinked = path != null && homePath != null && path.startsWith(homePath)
                     ? SandboxHiddenRoots.canonical(home).resolve(homePath.relativize(path)) : path;
-            return new Allowance(written, real, !real.equals(unlinked));
+            var linked = unlinked == null || !real.equals(unlinked) && !real.equals(SandboxHiddenRoots.spelled(unlinked));
+            return new Allowance(written, real, linked);
         }
     }
 
@@ -4118,8 +4152,8 @@ public final class HarnessSandbox {
         }
 
         /** Those a run confined to {@code writeRoot} is given: all but one {@link #hiddenFolderLinkedTo} finds a folder for. */
-        List<Allowance> opened(File writeRoot, List<Path> hidden) {
-            var own = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden);
+        List<Allowance> opened(Allowance writeRoot, List<Path> hidden) {
+            var own = SandboxHiddenRoots.beneath(writeRoot.real(), hidden);
             return all.stream().filter(a -> hiddenFolderLinkedTo(a, own, hidden) == null).toList();
         }
 
@@ -4137,13 +4171,21 @@ public final class HarnessSandbox {
             return Stream.concat(closed, secrets).filter(real::startsWith).findFirst().orElse(null);
         }
 
+        /** Why a coding run in {@code writeRoot} is refused, or null: a link in {@code named} leads it into a hidden folder. */
+        @Nullable String linkedFolderRejection(Allowance writeRoot, Path named, List<Path> hidden) {
+            var folder = hiddenFolderLinkedTo(writeRoot, null, hidden);
+            return folder == null ? null : ("sandbox: %s, the folder the coding run would work in, leads through a link into"
+                    + " %s, which a confined run may not read. Replace the link with a real folder, and start the run again")
+                    .formatted(named, folder);
+        }
+
         /**
          * Why a coding run whose harness declares these as its state is refused, or null when it is not: one of them
          * leads through a link into a folder the run may not read, where the harness would start without its sign-in or
          * settings and not say why.
          */
-        @Nullable String linkedStateRejection(File writeRoot, List<Path> hidden) {
-            var own = SandboxHiddenRoots.beneath(writeRoot.getAbsolutePath(), hidden);
+        @Nullable String linkedStateRejection(Allowance writeRoot, List<Path> hidden) {
+            var own = SandboxHiddenRoots.beneath(writeRoot.real(), hidden);
             for (var a : all) {
                 var folder = hiddenFolderLinkedTo(a, own, hidden);
                 if (folder == null) continue;

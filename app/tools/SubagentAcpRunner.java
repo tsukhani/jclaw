@@ -98,13 +98,14 @@ final class SubagentAcpRunner {
      * it where the approved fence is a developer's (JF-1248); for one {@code subagent.acp.sandbox} confines, that sandbox
      * around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence}, never unconfined (JF-1241).
      *
+     * @param named       {@code dir}'s path before any link in it was followed ({@link CodingRunFolders#asNamed})
      * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
      *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there
      */
-    private record Workplace(File dir, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles) {
+    private record Workplace(File dir, Path named, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles) {
 
-        Workplace(File dir) {
-            this(dir, null, dir.toPath());
+        Workplace(Path dir, Path named) {
+            this(dir.toFile(), named, null, dir);
         }
 
         /**
@@ -121,7 +122,7 @@ final class SubagentAcpRunner {
             if (jclawEdit == null) {
                 var trusted = sandboxTrustedOrigin(runId);
                 if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, trusted)) {
-                    return new Launch(HarnessSandbox.wrap(argv, dir, adapter, trusted), whole);
+                    return new Launch(HarnessSandbox.wrap(argv, dir, named, adapter, trusted), whole);
                 }
             }
             var programs = LoosenedServerPrograms.current();
@@ -260,7 +261,7 @@ final class SubagentAcpRunner {
             // to edit JClaw's own files (JF-339), behind the fence they approved or a stricter one.
             var approved = launch.approvedFence();
             var place = approved != null ? jclawEditPlace(runId, approved, childAgent)
-                    : new Workplace(resolveAcpWorkdir(runId, childAgent, task, launch.folder()));
+                    : resolveAcpWorkdir(runId, childAgent, task, launch.folder());
             var workdir = place.dir();
             recordWorkdir(runId, workdir);
             // Stage 2: if the configured harness speaks real ACP (natively or via
@@ -331,9 +332,10 @@ final class SubagentAcpRunner {
      * A folder that cannot be resolved or created fails the run: the harness never falls back
      * to the server's own directory, which on a source install is the JClaw checkout.
      */
-    private static File resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder) {
+    private static Workplace resolveAcpWorkdir(Long runId, Agent childAgent, String task, @Nullable String folder) {
         var name = folder == null || folder.isBlank() ? null : folder.strip();
-        var parent = CodingRunFolders.parent(childAgent == null ? null : childAgent.name);
+        var agentName = childAgent == null ? null : childAgent.name;
+        var parent = CodingRunFolders.parent(agentName);
         if (parent == null) throw new IllegalStateException("no folder is configured for the coding run to work in");
         try {
             var run = CodingRunFolders.open(parent, task, name);
@@ -342,7 +344,7 @@ final class SubagentAcpRunner {
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
-            return run.dir().toFile();
+            return new Workplace(run.dir(), CodingRunFolders.asNamed(agentName, name, run.dir()));
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
@@ -370,7 +372,7 @@ final class SubagentAcpRunner {
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
-        return new Workplace(fence.checkout().toFile(), fence, WorkspaceFiles.workspacePath(childAgent.name));
+        return new Workplace(fence.checkout().toFile(), fence.checkout(), fence, WorkspaceFiles.workspacePath(childAgent.name));
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

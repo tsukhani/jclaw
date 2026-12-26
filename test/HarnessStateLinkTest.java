@@ -444,6 +444,107 @@ class HarnessStateLinkTest extends UnitTest {
                 CodingRunProbe.confined(workspace, List.of(link.toString()), "cat '" + settings + "'"));
     }
 
+    private static String folderRefusal(Path folder, Path hidden) {
+        return "sandbox: " + folder + ", the folder the coding run would work in, leads through a link into " + hidden
+                + ", which a confined run may not read. Replace the link with a real folder, and start the run again";
+    }
+
+    /** Judged before any sandbox is looked for, so it is measured wherever the suite runs. */
+    @Test
+    void aConfinedRunWhoseFolderLeadsThroughALinkIntoAHiddenFolderIsRefused() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var logs = application("logs");
+        var behind = Files.createDirectories(logs.resolve("jf1528-" + UUID.randomUUID() + "/run"));
+        try {
+            var own = Files.createSymbolicLink(home.resolve("own"), behind);
+            var parent = Files.createSymbolicLink(home.resolve("coding"), behind.getParent());
+            for (var folder : List.of(own, parent.resolve("run"), parent.resolve("not-made-yet"))) {
+                var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                        () -> HarnessSandbox.wrap(List.of("true"), folder.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
+                assertEquals(folderRefusal(folder, logs), refused.getMessage());
+            }
+        } finally {
+            removeAll(behind.getParent());
+        }
+    }
+
+    @Test
+    void aConfinedRunWhoseFolderIsALinkToJClawsOwnRepositoryFoldersIsRefused() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        for (var name : List.of(".git", ".claude")) {
+            var folder = Files.createSymbolicLink(home.resolve("to" + name), application(name));
+            var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                    () -> HarnessSandbox.wrap(List.of("true"), folder.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
+            assertEquals(folderRefusal(folder, application(name)), refused.getMessage());
+        }
+    }
+
+    /** macOS opens a file by its name in another letter case; a part not made yet keeps the case it is given. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aFolderNotMadeYetAndAStateBelowAHiddenFolderNamedInAnotherLetterCaseAreOpened() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        var made = Files.createDirectories(application("logs").resolve("jf1528-" + UUID.randomUUID() + "/state")).getParent();
+        try {
+            var otherCase = application("LOGS").resolve(made.getFileName());
+            assumeTrue(Files.exists(otherCase), "this volume tells letter cases apart");
+            var argv = HarnessSandbox.wrap(List.of("true"), otherCase.resolve("Not-Made-Yet").toFile(),
+                    List.of(otherCase.resolve("STATE").toString()), HarnessSandbox.ACP_SANDBOX_KEY, true).toString();
+            for (var opened : List.of("Not-Made-Yet", "state")) {
+                var rule = "(allow file-read* file-write* (subpath \"" + made.resolve(opened) + "\"))";
+                assertTrue(argv.contains(rule), "no " + rule + " in " + argv);
+            }
+        } finally {
+            removeAll(made);
+        }
+    }
+
+    /** The folder is resolved once, so the argv and the profile open the very path that was judged. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void theFolderAConfinedRunOpensIsTheOneThatWasJudged() throws Exception {
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+        assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
+        var behind = Files.createDirectories(application("logs").resolve("jf1528-" + UUID.randomUUID() + "/run"));
+        var ordinary = Files.createDirectories(home.resolve("ordinary/run"));
+        var coding = Files.createSymbolicLink(home.resolve("coding"), ordinary.getParent());
+        var stop = new AtomicBoolean();
+        var swaps = CompletableFuture.runAsync(() -> relinkUntil(stop, coding, behind.getParent(), ordinary.getParent()));
+        try {
+            int started = 0;
+            int refused = 0;
+            for (int i = 0; i < 5_000 && (started < 20 || refused < 20); i++) {
+                try {
+                    var argv = HarnessSandbox.wrap(List.of("true"), coding.resolve("run").toFile(), List.of(),
+                            HarnessSandbox.ACP_SANDBOX_KEY, true);
+                    assertFalse(argv.toString().contains(behind.toString()), "opened: " + argv);
+                    started++;
+                } catch (HarnessSandbox.SandboxUnavailableException _) {
+                    refused++;
+                }
+            }
+            assertTrue(started > 0 && refused > 0, "started " + started + ", refused " + refused);
+        } finally {
+            stop.set(true);
+            swaps.handle((_, _) -> null).get(30, TimeUnit.SECONDS);
+            removeAll(behind.getParent());
+        }
+        swaps.get();
+    }
+
+    /** Points {@code link} at each of {@code targets} in turn, each in one step, until {@code stop}. */
+    private void relinkUntil(AtomicBoolean stop, Path link, Path... targets) {
+        try {
+            while (!stop.get()) {
+                for (var target : targets) {
+                    Files.move(Files.createSymbolicLink(root.resolve("next"), target), link, StandardCopyOption.ATOMIC_MOVE);
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /** An approved edit hides folders of its own, the agents' workspaces among them, and is refused for a link into any. */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})

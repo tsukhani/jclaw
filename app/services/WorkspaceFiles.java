@@ -11,6 +11,7 @@ import play.cache.Cache;
 import play.cache.CacheConfig;
 import play.cache.Caches;
 import utils.NoFollowWrite;
+import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
 
@@ -554,6 +555,11 @@ public final class WorkspaceFiles {
                     "Agent name '" + rootName + "' resolves outside the workspace root");
         }
         return contained;
+    }
+
+    /** {@link #workspacePath} where a link at the agent's own folder is not followed, so a caller can tell there is one. */
+    public static Path workspacePathAsNamed(String agentName) {
+        return SandboxHiddenRoots.canonical(workspaceRoot()).resolve(resolveWorkspaceOwnerName(agentName));
     }
 
     /**
