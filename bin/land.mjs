@@ -211,7 +211,7 @@ async function rulesFor(ctx, repo, ticket) {
   const wanted = `${jira.summary}\n\n${jira.description}`;
   const last = readJson(recordFile(repo, "verdicts", ticket.key));
   // A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round.
-  const before = ticketAt(jira, beganAt(repo, ticket, jira));
+  const before = ticketAt(jira, beganAt(repo, ticket, jira, last));
   const verdict = last?.wanted === wanted && covers(last) ? last : await judge(ctx, repo, ticket, { changes, wanted, before, last });
   if (!verdict.pass) {
     refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
@@ -240,10 +240,14 @@ function diffToJudge(repo, ticket, changes) {
     + diff(...new Set([...changes.map((c) => c.path), ...tests]));
 }
 
-/** When work on a ticket began: its move to In Progress or its branch's first commit, whichever came first. */
-function beganAt(repo, ticket, { history }) {
+/**
+ * When work on a ticket began: its move to In Progress, its branch's first commit or a review of its rules, whichever came
+ * first. A commit's date can be rewritten and the move left out, but no edit after a refusal may pass for an earlier one.
+ */
+function beganAt(repo, ticket, { history }, last) {
+  const reviews = last ? [last, ...last.earlier].map((review) => Date.parse(review.at)) : [];
   const commits = linesOf(git(repo.main, "log", "--format=%at", `${ticket.base}..${ticket.tip}`)).map((seconds) => Number(seconds) * 1000);
-  return Math.min(...commits, ...history.filter((edit) => edit.field === "status" && edit.to === "In Progress").map((edit) => edit.at));
+  return Math.min(...reviews, ...commits, ...history.filter((edit) => edit.field === "status" && edit.to === "In Progress").map((edit) => edit.at));
 }
 
 /** A ticket's text as it stood at a time, by the edits Jira keeps, and none from before it was filed. */

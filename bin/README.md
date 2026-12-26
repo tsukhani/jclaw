@@ -595,8 +595,8 @@ setting, hook or MCP server. It names each rule loosened with the sentence of th
 change lands only when it passes and each has one. `land` looks that sentence up in the ticket: a quote it does not
 find, a timeout after 20 minutes, or any other missing verdict refuses the landing, and the next try asks again. Agents
 write tickets too, so it also compares the sentence with the ticket as Jira's history has it from when work began, at
-the move to In Progress or the first commit. Words added since still count, but the reviewer is told, and so are the
-operator, `show` and `audit`.
+the move to In Progress, the first commit or an earlier review, whichever came first. Words added since still count, but
+the reviewer is told, and so are the operator, `show` and `audit`.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
 it too. A refusal is kept the same way, so landing again does not try another reviewer. The next one is told of it, and

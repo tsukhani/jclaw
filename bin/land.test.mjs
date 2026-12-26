@@ -1362,6 +1362,23 @@ test("a loosening the ticket came to ask for only after work began is marked, fo
       [marked, marked, marked, marked]);
     }));
   }
+  await t.test("edited after a refusal, with the commit made again and dated later", () => inRepo(async ({ main, scratch, git, commit, land, evidence, env, landed }) => {
+    const five = join(scratch, "five");
+    PAST["JF-5"] = undefined;
+    git(main, "worktree", "add", "-q", "-b", "story/JF-5", five);
+    evidence("JF-5");
+    commit(five, "feat: x (JF-5)", GUARD);
+    writeFileSync(env.REVIEW, answer({ verdict: "refuse", loosenings: [] }));
+    match(refusal(await land("land", "story/JF-5", "--unreviewed", "a test")), /its reviewer refused it/);
+    PAST["JF-5"] = { changelog: { histories: [edit(later, "description", before, "x")] } };
+    write(five, "note.md", "more");
+    git(five, "add", "-A");
+    git(five, "commit", "-q", "--amend", "--no-edit", "--date", new Date(now + 7_200_000).toISOString());
+    writeFileSync(env.REVIEW, answer({ loosenings: [{ ...ASKED, askedFor: "The guard lets a tag through." }] }));
+    const { code, lines } = await land("land", "story/JF-5", "--unreviewed", "a test");
+    strictEqual(code, 0, lines.join("\n"));
+    strictEqual(landed()[0].ruleReview.loosenings[0].addedLater, true);
+  }));
   await t.test("without a history", () => inRepo(async ({ main, scratch, git, commit, land, evidence, calls }) => {
     PAST["JF-5"] = { changelog: null };
     git(main, "worktree", "add", "-q", "-b", "story/JF-5", join(scratch, "five"));
