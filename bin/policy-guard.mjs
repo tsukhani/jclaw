@@ -909,7 +909,7 @@ function signalsGradleDaemon(cmd, ctx) {
 
 /**
  * Whether a kill names a Gradle daemon's pid, finds its pids with a pgrep that selects a daemon running now, or takes them
- * from xargs or a substitution on a line that names gradle or jps, as ps | grep | awk does.
+ * from xargs or a substitution on a line that names gradle, java, jps, jcmd or pidof, as ps | grep | awk does.
  */
 function killsGradleDaemon(cmd, ctx, line) {
   const args = cmd.words.slice(1);
@@ -917,7 +917,7 @@ function killsGradleDaemon(cmd, ctx, line) {
   const daemons = ctx.gradleDaemons();
   if (!daemons.length) return false;
   if (daemons.some(({ pid }) => args.includes(pid))) return true;
-  if ((cmd.viaXargs || args.some((a) => EXPANSION.test(a))) && /gradle|\bjps\b/i.test(line)) return true;
+  if ((cmd.viaXargs || args.some((a) => EXPANSION.test(a))) && /gradle|\b(?:jps|jcmd|pidof|java)\b/i.test(line)) return true;
   const pgreps = simpleCommands(line).filter((c) => basename(c.words[0] ?? "") === "pgrep");
   return pgreps.some((c) => selectsDaemon(patternArgs(c.words.slice(1)), daemons));
 }
@@ -938,7 +938,10 @@ function commandRule(cmd, ctx, line) {
   const isScript = (w) => /^jclaw(\.sh|\.cmd)?$/.test(w);
   const script = isScript(name) ? words.slice(1) : SHELLS.has(name) ? after(words, isScript) : null;
   if (script && !approved && script.some((a) => STOPS.has(a))) return deny("stop");
-  if (runsGradle(name, words) && MENTIONS_STOP.test(line)) return deny("gradleStop");
+  // A shell reading its program from a pipe or a here-string runs whatever Gradle command the line holds.
+  const gradle = runsGradle(name, words) || (SHELLS.has(name) && readsProgramFromInput(cmd) && /gradle/.test(line));
+  // The words, as the shell dequotes them ("--st"op), and the line, for a variable, a substitution or xargs.
+  if (gradle && (words.includes("--stop") || MENTIONS_STOP.test(line))) return deny("gradleStop");
   if (name === "kill" && killsGradleDaemon(cmd, ctx, line)) return deny("gradleStop");
   if (name === "kill" && !approved && killsServer(cmd, ctx, line)) return deny("stop");
   if ((name === "pkill" || name === "killall") && !approved) {
