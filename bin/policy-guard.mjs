@@ -879,7 +879,7 @@ function patternArgs(args) {
   return { flags, patterns, selected: [..."GgPstUu"].some((f) => flags.has(f)) };
 }
 
-/** Whether pkill's or pgrep's patterns select one of these daemons, by -f over its command line or else by its name. */
+/** Whether pkill's or pgrep's patterns select one of these daemons ({pid, argv}), by -f over argv or else by name. */
 function selectsDaemon({ flags, patterns, selected }, daemons) {
   if (!patterns.length) return selected;
   if (patterns.some((p) => EXPANSION.test(p) || POSIX_CLASS.test(p))) return true;
@@ -889,27 +889,33 @@ function selectsDaemon({ flags, patterns, selected }, daemons) {
   } catch {
     return true;
   }
-  return daemons.some((argv) => regexes.some((r) => r.test(flags.has("f") ? argv : "java")) !== flags.has("v"));
+  return daemons.some(({ argv }) => regexes.some((r) => r.test(flags.has("f") ? argv : "java")) !== flags.has("v"));
 }
 
-/** Whether a pkill or killall signals a Gradle daemon running now. killall matches names, and a daemon's is java. */
+/**
+ * Whether a pkill or killall signals a Gradle daemon running now. killall matches names, and a daemon's is java; -m on
+ * macOS and -r on Linux make its names regular expressions.
+ */
 function signalsGradleDaemon(cmd, ctx) {
-  const daemons = ctx.gradleDaemonArgvs();
+  const daemons = ctx.gradleDaemons();
   if (!daemons.length) return false;
   const args = cmd.words.slice(1);
   if (basename(cmd.words[0]) === "pkill") return selectsDaemon(patternArgs(args), daemons);
   const { flags, patterns, selected } = killallArgs(args);
   if (!patterns.length) return selected;
-  if (!flags.has("m")) return patterns.includes("java");
+  if (!flags.has("m") && !flags.has("r")) return patterns.includes("java");
   return selectsDaemon({ flags: new Set(), patterns, selected }, daemons);
 }
 
-/** Whether a kill's line finds its pids with a pgrep that selects a Gradle daemon running now. */
-function killsGradleDaemon(line, ctx) {
+/** Whether a kill names a Gradle daemon's pid, or finds its pids with a pgrep that selects a daemon running now. */
+function killsGradleDaemon(cmd, ctx, line) {
+  const args = cmd.words.slice(1);
+  if (args.includes("-0")) return false;
+  const daemons = ctx.gradleDaemons();
+  if (!daemons.length) return false;
+  if (daemons.some(({ pid }) => args.includes(pid))) return true;
   const pgreps = simpleCommands(line).filter((c) => basename(c.words[0] ?? "") === "pgrep");
-  if (!pgreps.length) return false;
-  const daemons = ctx.gradleDaemonArgvs();
-  return daemons.length > 0 && pgreps.some((c) => selectsDaemon(patternArgs(c.words.slice(1)), daemons));
+  return pgreps.some((c) => selectsDaemon(patternArgs(c.words.slice(1)), daemons));
 }
 
 function commandRule(cmd, ctx, line) {
@@ -929,7 +935,7 @@ function commandRule(cmd, ctx, line) {
   const script = isScript(name) ? words.slice(1) : SHELLS.has(name) ? after(words, isScript) : null;
   if (script && !approved && script.some((a) => STOPS.has(a))) return deny("stop");
   if (runsGradle(name, words) && MENTIONS_STOP.test(line)) return deny("gradleStop");
-  if (name === "kill" && killsGradleDaemon(line, ctx)) return deny("gradleStop");
+  if (name === "kill" && killsGradleDaemon(cmd, ctx, line)) return deny("gradleStop");
   if (name === "kill" && !approved && killsServer(cmd, ctx, line)) return deny("stop");
   if ((name === "pkill" || name === "killall") && !approved) {
     const rule = pkillsServer(cmd, ctx, line);
@@ -941,7 +947,7 @@ function commandRule(cmd, ctx, line) {
 
 /**
  * The refusal for a Bash command line, or null. `ctx`: {cwd, forkDir, cdpath, sharedRoot(), state(dir, rev),
- * serverPid(), serverArgv(), gradleDaemonArgvs()}.
+ * serverPid(), serverArgv(), gradleDaemons()}.
  */
 export function commandVerdict(line, ctx) {
   const sink = { writes: [] };
@@ -1118,15 +1124,17 @@ function liveContext(cwd) {
     sharedRoot: () => guardCommon() && dirname(guardCommon()),
     state: (dir, rev) => gitState(dir, rev),
     serverPid,
-    gradleDaemonArgvs: () => {
-      const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 });
-      try {
-        // pgrep exits 1 when no daemon runs.
-        return run("pgrep", ["-f", GRADLE_DAEMON_CLASS]).split("\n").filter((pid) => /^\d+$/.test(pid))
-          .map((pid) => run("ps", ["-ww", "-o", "command=", "-p", pid]).trim()).filter(Boolean);
-      } catch {
-        return [];
-      }
+    gradleDaemons: () => {
+      const run = (cmd, args) => {
+        try {
+          return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 });
+        } catch {
+          // pgrep exits 1 when no daemon runs, and ps when the daemon it reads has just exited.
+          return "";
+        }
+      };
+      return run("pgrep", ["-f", GRADLE_DAEMON_CLASS]).split("\n").filter((pid) => /^\d+$/.test(pid))
+        .map((pid) => ({ pid, argv: run("ps", ["-ww", "-o", "command=", "-p", pid]).trim() })).filter(({ argv }) => argv);
     },
     serverArgv: () => {
       try {

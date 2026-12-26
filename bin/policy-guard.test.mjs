@@ -27,7 +27,7 @@ const ctx = (state = RELEASE, pid = "4242", argv = ARGV, daemons = []) => ({
   state: () => state,
   serverPid: () => pid,
   serverArgv: () => argv,
-  gradleDaemonArgvs: () => daemons,
+  gradleDaemons: () => daemons,
 });
 // A Gradle 9.9.4 daemon's command line as this repository's gradle.properties starts one.
 const DAEMON = "/usr/bin/java -Xmx2g -XX:MaxMetaspaceSize=512m --add-opens=java.base/java.util=ALL-UNNAMED "
@@ -470,6 +470,12 @@ const DAEMON_CASES = [
   ["JCLAW_OPERATOR_APPROVED=1 pkill -f gradle", "gradleStop"],
   ["JCLAW_OPERATOR_APPROVED=1 pkill java", "gradleStop"],
   ["JCLAW_OPERATOR_APPROVED=1 killall java", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 killall -r jav.", "gradleStop"],
+  ["kill 5151", "gradleStop"],
+  ["kill -9 5151", "gradleStop"],
+  ["JCLAW_OPERATOR_APPROVED=1 kill 5151", "gradleStop"],
+  ["kill -0 5151", null],
+  ["kill 6161", null],
   ["pkill -f Xmx512m", null],
   ["pkill -f 'Gradle Test Executor'", null],
   ["pkill -f vitest", null],
@@ -480,7 +486,8 @@ const DAEMON_CASES = [
 
 for (const [command, rule] of DAEMON_CASES) {
   test(`with a daemon, ${rule ?? "allowed"}: ${command}`, () => {
-    deepStrictEqual(commandVerdict(command, ctx(RELEASE, "4242", ARGV, [DAEMON])), rule ? refused(rule) : null);
+    deepStrictEqual(commandVerdict(command, ctx(RELEASE, "4242", ARGV, [{ pid: "5151", argv: DAEMON }])),
+      rule ? refused(rule) : null);
   });
 }
 
