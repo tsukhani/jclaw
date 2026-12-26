@@ -28,6 +28,7 @@ import services.Tx;
 import services.WorkspaceFiles;
 import utils.ChannelOriginTrust;
 import utils.GsonHolder;
+import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
 import java.io.File;
@@ -337,6 +338,11 @@ final class SubagentAcpRunner {
         var agentName = childAgent == null ? null : childAgent.name;
         var parent = CodingRunFolders.parent(agentName);
         if (parent == null) throw new IllegalStateException("no folder is configured for the coding run to work in");
+        if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, Workplace.sandboxTrustedOrigin(runId))) {
+            // Before the folder is made, which would leave one at a secret's name.
+            var dir = parent.resolve(name == null ? SubagentSpawnTool.codingSlug(task) : name);
+            HarnessSandbox.refuseFolderOfHomeSecret(SandboxHiddenRoots.canonical(dir), CodingRunFolders.asNamed(agentName, name, dir));
+        }
         try {
             var run = CodingRunFolders.open(parent, task, name);
             if (name != null) {

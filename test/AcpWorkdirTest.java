@@ -97,12 +97,16 @@ class AcpWorkdirTest extends TransactionalUnitTest {
     }
 
     private void assertRefused(String agent, String request, Path named, Path hidden, Path behind) throws Exception {
+        assertRefusedSaying("sandbox: " + named + ", the folder the coding run would work in, leads through a link into " + hidden
+                + ", which a confined run may not read. Replace the link with a real folder, and start the run again",
+                agent, request, behind);
+    }
+
+    private void assertRefusedSaying(String reason, String agent, String request, Path behind) throws Exception {
         var run = JsonParser.parseString(spawnRaw(agent, request)).getAsJsonObject();
 
         assertEquals("FAILED", run.get("status").getAsString(), run.toString());
-        assertEquals("sandbox: " + named + ", the folder the coding run would work in, leads through a link into " + hidden
-                + ", which a confined run may not read. Replace the link with a real folder, and start the run again",
-                run.get("error").getAsString());
+        assertEquals(reason, run.get("error").getAsString());
         assertFalse(run.toString().contains("jf1528-key"), run.toString());
         assertFalse(Files.exists(behind.resolve("new.txt")), "the run wrote in " + behind);
     }
@@ -170,7 +174,10 @@ class AcpWorkdirTest extends TransactionalUnitTest {
             var code = Files.createSymbolicLink(made.resolve("code"), made.resolve(".ssh"));
             confineRunsOf("~/code");
             System.setProperty("user.home", made.toString());
-            assertRefused("jf1528-secret", inFolder("vault"), code.resolve("vault"), made.resolve(".ssh"), made.resolve(".ssh/vault"));
+            assertRefusedSaying("sandbox: " + code.resolve("vault") + ", the folder the coding run would work in, is or lies in "
+                    + made.resolve(".ssh") + " (links on the way: " + code + "), a place for secrets that a confined run may not"
+                    + " read. Give the run a folder of its own, such as a project folder, and start it again",
+                    "jf1528-secret", inFolder("vault"), made.resolve(".ssh/vault"));
         } finally {
             System.setProperty("user.home", home);
             deleteTree(made);

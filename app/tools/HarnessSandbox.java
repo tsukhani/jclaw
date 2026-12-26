@@ -42,6 +42,7 @@ import java.security.SecureRandom;
 import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -64,6 +65,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -652,6 +654,8 @@ public final class HarnessSandbox {
         var resolved = Allowances.of(allowances, System.getProperty("user.home", ""));
         var root = Allowance.writeRoot(writeRoot, named, resolved.home());
         if (configKey.equals(ACP_SANDBOX_KEY)) {
+            // First: where a secret is itself a link, linkedFolderRejection's advice to replace the link would be wrong.
+            refuseFolderOfHomeSecret(root.real(), named);
             var hidden = SandboxHiddenRoots.confined();
             var linked = resolved.linkedFolderRejection(root, named, hidden);
             if (linked == null) linked = resolved.linkedStateRejection(root, hidden);
@@ -1630,6 +1634,87 @@ public final class HarnessSandbox {
      */
     public static List<String> homeSecrets() {
         return DENY_READ_HOME;
+    }
+
+    /**
+     * Refuses a coding run {@link #ACP_SANDBOX_KEY} confines whose folder is, lies in or holds one of the
+     * {@link #homeSecrets} (JF-1538). A secret counts whether or not it exists, so that no run leaves something at the
+     * name of a missing one for the next run to find.
+     *
+     * @param folder the run's folder, its real path, which need not exist
+     * @param named  its path before any link in it was followed
+     * @throws SandboxUnavailableException naming the folder, the secret, each link between them and what to change
+     */
+    static void refuseFolderOfHomeSecret(Path folder, Path named) {
+        var home = System.getProperty("user.home", "");
+        for (var name : DENY_READ_HOME) {
+            var secret = Way.to(Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, name))));
+            var inside = isIn(folder, secret.written()) || isIn(folder, secret.real());
+            if (!inside && !isIn(secret.real(), folder) && secret.links().stream().noneMatch(link -> isIn(link, folder))) continue;
+            var links = Stream.concat(Way.to(named).links().stream(), secret.links().stream()).distinct()
+                    .map(Path::toString).collect(Collectors.joining(", "));
+            throw new SandboxUnavailableException(("sandbox: %s, the folder the coding run would work in, %s %s%s, a place for"
+                    + " secrets that a confined run may not read. Give the run a folder of its own, such as a project folder,"
+                    + " and start it again").formatted(named, inside ? "is or lies in" : "holds", secret.written(),
+                    links.isEmpty() ? "" : " (links on the way: " + links + ")"));
+        }
+    }
+
+    /** A path as {@code written}, the {@code links} the kernel follows on the way, and where it leads, if only by name. */
+    private record Way(Path written, List<Path> links, Path real) {
+
+        /** Linux follows 40 links in one path, and macOS 32. */
+        private static final int MOST_LINKS = 40;
+
+        /** One name at a time, as the kernel goes: {@link Path#toRealPath} names no link, and fails on one to nowhere. */
+        static Way to(Path path) {
+            var written = path.toAbsolutePath().normalize();
+            var links = new ArrayList<Path>();
+            var ahead = new ArrayDeque<Path>();
+            written.forEach(ahead::add);
+            var at = Objects.requireNonNull(written.getRoot());
+            while (!ahead.isEmpty()) {
+                at = at.resolve(ahead.removeFirst()).normalize();
+                var target = links.size() < MOST_LINKS ? linkTarget(at) : null;
+                if (target == null) continue;
+                links.add(at);
+                at = Objects.requireNonNull(target.isAbsolute() ? target.getRoot() : at.getParent());
+                var names = new ArrayDeque<Path>();
+                target.forEach(names::add);
+                names.addAll(ahead);
+                ahead = names;
+            }
+            return new Way(written, links, at);
+        }
+
+        private static @Nullable Path linkTarget(Path path) {
+            try {
+                return Files.readSymbolicLink(path);
+            } catch (IOException _) {
+                return null;
+            }
+        }
+    }
+
+    /** Whether {@code path} is {@code folder} or lies in it, though neither may exist. */
+    private static boolean isIn(Path path, Path folder) {
+        return Stream.iterate(path, Objects::nonNull, Path::getParent).anyMatch(p -> isSame(p, folder));
+    }
+
+    /**
+     * Whether two paths name one place. The file system says so where both exist, since a folder may have a second path;
+     * where one does not, they are the same name in the same folder, in any spelling macOS takes for it.
+     */
+    private static boolean isSame(Path a, Path b) {
+        try {
+            return Files.isSameFile(a, b);
+        } catch (IOException _) {
+            if (a.getNameCount() == 0 || b.getNameCount() == 0) return false;
+            var one = a.getFileName();
+            var other = b.getFileName();
+            return (onLinux() ? one.equals(other) : ProgramLock.folded(one).equals(ProgramLock.folded(other)))
+                    && isSame(Objects.requireNonNull(a.getParent()), Objects.requireNonNull(b.getParent()));
+        }
     }
 
     /**

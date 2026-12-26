@@ -61,6 +61,18 @@ A coding run that would open such a path is refused with the path and what to ch
 or settings, a harness would not say why. Batch mode opens no state (`SubagentAcpRunner.stateOpenedAtStart`), so a link
 there refuses nothing. `HarnessStateLinkTest` runs each case confined on both platforms.
 
+**A coding run is refused a folder that is, lies in or holds one of the home folder's secrets (JF-1538).** Under
+`subagent.acp.sandbox`, `HarnessSandbox.refuseFolderOfHomeSecret` compares the run's folder with each `DENY_READ_HOME`
+secret, whether or not the secret exists, so the home folder, `~/.config` and every folder above them are always refused:
+the operator's ruling of 2026-12-27, over starting such a run with the secret hidden. Where a secret is reached through
+links, the place they lead to is refused in the same way, and so is a folder that holds one of the links. Two paths are the
+same where the file system says so, and a missing name is compared in the spellings macOS treats as one. The reason names the
+folder, the secret, each link and what to use instead: a folder of the run's own, such as a project folder.
+`SubagentAcpRunner` asks before it makes the folder and `wrap` again at the launch, ahead of the link check below. A run's
+own folder lies below its parent folder, so the home folder still works as `subagent.acp.workdir`. A secret inside a path a
+harness declares is hidden (`homeSecretMasks`), though no harness declares one that holds any. The check takes about 1 ms
+(macOS, a folder 12 levels deep). `CodingRunHomeSecretsTest` runs it on both platforms, over a stand-in home folder.
+
 **A coding run whose folder a link leads into a hidden folder is refused (JF-1528).** Under `subagent.acp.sandbox`,
 `HarnessSandbox.wrap` compares where the run's folder leads with the path that names it (`CodingRunFolders.asNamed`: the
 run's name under `subagent.acp.workdir` or `<workspace>/<agent>/coding`), since `CodingRunFolders` may follow a link
