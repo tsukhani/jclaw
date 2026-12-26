@@ -60,6 +60,7 @@ function git(dir, ...args) {
 
 const gitSays = (dir, ...args) => spawnSync("git", ["-C", dir, ...args]).status === 0;
 const linesOf = (text) => text.split("\n").filter(Boolean);
+const short = (sha) => sha.slice(0, 9);
 
 function repository(cwd) {
   const worktrees = git(cwd, "worktree", "list", "--porcelain").split("\n\n").filter(Boolean).map((entry) => ({
@@ -68,14 +69,32 @@ function repository(cwd) {
     records: join(git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), "landing") };
 }
 
+/**
+ * The last commit of another ticket beneath all of this one's, if main lacks it: the branch is then stacked on that
+ * ticket's. A commit's subject says whose it is, since the other branch may have moved on, or be an empty one made from
+ * this one. A key with neither a branch nor a landing, such as a sub-task's, is no other ticket's.
+ */
+function ticketBelow(repo, key, tip) {
+  const commits = linesOf(git(repo.main, "log", "--first-parent", "--format=%H%x09%s", `${MAIN}..${tip}`))
+    .map((line) => line.split("\t"));
+  const own = new RegExp(`\\b${key}\\b`);
+  const beneath = commits.slice(commits.findLastIndex(([, subject]) => own.test(subject)) + 1)
+    .map(([commit, subject]) => ({ commit, subject, keys: ticketKeys([subject]) })).filter((c) => c.keys.length > 0);
+  if (beneath.length === 0) return undefined;
+  const known = new Set([...linesOf(git(repo.main, "for-each-ref", "--format=%(refname)", "refs/heads")).map((ref) => basename(ref)),
+    ...landings(repo).map((landing) => landing.key)]);
+  return beneath.map((c) => ({ ...c, key: c.keys.find((k) => known.has(k)) })).find((c) => c.key);
+}
+
 function ticketBranch(repo, branch) {
   const key = TICKET_BRANCH.exec(branch)?.[1];
   if (!key) fail(`${branch} is not a ticket's branch: expected epic/<EPIC>/<type>/<KEY> or <type>/<KEY>.`);
   if (!gitSays(repo.main, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`)) fail(`no branch ${branch}.`);
   const tip = git(repo.main, "rev-parse", `refs/heads/${branch}^{commit}`);
-  const base = git(repo.main, "merge-base", MAIN, tip);
-  if (base === tip) refuse(`${branch} holds nothing main lacks.`);
-  return { key, branch, type: branch.split("/").at(-2), tip, base, worktree: repo.worktrees.find((w) => w.branch === branch)?.path };
+  const below = ticketBelow(repo, key, tip);
+  const base = below?.commit ?? git(repo.main, "merge-base", MAIN, tip);
+  if (base === tip) refuse(`${branch} holds nothing ${below ? `of its own above ${below.key}'s commits, by their subjects` : "main lacks"}.`);
+  return { key, branch, type: branch.split("/").at(-2), tip, base, below, worktree: repo.worktrees.find((w) => w.branch === branch)?.path };
 }
 
 function requireClean(ticket) {
@@ -97,13 +116,15 @@ function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+const holds = (repo, commit) => gitSays(repo.main, "cat-file", "-e", `${commit}^{commit}`);
+
 /**
  * The tree a recorded commit gives once replayed over the branch's present base: the branch's own tree when only a
  * clean rebase came after the record. Not git patch-id, which ignores whitespace and so a re-indented Python line.
  */
 function replayed(repo, recorded, base) {
-  if (!gitSays(repo.main, "cat-file", "-e", `${recorded.tip}^{commit}`)) {
-    refuse(`the recorded commit ${recorded.tip.slice(0, 9)} is gone from this repository: record the branch again.`);
+  if (!holds(repo, recorded.tip)) {
+    refuse(`the recorded commit ${short(recorded.tip)} is gone from this repository: record the branch again.`);
   }
   const args = ["merge-tree", "--write-tree", `--merge-base=${recorded.base}`, base, recorded.tip];
   const r = spawnSync("git", ["-C", repo.main, ...args], { encoding: "utf8", maxBuffer: BUFFER });
@@ -120,9 +141,22 @@ function changedSince(repo, recorded, ticket) {
 function recordReview(repo, branch, by) {
   const ticket = ticketBranch(repo, branch);
   if (ticket.worktree) requireClean(ticket);
-  writeJson(recordFile(repo, "reviews", ticket.key), { key: ticket.key, branch, by, tip: ticket.tip, base: ticket.base,
-    at: new Date().toISOString() });
-  return { code: 0, lines: [`${ticket.key}: review by ${by} recorded for ${ticket.tip.slice(0, 9)}.`] };
+  const file = recordFile(repo, "reviews", ticket.key);
+  const last = readJson(file);
+  const differs = last && (!holds(repo, last.tip) || changedSince(repo, last, ticket));
+  const replaced = [...(last?.replaced ?? []), ...(differs ? [{ by: last.by, tip: last.tip, at: last.at }] : [])];
+  writeJson(file, { key: ticket.key, branch, by, tip: ticket.tip, base: ticket.base,
+    at: new Date().toISOString(), ...(replaced.length > 0 && { replaced }) });
+  return { code: 0, lines: [
+    `${ticket.key}: review by ${by} recorded for ${short(ticket.tip)}${ticket.below ? `, above ${ticket.below.key}'s commits` : ""}.`,
+    ...(differs ? [`The code differs from what ${last.by} reviewed as ${short(last.tip)}: the landing's record keeps that review too, `
+      + "and audit lists it."] : []),
+  ] };
+}
+
+function reviewedLine({ by, replaced = [] }) {
+  const earlier = replaced.map((r) => `${short(r.tip)} by ${r.by} on ${r.at.slice(0, 10)}`);
+  return `Reviewed by ${by}.${earlier.length > 0 ? ` The code changed after earlier reviews: ${earlier.join(", ")}.` : ""}`;
 }
 
 function delta(repo, branch) {
@@ -145,7 +179,7 @@ function reviewFor(repo, ticket, unreviewed) {
     refuse(`${ticket.branch} changed after the review by ${review.by}: node bin/land.mjs delta ${ticket.branch} shows `
       + "how. Have that change reviewed, then record the review again.");
   }
-  return { review: { by: review.by, tip: review.tip, at: review.at } };
+  return { review: { by: review.by, tip: review.tip, at: review.at, ...(review.replaced && { replaced: review.replaced }) } };
 }
 
 // ─── The operator's approval ───
@@ -161,12 +195,13 @@ async function approve(ctx, repo, branch) {
   if (changes.length === 0) return { code: 0, lines: [`${ticket.key} loosens no rule, so it needs no approval.`] };
   if (!ctx.ask) refuse("approve asks its question in a terminal: the operator runs it in one of their own.");
   const diff = git(repo.main, "--literal-pathspecs", "diff", ticket.base, ticket.tip, "--", ...new Set(changes.map((c) => c.path)));
-  const answer = await ctx.ask(visible(`${diff}\n\n${branch} changes the rules agents work under:\n${changes.map(changeLine).join("\n")}\n\n`
-    + `Type ${ticket.key} to approve it: `));
+  const below = ticket.below ? `It is stacked on ${ticket.below.key}, whose own changes are not shown.\n` : "";
+  const answer = await ctx.ask(visible(`${diff}\n\n${branch} changes the rules agents work under:\n${changes.map(changeLine).join("\n")}\n`
+    + `${below}\nType ${ticket.key} to approve it: `));
   if (answer.trim() !== ticket.key) refuse(`${ticket.key} is not approved.`);
   writeJson(recordFile(repo, "approvals", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
     changes, at: new Date().toISOString() });
-  return { code: 0, lines: [`${ticket.key}: approved as of ${ticket.tip.slice(0, 9)}. Any later change to the branch needs it again.`] };
+  return { code: 0, lines: [`${ticket.key}: approved as of ${short(ticket.tip)}. Any later change to the branch needs it again.`] };
 }
 
 function approvalFor(repo, ticket) {
@@ -540,7 +575,7 @@ async function red(ctx, repo, branch, named) {
   }
   writeJson(recordFile(repo, "red", ticket.key), { key: ticket.key, branch, tip: ticket.tip, base: ticket.base,
     tests: outcomes, at: new Date().toISOString() });
-  return { code: 0, lines: [`${ticket.key}: failing run recorded over ${ticket.base.slice(0, 9)}, the code from before the fix.`,
+  return { code: 0, lines: [`${ticket.key}: failing run recorded over ${short(ticket.base)}, the code from before the fix.`,
     ...outcomes.map(redLine)] };
 }
 
@@ -598,6 +633,11 @@ function requireMainsScripts(repo, command) {
 async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const ticket = ticketBranch(repo, branch);
   requireClean(ticket);
+  if (ticket.below) {
+    const { key, commit, subject } = ticket.below;
+    refuse(`${branch} is stacked on ${key}: main lacks ${short(commit)} "${subject}", which it holds. Once ${key} has landed, run `
+      + `git rebase main in ${ticket.worktree}. If that commit is ${ticket.key}'s own, name ${ticket.key} in its subject.`);
+  }
   const main = git(repo.main, "rev-parse", MAIN);
   if (ticket.base !== main) refuse(`${branch} is not rebased onto main: run git rebase main in ${ticket.worktree}.`);
   const mainIsFree = () => requireFreeMainCheckout(repository(repo.main), changedPaths(repo, ticket, []),
@@ -647,7 +687,7 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const idle = landing.tests.filter((t) => t.passed === 0).map((t) => t.name);
   return { code: 0, lines: [
     `${ticket.key}: main is at ${ticket.tip}.`,
-    review.review ? `Reviewed by ${review.review.by}.` : `Unreviewed: ${unreviewed}`,
+    review.review ? reviewedLine(review.review) : `Unreviewed: ${unreviewed}`,
     `Tests: ${landing.tests.map(testLine).join(", ") || "none changed and none named"}.`,
     ...(idle.length > 0 ? [`Every test was skipped in ${idle.join(", ")}: that proves nothing.`] : []),
     `Then: git worktree remove ${ticket.worktree} && git branch -d ${branch}, and move ${ticket.key} to Review with a `
@@ -666,7 +706,7 @@ function show(repo, key) {
   const proof = ({ tests: named, unverified }) => [...named.map((t) => `${code(t.reference)}, ${t.passed} passed`),
     ...(unverified ? [`*unverified*: ${unverified}`] : [])].join("; ");
   return { code: 0, lines: [
-    `Landed on main at ${landing.tip}. ${review ? `Reviewed by ${review.by}.` : `Not reviewed: ${unreviewed}`}`,
+    `Landed on main at ${landing.tip}. ${review ? reviewedLine(review) : `Not reviewed: ${unreviewed}`}`,
     "", "h3. Acceptance criteria", ...criteria.map((c) => `# ${c.criterion} — ${proof(c)}`),
     ...(noneInJira ? ["", "The ticket lists no criteria: these are the ones its implementer wrote."] : []),
     ...(notCompared ? ["", `Not compared with the criteria in Jira: ${notCompared}.`] : []),
@@ -704,17 +744,21 @@ function audit(repo, from) {
       const [from, to] = landing ? [landing.base, landing.tip] : [`${commit}^`, commit];
       const approved = landing?.approval ? `approved by the operator on ${landing.approval.at.slice(0, 10)}` : "without an approval";
       for (const change of loosenedIn(repo, from, to)) {
-        lines.add(`${landing?.key ?? commit.slice(0, 9)} loosened a rule, ${approved}: ${changeLine(change)}`);
+        lines.add(`${landing?.key ?? short(commit)} loosened a rule, ${approved}: ${changeLine(change)}`);
       }
       if (landing) judged.add(landing);
     }
     // The factory's own merge, which .sandcastle/merge.ts checks.
     if (/^Merge branch 'agent\//.test(subject)) continue;
     if (!landing) {
-      if (ticketKeys([subject]).length > 0) lines.add(`${commit.slice(0, 9)} landed without bin/land.mjs: ${subject}`);
+      if (ticketKeys([subject]).length > 0) lines.add(`${short(commit)} landed without bin/land.mjs: ${subject}`);
     } else {
-      const { key, unreviewed, noRed, notCompared, criteria = [] } = landing;
+      const { key, review, unreviewed, noRed, notCompared, criteria = [] } = landing;
       if (unreviewed) lines.add(`${key} landed unreviewed: ${unreviewed}`);
+      if (review?.replaced) {
+        lines.add(`${key}'s code changed after a review, which was then recorded again: `
+          + [...review.replaced, review].map((r) => `${short(r.tip)} by ${r.by}`).join(", "));
+      }
       if (noRed) lines.add(`${key} landed with no failing run: ${noRed}`);
       if (notCompared) lines.add(`${key} landed with its criteria not compared with Jira's: ${notCompared}`);
       for (const { criterion, unverified } of criteria) {

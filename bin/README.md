@@ -507,6 +507,7 @@ that lands, so "tested" is never the word of the agent that wrote the code. In t
 
 - refuses a branch that is not rebased onto `main` or whose worktree has uncommitted changes, a commit not signed by
   the main checkout's own `user.email`, and an uncommitted edit in the main checkout to a file the branch changes;
+- refuses a branch that still holds another ticket's commits beneath its own (JF-1531);
 - compares the branch with its recorded review. It replays the reviewed commit over the branch's present base with
   `git merge-tree` and compares the trees, so a clean rebase keeps the review, while any other change voids it, a
   resolved conflict and a whitespace-only edit included;
@@ -522,6 +523,16 @@ that lands, so "tested" is never the word of the agent that wrote the code. In t
   every test was skipped lands, named as proving nothing, but is no evidence for a criterion. The Playwright specs need
   a live instance and are not run;
 - refuses if `main` or the branch moved meanwhile, fast-forwards `main`, and writes the landing's record.
+
+**A branch stacked on another ticket's** (JF-1531) is compared from that ticket's last commit, so its review, approval
+and failing run cover its own commits alone and outlive the other ticket's landing. Compared from `main`, an unchanged
+patch read as changed once the lower ticket had landed, wherever both had changed the same lines (JF-1493, 2026-12-26).
+A commit belongs to the ticket its subject names, and the branch is stacked on another's when that one's commits lie
+beneath all of its own and the ticket has a branch or a landing record. After the lower ticket lands, `git rebase main`.
+
+**A review recorded again** once the code has changed keeps the one it replaces: who, which commit and when. The
+landing's record, `show` and `audit` name them all, so `git range-diff` can show what changed while git still holds the
+earlier commit. Recorded again over the same code, it replaces the last one without a trace.
 
 A deleted test file is not run, nor is an abstract base class. Name the tests that cover the changed code with
 `--tests`: it cannot tell which those are.
@@ -567,9 +578,10 @@ of 527 tickets made such a change.
 
 The records are JSON files in `landing/` under the repository's shared git directory, which every worktree reaches and
 nothing pushes. `audit` reads them for `/release-check`: it lists each commit on `main` that names a ticket and has no
-record, and each ticket that landed unreviewed, with a criterion unverified or with no failing run. A landing uses up
-its review, evidence, failing run and approval, so a ticket's next branch needs its own. `audit` wants no record of the
-factory's merges, which `.sandcastle/merge.ts` checks itself, nor of what landed before this script did.
+record, and each ticket that landed unreviewed, with a review recorded again after its code changed, with a criterion
+unverified or with no failing run. A landing uses up its review, evidence, failing run and approval, so a ticket's next
+branch needs its own. `audit` wants no record of the factory's merges, which `.sandcastle/merge.ts` checks itself, nor
+of what landed before this script did.
 
 All this catches mistakes, not a deliberate bypass: agents run as the operator, so one could write a record itself, and
 who reviewed is only what `--by` says. Exit codes: 0 when done or nothing is listed, 1 when it refused or listed
