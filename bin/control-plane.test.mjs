@@ -102,11 +102,13 @@ test("a new frozen allowlist loosens nothing only when a new rule comes with it"
   const rule = (body) => `@Test\nvoid rule() { ${body} }\n`;
   const [strict, frozen] = [rule("rule.check(app)"), rule('frozen(rule, "new-rule").check(app)')];
   const path = "test/ArchitectureTest.java";
-  deepStrictEqual(betweenAll({ [list]: [null, one], [path]: [strict, strict + frozen] }), []);
+  // With the access gate's list, as ArchitectureTest holds it, so that only the rules differ.
+  const gate = 'Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n';
+  deepStrictEqual(betweenAll({ [list]: [null, one], [path]: [gate + strict, gate + strict + frozen] }), []);
   deepStrictEqual(betweenAll({ [list]: [null, one], "test/NewConformanceTest.java": [null, frozen] }), []);
 
   deepStrictEqual(betweenAll({ [list]: [null, one] }), added);
-  deepStrictEqual(betweenAll({ [list]: [null, one], [path]: [strict, frozen] }), added);
+  deepStrictEqual(betweenAll({ [list]: [null, one], [path]: [gate + strict, gate + frozen] }), added);
   deepStrictEqual(betweenAll({ [list]: [null, one], "test/AgentServiceTest.java": [null, strict] }), added);
   deepStrictEqual(betweenAll({ [list]: [null, one], "test/AConformanceTest.java": [strict, null], "test/BConformanceTest.java": [null, frozen] })
     .filter((change) => change.path === list), added);
@@ -493,6 +495,23 @@ test("over the review's fuzzed cases, the check finds something wherever the lin
   }
 });
 
+test("a list unreadable after a change is reported whatever it was before, and one made readable again gives only its names", () => {
+  const path = "test/ArchitectureTest.java";
+  const unread = { path, why: "its list of exemptions from the access gate can no longer be read", approval: "item" };
+  // Each a refactor javac takes, which these readers do not read as the list.
+  for (const [then, now] of [["Set.<String>of(\"A.a\")", "Set.<String>of(\"A.a\", \"B.b\")"], ["java.util.Set.of(\"A.a\")", "java.util.Set.of(\"A.a\", \"B.b\")"],
+    ["Set.of(\"A.a\") ", "Set.of(\"A.a\", \"B.b\") "]]) {
+    const gate = (list) => `class ArchitectureTest {\n  Set<String> INTENTIONALLY_UNGATED = ${list};\n}\n`;
+    deepStrictEqual(between(path, gate(then), gate(now)), [unread], now);
+  }
+  const renamed = (names) => `class ArchitectureTest {\n  Set<String> UNGATED = Set.of(${names});\n}\n`;
+  deepStrictEqual(between(path, renamed('"A.a"'), renamed('"A.a", "B.b"')), [unread]);
+  // Unreadable before, so each name it holds now is one the reader has not seen exempted.
+  const gate = (list) => `class ArchitectureTest {\n  Set<String> INTENTIONALLY_UNGATED = ${list};\n}\n`;
+  deepStrictEqual(between(path, gate('Set.<String>of("A.a")'), gate('Set.of("A.a")')),
+    [{ path, why: "exempts A.a from the access gate", item: "A.a", approval: "item" }]);
+});
+
 test("a line of a properties file or a store that a lone CR ends is read as a line of its own", () => {
   deepStrictEqual(whys("conf/archunit.properties", "freeze.store.default.allowStoreUpdate=false\n",
     "freeze.store.default.allowStoreUpdate=false\n# a note\rfreeze.refreeze=true\n"), ["sets freeze.refreeze=true"]);
@@ -505,8 +524,9 @@ test("only CapabilityRulesTest's rules are on the operator's list, each by its n
   const rule = "@Test\nvoid rule() {}";
   deepStrictEqual(between("test/CapabilityRulesTest.java", rule, `@Disabled\n${rule}`),
     [{ path: "test/CapabilityRulesTest.java", why: "disables its rule rule", item: "rule", approval: "item" }]);
+  const gate = 'Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n';
   for (const path of ["test/ArchitectureTest.java", "test/WallClockConformanceTest.java"]) {
-    deepStrictEqual(between(path, rule, `@Disabled\n${rule}`), [{ path, why: "disables its rule rule", item: "rule" }], path);
+    deepStrictEqual(between(path, gate + rule, `${gate}@Disabled\n${rule}`), [{ path, why: "disables its rule rule", item: "rule" }], path);
   }
 });
 

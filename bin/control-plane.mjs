@@ -387,7 +387,7 @@ export const DATA_RULES = [
     loosens: (before, after) => added(before, after).map((line) => `freezes another exception: ${line}`) },
   { file: /^test\/ArchitectureTest\.java$/, read: ungated, approval: "item",
     loosens: (before, after) => (after ? added(before ?? [], after).map((action) => ({ why: `exempts ${action} from the access gate`, item: action }))
-      : before ? [UNGATED_UNREAD] : []) },
+      : [UNGATED_UNREAD]) },
   { file: /^archunit_store\/stored\.rules$/, read: linesOf,
     loosens: (before, after) => added(after, before).map((line) => `drops or rewords a frozen rule: ${line.slice(0, 120)}`) },
   // Whole lines, since a properties file has more ways to write a pair than key=value. Only a freeze switch is known to be
