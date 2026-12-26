@@ -505,16 +505,17 @@ node bin/land.mjs audit [<from>]                        # what landed since the 
 The one way a ticket's branch reaches `main` (AGENTS.md Policy, JF-1492). `land` runs the tests itself, on the commit
 that lands, so "tested" is never the word of the agent that wrote the code. In this order, it:
 
-- refuses a branch that holds another ticket's commits beneath its own (JF-1531);
-- refuses a branch that is not rebased onto `main` or whose worktree has uncommitted changes, a commit not signed by
-  the main checkout's own `user.email`, and an uncommitted edit in the main checkout to a file the branch changes;
-- compares the branch with its recorded review. It replays the reviewed commit over the branch's present base with
-  `git merge-tree` and compares the trees, so a clean rebase keeps the review, while any other change voids it, a
-  resolved conflict and a whitespace-only edit included, and so does a conflict over a file `main` deleted, which leaves
-  no markers in the tree;
+- refuses a branch whose worktree has uncommitted changes or that holds another ticket's commits beneath its own
+  (JF-1531);
+- refuses a branch that is not rebased onto `main`, a commit not signed by the main checkout's own `user.email`, and an
+  uncommitted edit in the main checkout to a file the branch changes;
+- compares the branch with its recorded review. It replays the reviewed commit over the branch's present base with `git
+  merge-tree` and compares the trees, so a clean rebase keeps the review, while any other change to its content voids
+  it, a resolved conflict and a whitespace-only edit included, and so does a conflict over a file `main` deleted, which
+  leaves no markers in the tree;
 - refuses a ticket with no recorded evidence, or whose evidence leaves out a criterion the ticket lists in Jira, and a
-  `bug` branch with no failing run or whose tests changed since it, compared as the review is. When Jira cannot be
-  read, it goes on and the record says the criteria were not compared;
+  `bug` branch with no failing run or whose test files differ since it in the same replay. When Jira cannot be read, it
+  goes on and the record says the criteria were not compared;
 - refuses a change to the rules agents work under that the operator has not approved, listing each file with the reason
   it counts;
 - waits up to 30 minutes for a full suite or `/deploy`'s pre-push hook to end;
@@ -531,8 +532,8 @@ patch read as changed once the lower ticket had landed, wherever both had change
 A commit belongs to the ticket its subject names, and the branch is stacked on another's when that one's commits lie
 beneath all of its own and the ticket has a branch or a landing record. Another ticket's commits above or merged in
 among its own count as the branch's: its review covers them, and they land with it. Once the lower ticket has landed,
-`land` prints the `git rebase --onto main` that leaves its commits out. Name the branch's own ticket in every commit
-first, a revert included, or that rebase drops the one that does not.
+`land` prints the `git rebase --onto main` that leaves its commits out, and lists each commit that rebase drops: one that
+is the branch's own work, such as a revert, has to name the branch's ticket in its subject first.
 
 **A review recorded again** over code the last one did not cover, such as a later fix, a resolved conflict or a lower
 ticket's commits taken over, keeps that last one: who, which commit and when. The landing's record, `show` and `audit`

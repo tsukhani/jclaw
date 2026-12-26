@@ -741,14 +741,15 @@ test("an approval and a failing run of a stacked branch outlive the lower ticket
   }));
 
 test("a branch that still holds another ticket's commits does not land, reviewed or not, and nothing runs",
-  () => inStack(GUARD, async ({ story, on, under, commit, land, calls, head }) => {
+  () => inStack(GUARD, async ({ story, on, under, git, commit, land, calls, head }) => {
     on(story);
     commit(story, "feat: upper (JF-7)", { "m.txt": "" });
     const base = head();
     await land("reviewed", BRANCH, "--by", "a reviewer");
-    const expected = `${BRANCH} is stacked on JF-8: it holds commits of JF-8's that main lacks. Once JF-8 has landed, run git `
-      + `rebase --onto main ${under.slice(0, 9)} in ${story}, which leaves them out. If ${under.slice(0, 9)} "feat: lower, part 2 (JF-8)" `
-      + "is JF-7's own work, name JF-7 in its subject first: that rebase would drop it.";
+    const expected = `${BRANCH} is stacked on JF-8: beneath its own commits it holds these, which main lacks:\n`
+      + `${under.slice(0, 9)} feat: lower, part 2 (JF-8)\n${git(story, "rev-parse", `${under}^`).slice(0, 9)} feat: lower (JF-8)\n`
+      + "If any of them is JF-7's own work, name JF-7 in its subject first. Then, once JF-8 has landed, run git rebase --onto main "
+      + `${under.slice(0, 9)} in ${story}: it drops every commit listed here.`;
     strictEqual(refusal(await land("land", BRANCH)), expected);
     strictEqual(refusal(await land("land", BRANCH, "--unreviewed", "a test")), expected);
     // The rule JF-8 changes is JF-8's to have approved.
@@ -771,6 +772,16 @@ test("a lower ticket amended before it landed leaves nothing of its first versio
     strictEqual(code, 0, lines.join("\n"));
     strictEqual(existsSync(join(main, "rejected.txt")), false);
     strictEqual(readFileSync(join(main, "n.txt"), "utf8"), "1\n2\n");
+  }));
+
+test("a commit that names no ticket, beneath another ticket's, is listed among those the rebase drops",
+  () => inRepo(async ({ main, tree, git, commit, land }) => {
+    const own = commit(tree, "chore: groundwork", { "own.txt": "" });
+    const other = commit(tree, "feat: lower (JF-8)", { "n.txt": "" });
+    commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+    git(main, "branch", LOWER, other);
+    match(refusal(await land("land", BRANCH, "--unreviewed", "a test")), new RegExp(`which main lacks:\n${other.slice(0, 9)} feat: lower `
+      + `\\(JF-8\\)\n${own.slice(0, 9)} chore: groundwork\nIf any of them is JF-7's own work, .* it drops every commit listed here\\.$`));
   }));
 
 test("a branch is not stacked on an empty one made from it", () => inRepo(async ({ main, scratch, tree, git, commit, land }) => {
@@ -823,7 +834,7 @@ test("a commit that names only another ticket is refused at the foot of a branch
     commit(`${tree}-8`, "feat: another way (JF-8)", { "m.txt": "" });
     evidence("JF-8");
     match(refusal(await land("land", LOWER, "--unreviewed", "a test")),
-      /^story\/JF-8 is stacked on JF-7: .* If [0-9a-f]{9} "Revert "feat: x \(JF-7\)"" is JF-8's own work, name JF-8 in its subject first/);
+      /^story\/JF-8 is stacked on JF-7: .*:\n[0-9a-f]{9} Revert "feat: x \(JF-7\)"\nIf any of them is JF-8's own work, name JF-8 /);
 
     git(`${tree}-8`, "reset", "-q", "--hard", "main");
     commit(`${tree}-8`, "feat: another way (JF-8)", { "m.txt": "" });

@@ -134,14 +134,14 @@ function replayed(repo, recorded, base) {
   const r = spawnSync("git", ["-C", repo.main, ...args], { encoding: "utf8", maxBuffer: BUFFER });
   if (r.status !== 0 && r.status !== 1) fail(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
   const [tree] = r.stdout.split("\n", 1);
-  // git's messages follow the first blank line.
-  return { tree, conflicts: r.status === 1 ? linesOf(r.stdout.slice(r.stdout.indexOf("\n\n"))) : [] };
+  // git says what conflicted after the first blank line.
+  return { tree, conflicted: r.status === 1, messages: r.status === 1 ? linesOf(r.stdout.slice(r.stdout.indexOf("\n\n"))) : [] };
 }
 
 function changedSince(repo, recorded, ticket) {
-  const { tree, conflicts } = replayed(repo, recorded, ticket.base);
+  const replay = replayed(repo, recorded, ticket.base);
   // A conflict over a file main deleted leaves no markers, so the tree can equal the branch's (JF-1531).
-  return conflicts.length === 0 && tree === git(repo.main, "rev-parse", `${ticket.tip}^{tree}`) ? null : { tree, conflicts };
+  return !replay.conflicted && replay.tree === git(repo.main, "rev-parse", `${ticket.tip}^{tree}`) ? null : replay;
 }
 
 function recordReview(repo, branch, by) {
@@ -173,7 +173,7 @@ function delta(repo, branch) {
   const review = readJson(recordFile(repo, "reviews", ticket.key));
   if (!review) refuse(`${ticket.key} has no recorded review.`);
   const change = changedSince(repo, review, ticket);
-  return change ? { code: 1, lines: [...change.conflicts, git(repo.main, "diff", change.tree, ticket.tip)].filter(Boolean) }
+  return change ? { code: 1, lines: [...change.messages, git(repo.main, "diff", change.tree, ticket.tip)].filter(Boolean) }
     : { code: 0, lines: [`${ticket.key}: nothing changed since the review by ${review.by}.`] };
 }
 
@@ -645,9 +645,10 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   requireClean(ticket);
   if (ticket.below) {
     const { key, commit } = ticket.below;
-    refuse(`${branch} is stacked on ${key}: it holds commits of ${key}'s that main lacks. Once ${key} has landed, run git rebase `
-      + `--onto main ${short(commit)} in ${ticket.worktree}, which leaves them out. ${ifItsOwn(ticket.key, ticket.below)} first: `
-      + "that rebase would drop it.");
+    const beneath = linesOf(git(repo.main, "log", "--format=%H %s", `${MAIN}..${commit}`)).map((line) => line.replace(/^\w+/, short));
+    refuse(`${branch} is stacked on ${key}: beneath its own commits it holds these, which main lacks:\n${beneath.join("\n")}\n`
+      + `If any of them is ${ticket.key}'s own work, name ${ticket.key} in its subject first. Then, once ${key} has landed, run git `
+      + `rebase --onto main ${short(commit)} in ${ticket.worktree}: it drops every commit listed here.`);
   }
   const main = git(repo.main, "rev-parse", MAIN);
   if (ticket.base !== main) refuse(`${branch} is not rebased onto main: run git rebase main in ${ticket.worktree}.`);
