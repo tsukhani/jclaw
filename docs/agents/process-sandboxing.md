@@ -1210,8 +1210,8 @@ project file in it. Accepted as open: a program a runner other than npm's and uv
 names that is not there yet, since no rule tells which arguments name files. uv picks its Python from each `PATH`
 folder, where uv 0.9.9 took versioned names such as `python3.13` from a folder ahead of its `python3` (measured with a
 link put ahead on `PATH`), and from its own data. So the operator ruled that a uv run
-(`uvx`, `uv tool run` or `uv run`, found as the command-line refusal finds a shell, `env` included, and told apart
-by the file the command leads to, since uv 0.9.9's `uv` run through a link named `uvx` acted as `uv`, else by the name
+(`uvx`, `uv tool run` or `uv run`, found as the command-line refusal finds a shell, `env` included, and told apart, by
+the lock on uv's own files too (`uvRunner`), by the file the command leads to, since uv 0.9.9's `uv` run through a link named `uvx` acted as `uv`, else by the name
 it is called by, on which a shim such as mise's dispatches) is loosened only
 where an absolute path names its Python: the save is a 400 telling the operator to name it with `--python`
 (`LoosenedServerPrograms.uvPythonRefusal`), and that path is locked as the server's program is, for a folder its

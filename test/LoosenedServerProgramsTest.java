@@ -1645,6 +1645,40 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(expected, locked);
     }
 
+    /**
+     * JF-1483: uv's runner is known by the file a link leads to in the lock as in the save's refusal: under a link of
+     * another name its caches, settings and project files are locked as uv's own, on a {@code #!} line and as the server's
+     * command, and a link named {@code uvx} to uv is uv, whose {@code .python-version} counts.
+     */
+    @Test
+    void uvUnderAnotherNameHasItsFilesLockedAsUvs() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var python = executable(root.resolve("py/bin/python3"), ELF).toString();
+        var links = Files.createDirectories(root.resolve("links"));
+        var path = Map.of("PATH", root.resolve("elsewhere").toString());
+        var script = root.resolve("srv/server");
+        var words = Map.of("uv", new String[] {"run", "--python", python}, "uvx", new String[] {"--python", python, "tool"});
+        var expected = new LinkedHashMap<String, Set<LockedPath>>();
+        var locked = new LinkedHashMap<String, Set<LockedPath>>();
+        for (var named : Map.of("myuv", "uv", "uvx", "uv", "myuvx", "uvx").entrySet()) {
+            var real = executable(root.resolve("tools").resolve(named.getValue()), ELF);
+            var link = Files.createSymbolicLink(links.resolve(named.getKey()), real);
+            var args = words.get(named.getValue());
+            var asUv = new HashSet<>(commandLock(host(), path, Stream.concat(Stream.of(real.toString()), Stream.of(args))
+                    .toArray(String[]::new)).locked());
+            asUv.add(new LockedPath(link, Shape.LINK));
+            expected.put(named.getKey(), Set.copyOf(asUv));
+            locked.put(named.getKey(), Set.copyOf(commandLock(host(), path, Stream.concat(Stream.of(link.toString()),
+                    Stream.of(args)).toArray(String[]::new)).locked()));
+
+            asUv.addAll(List.of(present(script), present(root.resolve("sys"))));
+            expected.put(named.getKey() + " on a line", asUv);
+            executable(script, "#!" + env + " -S " + link + " " + String.join(" ", args) + "\n");
+            locked.put(named.getKey() + " on a line", Set.copyOf(lock(script.toString(), List.of(), path).locked()));
+        }
+        assertEquals(expected, locked);
+    }
+
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
     private static List<String> interpreter(String head, boolean mac) {
         var shebang = shebang(head, mac);

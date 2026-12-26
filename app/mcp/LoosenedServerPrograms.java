@@ -807,7 +807,10 @@ public final class LoosenedServerPrograms {
      */
     private static @Nullable UvPython uvPython(Run run) {
         var runner = uvRunner(run);
-        if (runner == null) return null;
+        return runner == null ? null : uvPython(run, runner);
+    }
+
+    private static @Nullable UvPython uvPython(Run run, String runner) {
         var settingPython = run.throughEnv() ? null : setting(run.env(), "UV_PYTHON");
         return uvPythonIn(run.words(), "uvx".equals(runner) ? UvStage.RUN : UvStage.UV, settingPython);
     }
@@ -1439,26 +1442,28 @@ public final class LoosenedServerPrograms {
          * own files and the Python a uv run names. {@code command} is the program found.
          */
         private void reads(Run run, @Nullable Path command, int depth) {
-            var runner = baseName(run.program());
+            var uv = uvRunner(run);
             var folders = new ArrayList<Path>();
             folders.add(run.folder());
             // uv runs in the folder --directory names; and since an option after the command it runs is that
             // command's, which this reading cannot tell apart, both folders count.
-            if (UV_RUNNERS.contains(runner)) {
+            if (uv != null) {
                 folders.addAll(namedFolders(optionOrSetting(run, "--directory", "UV_WORKING_DIRECTORY"), run.folder()));
             }
             for (var arg : run.args()) fileArgument(arg, folders);
-            if (NPM_RUNNERS.contains(runner)) npmFiles(run, command, folders);
-            if (UV_RUNNERS.contains(runner)) uvFiles(run, folders, depth);
-            namedPython(run, depth);
+            if (NPM_RUNNERS.contains(baseName(run.program()))) npmFiles(run, command, folders);
+            if (uv != null) {
+                uvFiles(run, uv, folders, depth);
+                namedPython(run, uv, depth);
+            }
         }
 
         /**
-         * The Python {@code run} names by its absolute path where it is a uv run ({@link #uvPython}), locked as the command
-         * is; for a folder, what uv 0.9.9 ran from it, its {@code bin/python3} or {@code bin/python}.
+         * The Python {@code run}, of uv's program {@code runner}, names by its absolute path ({@link #uvPython}), locked as
+         * the command is; for a folder, what uv 0.9.9 ran from it, its {@code bin/python3} or {@code bin/python}.
          */
-        private void namedPython(Run run, int depth) {
-            var named = uvPython(run);
+        private void namedPython(Run run, String runner, int depth) {
+            var named = uvPython(run, runner);
             var python = named == null ? null : named.path();
             if (python == null) return;
             program(run.running(python), depth);
@@ -1661,7 +1666,7 @@ public final class LoosenedServerPrograms {
          * finds it or as the arguments or {@code UV_PYTHON} name it; and its project files in each folder it may start
          * from, or that {@code --project} names, and every one above ({@link #UV_PROJECT_FILES}).
          */
-        private void uvFiles(Run run, List<Path> folders, int depth) {
+        private void uvFiles(Run run, String runner, List<Path> folders, int depth) {
             ownCaches = true;
             var env = run.env();
             var args = run.args();
@@ -1698,7 +1703,7 @@ public final class LoosenedServerPrograms {
 
             var projects = new ArrayList<>(folders);
             projects.addAll(namedFolders(optionOrSetting(run, "--project", "UV_PROJECT"), base));
-            var isUvx = "uvx".equals(baseName(run.program()));
+            var isUvx = "uvx".equals(runner);
             for (var folder : projects) projectFiles(folder, isUvx ? UVX_PROJECT_FILES : UV_PROJECT_FILES);
         }
 
