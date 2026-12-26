@@ -17,7 +17,7 @@
  */
 import type { ApiErrorDetails } from '~/types/api'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   error: ApiErrorDetails | null
   /** Replaces the headline where the caller knows more than the server did — which provider, which form. */
   headline?: string
@@ -36,6 +36,20 @@ withDefaults(defineProps<{
   retry: undefined,
   retrying: false,
 })
+const emit = defineEmits<{
+  /** The call went through and took the focused Retry away with this alert: the page says where focus goes. */
+  recovered: []
+}>()
+
+const retryButton = ref<HTMLButtonElement | null>(null)
+function handOver() {
+  if (retryButton.value && document.activeElement === retryButton.value) emit('recovered')
+}
+// Both run while the button is still in the page: the error clears here, or the page drops the whole alert.
+watch(() => props.error, (now) => {
+  if (!now) handOver()
+})
+onBeforeUnmount(handOver)
 </script>
 
 <template>
@@ -63,13 +77,15 @@ withDefaults(defineProps<{
         <span class="font-semibold">How to retry</span> — {{ error.template.howToRetry }}
       </p>
     </template>
+    <!-- aria-disabled, as SelfEditApprovalPrompt's: Chromium takes focus off a button that becomes disabled. -->
     <button
       v-if="retry"
+      ref="retryButton"
       type="button"
-      class="mt-1 text-xs font-medium underline underline-offset-2 disabled:opacity-60 disabled:cursor-not-allowed"
-      :disabled="retrying"
+      class="mt-1 inline-flex min-h-6 items-center text-xs font-medium underline underline-offset-2 aria-disabled:not-focus-visible:opacity-60 aria-disabled:cursor-not-allowed"
+      :aria-disabled="retrying || undefined"
       data-testid="api-error-retry"
-      @click="retry()"
+      @click="retrying || retry()"
     >
       {{ retrying ? 'Retrying…' : 'Retry' }}
     </button>

@@ -123,15 +123,44 @@ describe('ApiErrorAlert', () => {
   })
 
   /** A second click while the first retry is in flight must not fire a second request. */
-  it('disables the retry control while the retry is in flight', async () => {
+  it('marks the retry control unavailable while the retry is in flight, and ignores a second click', async () => {
     let calls = 0
     const component = await mountSuspended(ApiErrorAlert, {
       props: { error: ERR, retry: () => { calls++ }, retrying: true } })
     const button = component.get('[data-testid="api-error-retry"]')
-    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.attributes('aria-disabled')).toBe('true')
     expect(button.text()).toBe('Retrying…')
     await button.trigger('click')
-    expect(calls, 'a disabled button must not re-run the call').toBe(0)
+    expect(calls, 'a second click must not re-run the call').toBe(0)
+  })
+
+  // Chromium takes focus off a button that becomes disabled, and jsdom does not, so the attribute is what can be held here.
+  it('never disables the retry control, so the keyboard keeps its place while it runs', async () => {
+    const component = await mountSuspended(ApiErrorAlert, {
+      props: { error: ERR, retry: () => {}, retrying: true } })
+    expect(component.get('[data-testid="api-error-retry"]').attributes('disabled')).toBeUndefined()
+  })
+
+  describe('when the call goes through', () => {
+    async function mountFocused(focus: boolean) {
+      const component = await mountSuspended(ApiErrorAlert, {
+        props: { error: ERR, retry: () => {} }, attachTo: document.body })
+      const button = component.get('[data-testid="api-error-retry"]').element as HTMLButtonElement
+      if (focus) button.focus()
+      return component
+    }
+
+    it('says so to the page when it takes the focused Retry away', async () => {
+      const component = await mountFocused(true)
+      await component.setProps({ error: null })
+      expect(component.emitted('recovered')).toHaveLength(1)
+    })
+
+    it('says nothing when the reader has moved on by then', async () => {
+      const component = await mountFocused(false)
+      await component.setProps({ error: null })
+      expect(component.emitted('recovered')).toBeUndefined()
+    })
   })
 
   it('renders nothing at all — including no retry — when there is no error', async () => {
