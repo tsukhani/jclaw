@@ -210,7 +210,9 @@ run (measured in a throwaway container of the published image). Measured on macO
 a removal, a new file, moving the folder or `skills/`, and a hard link are refused, and on macOS a case variant,
 a symbolic link and moving the whole workspace too, while reading the skill and writing skills of its own still
 work. Where an agent has no `skills/` folder at all, the Linux binds find nothing to bind and its shell can make a
-folder by a built-in's name; it then holds no built-in copy, and the file tool still refuses the name.
+folder by a built-in's name; it then holds no built-in copy, and the file tool still refuses the name. A Linux command
+starts only where its binds, that of `skills/` too, lead where JClaw's own paths do (`LockedMountCheck`, below;
+JF-1491).
 
 **The Main Agent's shell is fenced from JClaw's own files (JF-325).** While `shell.sandbox` does not
 confine it, `main`'s `exec` and its copies run through `HarnessSandbox.wrapMainFence` (`Confinement.FENCE`):
@@ -368,8 +370,9 @@ Such a service runs what a client asks with none of the fence's limits, so throu
 folders, and could attach to JClaw (inferred). Measured in a throwaway container of the dev image with systemd as its init and the
 user's manager lingering, as uid 1000: `systemd-run --user --wait --pipe cat <file in data/>`, and `tmux run-shell`
 against a server started outside, printed the file through the fence, and `screen -X screen` had a session started
-outside write it out; as root, `systemd-run` had the system's manager do the same. So `mainFenceLinuxArgv`, right after
-its root bind, empties the folders those services listen in (`HarnessSandbox.mainFenceServiceMounts`): `/run/user`,
+outside write it out; as root, `systemd-run` had the system's manager do the same. So `mainFenceLinuxArgv`, after its
+root bind and what the lock binds outside the workspaces, empties the folders those services listen in
+(`HarnessSandbox.mainFenceServiceMounts`): `/run/user`,
 systemd-logind's per-user folders, which hold the user's manager, the session bus and, by the XDG spec, every other
 per-user service's sockets, with an empty private `/run/user/<uid>` of the command's own for `XDG_RUNTIME_DIR`;
 screen's `/run/screen`, writable by all, since a screen with no setuid or setgid bit, as it is behind the fence,
@@ -485,7 +488,9 @@ filesystem: with every folder above a cookie bound, `/tmp` among them for a cook
 fenced move from `/tmp` to `/var/tmp` failed with EXDEV (measured), as one from `/tmp` into the home folder would for
 `~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is bound and that
 cost stays. The cost as a user: a fenced command cannot rename or remove a bound folder,
-such as `xvfb-run`'s while that runs, nor move a file into or out of it other than by copying.
+such as `xvfb-run`'s while that runs, nor move a file into or out of it other than by copying. A fence with such a
+folder starts its command behind `LockedMountCheck` (below; JF-1491). One without starts as before: the other folders it
+binds from the host are JClaw's own, mount points in every fence.
 A process naming nothing the scan has not already taken is not checked further. In the dev image (arm64, Docker on a
 Mac, beside other test runs), two runs of the code before the start-time check and two after, back to back: with 307
 processes the scan took 2.4 to 2.5 ms at the median both before and after, and with 100 more each naming a file of its
@@ -554,8 +559,9 @@ said the sandbox could not start; and `aSlowReadThatAnswersInsideTheLimitStillNa
 (JF-793).** An abstract socket belongs to the network namespace and a signal to the PID namespace, both of which the
 fence shares with the host, so no mount reaches either. Linux 6.12 added a Landlock scope for each, and bwrap has no
 option for them, so a program of JClaw's inside the fence, ahead of the `/usr/bin/env` step, applies them to itself and
-becomes the command (`tools.MainFenceLandlock`). While an MCP server is loosened, `LockedMountCheck` (below) runs ahead
-of it, and it is JClaw's own as well, so nothing of the command's runs before the scopes hold. The step serves whatever
+becomes the command (`tools.MainFenceLandlock`). Where the fence binds a folder above a cookie, or a loosened MCP
+server's lock binds anything, `LockedMountCheck` (below) runs ahead of it, and it is JClaw's own as well, so nothing of
+the command's runs before the scopes hold. The step serves whatever
 starts through `HarnessSandbox.wrapFenced`: the Main Agent's `exec`, every stdio MCP server, and a coding run
 `subagent.acp.sandbox` does not confine. The runs with a PID namespace of their own (a custom agent's, and any under a
 sandbox key) do not use it.
@@ -1082,7 +1088,8 @@ read-only tmpfs, since bwrap resolves every bind's source before it makes anythi
 host, empty, where the process could have made it: an empty `.npmrc` in JClaw's working folder's parents, which sets
 nothing, a missing `PATH` folder ahead of a server's program, with an empty file of the program's name in it, and a
 missing folder uv's `--directory` or `--project` or npm's `--prefix` names, plus the empty cache and settings folders of
-a runner never run. `mainFenceLinuxArgv` binds a locked path outside the workspaces, as a pin, ahead of the folders it
+a runner never run. `mainFenceLinuxArgv` binds a locked path outside the workspaces, as it does a pin, ahead of the
+folders it
 empties (`mainFenceServiceMounts`), so each of those is empty whatever the lock binds in it or above it; one in the
 workspaces goes after their bind, wherever they lie. A pinned folder is a mount point, so a rename between it
 and any other folder fails with `EXDEV`, as across file systems (rename(2); not measured here): `mv` falls back to copy
@@ -1097,19 +1104,25 @@ a 0555 folder (measured in the dev image). It costs a command the files directly
 write whatever their own mode; JF-829 took that cost, not the operator. bwrap reads its whole mount table again for each
 folder it binds, so 300 folders in sealed ones have a command start in 0.7 s and 1000 in 4.8 s (dev image): with more than
 300 in all (`MAX_FOLDERS_IN_SEALED`) each command is refused, naming the folder that holds the most. `ProgramLock` pins
-what it seals itself. bwrap also looks each path up by name after JClaw read what stands there, so a command started
-before the lock could swap a pinned folder, or one in a sealed folder, for a link into a folder the sandbox keeps
-read-only, and the next command got that folder writable; a locked path swapped for a link to a hidden folder showed what
-it holds (each run in the dev image). So while a lock has mounts, `LockedMountCheck` goes ahead of the command, inside the
-sandbox: it reads `/proc/self/mountinfo` and starts nothing, exiting 126, unless each of the lock's mounts stands at its
-path with the inode the lock saw, every mount that is to be read-only is, and every mount but a stand-in leads where the
-same path does on the host, by the device and the folder of it that JClaw's own table names. The last needs one line of the
-table, so no swap can fall inside it: with only the first two, a loop that swapped a third folder in too had 4 of 12,000
+what it seals itself. bwrap also looks each path up by name after JClaw read what stands there, so another process could
+swap a folder for a link in between. So `LockedMountCheck` goes ahead of the command, inside the sandbox: of every
+command confined to a folder, whether a custom agent's, a key-confined one, a coding run or a script (JF-1491), and
+behind the fence where it binds a folder above a cookie or what a lock holds. It reads `/proc/self/mountinfo` and starts
+nothing, exiting 126, unless each of the lock's mounts stands at its path with the inode the lock saw, every mount that
+is to be read-only is, and every mount but a stand-in leads where the same path does on the host, by the device and the
+folder of it that JClaw's own table names. The last needs one line of the table, so no swap can fall inside it: with
+only the first two, a loop that swapped a third folder in too had 4 of 12,000
 starts read or write what the sandbox protects, through a mount left at that folder's name. On NFS the table names no
 folder, so there only the device is compared. An empty folder that hides one must be a tmpfs on a device the host has
-nowhere, since the host's own folder may be a tmpfs too. Only a `PATH` folder bound back below an emptied runtime
+nowhere, since the host's own folder may be a tmpfs too, and so must a `/dev` and a `/proc` of the sandbox's own, since
+the host's have the same types; below `/dev` only bwrap's own few device files lead to the host's. A `/proc` has a
+device of its own in a PID namespace of its own, which every confined run has or does not start: those of one namespace
+shared a device before Linux 5.8 (from the kernel's history, not run on one). A file replaced since it was bound, as a
+harness replaces its settings, still leads to its own name, which the kernel then ends in `//deleted`. A file system
+mounted on the host during a start has that one command refused. Only a `PATH` folder bound back below an emptied
+runtime
 folder may be a link that shows another folder. JClaw reads its table as bytes and hands it over as a few ASCII
-`printf` arguments (`tables`): one argument a mount, read as text, had one mount with a name in no UTF-8, or any
+arguments (`tables`): one argument a mount, read as text, had one mount with a name in no UTF-8, or any
 non-ASCII one under a JClaw started with no locale, refuse every command, and 9,000 mounts pass the 9000 arguments bwrap
 takes (each run in the dev image). The inode is not asked of a locked file the
 fence then covers with `/dev/null`, a display's cookie that a server's `-auth` names: that refused every Main Agent
@@ -1118,19 +1131,26 @@ a parent swapped for a link during that read had the check pass on the folder th
 so such a folder that JClaw may not list, one of the user's own without its read bit, refuses the command, naming it. The
 check finds a mount by the path it was asked for at, so `linuxArgv` empties the home folder at its real path: with
 `/home` a relative link, bwrap mounted it there and each confined command with a lock was refused. `exec` tells the check's
-refusals by their first words and answers `shell_sandbox_disturbed`, which says to send the command again, or
-`shell_sandbox_unavailable` on a host without `awk` and `stat` in `/usr/bin` or `/bin`, rather than what a shell means by
-126. The check has an environment of its own
+refusals by their first words and answers `shell_sandbox_disturbed`, which says to send the command again, rather than
+what a shell means by 126. JClaw takes `awk`, and `stat` for a lock's inodes, from `/usr/bin` or `/bin`, else from the
+first folder on its own `PATH` where its user could replace neither; without one it starts no confined command
+(`shell_sandbox_unavailable`). The check's program has an environment of its own
 (`env -i`): a file of gawk's variables an earlier command had filled, named by the command's `GAWK_PERSIST_FILE`, had it
-pass a writable folder as read-only (gawk 5.2.1). Racing a loop that swaps the folder, a link and a third folder, half the
+pass a writable folder as read-only (gawk 5.2.1). The shell around it runs only special builtins and `/usr/bin/env` by
+its path, since bash as `/bin/sh` takes any other builtin's name from a function the command's environment holds. A
+variable whose name no shell could set, as `a.b`, does not pass dash or busybox's shell (run in the dev image; bash
+passes it). Racing a loop that swaps the folder, a link and a third folder, half the
 starts fenced and half confined, 28 of 792 read a hidden file and 37 wrote a read-only one without it; with it none of
 24,000 did either, nor of 16,000 with the folder and the link alone, nor of 4,800 as root (dev image, bubblewrap 0.11.1),
-nor of 2,400 each on 0.9.0, 0.12.0 and Rocky Linux 8's 0.4.0, which all lost the race without it. A race has to count
-reads as well as writes, and to swap in a third folder: the first one here did neither and passed. It adds 3 to 5 ms to
-a start, only while a server is loosened. Whatever adds a mount after it is built may add only one the check does not
+nor of 2,400 each on 0.9.0, 0.12.0 and Rocky Linux 8's 0.4.0, which all lost the race without it. Nor did any of 8,000
+confined starts, half of them without a lock, write one with the check as it is since JF-1491 (dev image). A race has to count
+reads as well as writes, and to swap in a third folder: the first one here did neither and passed. It adds 3 to 4 ms at
+the median to a start and 5 while a server is loosened, most of it the three programs it runs (dev image beside other
+test runs, 300 to 400 starts each interleaved with a control; a control against itself differed by under 0.1 ms).
+Whatever adds a mount after it is built may add only one the check does not
 need to know of: a writable one under a writable folder. A second bwrap inside the first would need no check, since the
 kernel keeps the first one's mounts read-only, but the AppArmor profile Ubuntu 26.04 installs for bwrap denies every
-capability to what bwrap starts (read from the profile), so there no command would start while a server is loosened. Two
+capability to what bwrap starts (read from the profile), so there no confined command would start. Two
 other kinds get no mount on Linux: a link,
 which a mount never pins, such as the one `uv tool install` leaves in `~/.local/bin`; and a missing `package.json`,
 `node_modules`, `uv.toml`, `pyproject.toml`,
@@ -1323,7 +1343,10 @@ then neither append to, replace, remove nor hard-link a loosened server's script
 script's folder, and it wrote a file beside it; a missing folder above a locked path there left it starting, and it
 could neither move that folder nor make it, which on Linux the wrap had made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
-`LockedMountCheckTest` what the check makes of a mount table, on any host; and `LoosenedServerProgramLockTest` probes real
+`LockedMountCheckTest` what the check makes of a mount table, on any host; `SandboxMountSwapTest` which commands start
+behind the check and, on Linux, that a real one does not start once a folder its sandbox binds leads elsewhere, with a
+lock and without, nor one behind the fence once the folder above a cookie does (JF-1491); and
+`LoosenedServerProgramLockTest` probes real
 runs on the host, each of which failed before JF-731, for a confined run before JF-791, or for an owned folder at mode
 0555 or a folder swapped for a link before JF-829.
 `ApiMcpServersControllerTest` pins JF-799's three refusals of a save and JF-859's of a script's `#!` line, each of which

@@ -814,12 +814,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
                                                            boolean timedOut, int timeoutSec) {
         if (timedOut) return ToolErrorTemplates.shellTimedOut(command, timeoutSec);
         // A command the check ahead of it did not start printed nothing of its own before the check's reason.
-        if (exitCode == LockedMountCheck.EXIT_STATUS) {
-            var reason = output.stripLeading();
-            if (reason.startsWith(LockedMountCheck.REFUSAL)) return ToolErrorTemplates.shellSandboxDisturbed(command);
-            if (reason.startsWith(LockedMountCheck.TOOLS_MISSING)) {
-                return ToolErrorTemplates.shellSandboxUnavailable(command, "it has no awk and stat in /usr/bin or /bin");
-            }
+        if (exitCode == LockedMountCheck.EXIT_STATUS && output.stripLeading().startsWith(LockedMountCheck.REFUSAL)) {
+            return ToolErrorTemplates.shellSandboxDisturbed(command);
         }
         return exitCode > 0 ? ToolErrorTemplates.shellExitNonZero(command, exitCode) : null;
     }

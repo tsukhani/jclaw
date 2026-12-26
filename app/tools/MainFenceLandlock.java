@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  * The step that puts the Main Agent's Linux fence in a Landlock domain (JF-793): a program inside bwrap, ahead of
  * anything of the command's, which applies the kernel's scopes to itself and becomes the command. bwrap has no option
  * for Landlock, and a JVM runs no code of its own in a child before its {@code exec}, so a program inside the fence has
- * to. Only {@link LockedMountCheck} goes ahead of it, JClaw's own too, while an MCP server is loosened.
+ * to. Only {@link LockedMountCheck}, JClaw's own too, ever goes ahead of it.
  *
  * <p>The scopes close what no mount hides while the fence shares the network and the PID namespace: a connection to an
  * abstract socket a process outside listens on, X's and a session bus's among them, and a signal to a process outside,

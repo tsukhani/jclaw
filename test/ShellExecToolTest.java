@@ -337,10 +337,6 @@ class ShellExecToolTest extends TransactionalUnitTest {
         var disturbed = "echo '" + LockedMountCheck.REFUSAL + "' >&3; exit 126";
         assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellSandboxDisturbed(disturbed)), errorOf(disturbed));
 
-        var without = "echo '" + LockedMountCheck.TOOLS_MISSING + "' >&3; exit 126";
-        assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellSandboxUnavailable(without,
-                "it has no awk and stat in /usr/bin or /bin")), errorOf(without));
-
         for (var own : List.of("echo not executable; exit 126", "echo ran; echo '" + LockedMountCheck.REFUSAL + "'; exit 126",
                 "echo '" + LockedMountCheck.REFUSAL + "' >&3; exit 125")) {
             assertEquals(ToolErrorTemplates.asJsonObject(ToolErrorTemplates.shellExitNonZero(own, own.endsWith("6") ? 126 : 125)),

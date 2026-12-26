@@ -1113,8 +1113,8 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                         SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
                         List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "--ro-bind", "/dev/null",
                                 "/home/op/.gradle/xauth", "--ro-bind", "/dev/null", "/tmp/.java_pid4242", "true")),
-                HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(), Path.of("/tmp/.java_pid4242"), false,
-                        List.of(), cookies, List.of(Path.of("/home/op/.gradle"))));
+                MountCheckFixture.withoutCheck(HarnessSandbox.mainFenceLinuxArgv(List.of("true"), sampleFence(),
+                        Path.of("/tmp/.java_pid4242"), false, List.of(), cookies, List.of(Path.of("/home/op/.gradle")))));
         assertEquals(concat(List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/"),
                         SAMPLE_FENCE_MOUNTS.subList(3, SAMPLE_FENCE_MOUNTS.size()),
                         List.of("--ro-bind", "/dev/null", "/home/op/.Xauthority", "true")),
@@ -1155,7 +1155,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                                                 "--ro-bind", "/dev/null", "/srv/jclaw/workspace/main/x/cookie",
                                                 "--ro-bind", "/dev/null", "/Xauthority"),
                                         List.of("true")))),
-                argv);
+                MountCheckFixture.withoutCheck(argv));
     }
 
     /**

@@ -510,7 +510,10 @@ public final class HarnessSandbox {
      * of its own ({@code --new-session}), whose process groups hold only the run.
      */
     public enum LinuxPids {
-        /** JClaw's own namespace: the base argv, before a caller puts the run in one of its own. */
+        /**
+         * JClaw's own namespace: the base argv, before a caller puts the run in one of its own, which only a test builds,
+         * to pin its mounts. {@link LockedMountCheck} goes ahead of its command only where a lock binds something.
+         */
         SHARED,
         /** A namespace of the run's own, with that namespace's procfs on {@code /proc}. */
         OWN,
@@ -1029,6 +1032,11 @@ public final class HarnessSandbox {
 
         private boolean seals(Path folder) {
             return sealed.stream().anyMatch(s -> s.folder().equals(folder));
+        }
+
+        /** Whether a Linux sandbox binds anything for this lock ({@link #lockedMount}). */
+        private boolean binds() {
+            return !pinned.isEmpty() || locked.stream().anyMatch(l -> !lockedMount(l).isEmpty());
         }
 
         /** This lock on the locked paths and the pinned folders kept, a sealed folder among these. */
@@ -2301,7 +2309,8 @@ public final class HarnessSandbox {
         lock(out, programs, p -> p.startsWith(fence.writable()));
         for (var cookie : displayCookies) out.addAll(List.of("--ro-bind", "/dev/null", cookie.toString()));
         if (attachSocket != null) out.addAll(List.of("--ro-bind", "/dev/null", attachSocket.toString()));
-        out.addAll(LockedMountCheck.ahead(out, programs, serviceMounts));
+        // The other folders bound here are mount points in every fence: a command behind one renames none of them.
+        if (!cookieFolders.isEmpty() || programs.binds()) out.addAll(LockedMountCheck.ahead(out, programs, serviceMounts));
         out.addAll(argv);
         return inOwnUserNamespace(out);
     }
@@ -4162,7 +4171,7 @@ public final class HarnessSandbox {
         out.addAll(reopened);
         for (var l : lock.locked()) out.addAll(lockedMount(l));
         out.addAll(homeSecretMasks(opened, home));
-        out.addAll(LockedMountCheck.ahead(out, lock, ownRuntime));
+        if (pids != LinuxPids.SHARED || lock.binds()) out.addAll(LockedMountCheck.ahead(out, lock, ownRuntime));
         out.addAll(argv);
         return List.copyOf(out);
     }

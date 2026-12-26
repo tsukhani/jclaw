@@ -12,6 +12,7 @@ import tools.LockedMountCheck;
 import utils.SandboxHiddenRoots;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -29,16 +30,21 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * The step ahead of a Linux command a lock is held against ({@link LockedMountCheck}, JF-829): what it is asked to find,
- * what its reading of a mount table says, on any host, and, on Linux, what it does with bwrap's own mounts. What a folder
- * swapped before a command starts does to it, {@code LoosenedServerProgramLockTest} runs whole.
+ * The step ahead of a confined Linux command ({@link LockedMountCheck}, JF-829, JF-1491): what it is asked to find and
+ * which commands start on a mount table, on any host, and, on Linux, what it does with bwrap's own mounts. What a folder
+ * swapped before a command starts does to it, {@code SandboxMountSwapTest} and {@code LoosenedServerProgramLockTest} run
+ * whole.
  */
 class LockedMountCheckTest extends UnitTest {
+
+    private static final String STARTED = "started\nexit 0";
+    private static final String REFUSED = LockedMountCheck.REFUSAL + "\nexit 126";
 
     private Path root;
 
@@ -79,17 +85,66 @@ class LockedMountCheckTest extends UnitTest {
                 "--tmpfs", s(made), "--remount-ro", s(made)), lock, List.of());
 
         assertEquals(List.of("/bin/sh", "-c"), ahead.subList(0, 2));
-        assertEquals("jclaw", ahead.get(3));
-        assertEquals(List.of(LockedMountCheck.MOUNTS, "3W 4W 5R 6W 9R 1w 2h 7r 8w! 10h 11R!",
-                        String.join("\n", id(pinned), "gone", id(inside.getParent()), id(inside), id(program)), "5", "11",
-                        hosts(ahead), s(pinned), s(gone), s(inside.getParent()), s(inside), s(program), "/", "/run", "/srv", "/proc",
-                        s(made), s(made)),
-                ahead.subList(5, ahead.size() - Integer.parseInt(hosts(ahead))));
+        assertEquals(List.of("jclaw", "/usr/bin/awk", LockedMountCheck.MOUNTS, String.valueOf(ahead.size() - 4),
+                LockedMountCheck.REFUSAL, "/proc/self/mountinfo", "/usr/bin/stat"), ahead.subList(3, 10));
+        assertEquals(String.join(" ", id(pinned), "gone", id(inside.getParent()), id(inside), id(program)), ids(ahead));
+        assertEquals("3W 4W 5R 6W 9R 1w 2h 7r 8o 10h 11R!", words(ahead));
+        assertEquals(List.of(s(pinned), s(gone), s(inside.getParent()), s(inside), s(program), "/", "/run", "/srv", "/proc",
+                s(made), s(made)), paths(ahead));
     }
 
-    /** How many arguments the host's mounts take at the end of {@code ahead}: none on macOS, which has no such table. */
-    private static String hosts(List<String> ahead) {
+    private static String ids(List<String> ahead) {
         return ahead.get(10);
+    }
+
+    private static String words(List<String> ahead) {
+        return ahead.get(11);
+    }
+
+    /** What follows the host's mounts, of which macOS has no table. */
+    private static List<String> paths(List<String> ahead) {
+        return ahead.subList(13 + Integer.parseInt(ahead.get(12)), ahead.size());
+    }
+
+    /** With no path of a lock's to look for, {@code stat} is not run. */
+    @Test
+    void aCommandNoLockIsHeldAgainstIsCheckedByAwkAlone() {
+        var ahead = LockedMountCheck.ahead(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
+                "--bind", s(root), s(root)), ProgramLock.NONE, List.of());
+
+        assertEquals(List.of("", ""), ahead.subList(9, 11));
+        assertEquals("1r 2o 3h 4w", words(ahead));
+        assertEquals(List.of("/", "/dev", real("/tmp"), s(root)), paths(ahead));
+    }
+
+    /**
+     * The system's own copy of a program, whatever the PATH names; without one, the first on the PATH that JClaw's user
+     * could not replace, since an agent's command runs as that user; and with neither the reason, which goes into a
+     * sentence of the refusal's.
+     */
+    @Test
+    void theChecksProgramsAreThoseNoCommandCouldReplace() throws Exception {
+        assumeFalse(HarnessSandbox.runsAsRoot(), "root replaces any program");
+        var own = Files.createSymbolicLink(root.resolve("awk"), Path.of("/usr/bin/awk"));
+        var nowhere = List.of(s(root.resolve("none")), s(root.resolve("nor")));
+
+        assertEquals("/usr/bin/awk", awkFrom(List.of(nowhere.getFirst(), "/usr/bin"), s(root)));
+        assertEquals("/usr/bin/awk", awkFrom(nowhere, s(root) + ":bin::/usr/bin"));
+        assertTrue(Files.isExecutable(own), "the one passed over runs");
+        assertEquals("it has no awk in " + nowhere.getFirst() + " or " + nowhere.getLast()
+                        + ", nor on JClaw's PATH where JClaw's user could not replace it",
+                assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, s(root))).getMessage());
+        assertThrows(SandboxUnavailableException.class, () -> awkFrom(nowhere, ""));
+    }
+
+    private static String awkFrom(List<String> system, String pathEnv) throws Exception {
+        var program = LockedMountCheck.class.getDeclaredMethod("program", String.class, List.class, String.class);
+        program.setAccessible(true);
+        try {
+            return (String) program.invoke(null, "awk", system, pathEnv);
+        } catch (InvocationTargetException e) {
+            throw e.getCause() instanceof SandboxUnavailableException refused ? refused : e;
+        }
     }
 
     /**
@@ -107,9 +162,8 @@ class LockedMountCheckTest extends UnitTest {
         var ahead = LockedMountCheck.ahead(List.of("bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", s(locked),
                 "--ro-bind", "/dev/null", s(swapped.resolve("cookie"))), lock, List.of());
 
-        assertEquals("1w 2R! 3r!", ahead.get(6));
-        assertEquals(List.of("/", s(locked), s(root.resolve("real/cookie"))),
-                ahead.subList(11, ahead.size() - Integer.parseInt(hosts(ahead))));
+        assertEquals("1w 2R! 3r!", words(ahead));
+        assertEquals(List.of("/", s(locked), s(root.resolve("real/cookie"))), paths(ahead));
     }
 
     /**
@@ -126,19 +180,9 @@ class LockedMountCheckTest extends UnitTest {
                 "--bind", s(link), s(link), "--bind", s(pinned), s(pinned));
 
         var ahead = LockedMountCheck.ahead(mounts, lock, List.of("--ro-bind-try", s(link), s(link)));
-        assertEquals("4W 1r 2r! 3w", ahead.get(6));
-        assertEquals("4W 1r 2r 3w", LockedMountCheck.ahead(mounts, lock, List.of()).get(6));
-        assertEquals(List.of(s(pinned), "/", s(link), s(link)),
-                ahead.subList(11, ahead.size() - Integer.parseInt(hosts(ahead))));
-    }
-
-    /** A command no lock is held against, and one whose lock binds nothing here, starts with no step ahead of it. */
-    @Test
-    void aCommandWithNoMountOfTheLocksStartsAsBefore() {
-        var mounts = List.of("bwrap", "--ro-bind", "/", "/", "--bind", "/srv/ws", "/srv/ws");
-        assertEquals(List.of(), LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of()));
-        assertEquals(List.of(), LockedMountCheck.ahead(mounts, new ProgramLock(
-                List.of(new LockedPath(Path.of("/srv/ws/link"), Shape.LINK)), List.of(), true), List.of()));
+        assertEquals("4W 1r 2r! 3w", words(ahead));
+        assertEquals("4W 1r 2r 3w", words(LockedMountCheck.ahead(mounts, lock, List.of())));
+        assertEquals(List.of(s(pinned), "/", s(link), s(link)), paths(ahead));
     }
 
     /**
@@ -150,8 +194,8 @@ class LockedMountCheckTest extends UnitTest {
         var lock = new ProgramLock(List.of(), List.of(Path.of("/run/user/7/x"), Path.of("/srv/a")), false);
         var ahead = LockedMountCheck.ahead(List.of("bwrap", "--dev-bind", "/", "/", "--bind", "/run/user/7/x",
                 "/run/user/7/x", "--bind", "/srv/a", "/srv/a", "--tmpfs", "/run/user"), lock, List.of());
-        assertEquals("3W 1w 2w 4h", ahead.get(6));
-        assertEquals("1", ahead.get(8));
+        assertEquals("3W 1w 2w 4h", words(ahead));
+        assertEquals("gone", ids(ahead), "the one folder looked for, which is not there");
     }
 
     /**
@@ -169,9 +213,9 @@ class LockedMountCheckTest extends UnitTest {
                 "--dev-bind-try", s(twice), s(twice), "--ro-bind", s(cookie), s(cookie),
                 "--ro-bind", "/dev/null", s(cookie)), lock, List.of());
 
-        assertEquals(List.of(LockedMountCheck.MOUNTS, "2W 3W 1w 4R 5R!", id(twice) + "\n" + id(twice), "2", "5",
-                hosts(ahead), s(twice), s(twice), "/", s(cookie), s(cookie)),
-                ahead.subList(5, ahead.size() - Integer.parseInt(hosts(ahead))));
+        assertEquals("2W 3W 1w 4R 5R!", words(ahead));
+        assertEquals(id(twice) + " " + id(twice), ids(ahead));
+        assertEquals(List.of(s(twice), s(twice), "/", s(cookie), s(cookie)), paths(ahead));
     }
 
     /**
@@ -184,12 +228,12 @@ class LockedMountCheckTest extends UnitTest {
         Files.createDirectories(root.resolve("kept/pinned"));
         var lock = new ProgramLock(List.of(), List.of(pinned), false);
         var mounts = List.of("bwrap", "--dev-bind", "/", "/", "--bind", s(pinned), s(pinned));
-        assertEquals(id(pinned), LockedMountCheck.ahead(mounts, lock, List.of()).get(7));
+        assertEquals(id(pinned), ids(LockedMountCheck.ahead(mounts, lock, List.of())));
 
         Files.move(root.resolve("ws/parent"), root.resolve("ws/aside"));
         Files.createSymbolicLink(root.resolve("ws/parent"), Path.of("../kept"));
 
-        assertEquals("gone", LockedMountCheck.ahead(mounts, lock, List.of()).get(7));
+        assertEquals("gone", ids(LockedMountCheck.ahead(mounts, lock, List.of())));
     }
 
     /**
@@ -205,14 +249,14 @@ class LockedMountCheckTest extends UnitTest {
         var lock = new ProgramLock(List.of(), List.of(pinned), List.of(new SealedFolder(sealed, List.of(inside))), false);
         var mounts = List.of("bwrap", "--dev-bind", "/", "/", "--bind", s(pinned), s(pinned), "--ro-bind", s(sealed),
                 s(sealed), "--bind", s(inside), s(inside));
-        assertEquals(id(pinned) + "\n" + id(sealed) + "\n" + id(inside), LockedMountCheck.ahead(mounts, lock, List.of()).get(7));
+        assertEquals(id(pinned) + " " + id(sealed) + " " + id(inside), ids(LockedMountCheck.ahead(mounts, lock, List.of())));
 
         for (var folder : List.of(pinned, inside)) {
             Files.move(folder, root.resolve("aside-" + folder.getFileName()));
             Files.createSymbolicLink(folder, kept);
         }
 
-        assertEquals("gone\n" + id(sealed) + "\ngone", LockedMountCheck.ahead(mounts, lock, List.of()).get(7));
+        assertEquals("gone " + id(sealed) + " gone", ids(LockedMountCheck.ahead(mounts, lock, List.of())));
     }
 
     /**
@@ -259,37 +303,48 @@ class LockedMountCheckTest extends UnitTest {
 
     @Test
     void theMountsAskedForPass() throws Exception {
-        assertEquals("exit 0", verdict(FENCE, WORDS, PATHS));
+        assertEquals(STARTED, verdict(FENCE, WORDS, PATHS));
     }
 
     /** The lock's own mount somewhere else, as bwrap leaves it where a link stood in its place. */
     @Test
     void aPinThatLandedElsewhereFails() throws Exception {
-        assertEquals("/srv/jclaw/conf\nexit 1", verdict(FENCE.replace("/srv/jclaw/workspace/tools rw", "/srv/jclaw/conf rw")
+        assertEquals(REFUSED, verdict(FENCE.replace("/srv/jclaw/workspace/tools rw", "/srv/jclaw/conf rw")
                 .replace(" /srv/jclaw/workspace/tools ", " /srv/jclaw/conf "), WORDS, PATHS));
-        assertEquals("exit 1", verdict(FENCE.lines().filter(l -> !l.startsWith("93 ")).toList(), WORDS, PATHS));
+        assertEquals(REFUSED, verdict(FENCE.lines().filter(l -> !l.startsWith("93 ")).toList(), WORDS, PATHS));
     }
 
     /**
-     * A mount that is to be read-only and is not is named, for the shell to see whether it can be reached: a folder bound
-     * writable over one of JClaw's, inside or whole, and JClaw's own bind remounted writable.
+     * A mount that is to be read-only and is not, inside a read-only folder or the folder whole, refuses the command where
+     * the command can reach it.
      */
     @Test
-    void aWritableMountWhereAReadOnlyOneBelongsIsNamed() throws Exception {
-        assertEquals("/srv/jclaw/conf\nexit 0",
-                verdict(FENCE + "95 91 8:1 /srv/jclaw/conf /srv/jclaw/conf rw,nosuid - ext4 /dev/sda1 rw\n", WORDS, PATHS));
-        assertEquals("/srv/jclaw\nexit 0",
-                verdict(FENCE.replace("/srv/jclaw ro,nosuid", "/srv/jclaw rw,nosuid"), WORDS, PATHS));
+    void aWritableMountWhereAReadOnlyOneBelongsFailsWhereItCanBeReached() throws Exception {
+        var app = s(Files.createDirectories(root.resolve("it's an app")));
+        var paths = List.of("/", app);
+        Files.createDirectories(root.resolve("it's an app/conf"));
+        var table = """
+                90 40 8:1 / / rw,nosuid - ext4 /dev/sda1 rw
+                91 90 8:1 APP APP ro,nosuid - ext4 /dev/sda1 rw
+                """;
+        var inside = "95 91 8:1 APP/conf APP/conf rw,nosuid - ext4 /dev/sda1 rw\n";
+        var escaped = app.replace(" ", "\\040");
+
+        assertEquals(STARTED, verdict(table.replace("APP", escaped), "1w 2r", paths));
+        assertEquals(REFUSED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths));
+        assertEquals(REFUSED, verdict(table.replace("APP ro", "APP rw").replace("APP", escaped), "1w 2r", paths));
+        Files.delete(root.resolve("it's an app/conf"));
+        assertEquals(STARTED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths), "nothing to reach there");
     }
 
     /** Anything over an empty folder that hides one of JClaw's, or in it, shows what a command may not read. */
     @Test
     void aMountOverAFolderThatHidesOneFails() throws Exception {
-        assertEquals("exit 1",
+        assertEquals(REFUSED,
                 verdict(FENCE + "95 94 8:1 /srv/jclaw/data /srv/jclaw/data ro,nosuid - ext4 /dev/sda1 rw\n", WORDS, PATHS));
-        assertEquals("exit 1",
+        assertEquals(REFUSED,
                 verdict(FENCE + "95 94 8:1 /srv/jclaw/data/db /srv/jclaw/data/db ro,nosuid - ext4 /dev/sda1 rw\n", WORDS, PATHS));
-        assertEquals("exit 1", verdict(FENCE, WORDS, PATHS, List.of("/ 8:1 /", "/srv/jclaw/data 0:50 /")),
+        assertEquals(REFUSED, verdict(FENCE, WORDS, PATHS, List.of("/ 8:1 /", "/srv/jclaw/data 0:50 /")),
                 "nor is the host's own folder an empty one for being held in memory too");
     }
 
@@ -300,13 +355,13 @@ class LockedMountCheckTest extends UnitTest {
      */
     @Test
     void aMountThatLeadsElsewhereThanTheHostsPathFails() throws Exception {
-        assertEquals("exit 1", verdict(FENCE.replace(" /srv/jclaw/workspace/tools /srv", " /srv/jclaw/conf /srv"), WORDS, PATHS));
-        assertEquals("exit 1", verdict(FENCE.replace("93 92 8:1", "93 92 8:2"), WORDS, PATHS));
+        assertEquals(REFUSED, verdict(FENCE.replace(" /srv/jclaw/workspace/tools /srv", " /srv/jclaw/conf /srv"), WORDS, PATHS));
+        assertEquals(REFUSED, verdict(FENCE.replace("93 92 8:1", "93 92 8:2"), WORDS, PATHS));
         for (var shown : List.of("/srv/jclaw/conf", "/srv/jclaw/data")) {
-            assertEquals("exit 1", verdict(FENCE + "95 92 8:1 " + shown + " /srv/jclaw/workspace/other rw - ext4 /dev/sda1 rw\n",
+            assertEquals(REFUSED, verdict(FENCE + "95 92 8:1 " + shown + " /srv/jclaw/workspace/other rw - ext4 /dev/sda1 rw\n",
                     WORDS, PATHS), shown);
         }
-        assertEquals("exit 1", verdict(FENCE, WORDS, PATHS, List.of()), "nor does anything where JClaw cannot read its own");
+        assertEquals(REFUSED, verdict(FENCE, WORDS, PATHS, List.of()), "nor does anything where JClaw cannot read its own");
     }
 
     /**
@@ -318,12 +373,12 @@ class LockedMountCheckTest extends UnitTest {
         var host = List.of("/ 8:1 /", "/srv/jclaw 0:31 /@jclaw", "/home 0:44 /");
         var subvolume = FENCE.replace("8:1 /srv/jclaw", "0:31 /@jclaw");
         var table = subvolume + "96 90 0:44 / /home rw - nfs4 server:/export rw\n97 96 0:44 / /home/op/x rw - nfs4 server:/export rw\n";
-        assertEquals("exit 0", verdict(table, WORDS, PATHS, host));
-        assertEquals("exit 1", verdict(table.replace("97 96 0:44", "97 96 8:1"), WORDS, PATHS, host));
-        assertEquals("exit 1", verdict(table.replaceFirst("/@jclaw/workspace/tools", "/@other/workspace/tools"), WORDS, PATHS, host));
+        assertEquals(STARTED, verdict(table, WORDS, PATHS, host));
+        assertEquals(REFUSED, verdict(table.replace("97 96 0:44", "97 96 8:1"), WORDS, PATHS, host));
+        assertEquals(REFUSED, verdict(table.replaceFirst("/@jclaw/workspace/tools", "/@other/workspace/tools"), WORDS, PATHS, host));
     }
 
-    /** What JClaw puts at a path itself, a file's stand-in or a device folder, leads elsewhere by design. */
+    /** A file's stand-in, which JClaw puts at a path itself, and a device of the host's in the sandbox's own folder. */
     @Test
     void aStandInIsNotLookedForOnTheHost() throws Exception {
         var paths = List.of("/", "/dev", "/home/op/.npmrc");
@@ -334,31 +389,68 @@ class LockedMountCheckTest extends UnitTest {
                 93 90 0:5 /null /home/op/.npmrc ro - devtmpfs dev rw
                 """;
         var host = List.of("/ 8:1 /", "/dev 0:5 /");
-        assertEquals("exit 0", verdict(table, "1w 2w! 3R!", paths, host));
-        assertEquals("exit 1", verdict(table, "1w 2w! 3R", paths, host));
+        assertEquals(STARTED, verdict(table, "1w 2o 3R!", paths, host));
+        assertEquals(REFUSED, verdict(table, "1w 2o 3R", paths, host));
     }
+
+    private static final String OWN_WORDS = "1w 2o 3o";
+    private static final List<String> OWN_PATHS = List.of("/", "/dev", "/proc");
+    private static final List<String> WITH_OWN_OF_THE_HOSTS = List.of("/ 8:1 /", "/dev 0:5 /", "/dev/shm 0:25 /",
+            "/dev/pts 0:24 /", "/proc 0:4 /");
+    private static final String OWN = """
+            90 40 8:1 / / rw - ext4 /dev/sda1 rw
+            91 90 0:60 / /dev rw - tmpfs tmpfs rw
+            92 91 0:5 /null /dev/null rw - devtmpfs dev rw
+            93 91 0:61 / /dev/pts rw - devpts devpts rw
+            94 90 0:62 / /proc rw - proc proc rw
+            95 94 0:62 /sys /proc/sys ro - proc proc rw
+            """;
 
     /**
      * Below a device folder or a process list of the sandbox's own, only what bwrap itself puts there: a device of the
-     * host's, a terminal folder, and a part of that list bound read-only over itself.
+     * host's, a terminal folder, the terminal it was started from, and a part of that list bound read-only over itself.
      */
     @Test
     void aFolderShownBelowTheSandboxsOwnDeviceFolderFails() throws Exception {
-        var paths = List.of("/", "/dev", "/proc");
-        var table = """
-                90 40 8:1 / / rw - ext4 /dev/sda1 rw
-                91 90 0:60 / /dev rw - tmpfs tmpfs rw
-                92 91 0:5 /null /dev/null rw - devtmpfs dev rw
-                93 91 0:61 / /dev/pts rw - devpts devpts rw
-                94 90 0:62 / /proc rw - proc proc rw
-                95 94 0:62 /sys /proc/sys ro - proc proc rw
-                """;
-        var host = List.of("/ 8:1 /", "/dev 0:5 /", "/proc 0:4 /");
-        assertEquals("exit 0", verdict(table, "1w 2w! 3w!", paths, host));
-        for (var name : List.of("/dev/shm", "/proc/sys")) {
-            assertEquals("exit 1", verdict(table + "96 9" + (name.startsWith("/dev") ? "1" : "5") + " 8:1 /srv/jclaw/data " + name
-                    + " ro - ext4 /dev/sda1 rw\n", "1w 2w! 3w!", paths, host), name);
+        assertEquals(STARTED, verdict(OWN, OWN_WORDS, OWN_PATHS, WITH_OWN_OF_THE_HOSTS));
+        assertEquals(STARTED, verdict(OWN + "96 91 0:24 /3 /dev/console rw - devpts devpts rw\n", OWN_WORDS, OWN_PATHS,
+                WITH_OWN_OF_THE_HOSTS));
+        for (var name : List.of("/dev/shm", "/dev/null", "/dev/console", "/proc/sys")) {
+            var parent = name.startsWith("/proc") ? "95" : name.equals("/dev/null") ? "92" : "91";
+            assertEquals(REFUSED, verdict(OWN + "96 " + parent + " 8:1 /srv/jclaw/data " + name + " ro - ext4 /dev/sda1 rw\n",
+                    OWN_WORDS, OWN_PATHS, WITH_OWN_OF_THE_HOSTS), name);
         }
+    }
+
+    /**
+     * The host's own process list, device folder, shared memory and terminals each lead where the host's path does, and are
+     * not the sandbox's: a command that found one there would see the host's (JF-1491).
+     */
+    @Test
+    void aFileSystemOfTheHostsWhereTheSandboxHasItsOwnFails() throws Exception {
+        for (var shown : List.of("96 94 0:4 / /proc rw - proc proc rw", "96 91 0:5 / /dev rw - devtmpfs dev rw",
+                "96 91 0:25 / /dev/shm rw - tmpfs tmpfs rw", "96 93 0:24 / /dev/pts rw - devpts devpts rw",
+                "96 91 0:5 /kvm /dev/kvm rw - devtmpfs dev rw")) {
+            assertEquals(REFUSED, verdict(OWN + shown + "\n", OWN_WORDS, OWN_PATHS, WITH_OWN_OF_THE_HOSTS), shown);
+        }
+    }
+
+    /**
+     * A file replaced on the host since bwrap bound it, as a harness replaces its settings, leaves the command starting:
+     * the kernel still names where it was. One of another path's, replaced too, does not.
+     */
+    @Test
+    void aFileReplacedSinceItWasBoundPasses() throws Exception {
+        var paths = List.of("/", "/home/op", "/home/op/.claude.json");
+        var table = """
+                90 40 8:1 / / ro - ext4 /dev/sda1 rw
+                91 90 0:50 / /home/op rw - tmpfs tmpfs rw
+                92 91 8:1 /home/op/.claude.json//deleted /home/op/.claude.json ro - ext4 /dev/sda1 rw
+                """;
+        assertEquals(STARTED, verdict(table, "1r 2h 3r", paths));
+        assertEquals(REFUSED, verdict(table.replace("/op/.claude.json//deleted", "/op/.netrc//deleted"), "1r 2h 3r", paths));
+        assertEquals(STARTED, verdict("90 40 8:1 / / ro - ext4 /dev/sda1 rw\n91 90 8:2 /x//deleted /etc/hosts ro - ext4 d rw\n",
+                "1r", List.of("/"), List.of("/ 8:1 /", "/etc/hosts 8:2 /x//deleted")), "so is one of the host's own mounts");
     }
 
     /** Each mount of the host's a path leads to, as its table writes them, without those another covers. */
@@ -382,7 +474,7 @@ class LockedMountCheckTest extends UnitTest {
      */
     @Test
     void aCoveredMountIsPassedOver() throws Exception {
-        assertEquals("exit 0", verdict("""
+        assertEquals(STARTED, verdict("""
                 95 91 8:2 / /srv/jclaw/data rw,nosuid - ext4 /dev/sdb1 rw
                 96 91 8:3 / /srv/jclaw/lib/cache rw,nosuid - ext4 /dev/sdc1 rw
                 97 91 8:4 / /srv/jclaw/lib ro,nosuid - ext4 /dev/sdd1 rw
@@ -396,22 +488,27 @@ class LockedMountCheckTest extends UnitTest {
     void aPathTheTableEscapesIsFound() throws Exception {
         var paths = new ArrayList<>(PATHS);
         paths.set(3, "/srv/jclaw/workspace/a b\tc\nd\\e");
-        assertEquals("exit 0", verdict(FENCE.replace("/workspace/tools", "/workspace/a\\040b\\011c\\012d\\134e"),
+        assertEquals(STARTED, verdict(FENCE.replace("/workspace/tools", "/workspace/a\\040b\\011c\\012d\\134e"),
                 WORDS, paths));
     }
 
-    /** A name of any bytes is one the table holds as it is, but for a space, a tab, a line break and a backslash. */
+    /**
+     * A name of any bytes is one the table holds as it is, but for a space, a tab, a line break and a backslash, and each
+     * of the host's reaches the check in ASCII and is found again.
+     */
     @Test
-    void theHostsMountsReachTheCheckByteForByte() throws Exception {
+    void aMountOfTheHostsIsFoundByANameOfAnyBytes() throws Exception {
         var bytes = new StringBuilder("/mnt/");
         for (char c = 1; c <= 0xFF; c++) if (" \t\n\\/".indexOf(c) < 0) bytes.append(c);
-        var mounts = List.of("/ 8:1 /", bytes + " 0:44 /", "/mnt/a\\040b\\134c 0:45 /caf\u00e9");
-        var argv = new ArrayList<>(List.of("/bin/sh", "-c", "for table; do printf \"$table\"; done", "sh"));
-        argv.addAll(LockedMountCheck.tables(mounts));
+        var host = List.of("/ 8:1 /", bytes + " 0:44 /", "/mnt/a\\040b\\134c 0:45 /caf\u00e9");
+        var table = "90 40 8:1 / / rw - ext4 /dev/sda1 rw\n91 90 0:44 / " + bytes + " rw - tmpfs t rw\n"
+                + "92 90 0:45 /caf\u00e9 /mnt/a\\040b\\134c rw - tmpfs t rw\n";
 
-        assertTrue(argv.stream().skip(4).allMatch(a -> a.chars().allMatch(c -> c == '\n' || c >= ' ' && c <= '~')), "ASCII alone");
-        var printed = new ProcessBuilder(argv).start().getInputStream().readAllBytes();
-        assertEquals(String.join("\n", mounts) + "\n", new String(printed, StandardCharsets.ISO_8859_1));
+        assertTrue(LockedMountCheck.tables(host).stream().allMatch(a -> a.chars().allMatch(c -> c == '\n' || c >= ' ' && c <= '~')),
+                "ASCII alone");
+        assertEquals(STARTED, verdict(table, "1w", List.of("/"), host));
+        assertEquals(REFUSED, verdict(table, "1w", List.of("/"), List.of(host.getFirst(), host.getLast())));
+        assertEquals(REFUSED, verdict(table.replace("0:45 /caf\u00e9", "0:45 /caf\u00e8"), "1w", List.of("/"), host));
     }
 
     /** bwrap takes no more than 9000 arguments, and Linux none of 128 KiB or more. */
@@ -434,8 +531,8 @@ class LockedMountCheckTest extends UnitTest {
         var host = LockedMountCheck.hostMounts("29 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 29 0:44 / /mnt/caf\u00e9\r rw - tmpfs t rw\n");
 
         assertEquals(List.of("/ 8:1 /", "/mnt/caf\u00e9\r 0:44 /"), host);
-        assertEquals("exit 0", verdict(FENCE + odd, WORDS, PATHS, host));
-        assertEquals("exit 1", verdict(FENCE + odd, WORDS, PATHS), "one the host does not have still does");
+        assertEquals(STARTED, verdict(FENCE + odd, WORDS, PATHS, host));
+        assertEquals(REFUSED, verdict(FENCE + odd, WORDS, PATHS), "one the host does not have still does");
     }
 
     /** A mount may be bound writable inside a sealed folder and read-only again inside that, the last one asked for deciding. */
@@ -450,8 +547,8 @@ class LockedMountCheckTest extends UnitTest {
                 93 92 8:1 /w/links/a /w/links/a rw,nosuid - ext4 /dev/sda1 rw
                 94 93 8:1 /w/links/a/server /w/links/a/server ro,nosuid - ext4 /dev/sda1 rw
                 """;
-        assertEquals("exit 0", verdict(table, words, paths));
-        assertEquals("/w/links/a/server\nexit 0", verdict(table.replace("server ro", "server rw"), words, paths));
+        assertEquals(STARTED, verdict(table, words, paths));
+        assertEquals(REFUSED, verdict(table.replace("8:1 /w/links/a/server", "8:1 /w/links/a/other"), words, paths));
     }
 
     private String verdict(List<String> table, String words, List<String> paths) throws Exception {
@@ -464,18 +561,19 @@ class LockedMountCheckTest extends UnitTest {
     }
 
     /**
-     * What {@link LockedMountCheck#MOUNTS} prints for {@code table} on a host with the mounts {@code host}, each character
-     * of both a byte, and how it exits, in this host's own awk.
+     * What comes of a command behind the check where the sandbox's mounts are {@code table} and the host's {@code host}, each
+     * character of both a byte, in this host's own shell and awk.
      */
     private String verdict(String table, String words, List<String> paths, List<String> host) throws Exception {
-        var argv = new ArrayList<>(List.of("awk", LockedMountCheck.MOUNTS, String.valueOf(paths.size()), words));
+        var mountinfo = Files.writeString(root.resolve("mountinfo"), table, StandardCharsets.ISO_8859_1);
+        var tables = LockedMountCheck.tables(host);
+        var argv = new ArrayList<>(LockedMountCheck.ahead(List.of("bwrap"), ProgramLock.NONE, List.of()).subList(0, 6));
+        argv.addAll(List.of("", LockedMountCheck.REFUSAL, s(mountinfo), "", "", words, String.valueOf(tables.size())));
+        argv.addAll(tables);
         argv.addAll(paths);
-        argv.addAll(List.of("the host's mounts", "sh", "-c", "the command"));
-        var hosts = host.stream().map(m -> m + "\n").collect(Collectors.joining());
-        var tables = Files.writeString(root.resolve("tables"), hosts + "\n" + table, StandardCharsets.ISO_8859_1);
-        var awk = new ProcessBuilder(argv).redirectInput(tables.toFile());
-        awk.environment().put("LC_ALL", "C");
-        return run(awk);
+        argv.set(6, String.valueOf(argv.size() - 4));
+        argv.addAll(List.of("echo", "started"));
+        return run(new ProcessBuilder(argv));
     }
 
     private static String run(ProcessBuilder builder) throws Exception {
@@ -502,7 +600,7 @@ class LockedMountCheckTest extends UnitTest {
     void aCommandWithAWritableMountWhereAReadOnlyOneBelongsDoesNotStart() throws Exception {
         var kept = Files.createDirectories(root.resolve("kept"));
         var pinned = Files.createDirectories(root.resolve("ws/pinned"));
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126",
+        assertEquals(REFUSED,
                 start(mounts("--bind", kept, pinned), mounts("--ro-bind", kept, pinned), pinned));
     }
 
@@ -513,7 +611,7 @@ class LockedMountCheckTest extends UnitTest {
         var pinned = Files.createDirectories(root.resolve("ws/pinned"));
         var bound = new ArrayList<>(mounts("--ro-bind", kept, pinned));
         bound.set(bound.size() - 2, s(kept));
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126", start(bound, mounts("--ro-bind", kept, pinned), pinned));
+        assertEquals(REFUSED, start(bound, mounts("--ro-bind", kept, pinned), pinned));
     }
 
     /**
@@ -534,7 +632,7 @@ class LockedMountCheckTest extends UnitTest {
         Files.delete(root.resolve("ws/parent"));
         Files.move(root.resolve("ws/aside"), root.resolve("ws/parent"));
 
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126", started(bound, ahead, Map.of()));
+        assertEquals(REFUSED, started(bound, ahead, Map.of()));
     }
 
     /** A locked file covered afterwards by {@code /dev/null}, as a display's cookie is, leaves the command starting. */
@@ -550,7 +648,7 @@ class LockedMountCheckTest extends UnitTest {
         var uncovered = mounts.subList(0, mounts.size() - 3);
         var writable = new ArrayList<>(uncovered);
         writable.set(writable.size() - 3, "--bind");
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126", started(writable, ahead, Map.of()), "a writable one refuses it");
+        assertEquals(REFUSED, started(writable, ahead, Map.of()), "a writable one refuses it");
     }
 
     /**
@@ -568,7 +666,7 @@ class LockedMountCheckTest extends UnitTest {
         var bound = new ArrayList<>(asked);
         bound.addAll(List.of("--bind", s(mount), s(mount)));
 
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126", start(bound, asked, pinned));
+        assertEquals(REFUSED, start(bound, asked, pinned));
 
         Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("---------"));
         try {
@@ -576,25 +674,6 @@ class LockedMountCheckTest extends UnitTest {
             assertEquals("a b|$c|mine|theirs|exit 0", start(bound, asked, pinned));
         } finally {
             Files.setPosixFilePermissions(closed, PosixFilePermissions.fromString("rwx------"));
-        }
-    }
-
-    /** A host with no awk where the check looks for it starts no command, and says which programs it needs. */
-    @Test
-    void aHostWithoutTheChecksProgramsStartsNothingAndNamesThem() throws Exception {
-        assumeLinuxSandbox();
-        var pinned = Files.createDirectories(root.resolve("ws/pinned"));
-        for (var missing : List.of("awk", "stat")) {
-            var programs = Files.createDirectories(root.resolve("without-" + missing));
-            for (var name : List.of("sh", "env", missing.equals("awk") ? "stat" : "awk")) {
-                Files.copy(Path.of("/usr/bin", name), programs.resolve(name));
-            }
-            var bound = new ArrayList<>(mounts("--ro-bind", programs, pinned));
-            bound.addAll(List.of("--ro-bind", s(programs), "/usr/bin"));
-            if (!Files.isSymbolicLink(Path.of("/bin"))) bound.addAll(List.of("--ro-bind", s(programs), "/bin"));
-
-            assertEquals(LockedMountCheck.TOOLS_MISSING + "\nexit 126",
-                    start(bound, mounts("--ro-bind", programs, pinned), pinned), "without " + missing);
         }
     }
 
@@ -620,7 +699,7 @@ class LockedMountCheckTest extends UnitTest {
         read.environment().putAll(persisted);
         assumeTrue("w\nexit 0".equals(run(read)), "this host's awk keeps no variables between runs");
 
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126",
+        assertEquals(REFUSED,
                 start(mounts("--bind", kept, pinned), mounts("--ro-bind", kept, pinned), pinned, persisted));
     }
 
@@ -629,20 +708,46 @@ class LockedMountCheckTest extends UnitTest {
     void theChecksProgramsStartWithNoVariableOfTheCommands() throws Exception {
         assumeLinuxSandbox();
         var pinned = Files.createDirectories(root.resolve("ws/pinned"));
-        var programs = Files.createDirectories(root.resolve("programs"));
-        for (var name : List.of("sh", "env", "cat")) Files.copy(Path.of("/usr/bin", name), programs.resolve(name));
         for (var name : List.of("awk", "stat")) {
+            var programs = Files.createDirectories(root.resolve("programs-" + name));
+            for (var real : List.of("sh", "env", "cat", "awk")) Files.copy(Path.of("/usr/bin", real), programs.resolve(real));
+            Files.deleteIfExists(programs.resolve(name));
             Files.writeString(programs.resolve(name), "#!/bin/sh\ncat /proc/$$/environ > '" + root.resolve(name) + "'\n");
             Files.setPosixFilePermissions(programs.resolve(name), PosixFilePermissions.fromString("rwxr-xr-x"));
-        }
-        var bound = List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "--ro-bind", s(programs), "/usr/bin");
+            var asked = List.of("bwrap", "--unshare-user", "--dev-bind", "/", "/", "--ro-bind", s(programs), "/usr/bin",
+                    "--bind", s(pinned), s(pinned));
 
-        start(bound, mounts("--bind", pinned, pinned), pinned, Map.of("GAWK_PERSIST_FILE", "/x"));
+            start(asked, asked, pinned, Map.of("GAWK_PERSIST_FILE", "/x"));
 
-        for (var name : List.of("awk", "stat")) {
             assertEquals(List.of("LC_ALL=C", "PATH=/usr/bin:/bin"), Arrays.stream(Files.readString(root.resolve(name)).split("\0"))
-                    .filter(v -> !v.matches("(PWD|SHLVL|_)=.*")).sorted().toList(), name + ", but for what a shell sets itself");
+                    .filter(v -> !v.matches("(PWD|OLDPWD|SHLVL|_)=.*")).sorted().toList(), name + ", but for what a shell sets itself");
         }
+    }
+
+    /**
+     * bash takes a builtin's name from a function its environment holds, {@code sh} too, but for the few POSIX calls
+     * special. A command whose environment holds one for each other builtin is refused all the same.
+     */
+    @Test
+    void aFunctionTheCommandsEnvironmentHoldsDoesNotChangeTheAnswer() throws Exception {
+        assumeLinuxSandbox();
+        var bash = Path.of("/usr/bin/bash");
+        assumeTrue(Files.isExecutable(bash) && Files.isSymbolicLink(Path.of("/usr/bin/sh")), "a bash to be sh here");
+        var kept = Files.createDirectories(root.resolve("kept"));
+        var pinned = Files.createDirectories(root.resolve("ws/pinned"));
+        var functions = Stream.of("exit", "shift", "exec", "eval", "set", "printf", "echo", "test", "[", "command", "read",
+                "local", "true", "false", "cd").collect(Collectors.toMap(name -> "BASH_FUNC_" + name + "%%",
+                name -> "() { /usr/bin/echo ran " + name + "; }"));
+        var asBash = List.of("--ro-bind", s(bash), s(Path.of("/usr/bin/sh").toRealPath()));
+        var asked = with(mounts("--ro-bind", kept, pinned), asBash);
+
+        assertEquals("ran printf\nexit 0", run(builder(with(mounts("--ro-bind", kept, pinned), with(asBash,
+                List.of("/bin/sh", "-c", "printf x"))), functions)), "or this bash takes none, and the rest proves nothing");
+        assertEquals(REFUSED, start(with(mounts("--bind", kept, pinned), asBash), asked, pinned, functions));
+    }
+
+    private static List<String> with(List<String> first, List<String> second) {
+        return Stream.concat(first.stream(), second.stream()).toList();
     }
 
     /**
@@ -657,14 +762,14 @@ class LockedMountCheckTest extends UnitTest {
         Files.writeString(Files.createDirectories(root.resolve("node/bin")).resolve("tool"), "tool");
         var runtime = Files.createDirectories(root.resolve("run"));
         var bin = Files.createSymbolicLink(runtime.resolve("shell"), Path.of("../node")).resolve("bin");
-        var bound = List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-                "--tmpfs", s(runtime), "--ro-bind-try", s(bin), s(bin), "--bind", s(pinned), s(pinned));
+        var bound = List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", s(runtime),
+                "--ro-bind-try", s(bin), s(bin), "--bind", s(pinned), s(pinned));
 
         var lock = new ProgramLock(List.of(), List.of(pinned), false);
         var ownRuntime = List.of("--tmpfs", s(runtime), "--ro-bind-try", s(bin), s(bin));
 
         assertEquals("a b|$c|mine|theirs|exit 0", started(bound, LockedMountCheck.ahead(bound, lock, ownRuntime), VARIABLES));
-        assertEquals(LockedMountCheck.REFUSAL + "\nexit 126",
+        assertEquals(REFUSED,
                 started(bound, LockedMountCheck.ahead(bound, lock, List.of()), VARIABLES));
     }
 
@@ -692,9 +797,13 @@ class LockedMountCheckTest extends UnitTest {
         var argv = new ArrayList<>(bound);
         argv.addAll(ahead);
         argv.addAll(List.of("sh", "-c", "printf '%s|' \"$@\" \"$words\" \"$paths\"", "sh", "a b", "$c"));
+        return run(builder(argv, environment));
+    }
+
+    private static ProcessBuilder builder(List<String> argv, Map<String, String> environment) {
         var builder = new ProcessBuilder(argv);
         builder.environment().putAll(environment);
-        return run(builder);
+        return builder;
     }
 
     private static void assumeLinuxSandbox() {
@@ -710,5 +819,9 @@ class LockedMountCheckTest extends UnitTest {
 
     private static String s(Path path) {
         return path.toString();
+    }
+
+    private static String real(String path) {
+        return s(SandboxHiddenRoots.canonical(path));
     }
 }

@@ -4,9 +4,12 @@ import org.jspecify.annotations.Nullable;
 import tools.HarnessSandbox.LockedPath;
 import tools.HarnessSandbox.ProgramLock;
 import tools.HarnessSandbox.ProgramLockException;
+import tools.HarnessSandbox.SandboxUnavailableException;
 import tools.HarnessSandbox.SealedFolder;
 import utils.SandboxHiddenRoots;
+import utils.SubprocessEnv;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -29,16 +32,15 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The first step of a Linux command a {@link ProgramLock} is held against: inside the sandbox, before the command, it
- * compares the mounts bwrap made with those it was asked for, and starts nothing where they differ (JF-829). bwrap looks
- * up each path it binds by name, several times over, after JClaw read what stands there. So a command that started before
- * the lock could swap a folder the lock binds for a link into one the sandbox keeps read-only or hidden, and have that
- * bound writable. With a loop swapping the folder, such a link and another folder, 28 of 792 starts read a hidden file and
- * 37 wrote a read-only one; with this step none of 24,000 did either (dev image, bubblewrap 0.11.1).
+ * The first step of a confined Linux command: inside the sandbox, before the command, it compares the mounts bwrap made
+ * with those it was asked for, and starts nothing where they differ (JF-829). bwrap looks up each path it binds by name,
+ * several times over, after JClaw read what stands there, and a program already running may have swapped one for a link
+ * by then. It goes ahead of every command confined to a folder, and of one behind the Main Agent's fence that binds a
+ * folder above a display's cookie or what a {@link ProgramLock} holds (JF-1491).
  *
  * <p>It needs no capability. A second bwrap inside the first, where the kernel would keep the first one's mounts
  * read-only, does: the AppArmor profile Ubuntu 26.04 installs for bwrap denies every one to what bwrap starts, so no
- * command would start there while a server is loosened (read from the profile, not run).
+ * command would start there (read from the profile, not run).
  */
 public final class LockedMountCheck {
 
@@ -49,36 +51,47 @@ public final class LockedMountCheck {
 
     /** What the operator, or the agent, reads where a command does not start. */
     public static final String REFUSAL = "JClaw did not start this command: while its sandbox started, another program"
-            + " moved or replaced a file or folder the sandbox protects for an MCP server that runs with fewer limits."
-            + " Try again.";
-
-    /** The same, on a host without the two programs the check runs in either folder, as NixOS is (not run there). */
-    public static final String TOOLS_MISSING = "JClaw did not start this command: its sandbox needs awk and stat in"
-            + " /usr/bin or /bin to protect an MCP server that runs with fewer limits.";
+            + " moved or replaced a file or folder the sandbox protects. Try again.";
 
     /**
-     * Reads the host's mounts ({@link #hostMounts}), an empty line and a mountinfo ({@code proc_pid_mountinfo(5)}), and
-     * exits 1 where a mount is not what was asked for. Its arguments are the number of paths, a word for each path's
-     * mount, its place in the order and its kind, and the paths. {@code r} is read-only, {@code w} writable, {@code h} an
-     * empty folder hiding what is there, on a device the host has nowhere; the lock's own are {@code R} and {@code W},
-     * each of which must stand at its path; and {@code !} follows one that puts something else there than the host has.
-     * The last mount asked for at or above a path says what a mount there must be; one covered by another cannot be
-     * reached, and says nothing. A mount that should be read-only and is not is printed: bwrap leaves so one it cannot
-     * reach, such as another user's.
+     * Reads a mountinfo ({@code proc_pid_mountinfo(5)}), and prints why and exits 1 where a mount is not what was asked
+     * for. Its arguments are those {@link #ahead} gives it. {@code r} is read-only, {@code w} writable, {@code h} an empty
+     * folder hiding what is there, on a device the host has nowhere, and {@code o} a {@code /dev} or {@code /proc} of the
+     * sandbox's own; the lock's are {@code R} and {@code W}, each of which must stand at its path; and {@code !} follows
+     * one that puts something else there than the host has. The last mount asked for at or above a path says what a mount
+     * there must be; one covered by another cannot be reached, and says nothing. One that should be read-only and is not
+     * passes where the command cannot reach it: bwrap leaves so a mount it cannot reach, such as another user's.
      *
-     * <p>Every other mount must lead where the host's own path does, but for what bwrap puts below a {@code !} of its own,
-     * a terminal folder in its {@code /dev} and parts of its {@code /proc} bound over themselves. bwrap looks up a bind's
-     * source and its destination apart, so a name swapped in between puts a protected folder at another's path, and a
-     * second swap takes that path away again: no look at the path itself then tells, while the one line the kernel writes
-     * for the mount holds both. NFS and the cgroups do not say what a mount leads to (the kernel's source, not run), so
-     * there only the device counts.
+     * <p>Every other mount must lead where the host's own path does. bwrap looks up a bind's source and its destination
+     * apart, so a name swapped in between puts a protected folder at another's path, and a second swap takes that path
+     * away again: no look at the path itself then tells, while the one line the kernel writes for the mount holds both. It
+     * adds {@code //deleted} to a file replaced since, as a harness replaces its settings. NFS and the cgroups do not say
+     * what a mount leads to (the kernel's source, not run), so there only the device counts.
+     *
+     * <p>The host's own {@code /proc} at that path leads where the host's does too, so there the device tells: a sandbox's
+     * is on one the host has nowhere. bwrap puts below it parts of the same file system, and below {@code /dev} a terminal
+     * folder of the sandbox's, a few of the host's devices and the terminal it was started from.
+     *
+     * <p>{@code above} takes its regex as a string: in {@code /[^\/]/} busybox's awk counts the backslash as one more name
+     * character left out, and gave a folder with one in its name no folder above it.
      */
     public static final String MOUNTS = """
-            function above(p) { sub(/\\/[^\\/]*$/, "", p); return p == "" ? "/" : p }
-            function plain(p) {
-              gsub(/\\\\040/, " ", p); gsub(/\\\\011/, "\\t", p); gsub(/\\\\012/, "\\n", p); gsub(/\\\\134/, "\\\\", p)
-              return p
+            function above(p) { sub("/[^/]*$", "", p); return p == "" ? "/" : p }
+            function plain(p,  out, byte) {
+              while (match(p, /\\\\[0-7][0-7][0-7]/)) {
+                byte = substr(p, RSTART + 1, 1) * 64 + substr(p, RSTART + 2, 1) * 8 + substr(p, RSTART + 3, 1)
+                out = out substr(p, 1, RSTART - 1) sprintf("%c", byte)
+                p = substr(p, RSTART + 4)
+              }
+              return out p
             }
+            function folder(p) { p = plain(p); sub("//deleted$", "", p); return p }
+            function quoted(p,  part, parts, i, out) {
+              parts = split(p, part, "'")
+              for (i = 1; i <= parts; i++) out = out (i > 1 ? "'\\\\''" : "") part[i]
+              return "'" out "'"
+            }
+            function refuse() { system("echo " quoted(ARGV[2]) " >&2"); exit 1 }
             function leads(m,  p, rest) {
               for (p = at[m]; !(p in hostDevice); p = above(p)) if (p == "/") return 0
               if (device[m] != hostDevice[p]) return 0
@@ -87,36 +100,42 @@ public final class LockedMountCheck {
               if (rest == "/") rest = ""
               return leadsTo[m] == (hostRoot[p] == "/" && rest != "" ? rest : hostRoot[p] rest)
             }
-            function ofSandbox(m, by) {
-              return at[m] == by || type[m] == "devpts" || device[m] == device[stands[by]]
+            function ofSandbox(m, by,  name) {
+              if (at[m] == by) return !(device[m] in ofHost)
+              if (device[m] == device[stands[by]]) return 1
+              name = substr(at[m], length(by) + 2)
+              if (type[m] == "devpts") return name == "console" || !(device[m] in ofHost)
+              return name ~ /^(null|zero|full|random|urandom|tty|console)$/ && leads(m)
             }
             function covered(m,  p) {
               for (p = at[m]; p != "/";) { p = above(p); if ((parent[m], p) in mounted) return 1 }
               return parent[m] != id[m] && parent[m] in byId ? covered(byId[parent[m]]) : 0
             }
             BEGIN {
-              n = ARGV[1]; split(ARGV[2], word, " ")
+              FS = "[ ]"; own = split(ARGV[5], seen, " "); n = split(ARGV[6], word, " "); tables = ARGV[7]
+              for (i = 1; i <= tables; i++) {
+                lines = split(ARGV[7 + i], line, "\\n")
+                for (j = 1; j <= lines; j++) if (split(line[j], f, FS) == 3) {
+                  p = plain(f[1]); hostDevice[p] = f[2]; hostRoot[p] = folder(f[3]); ofHost[f[2]] = 1
+                }
+              }
               for (i = 1; i <= n; i++) {
-                p = ARGV[i + 2]; other = sub(/!$/, "", word[i]); place = word[i] + 0
+                p = path[i] = ARGV[7 + tables + i]; other = sub(/!$/, "", word[i]); place = word[i] + 0
                 if (place > last[p]) { last[p] = place; kind[p] = substr(word[i], length(word[i])); elsewhere[p] = other }
               }
-              ARGC = 1
-            }
-            !hostRead {
-              if ($0 == "") hostRead = 1
-              else { p = plain($1); hostDevice[p] = $2; hostRoot[p] = plain($3); ofHost[$2] = 1 }
-              next
+              ARGV[1] = ARGV[3]; ARGC = 2
             }
             {
               m = ++mounts
-              id[m] = $1; parent[m] = $2; device[m] = $3; leadsTo[m] = plain($4); at[m] = plain($5)
+              id[m] = $1; parent[m] = $2; device[m] = $3; leadsTo[m] = folder($4); at[m] = plain($5)
               readOnly[m] = $6 ~ /^ro(,|$)/
               byId[$1] = m; mounted[$2, at[m]] = 1
-              for (f = 7; f < NF && $f != "-"; f++);
-              type[m] = $(f + 1)
+              for (i = 7; i < NF && $i != "-"; i++);
+              type[m] = $(i + 1)
             }
             END {
               for (m = 1; m <= mounts; m++) if (!((id[m], at[m]) in mounted) && !covered(m)) { open[m] = 1; stands[at[m]] = m }
+              if (!("/" in stands)) refuse()
               for (m = 1; m <= mounts; m++) {
                 if (!(m in open)) continue
                 place = 0; asked = ""; by = ""
@@ -124,48 +143,31 @@ public final class LockedMountCheck {
                   if (last[p] > place) { place = last[p]; asked = kind[p]; by = p }
                   if (p == "/") break
                 }
-                if (asked == "h") { if (by != at[m] || type[m] != "tmpfs" || (device[m] in ofHost)) exit 1 }
-                else if (!leads(m) && !(elsewhere[by] && ofSandbox(m, by))) exit 1
-                if (tolower(asked) == "r" && !readOnly[m]) { if (at[m] ~ /\\n/) exit 1; print at[m] }
+                if (asked == "h") { if (by != at[m] || type[m] != "tmpfs" || (device[m] in ofHost)) refuse() }
+                else if (asked == "o") { if (!ofSandbox(m, by)) refuse() }
+                else if (!leads(m) && !(elsewhere[by] && at[m] == by)) refuse()
+                if (tolower(asked) == "r" && !readOnly[m] && !system("[ -e " quoted(at[m]) " ]")) refuse()
               }
-              for (i = 1; i <= n; i++) if (word[i] ~ /[RW]$/ && !(ARGV[i + 2] in stands)) exit 1
+              for (i = 1; i <= n; i++) if (word[i] ~ /[RW]$/ && !(path[i] in stands)) refuse()
+              if (!own) exit 0
+              stat = ARGV[4] " -c %d:%i --"
+              for (i = 1; i <= own; i++) stat = stat " " quoted(path[i])
+              for (i = 1; i <= own; i++) if ((stat | getline found) < 1 || found != seen[i]) refuse()
             }
             """;
 
     /**
-     * The check, whose arguments are itself, {@link #MOUNTS}, the words for it, the {@code device:inode} of each path of
-     * the lock's that stands there bound onto itself, the number of these, of all paths and of the arguments the host's
-     * mounts take ({@link #tables}), the paths, these first, those arguments, and the command.
-     */
-    private static final String CHECK = """
-            mounts=$2 words=$3 ids=$4 own=$5 all=$6 host=$7
-            shift 7
-            refuse() { echo "$1" >&2; exit 1; }
-            refusal='%s'
-            { command -v awk && command -v stat; } >/dev/null || refuse '%s'
-            tables() {
-              i=$all
-              while [ "$i" -lt "$((all + host))" ]; do i=$((i + 1)); eval "printf \\"\\${$i}\\""; done
-              echo; cat /proc/self/mountinfo
-            }
-            writable=$(tables "$@" | awk "$mounts" "$all" "$words" "$@") || refuse "$refusal"
-            if [ -n "$writable" ]; then
-              printf '%%s\\n' "$writable" | while IFS= read -r path; do [ ! -e "$path" ] || exit 1; done || refuse "$refusal"
-            fi
-            i=0 paths=
-            while [ "$i" -lt "$own" ]; do i=$((i + 1)); paths="$paths \\"\\${$i}\\""; done
-            [ "$own" -eq 0 ] || [ "$(eval "stat -c %%d:%%i -- $paths" 2>/dev/null)" = "$ids" ] || refuse "$refusal"
-            """.formatted(REFUSAL, TOOLS_MISSING);
-
-    /**
-     * Runs {@link #CHECK}, its first argument, and then the command. The check has an environment of its own, with only
-     * the system's folders on its {@code PATH}, since a command may write in the others on its own. gawk 5.2 and later
-     * keep their variables between runs in the file {@code GAWK_PERSIST_FILE} names, and one an earlier command had
-     * filled had the check pass a writable folder as read-only (measured with Debian trixie's gawk 5.2.1).
+     * Runs awk on {@link #MOUNTS}, its first two arguments, and then the command, which follows as many of them as the
+     * third says. awk has an environment of its own, with only the system's folders on its {@code PATH}, since a command
+     * may write in the others on its own. gawk 5.2 and later keep their variables between runs in the file
+     * {@code GAWK_PERSIST_FILE} names, and one an earlier command had filled had the check pass a writable folder as
+     * read-only (measured with Debian trixie's gawk 5.2.1). The shell starts in the command's environment, so it runs
+     * nothing here but special builtins and a program by its path: bash, {@code /bin/sh} on RHEL, takes any other
+     * builtin's name from a function the environment holds.
      */
     private static final String SHELL = """
-            /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /bin/sh -c "$1" jclaw "$@" || exit %d
-            shift "$(($6 + $7 + 7))"
+            /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C "$@" || exit %d
+            shift "$3"
             exec "$@"
             """.formatted(EXIT_STATUS);
 
@@ -181,15 +183,16 @@ public final class LockedMountCheck {
         }
 
         private String word(boolean ofLock) {
-            return place + String.valueOf(ofLock && kind != 'h' ? Character.toUpperCase(kind) : kind)
-                    + (other && kind != 'h' ? "!" : "");
+            if (kind == 'h' || kind == 'o') return place + String.valueOf(kind);
+            return place + String.valueOf(ofLock ? Character.toUpperCase(kind) : kind) + (other ? "!" : "");
         }
     }
 
     /**
-     * The arguments that go between {@code bwrapArgv}, bwrap's own and no command, and the command: none where
-     * {@code lock} binds nothing there, so a command no lock is held against starts as before. {@code runtimeMounts} are
-     * those of its own that empty the host's runtime folders ({@link HarnessSandbox#linuxOwnRuntime}).
+     * The arguments that go between {@code bwrapArgv}, bwrap's own and no command, and the command. {@code runtimeMounts}
+     * are those of its own that empty the host's runtime folders ({@link HarnessSandbox#linuxOwnRuntime}).
+     *
+     * @throws SandboxUnavailableException where this host has no program for the check to run
      */
     public static List<String> ahead(List<String> bwrapArgv, ProgramLock lock, List<String> runtimeMounts) {
         var paths = pathsOf(lock);
@@ -200,19 +203,55 @@ public final class LockedMountCheck {
             var path = paths.get(m.path());
             return path != null && emptied.stream().noneMatch(e -> e.place() > m.place() && path.startsWith(e.path()));
         }).collect(Collectors.toCollection(LinkedHashSet::new));
-        if (ofLock.isEmpty()) return List.of();
         // A locked file can be a display cookie too, which the fence covers with /dev/null after the lock's own mount.
         var own = ofLock.stream().filter(m -> !m.other() && asked.stream().noneMatch(later -> later.replaces(m)))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        var host = tables(hostMounts());
         var ownFirst = Stream.concat(own.stream(), asked.stream().filter(m -> !own.contains(m))).toList();
-        var out = new ArrayList<>(List.of("/bin/sh", "-c", SHELL, "jclaw", CHECK, MOUNTS,
-                ownFirst.stream().map(m -> m.word(ofLock.contains(m))).collect(Collectors.joining(" ")),
-                own.stream().map(m -> identity(Objects.requireNonNull(paths.get(m.path())))).collect(Collectors.joining("\n")),
-                String.valueOf(own.size()), String.valueOf(ownFirst.size()), String.valueOf(host.size())));
-        for (var mount : ownFirst) out.add(mount.path());
-        out.addAll(host);
+        var ids = own.stream().map(m -> identity(Objects.requireNonNull(paths.get(m.path())))).collect(Collectors.joining(" "));
+        var words = ownFirst.stream().map(m -> m.word(ofLock.contains(m))).collect(Collectors.joining(" "));
+        var tables = tables(hostMounts());
+        var awk = new ArrayList<>(List.of(REFUSAL, "/proc/self/mountinfo", own.isEmpty() ? "" : program("stat"), ids, words,
+                String.valueOf(tables.size())));
+        awk.addAll(tables);
+        awk.addAll(ownFirst.stream().map(Asked::path).toList());
+        var out = new ArrayList<>(List.of("/bin/sh", "-c", SHELL, "jclaw", program("awk"), MOUNTS,
+                String.valueOf(awk.size() + 3)));
+        out.addAll(awk);
         return List.copyOf(out);
+    }
+
+    private static String program(String name) {
+        return program(name, List.of("/usr/bin", "/bin"),
+                Objects.requireNonNullElse(SubprocessEnv.filteredHostEnv().get("PATH"), ""));
+    }
+
+    /**
+     * Where {@code name} is: in one of the {@code system}'s folders or, on a host that keeps it in neither, as NixOS (not
+     * run there), in the first of {@code pathEnv} where JClaw's user, whom every agent's commands run as, could put
+     * nothing else in its place.
+     */
+    private static String program(String name, List<String> system, String pathEnv) {
+        var ofSystem = system.stream().flatMap(folder -> executable(name, folder));
+        var onPath = Stream.of(pathEnv.split(File.pathSeparator)).filter(folder -> folder.startsWith("/"))
+                .flatMap(folder -> executable(name, folder)).filter(LockedMountCheck::keptFromJclawsUser);
+        return Stream.concat(ofSystem, onPath).map(Path::toString).findFirst()
+                .orElseThrow(() -> new SandboxUnavailableException(("it has no %s in %s, nor on JClaw's PATH where JClaw's"
+                        + " user could not replace it").formatted(name, String.join(" or ", system))));
+    }
+
+    private static Stream<Path> executable(String name, String folder) {
+        try {
+            return Stream.of(HarnessSandbox.onJclawPath(name, folder));
+        } catch (SandboxUnavailableException _) {
+            return Stream.empty();
+        }
+    }
+
+    /** Whether JClaw's user can write neither {@code program}, by its name and where a link there leads, nor a folder above. */
+    private static boolean keptFromJclawsUser(Path program) {
+        return Stream.of(program, SandboxHiddenRoots.canonical(program))
+                .flatMap(p -> Stream.iterate(p, Objects::nonNull, Path::getParent))
+                .noneMatch(p -> HarnessSandbox.couldWrite(p, HarnessSandbox.uid()));
     }
 
     /** This process's own mounts; none where it cannot read them, and the check then starts nothing. */
@@ -247,17 +286,16 @@ public final class LockedMountCheck {
     private static final int TABLE_CHARS = 1 << 16;
 
     /**
-     * {@code mounts}, each character a byte, as arguments for {@code printf} to write out as lines; public so a test can
-     * pin it. In ASCII, since Java writes a character its own charset lacks as {@code ?}, and a JClaw started with no
-     * locale has only ASCII; and few, since bwrap takes no more than 9000 arguments.
+     * {@code mounts}, each character a byte, as arguments that hold a line each; public so a test can pin it. In ASCII,
+     * any other byte written as the kernel writes a space, since Java writes a character its own charset lacks as
+     * {@code ?}, and a JClaw started with no locale has only ASCII; and few, since bwrap takes no more than 9000 arguments.
      */
     public static List<String> tables(List<String> mounts) {
         var out = new ArrayList<String>();
         var table = new StringBuilder();
         for (var mount : mounts) {
             mount.chars().forEach(c -> {
-                if (c == '%') table.append("%%");
-                else if (c == '\\' || c < ' ' || c > '~') table.append("\\%03o".formatted(c));
+                if (c < ' ' || c > '~') table.append("\\%03o".formatted(c));
                 else table.append((char) c);
             });
             table.append('\n');
@@ -304,7 +342,8 @@ public final class LockedMountCheck {
             var flag = bwrapArgv.get(i);
             var kind = switch (flag) {
                 case "--ro-bind", "--ro-bind-try", "--remount-ro" -> 'r';
-                case "--bind", "--bind-try", "--dev-bind", "--dev-bind-try", "--dev", "--proc" -> 'w';
+                case "--bind", "--bind-try", "--dev-bind", "--dev-bind-try" -> 'w';
+                case "--dev", "--proc" -> 'o';
                 case "--tmpfs" -> 'h';
                 default -> ' ';
             };

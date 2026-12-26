@@ -748,7 +748,7 @@ class JclawEditSandboxTest extends UnitTest {
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/build",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/tmp",
                 "--tmpfs", "/nonexistent-jf339/srv/jclaw/frontend/.nuxt",
-                "claude-agent-acp"), argv);
+                "claude-agent-acp"), MountCheckFixture.withoutCheck(argv));
 
         var asRoot = HarnessSandbox.jclawEditLinuxArgv(List.of("x"), fence, List.of(), "/nonexistent-jf339/root", true,
                 List.of(), HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC);

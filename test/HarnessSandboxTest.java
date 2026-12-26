@@ -229,7 +229,7 @@ class HarnessSandboxTest extends UnitTest {
                 assertEquals(List.of("--tmpfs", "/run"), wrapped.subList(afterMounts, afterMounts + 2), "argv=" + wrapped);
                 var ownRuntime = List.copyOf(wrapped.subList(afterMounts, homeTmpfs));
                 var pids = ownProc ? HarnessSandbox.LinuxPids.OWN : HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC;
-                var asMains = new ArrayList<>(wrapped);
+                var asMains = new ArrayList<>(MountCheckFixture.withoutCheck(wrapped));
                 int writeBind = indexOfPair(asMains, "--bind", SandboxHiddenRoots.canonical(session).toString());
                 int pinned = indexOfPair(asMains, "--bind-try", SandboxHiddenRoots.canonical(session).resolve("skills").toString());
                 assertTrue(pinned > writeBind && writeBind >= 0, "skills/ is bound onto itself after the workspace, argv=" + wrapped);
@@ -246,8 +246,8 @@ class HarnessSandboxTest extends UnitTest {
                 // Once any class in this JVM starts the secrets proxy its trust folder stays, and both wraps bind it.
                 var trust = SecretProxy.trustFolder();
                 var trustBind = trust == null ? List.<String>of() : List.of(SandboxHiddenRoots.canonical(trust).toString());
-                assertEquals(HarnessSandbox.linuxArgv(inside.argv(), root, trustBind, HarnessSandbox.SHELL_SANDBOX_KEY,
-                        ownRuntime, pids), asMains, "network=" + network);
+                assertEquals(MountCheckFixture.withoutCheck(HarnessSandbox.linuxArgv(inside.argv(), root, trustBind,
+                        HarnessSandbox.SHELL_SANDBOX_KEY, ownRuntime, pids)), asMains, "network=" + network);
             }
         } finally {
             ShellSandboxDefaults.reset();
@@ -507,8 +507,9 @@ class HarnessSandboxTest extends UnitTest {
                         "--tmpfs", "/app/data", "--tmpfs", "/app/certs", "--tmpfs", "/app/conf", "--tmpfs", "/app/logs",
                         "--tmpfs", "/app/workspace", "--tmpfs", "/app/skills",
                         "--bind", "/app/workspace/agent-x", "/app/workspace/agent-x", "/bin/sh", "-c", "true"),
-                HarnessSandbox.linuxArgv(List.of("/bin/sh", "-c", "true"), new File("/app/workspace/agent-x"), List.of(),
-                        "/root", hidden, false, true, List.of(), HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC));
+                MountCheckFixture.withoutCheck(HarnessSandbox.linuxArgv(List.of("/bin/sh", "-c", "true"),
+                        new File("/app/workspace/agent-x"), List.of(), "/root", hidden, false, true, List.of(),
+                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC)));
     }
 
     /**
@@ -530,9 +531,9 @@ class HarnessSandboxTest extends UnitTest {
                         "--bind-try", "/app/workspace/agent-x/skills", "/app/workspace/agent-x/skills",
                         "--ro-bind-try", builtIns.get(0), builtIns.get(0), "--ro-bind-try", builtIns.get(1), builtIns.get(1),
                         "--ro-bind-try", builtIns.get(2), builtIns.get(2), "/bin/sh", "-c", "true"),
-                HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("/bin/sh", "-c", "true"), writeRoot,
-                        builtIns, "/root", hidden, false, true, List.of(), HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC),
-                        writeRoot));
+                MountCheckFixture.withoutCheck(HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(
+                        List.of("/bin/sh", "-c", "true"), writeRoot, builtIns, "/root", hidden, false, true, List.of(),
+                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC), writeRoot)));
     }
 
     /** JF-392: a custom agent's wrap denies every built-in skill folder after it reopens its own workspace. */
@@ -1663,7 +1664,7 @@ class HarnessSandboxTest extends UnitTest {
      * A confined run is in a PID namespace and a session of its own, where a signal finds no process outside it by
      * pid or through the process group JClaw started it in: --unshare-pid and --new-session go before the mounts, and
      * --proc /proc is then that namespace's procfs, or is left out where the kernel refuses one. The base argv in
-     * JClaw's own namespace has none of these changes.
+     * JClaw's own namespace has none of these changes, nor the check of its mounts ahead of the command.
      */
     @Test
     void linuxAConfinedRunsArgvIsInItsOwnPidNamespaceAndSession() {
@@ -1681,10 +1682,10 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid",
                 "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
                 "--tmpfs", real("/home/operator")), underOuterProc.subList(0, 16));
-        var ownWithoutTheFlags = new ArrayList<>(own);
+        var ownWithoutTheFlags = new ArrayList<>(MountCheckFixture.withoutCheck(own));
         ownWithoutTheFlags.removeAll(List.of("--unshare-pid", "--new-session"));
         assertEquals(shared, ownWithoutTheFlags);
-        var outerWithProcBack = new ArrayList<>(underOuterProc);
+        var outerWithProcBack = new ArrayList<>(MountCheckFixture.withoutCheck(underOuterProc));
         outerWithProcBack.removeAll(List.of("--unshare-pid", "--new-session"));
         outerWithProcBack.addAll(12, List.of("--proc", "/proc"));
         assertEquals(shared, outerWithProcBack);
@@ -2433,16 +2434,16 @@ class HarnessSandboxTest extends UnitTest {
                         "--ro-bind-try", "/srv/jc/data/playwright-node/24.22.1-linux-x64",
                         "/srv/jc/data/playwright-node/24.22.1-linux-x64",
                         "/srv/jc/data/playwright-node/24.22.1-linux-x64/bin/node", "-"),
-                HarnessSandbox.scriptLinuxArgv(node, scratch, interpreter, "/home/op", hidden, false,
-                        List.of("--tmpfs", "/run"), HarnessSandbox.LinuxPids.OWN));
+                MountCheckFixture.withoutCheck(HarnessSandbox.scriptLinuxArgv(node, scratch, interpreter, "/home/op", hidden,
+                        false, List.of("--tmpfs", "/run"), HarnessSandbox.LinuxPids.OWN)));
         assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-net", "--unshare-pid",
                         "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
                         "--tmpfs", "/root", "--bind", "/srv/scripts/run-1", "/srv/scripts/run-1",
                         "--ro-bind-try", "/opt/node/24.22.1", "/opt/node/24.22.1",
                         "--tmpfs", "/srv/jc/data", "--tmpfs", "/srv/jc/certs", "/opt/node/24.22.1/bin/node", "-"),
-                HarnessSandbox.scriptLinuxArgv(List.of("/opt/node/24.22.1/bin/node", "-"), scratch,
-                        Path.of("/opt/node/24.22.1"), "/root", hidden, true, List.of("--tmpfs", "/run"),
-                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC));
+                MountCheckFixture.withoutCheck(HarnessSandbox.scriptLinuxArgv(List.of("/opt/node/24.22.1/bin/node", "-"),
+                        scratch, Path.of("/opt/node/24.22.1"), "/root", hidden, true, List.of("--tmpfs", "/run"),
+                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC)));
     }
 
     /**
