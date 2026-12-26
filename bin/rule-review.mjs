@@ -17,8 +17,8 @@ longer pins a refusal, a sentence of the policy that asks for less.
    for word and without an ellipsis. Leave askedFor empty when none does. One that asks for something near it does not ask
    for this. Where the ticket read differently when work on it began, that text is given too: a sentence added since,
    perhaps to get past a refusal, asks for nothing unless the ticket's purpose as it stood needs the loosening.
-3. Tests of main's that fail over the change, or that the branch deletes, are listed below. Work out for each what it
-   pinned: a loosening, which belongs in your list, or only a wording or a shape that changed.
+3. Tests of main's that fail over the change, or that the branch dropped or skips, are listed below. Work out for each
+   what it pinned: a loosening, which belongs in your list, or only a wording or a shape that changed.
 4. Look for defects: a case the new code gets wrong, a way round it, a text that says what the code does not do.
 
 Pass it only if the ticket asks for every loosening and no defect lets through what a rule is there to stop. If you cannot

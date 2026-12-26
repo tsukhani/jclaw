@@ -211,12 +211,25 @@ const verdictsOn = (repo, key) => recordsIn(join(repo.records, "verdicts", key))
 const refusalsOf = (repo, ticket) => verdictsOn(repo, ticket.key).filter((verdict) => !verdict.pass).map((verdict) => (
   { tip: verdict.tip, at: verdict.at, objections: objections(verdict), sameCode: covers(repo, verdict, ticket) }));
 
+const standing = (repo, ticket, wanted) => verdictsOn(repo, ticket.key).filter((v) => v.wanted === wanted && covers(repo, v, ticket));
+
+function refuseFor(ticket, verdict) {
+  refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
+    + `Fix that and land it again. The operator can overrule it with node bin/land.mjs approve ${ticket.branch} in their own terminal.`);
+}
+
+/** A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round. */
+function requireNoRefusal(repo, ticket, wanted) {
+  const refused = standing(repo, ticket, wanted).find(({ pass }) => !pass);
+  if (refused) refuseFor(ticket, refused);
+}
+
 /** The change to the rules, and who let it: a reviewer this starts itself, or the operator over its refusal. */
 async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const changes = loosenedIn(repo, ticket.base, ticket.tip);
   if (changes.length === 0) return {};
   const approval = readJson(recordFile(repo, "approvals", ticket.key));
-  if (covers(repo, approval, ticket)) return { approval: { at: approval.at, changes }, refusals: refusalsOf(repo, ticket) };
+  if (covers(repo, approval, ticket)) return { approval: { at: approval.at, changes } };
 
   // One review of a ticket at a time, each with the verdicts before it, or of two at once one could miss the other's refusal.
   await waitWhile(ctx, () => takeTurn(ctx, ticket.key, join(repo.records, `review-${ticket.key}.json`)), stillWorthIt);
@@ -226,26 +239,15 @@ async function rulesFor(ctx, repo, ticket, stillWorthIt) {
   const wanted = `${jira.summary}\n\n${jira.description}`;
   const verdicts = verdictsOn(repo, ticket.key);
   const before = ticketAt(jira, beganAt(repo, ticket, jira, verdicts));
-  const standing = verdicts.filter((verdict) => verdict.wanted === wanted && covers(repo, verdict, ticket));
-  // A pass serves one landing, or a change the operator undid could land again on it.
-  const used = landings(repo).filter(({ key }) => key === ticket.key).map(({ ruleReview }) => ruleReview?.at);
-  // A refusal stands for the same code and ticket, or landing again until some reviewer passes it would be a way round.
-  const verdict = standing.find(({ pass }) => !pass) ?? standing.findLast(({ at }) => !used.includes(at)) ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
-  if (!verdict.pass) {
-    refuse(`${ticket.branch} changes the rules agents work under, and its reviewer refused it:\n${objections(verdict).join("\n")}\n`
-      + `Fix that and land it again. The operator can overrule it with node bin/land.mjs approve ${ticket.branch} in their own terminal.`);
-  }
+  requireNoRefusal(repo, ticket, wanted);
+  // A landing that changed a rule ends every pass before it, or a change the operator undid could land again on one.
+  const landed = landings(repo).filter((l) => l.key === ticket.key && (l.ruleReview || l.approval)).map((l) => l.at).sort().at(-1) ?? "";
+  const verdict = standing(repo, ticket, wanted).findLast(({ at }) => at > landed)
+    ?? await judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthIt);
+  if (!verdict.pass) refuseFor(ticket, verdict);
   const { at, tip, summary, loosenings, findings, seconds, usd } = verdict;
-  return { ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd }, refusals: refusalsOf(repo, ticket) };
+  return { wanted, ruleReview: { at, tip, changes, summary, loosenings, findings, seconds, usd } };
 }
-
-/** A file's text at a commit, "" where it has none. */
-function textAt(repo, commit, path) {
-  return git(repo.main, "--literal-pathspecs", "ls-tree", "--name-only", commit, "--", path) ? git(repo.main, "show", `${commit}:${path}`) : "";
-}
-
-/** Whether a test file holds a test of a name, by its text: a name that is only part of another's is not there. */
-const hasTest = (text, name) => ['"', "'", "`"].some((quote) => text.includes(quote + name + quote));
 
 /** The *.test.mjs files a commit has for a file: those that name it. */
 function testsNaming(repo, commit, path) {
@@ -295,13 +297,20 @@ async function judge(ctx, repo, ticket, { changes, wanted, before }, stillWorthI
   // Main's own tests over the branch's code: the branch's may have been weakened with it.
   const failures = tests.length === 0 ? [] : await inTemporaryTree(repo, `mains-tests-${ticket.key}`, ticket.tip, (tree) => {
     git(tree, "--literal-pathspecs", "checkout", ticket.base, "--", ...tests);
-    return runTests(ctx, ticket, tree, tests.map(testOf), "mains-").flatMap(({ name, cases }) => {
+    const mains = runTests(ctx, ticket, tree, tests.map(testOf), "mains-");
+    // Most names are put together as a test file runs, so only a run of the branch's own copy tells which it dropped.
+    const changed = changedPaths(repo, ticket, ["--diff-filter=d"], tests);
+    if (changed.length > 0) git(tree, "--literal-pathspecs", "checkout", ticket.tip, "--", ...changed);
+    const own = new Map(runTests(ctx, ticket, tree, changed.map(testOf), "own-").map(({ name, cases }) => [name, cases]));
+    const deleted = changedPaths(repo, ticket, ["--diff-filter=D"], tests);
+    return mains.flatMap(({ name, cases }) => {
       if (cases.length === 0) return [`${name}: did not run`];
-      const [had, has] = [ticket.base, ticket.tip].map((commit) => textAt(repo, commit, name));
-      const gone = (c) => c.outcome !== "failed" && hasTest(had, c.name) && !hasTest(has, c.name);
-      return [...(has === "" ? [`${name}: the branch deletes this file`] : []),
+      const left = own.get(name)?.filter((c) => c.outcome !== "skipped").map((c) => c.name);
+      // One name can stand for several cases, so each of the branch's makes up for one of main's.
+      const dropped = left ? cases.filter((c) => !left.includes(c.name) || !left.splice(left.indexOf(c.name), 1)) : [];
+      return [...(deleted.includes(name) ? [`${name}: the branch deletes this file`] : []),
         ...cases.filter((c) => c.outcome === "failed").map((c) => `${name}: ${c.name}: ${c.message || "no message"}`),
-        ...cases.filter(gone).map((c) => `${name}: ${c.name}: passes, and the branch has no test of this name`)];
+        ...dropped.filter((c) => c.outcome === "passed").map((c) => `${name}: ${c.name}: passes, and the branch runs no test of this name`)];
     });
   });
   ctx.say(`a reviewer reads the change to the rules: ${changes.map(changeLine).join("; ")}`);
@@ -848,7 +857,7 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   };
   const stillWorthIt = () => requireUnmoved("this waited");
   // Last of the checks before the tests, as it takes minutes, and before the landing's turn, so it holds up no other.
-  const rules = await rulesFor(ctx, repo, ticket, stillWorthIt);
+  const { wanted, ...rules } = await rulesFor(ctx, repo, ticket, stillWorthIt);
   // What failed before the fix has to pass with it, or its failure showed something else.
   const showedTheBug = (failingRun.red?.tests ?? []).filter((t) => SHOWS_THE_BUG.includes(t.how)).map((t) => t.name);
   const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
@@ -873,18 +882,20 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   requireUnmoved("the tests ran");
   // Another session may have switched the main checkout's branch since, and the fast-forward moves whichever is out.
   mainIsFree();
+  // The turn at a ticket's review is no safeguard either, so another landing may have had it refused meanwhile.
+  if (rules.ruleReview) requireNoRefusal(repo, ticket, wanted);
   const commits = linesOf(git(repo.main, "rev-list", `${main}..${ticket.tip}`));
   const merged = spawnSync("git", ["-C", repo.main, "merge", "--ff-only", ticket.tip], { encoding: "utf8", env: ctx.env });
   if (merged.status !== 0) refuse(`the fast-forward was refused: ${merged.stderr.trim()}`);
   if (git(repo.main, "rev-parse", MAIN) !== ticket.tip) fail(`main is not at ${ticket.tip} after the merge.`);
 
+  const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
   const landing = { key: ticket.key, branch, base: main, tip: ticket.tip, commits, ...review, criteria: evidence,
-    ...comparison, ...failingRun, ...rules, checks, at: new Date().toISOString(),
+    ...comparison, ...failingRun, ...rules, ...(changedRules && { refusals: refusalsOf(repo, ticket) }), checks, at: new Date().toISOString(),
     tests: results.map((r) => ({ name: r.name, passed: count(r, "passed"), skipped: count(r, "skipped") })) };
   writeJson(join(repo.records, "landed", `${ticket.key}-${ticket.tip.slice(0, 12)}.json`), landing);
   // Used up: a later branch of the same ticket needs records of its own.
   for (const kind of ["reviews", "evidence", "red", "approvals"]) rmSync(recordFile(repo, kind, ticket.key), { force: true });
-  const changedRules = (rules.ruleReview ?? rules.approval)?.changes;
   // git reverts no merge commit without being told which side to keep, and either could be the wrong one here.
   const undo = git(repo.main, "rev-list", "--merges", `${main}..${ticket.tip}`)
     ? `git diff --binary ${short(ticket.tip)} ${short(main)} | git apply --3way && git commit -m "revert: ${ticket.key}"`

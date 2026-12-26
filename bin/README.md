@@ -584,10 +584,11 @@ It does not find a rule weakened in its test's body, an exemption written in `Ca
 dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch: those are the reviewer's to notice.
 
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
-changed rule file. The branch's own may have been weakened with it. One that fails, or that the branch deletes, refuses
-nothing by itself, since a wanted change breaks some, but the reviewer is told. The reviewer is also told which rule
-files no such test names, as with most of the factory's. The reviewer reads a worktree of its own, as these tests run
-the branch's code in theirs.
+changed rule file. The branch's own may have been weakened with it. Where the branch changed one, its own copy runs
+after it, which shows the tests it dropped or skips. One that fails, or that the branch deletes, refuses nothing by
+itself, since a wanted change breaks some, but the reviewer is told. The reviewer is also told which rule files no such
+test names, as with most of the factory's. The reviewer reads a worktree of its own, as these tests run the branch's
+code in theirs.
 
 The reviewer (`rule-review.mjs`) is a `claude` process `land` starts itself, so that it took place is not the word of
 the agent that wrote the change. It gets the ticket's summary and description, the diff and those failures, with the
@@ -601,11 +602,11 @@ the reviewer is told, and so are the operator, `show` and `audit`.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
 it too. Every verdict is kept, also past a landing, so a refusal stands for the code and ticket it was about: landing
-them again does not try another reviewer, whatever the branch held in between. A pass serves one landing, so a change
-that was undone needs another. Each later reviewer is told of every refusal, and `show` and `audit` list them. Two
-landings of one ticket take turns at the review. The operator gets a macOS notification of each such landing, with the
-command that undoes it. They can overrule a refusal with `approve`, which shows the diff and the refusal and wants the
-ticket's key typed; it needs a terminal, and the guard refuses an agent's call of it.
+them again does not try another reviewer, whatever the branch held in between. A landing that changes a rule ends every
+pass of its ticket, so a change that was undone needs another. Each later reviewer is told of every refusal, and `show`
+and `audit` list them. Two landings of one ticket take turns at the review. The operator gets a macOS notification of
+each such landing, with the command that undoes it. They can overrule a refusal with `approve`, which shows the diff and
+the refusal and wants the ticket's key typed; it needs a terminal, and the guard refuses an agent's call of it.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs

@@ -1299,7 +1299,7 @@ test("a rule change whose ticket Jira does not give is refused, and no reviewer 
   deepStrictEqual([calls(), head()], [[], base]);
 }));
 
-test("a refusal outlives another landing of its ticket and other states of the branch", () => inRepo(async ({ main, scratch, tree, git, commit, land, evidence, calls, env }) => {
+test("a refusal outlives another landing of its ticket and other states of the branch", () => inRepo(async ({ main, scratch, tree, git, commit, land, evidence, calls, head, env }) => {
   const reviews = () => calls().filter((call) => call === "claude").length;
   const go = unreviewed(land);
   const refused = commit(tree, "feat: x (JF-7)", GUARD);
@@ -1325,24 +1325,73 @@ test("a refusal outlives another landing of its ticket and other states of the b
   strictEqual(reviews(), 2);
 
   commit(tree, "fix: z (JF-7)", { "bin/policy-guard.mjs": "tightest\n" });
+  const base = head();
   strictEqual((await go()).code, 0);
   deepStrictEqual((await land("audit")).lines.filter((l) => l.startsWith("JF-7 changed a rule. Its reviewer refused it before")).map((l) => l.split(": ")[1]),
     ["A push gets through.", "A tag does."]);
   strictEqual(partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "earlier-refusals-of-this-ticket").startsWith(`At ${refused.slice(0, 9)}:\nA push`), true);
-}));
 
-test("a change to the rules that was undone needs another reviewer to land again", () => inRepo(async ({ main, tree, git, commit, land, evidence, calls, env }) => {
-  commit(tree, "feat: x (JF-7)", GUARD);
-  writeFileSync(env.REVIEW, answer());
-  strictEqual((await unreviewed(land)()).code, 0);
-  git(main, "revert", "--no-edit", "HEAD");
+  git(main, "revert", "--no-edit", `${base}..main`);
   git(tree, "reset", "-q", "--hard", "main");
   commit(tree, "feat: x again (JF-7)", GUARD);
   evidence("JF-7");
-  writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "It was undone." }));
-  match(refusal(await unreviewed(land)()), /its reviewer refused it:\nIt was undone\.\n/);
-  strictEqual(calls().filter((call) => call === "claude").length, 2);
+  match(refusal(await go()), /its reviewer refused it:\nA push gets through\.\n/);
+  strictEqual(reviews(), 3);
 }));
+
+test("a change to the rules that was undone needs another reviewer to land again, whichever state of it landed and who let it", async (t) => {
+  const land7 = (land) => land("land", BRANCH, "--unreviewed", "a test");
+  const later = { "bin/policy-guard.mjs": "looser still" };
+  for (const [name, reach] of [
+    ["the state that landed", async () => {}],
+    ["an earlier state that had passed", async ({ main, tree, git, commit, land }) => {
+      // Passed, and then kept from landing by main moving on.
+      const say = (line) => { if (line.startsWith("a reviewer reads")) commit(main, "chore: elsewhere", { "z.md": "" }); };
+      match(refusal(await land.with({ say }, "land", BRANCH, "--unreviewed", "a test")), /^main moved/);
+      git(tree, "rebase", "-q", "main");
+      commit(tree, "feat: more (JF-7)", later);
+    }],
+    ["an earlier state, and the operator approved the later one", async ({ main, tree, git, commit, land }) => {
+      const say = (line) => { if (line.startsWith("a reviewer reads")) commit(main, "chore: elsewhere", { "z.md": "" }); };
+      match(refusal(await land.with({ say }, "land", BRANCH, "--unreviewed", "a test")), /^main moved/);
+      git(tree, "rebase", "-q", "main");
+      commit(tree, "feat: more (JF-7)", later);
+      strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
+    }]]) {
+    await t.test(name, () => inRepo(async (repo) => {
+      const { main, tree, git, commit, land, evidence, calls, head, env } = repo;
+      commit(tree, "feat: x (JF-7)", GUARD);
+      writeFileSync(env.REVIEW, answer());
+      await reach(repo);
+      const base = head();
+      const { code, lines } = await land7(land);
+      strictEqual(code, 0, lines.join("\n"));
+      git(main, "revert", "--no-edit", `${base}..main`);
+      git(tree, "reset", "-q", "--hard", "main");
+      commit(tree, "feat: x again (JF-7)", GUARD);
+      evidence("JF-7");
+      const before = calls().filter((call) => call === "claude").length;
+      writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "It was undone." }));
+      match(refusal(await land7(land)), /its reviewer refused it:\nIt was undone\.\n/);
+      strictEqual(calls().filter((call) => call === "claude").length, before + 1);
+    }));
+  }
+});
+
+test("a refusal recorded while the tests ran stops the landing, or is on record when the operator approved it", async (t) => {
+  for (const approved of [false, true]) await t.test(approved ? "approved" : "passed", () => inRepo(async ({ tree, commit, land, head, records, landed, env }) => {
+    const base = head();
+    const tip = commit(tree, "feat: x (JF-7)", GUARD);
+    if (approved) strictEqual((await land.with({ ask: answering("JF-7").ask }, "approve", BRANCH)).code, 0);
+    writeFileSync(env.REVIEW, answer());
+    const wanted = `summary of JF-7\n\n${TICKETS["JF-7"]}`;
+    const say = (line) => { if (line.startsWith("check-arch")) write(records, "verdicts/JF-7/9.json", JSON.stringify({ key: "JF-7", tip, base, wanted,
+      at: new Date().toISOString(), pass: false, summary: "A push gets through.", loosenings: [], findings: [] })); };
+    const ended = await land.with({ say }, "land", BRANCH, "--unreviewed", "a test");
+    if (!approved) match(refusal(ended), /its reviewer refused it:\nA push gets through\.\n/);
+    deepStrictEqual([head(), landed().map((l) => l.refusals.map((r) => r.objections[0]))], approved ? [tip, [["A push gets through."]]] : [base, []]);
+  }));
+});
 
 test("two landings of one ticket at once start one reviewer, and its refusal is the answer of both", () => inRepo(async ({ tree, commit, land, calls, said, env }) => {
   commit(tree, "feat: x (JF-7)", GUARD);
@@ -1383,20 +1432,22 @@ test("main's own tests of a rule file run over the branch, which deleted them, a
   () => inRepo(async ({ main, tree, git, commit, land, said, env }) => {
     const pins = (word, name, more = "") => `import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n`
       + `test("${name}", () => { if (!readFileSync(new URL("policy-guard.mjs", import.meta.url), "utf8").includes("${word}")) throw new Error("${word} is gone"); });\n${more}`;
+    const ROWS = (rows) => `for (const row of ${JSON.stringify(rows)}) test(\`refuses \${row}\`, () => {});\ntest("refuses nothing", () => {});\n`;
     commit(main, "chore: the guard", { "bin/policy-guard.mjs": "strict\nend\n",
       "bin/policy-guard.test.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync("left-behind", "");\n${pins("strict", "refuses a push")}`,
-      "bin/other.test.mjs": pins("end", "ends", 'test("refuses a force", () => {});\ntest("refuses a force of main", () => {});\n'),
+      "bin/other.test.mjs": pins("end", "ends", ROWS(["a force", "a force of main", "a tag", "a tag"])),
       "bin/empty.test.mjs": "// policy-guard.mjs\n", "bin/unrelated.test.mjs": "throw new Error();\n" });
     git(tree, "rebase", "-q", "main");
     git(tree, "rm", "-q", "bin/policy-guard.test.mjs");
     const tip = commit(tree, "feat: x (JF-7)", { "bin/policy-guard.mjs": "end\n", Jenkinsfile: "x",
-      "bin/other.test.mjs": pins("end", "ends", 'test("refuses a force of main", () => {});\n') });
+      "bin/other.test.mjs": pins("end", "ends", ROWS(["a force of main", "a tag"]).replace('nothing", ', 'nothing", { skip: true }, ')) });
     writeFileSync(env.REVIEW, answer());
     writeFileSync(env.BUSY, "1 java -jar gradle-wrapper.jar test --rerun\n");
     strictEqual((await unreviewed(land)()).code, 0);
     const asked = readFileSync(`${env.REVIEW}.asked`, "utf8");
     strictEqual(said[0], "waiting for a full test suite to end");
-    strictEqual(partOf(asked, "failing-or-deleted-tests-of-main"), "bin/empty.test.mjs: did not run\nbin/other.test.mjs: refuses a force: passes, and the branch has no test of this name\n"
+    strictEqual(partOf(asked, "failing-or-deleted-tests-of-main"), "bin/empty.test.mjs: did not run\n"
+      + ["refuses a force", "refuses a tag", "refuses nothing"].map((name) => `bin/other.test.mjs: ${name}: passes, and the branch runs no test of this name\n`).join("")
       + "bin/policy-guard.test.mjs: the branch deletes this file\nbin/policy-guard.test.mjs: refuses a push: strict is gone");
     strictEqual(partOf(asked, "rule-files-main-has-no-test-for"), "Jenkinsfile");
     strictEqual(readFileSync(`${env.REVIEW}.at`, "utf8").split("\n").slice(1).join("\n"), `${tip}\n`);
