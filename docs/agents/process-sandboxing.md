@@ -148,11 +148,12 @@ leaves nothing in that folder. A workspace written below a hidden folder works, 
 link too, and so does a link to a folder beside the workspace: a hidden folder that holds both, as the workspaces folder
 does for a custom agent, already held the workspace as written.
 
-`wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. One they
-still find was put there after the check, so they refuse it wherever it leads (`shell_workspace_replaced`, which says to
-send the command again: the next one is judged anew). Each resolves the folder once, and the binds, the reopened folder
-and the built-in skills' rules take that one path. A test that hands them a folder in macOS's temp folder resolves it
-first, since that folder lies behind a link. The check adds well under 1 ms to a command's start.
+`wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. A link
+one of them finds there as it resolves the folder was put there after the check, so it refuses the command wherever that
+link leads, nowhere included (`shell_workspace_replaced`, which says to send the command again: the next one is judged
+anew). Each resolves the folder once, and the binds, the reopened folder and the built-in skills' rules name that one
+path. A test that hands them a folder in macOS's temp folder resolves it first, since that folder lies behind a link.
+The check adds well under 1 ms to a command's start.
 `LinkedWorkspaceShellTest` holds the refusals that start no sandbox on any system, and runs the workspaces that work in
 the real sandbox on macOS and Linux.
 

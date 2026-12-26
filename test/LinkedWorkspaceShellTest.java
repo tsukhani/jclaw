@@ -345,7 +345,8 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         var refusal = ShellExecTool.class.getDeclaredMethod("sandboxRefusal", String.class, ShellExecTool.Confinement.class,
                 HarnessSandbox.SandboxUnavailableException.class);
         refusal.setAccessible(true);
-        for (var target : List.of(outside, Play.applicationPath.toPath(), holdingAKey(workspaces.resolve("shared")))) {
+        for (var target : List.of(outside, Play.applicationPath.toPath(), holdingAKey(workspaces.resolve("shared")),
+                workspaces.resolve("missing"))) {
             for (boolean keyed : List.of(false, true)) {
                 var link = linkWorkspace(custom, target);
                 var e = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> wrapped(keyed, link),
@@ -362,10 +363,10 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         }
     }
 
-    /** The folder a wrap judged is the one it opens, however often a link takes its place meanwhile. */
+    /** However often a link takes the workspace's place while the wrap runs. No shell starts: the arguments are read. */
     @Test
     @EnabledOnOs({OS.MAC, OS.LINUX})
-    void theFolderAShellOpensIsTheOneThatWasJudged() throws Exception {
+    void aWrapsArgumentsNeverNameTheFolderASwappedLinkLeadsTo() throws Exception {
         assumeWorkingSandbox();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         var behind = holdingAKey(WorkspaceFiles.mcpRunnerFilesRoot().resolve("vault"));

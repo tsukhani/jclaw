@@ -802,7 +802,8 @@ public final class HarnessSandbox {
      */
     private static Allowance followedWorkspace(File workspace) {
         var root = Allowance.writeRoot(workspace);
-        if (root.linked()) throw new WorkspaceReplacedException(workspace);
+        // A link that leads nowhere resolves to its own path, so linked() misses it.
+        if (root.linked() || Files.isSymbolicLink(workspace.toPath())) throw new WorkspaceReplacedException(workspace);
         return root;
     }
 
