@@ -748,8 +748,8 @@ test("a branch that still holds another ticket's commits does not land, reviewed
     await land("reviewed", BRANCH, "--by", "a reviewer");
     const expected = `${BRANCH} is stacked on JF-8: beneath its own commits it holds these, which main lacks:\n`
       + `${under.slice(0, 9)} feat: lower, part 2 (JF-8)\n${git(story, "rev-parse", `${under}^`).slice(0, 9)} feat: lower (JF-8)\n`
-      + "If any of them is JF-7's own work, name JF-7 in its subject first. Then, once JF-8 has landed, run git rebase --onto main "
-      + `${under.slice(0, 9)} in ${story}: it drops every commit listed here.`;
+      + "If any of them is JF-7's own work, name JF-7 in its subject and run land again. Otherwise, once JF-8 has landed, run "
+      + `git rebase --onto main ${under.slice(0, 9)} in ${story}: it drops every commit listed here.`;
     strictEqual(refusal(await land("land", BRANCH)), expected);
     strictEqual(refusal(await land("land", BRANCH, "--unreviewed", "a test")), expected);
     // The rule JF-8 changes is JF-8's to have approved.
@@ -774,14 +774,20 @@ test("a lower ticket amended before it landed leaves nothing of its first versio
     strictEqual(readFileSync(join(main, "n.txt"), "utf8"), "1\n2\n");
   }));
 
-test("a commit that names no ticket, beneath another ticket's, is listed among those the rebase drops",
+test("a commit that names no ticket, beneath another ticket's, is listed among those the rebase drops, and kept once it is named",
   () => inRepo(async ({ main, tree, git, commit, land }) => {
     const own = commit(tree, "chore: groundwork", { "own.txt": "" });
     const other = commit(tree, "feat: lower (JF-8)", { "n.txt": "" });
-    commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+    const top = commit(tree, "feat: x (JF-7)", { "m.txt": "" });
     git(main, "branch", LOWER, other);
     match(refusal(await land("land", BRANCH, "--unreviewed", "a test")), new RegExp(`which main lacks:\n${other.slice(0, 9)} feat: lower `
       + `\\(JF-8\\)\n${own.slice(0, 9)} chore: groundwork\nIf any of them is JF-7's own work, .* it drops every commit listed here\\.$`));
+
+    git(tree, "reset", "-q", "--hard", own);
+    git(tree, "commit", "-q", "--amend", "-m", "chore: groundwork (JF-7)");
+    git(tree, "cherry-pick", other, top);
+    strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+    strictEqual(existsSync(join(main, "own.txt")), true);
   }));
 
 test("a branch is not stacked on an empty one made from it", () => inRepo(async ({ main, scratch, tree, git, commit, land }) => {

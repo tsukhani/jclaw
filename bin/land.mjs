@@ -647,8 +647,8 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
     const { key, commit } = ticket.below;
     const beneath = linesOf(git(repo.main, "log", "--format=%H %s", `${MAIN}..${commit}`)).map((line) => line.replace(/^\w+/, short));
     refuse(`${branch} is stacked on ${key}: beneath its own commits it holds these, which main lacks:\n${beneath.join("\n")}\n`
-      + `If any of them is ${ticket.key}'s own work, name ${ticket.key} in its subject first. Then, once ${key} has landed, run git `
-      + `rebase --onto main ${short(commit)} in ${ticket.worktree}: it drops every commit listed here.`);
+      + `If any of them is ${ticket.key}'s own work, name ${ticket.key} in its subject and run land again. Otherwise, once ${key} has `
+      + `landed, run git rebase --onto main ${short(commit)} in ${ticket.worktree}: it drops every commit listed here.`);
   }
   const main = git(repo.main, "rev-parse", MAIN);
   if (ticket.base !== main) refuse(`${branch} is not rebased onto main: run git rebase main in ${ticket.worktree}.`);

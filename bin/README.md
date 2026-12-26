@@ -532,8 +532,9 @@ patch read as changed once the lower ticket had landed, wherever both had change
 A commit belongs to the ticket its subject names, and the branch is stacked on another's when that one's commits lie
 beneath all of its own and the ticket has a branch or a landing record. Another ticket's commits above or merged in
 among its own count as the branch's: its review covers them, and they land with it. Once the lower ticket has landed,
-`land` prints the `git rebase --onto main` that leaves its commits out, and lists each commit that rebase drops: one that
-is the branch's own work, such as a revert, has to name the branch's ticket in its subject first.
+`land` prints the `git rebase --onto main` that leaves its commits out, and lists each commit that rebase drops. If one
+is the branch's own work, such as a revert, name the branch's ticket in its subject and run `land` again: renaming gives
+the commits new hashes, so the command printed before would still drop it.
 
 **A review recorded again** over code the last one did not cover, such as a later fix, a resolved conflict or a lower
 ticket's commits taken over, keeps that last one: who, which commit and when. The landing's record, `show` and `audit`
