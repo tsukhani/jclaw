@@ -27,8 +27,7 @@ function ungated(text) {
   return names === undefined || /[^\s,"]/.test(names.replace(/"[^"]*"/g, "")) ? null : [...names.matchAll(/"([^"]+)"/g)].map(([, n]) => n);
 }
 // Set outright, or by one of Renovate's presets such as ":automergeMinor".
-const automerges = (text) => linesOf(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line))
-  .map((line) => line.trim());
+const automerges = (text) => linesOf(text).filter((line) => /automerge["']?\s*:\s*true|:automerge(?!Disabled)\w/i.test(line));
 const RULE_TESTS = /^test\/(?:ArchitectureTest|CapabilityRulesTest|\w+ConformanceTest)\.java$/;
 
 /** Where the parenthesis that opens `text` closes, past any in a string. */
@@ -57,13 +56,19 @@ function declared(text) {
   return kept?.[1] ?? kept?.[2] ?? "";
 }
 
-// By name, not by count, so a rule dropped beside one added still counts. A rule renamed counts as dropped.
-function namesAt(text, marks) {
+/** Each mark's line, then the name of what it stands on, a NUL between. */
+function marked(text, marks) {
   const code = linesOf(text).join("\n");
-  return [...code.matchAll(marks)].map(({ index }) => declared(code.slice(index)));
+  return [...code.matchAll(marks)].map(({ index }) => {
+    const end = code.indexOf("\n", index);
+    return `${code.slice(code.lastIndexOf("\n", index) + 1, end < 0 ? undefined : end)}\0${declared(code.slice(index))}`;
+  });
 }
-const ruleNames = (text) => namesAt(text, /^\s*@(?:Arch|Parameterized)?Test\b/gm);
-const disabledNames = (text) => namesAt(text, /@(?:Disabled|ArchIgnore)/g);
+const nameOf = (entry) => entry.slice(entry.indexOf("\0") + 1);
+// By name, not by count, so a rule dropped beside one added still counts. A rule renamed counts as dropped.
+const ruleNames = (text) => marked(text, /^\s*@(?:Arch|Parameterized)?Test\b/gm).map(nameOf);
+// By its line too, so another annotation, or another reason given, still counts as it did before names were read.
+const disabledNames = (text) => marked(text, /@(?:Disabled|ArchIgnore)/g);
 const policy = (text) => [/^## Policy\n[\s\S]*?(?=^## |(?![\s\S]))/m.exec(text)?.[0] ?? ""];
 
 // null when it is no JSON, so that one broken commit is listed and does not stop the audit.
@@ -90,7 +95,7 @@ const disabling = (name) => (name ? { why: `disables its rule ${name}`, item: na
 /** A rule test's two ways to lose a rule. */
 const ruleTest = (file, approval) => [
   { file, read: ruleNames, approval, loosens: (before, after) => added(after, before).map(ruleOf) },
-  { file, read: disabledNames, approval, loosens: (before, after) => added(before, after).map(disabling) },
+  { file, read: disabledNames, approval, loosens: (before, after) => added(before, after).map((entry) => disabling(nameOf(entry))) },
 ];
 
 /**
@@ -120,7 +125,8 @@ export const DATA_RULES = [
   ...ruleTest(/^test\/CapabilityRulesTest\.java$/, "item"),
   ...ruleTest(/^test\/(?:ArchitectureTest|\w+ConformanceTest)\.java$/),
   { file: /^renovate\.json5$/, read: automerges, approval: "item",
-    loosens: (before, after) => added(before, after).map((line) => ({ why: `turns automerge on, past every check a landing makes: ${line}`, item: line })) },
+    loosens: (before, after) => added(before, after).map((line) => line.trim())
+      .map((line) => ({ why: `turns automerge on, past every check a landing makes: ${line}`, item: line })) },
   { file: /^AGENTS\.md$/, read: policy, approval: "change",
     loosens: (before, after) => added(before, after).map(() => "changes the Policy section") },
 ];

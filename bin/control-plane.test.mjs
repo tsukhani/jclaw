@@ -181,6 +181,9 @@ test("a rule disabled counts by its name, and one enabled again does not", () =>
       strictEqual(whys(path, rule, `${other}\n${rule}`).includes("disables its rule rule"), true, other);
     }
   }
+  // A rule already disabled, given another reason or another annotation, counts as it did before rules were read by name.
+  deepStrictEqual(whys("test/WallClockConformanceTest.java", `@Disabled("a")\n${rule}`, `@Disabled("b")\n${rule}`), ["disables its rule rule"]);
+  deepStrictEqual(whys("test/WallClockConformanceTest.java", `@Disabled\n${rule}`, `@Disabled\n@ArchIgnore\n${rule}`), ["disables its rule rule"]);
   const other = "@Test\nvoid other() {}";
   // The same annotation line on another rule is another rule disabled.
   deepStrictEqual(whys("test/WallClockConformanceTest.java", `@Disabled\n${rule}\n${other}`, `${rule}\n@Disabled\n${other}`), ["disables its rule other"]);
@@ -213,7 +216,8 @@ test("Renovate: automerge turned on counts; turned off, or named in a comment, i
   const path = "renovate.json5";
   deepStrictEqual(between(path, "automerge: false,", "  automerge: true,"),
     [{ path, why: "turns automerge on, past every check a landing makes: automerge: true,", item: "automerge: true,", approval: "item" }]);
-  deepStrictEqual(whys(path, "automerge: true,", "    automerge: true,"), []);
+  // As before items were read: a line moved in or out counts again, its item the same.
+  deepStrictEqual(between(path, "automerge: true,", "    automerge: true,").map(({ item }) => item), ["automerge: true,"]);
   deepStrictEqual(whys(path, "", '"platformAutomerge": true').length, 1);
   deepStrictEqual(whys(path, 'extends: ["config:recommended"],', 'extends: ["config:recommended", ":automergeMinor"],').length, 1);
   deepStrictEqual(whys(path, "", 'extends: [":automergeDisabled"],'), []);
