@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -914,8 +915,8 @@ class LoosenedServerProgramsTest extends UnitTest {
      * env runs its program from the {@code PATH} the line sets, from {@code -P}'s on macOS, from execvp's default once the
      * line clears or unsets {@code PATH}, and from the folder {@code -C} names, as the kernel splits the line (measured
      * on macOS 27.2.1 and Linux 7.0.14). {@code -P}'s folders stand over a {@code PATH=} and {@code -i} (measured on macOS
-     * 27.3). A {@code PATH} built from a variable is not read exactly (JF-859). On Linux an assignment alone is one
-     * argument, which names no program.
+     * 27.3). A {@code PATH} built from a variable is not read exactly (JF-859), and its {@code $} is marked, told apart
+     * from an escaped one. On Linux an assignment alone is one argument, which names no program.
      */
     @Test
     void anEnvLineNamesWhereEnvLooksForItsProgram() {
@@ -923,8 +924,10 @@ class LoosenedServerProgramsTest extends UnitTest {
         for (var mac : List.of(true, false)) {
             var on = "mac=" + mac;
             assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + "-S PATH=/t node\n", mac), on);
-            assertEquals(new EnvLine("/usr/bin/env", "node", "/t:${PATH}", null, false),
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t:\0${PATH}", null, false),
                     envLine(env + "-S PATH=/t:${PATH} node\n", mac), on);
+            assertEquals(new EnvLine("/usr/bin/env", "node", "/t:${PATH}", null, true),
+                    envLine(env + "-S PATH=/t:\\${PATH} node\n", mac), on);
             assertEquals(new EnvLine("/usr/bin/env", "node", "/usr/bin:/bin", null, true), envLine(env + "-S -i node\n", mac), on);
             assertEquals(new EnvLine("/usr/bin/env", "node", "/t", null, true), envLine(env + "-S -i PATH=/t node\n", mac), on);
             assertEquals(new EnvLine("/usr/bin/env", "node", "/usr/bin:/bin", null, true),
@@ -963,6 +966,33 @@ class LoosenedServerProgramsTest extends UnitTest {
     }
 
     /**
+     * JF-1483: a {@code $PATH} a {@code #!} line single-quotes or escapes in env's {@code -S} string is a folder's name to
+     * every env; one env expands stands for the {@code PATH} it inherits.
+     */
+    @Test
+    void aShebangLinesPathVariableIsExpandedOnlyWhereEnvExpandsIt() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var own = root.resolve("own");
+        var ownNode = executable(own.resolve("node"), ELF);
+        var node = executable(root.resolve("tools/node"), ELF);
+        var script = root.resolve("srv/server");
+        var literally = List.of(missingFile(root.resolve("$PATH/node")), present(ownNode));
+        var cases = new LinkedHashMap<String, List<LockedPath>>();
+        cases.put("PATH='$PATH:" + own + "' node", literally);
+        cases.put("PATH=\\$PATH:" + own + " node", literally);
+        cases.put("PATH=${PATH}:" + own + " node", List.of(present(node)));
+
+        var expected = new LinkedHashMap<String, List<LockedPath>>();
+        var locked = new LinkedHashMap<String, List<LockedPath>>();
+        for (var line : cases.entrySet()) {
+            executable(script, "#!" + env + " -S " + line.getKey() + "\n");
+            expected.put(line.getKey(), concat(List.of(present(script), present(root.resolve("sys"))), line.getValue()));
+            locked.put(line.getKey(), lockedHere(lock(script.toString(), List.of(), Map.of("PATH", node.getParent().toString()))));
+        }
+        assertEquals(expected, locked);
+    }
+
+    /**
      * JF-859: {@code -P}'s folders find env's own program and nothing after it: what that program starts is looked up on
      * the {@code PATH} it inherits, the server's or the one the line sets, and never on a {@code PATH} {@code -i} cleared
      * (each measured on macOS 27.3, whose env alone has {@code -P}). So the interpreter its own env line names is locked
@@ -975,6 +1005,8 @@ class LoosenedServerProgramsTest extends UnitTest {
         var starter = executable(found.resolve("starter"), "#!" + env + " run\n");
         for (var name : List.of("npx", "uv", "node", "python3", "python", "run")) executable(found.resolve(name), ELF);
         var ahead = Files.createDirectories(root.resolve("ahead"));
+        var empty = Files.createDirectories(root.resolve("empty"));
+        var building = executable(found.resolve("building"), "#!" + env + " -S PATH=" + empty + ":${PATH} run\n");
         var node = executable(root.resolve("nodejs/bin/node"), ELF);
         var own = root.resolve("own");
         for (var folder : List.of(node.getParent(), own)) {
@@ -999,6 +1031,11 @@ class LoosenedServerProgramsTest extends UnitTest {
             locked.put(line, lockedHere(lock(script.toString(), List.of(), path)));
         }
         assertEquals(expected, locked);
+
+        executable(script, "#!" + env + " -S -P " + found + " building\n");
+        assertEquals(concat(List.of(present(script), present(root.resolve("sys")), present(building),
+                missingFile(empty.resolve("run"))), inherited), lockedHere(lock(script.toString(), List.of(), path)),
+                "a PATH the program's own line builds from the one it inherits");
 
         for (var runner : List.of("npx", "uv")) {
             executable(script, "#!" + env + " -S -P " + found + " " + runner + " run --script\n");
@@ -1369,6 +1406,203 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         assertEquals(List.of(List.of(present(itself)), List.of(present(python), present(root.resolve("tools/uv")),
                 missingFile(root.resolve("tools/python")))), locked);
+    }
+
+    /**
+     * JF-1483: a server whose own command is env has what env starts locked as the same words are where they are the
+     * command: the program with its name in each {@code PATH} folder ahead, the interpreter and the module a script's
+     * {@code #!} line names, npm's and uv's caches, settings and project files where env's assignments put them, and the
+     * Python a uv run names. It is so behind assignments, a {@code -S} string, a second env and env under another name.
+     */
+    @Test
+    void whatAServersOwnEnvStartsIsLockedAsTheSameWordsAreAsTheCommand() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        var genv = executable(root.resolve("sys/bin/genv"), ELF).toString();
+        for (var name : List.of("node", "npx", "uv", "uvx")) executable(root.resolve("tools").resolve(name), ELF);
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var server = Files.writeString(Files.createDirectories(root.resolve("srv")).resolve("server.js"), "").toString();
+        var script = executable(root.resolve("srv/run"), "#!" + env + " -S node --require " + server + "\n").toString();
+        var python = executable(root.resolve("py/bin/python3"), ELF).toString();
+        var cache = root.resolve("own-cache").toString();
+        var path = Map.of("PATH", ahead + ":" + root.resolve("tools"));
+        var npmCache = Map.of("PATH", path.get("PATH"), "npm_config_cache", cache);
+        var uvCache = Map.of("PATH", path.get("PATH"), "UV_CACHE_DIR", cache);
+        var cases = new LinkedHashMap<List<String>, ProgramLock>();
+        var node = commandLock(host(), path, "node", server);
+        cases.put(List.of(env, "node", server), node);
+        cases.put(List.of(env, "FOO=1", "node", server), node);
+        cases.put(List.of(env, "-S", "LANG=C node " + server), node);
+        cases.put(List.of(env, env, "node", server), node);
+        cases.put(List.of(genv, "node", server), node);
+        cases.put(List.of(env, "LANG=C", script), commandLock(host(), path, script));
+        cases.put(List.of(env, "npx", "-y", "pkg"), commandLock(host(), path, "npx", "-y", "pkg"));
+        cases.put(List.of(env, "npm_config_cache=" + cache, "npx", "-y", "pkg"),
+                commandLock(host(), npmCache, "npx", "-y", "pkg"));
+        cases.put(List.of(env, "uvx", "--python", python, "tool"),
+                commandLock(host(), path, "uvx", "--python", python, "tool"));
+        cases.put(List.of(env, "UV_CACHE_DIR=" + cache, "uv", "run", "--python", python, server),
+                commandLock(host(), uvCache, "uv", "run", "--python", python, server));
+
+        var expected = new LinkedHashMap<List<String>, Set<LockedPath>>();
+        var locked = new LinkedHashMap<List<String>, Set<LockedPath>>();
+        var caches = new LinkedHashMap<List<String>, Boolean>();
+        cases.forEach((words, command) -> {
+            var paths = new HashSet<>(command.locked());
+            paths.add(present(root.resolve("sys")));
+            expected.put(words, paths);
+            var lock = commandLock(host(), path, words.toArray(String[]::new));
+            locked.put(words, Set.copyOf(lock.locked()));
+            caches.put(words, lock.ownCaches());
+        });
+        assertEquals(expected, locked);
+        assertEquals(cases.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().ownCaches())),
+                caches, "the Main Agent's npx and uvx keep caches of their own beside one");
+        assertEquals(List.of(missingFile(ahead.resolve("node")), present(root.resolve("tools/node")),
+                present(Path.of(server))), lockedHere(node), "a control: the program, its name ahead and its script");
+    }
+
+    /**
+     * JF-1483: what a server's own env starts is looked up where env looks and nowhere else: on a {@code PATH=} it is
+     * given, in {@code -P}'s folders, on execvp's default past {@code -i} or {@code -u PATH}, from the folder {@code -C}
+     * names, and for an env under env on what the first leaves it. What that program starts in its turn is looked up on
+     * the {@code PATH} it inherits, which {@code -P} leaves as it is.
+     */
+    @Test
+    void whatAServersOwnEnvStartsIsLockedWhereEnvLooksForIt() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var node = executable(root.resolve("tools/node"), ELF);
+        var own = root.resolve("own");
+        var ownNode = executable(own.resolve("node"), ELF);
+        var starter = executable(own.resolve("starter"), "#!" + env + " node\n");
+        var app = root.resolve("app");
+        var tool = executable(app.resolve("sub/tool"), ELF);
+        var near = Files.writeString(app.resolve("near.js"), "");
+        var path = Map.of("PATH", ahead + ":" + node.getParent());
+        var onServersPath = List.of(missingFile(ahead.resolve("node")), present(node));
+        var cases = new LinkedHashMap<List<String>, List<LockedPath>>();
+        cases.put(List.of("PATH=" + own, "node"), List.of(present(ownNode)));
+        cases.put(List.of("-P", own.toString(), "node"), List.of(present(ownNode)));
+        cases.put(List.of("-i", "node"), List.of());
+        cases.put(List.of("-u", "PATH", "node"), List.of());
+        cases.put(List.of("-u", "HOME", "node"), onServersPath);
+        cases.put(List.of("-C", app.toString(), "sub/tool"), List.of(present(tool)));
+        cases.put(List.of("-C", "app", "node", "near.js"), concat(onServersPath, List.of(present(near))));
+        cases.put(List.of("-P", own.toString(), "starter"), concat(List.of(present(starter)), onServersPath));
+        cases.put(List.of("PATH=" + own, "starter"), List.of(present(starter), present(ownNode)));
+        cases.put(List.of("PATH=" + own, env, "node"), List.of(present(ownNode)));
+        cases.put(List.of("-P", own.toString(), env, "node"), onServersPath);
+        // No env expands a $ outside a -S string, nor one single-quoted or escaped there: it names a folder $PATH.
+        var literally = List.of(missingFile(root.resolve("$PATH/node")), present(ownNode));
+        var literallyBraced = List.of(missingFile(root.resolve("${PATH}/node")), present(ownNode));
+        cases.put(List.of("PATH=$PATH:" + own, "node"), literally);
+        cases.put(List.of("PATH=${PATH}:" + own, "node"), literallyBraced);
+        cases.put(List.of("-S", "PATH='$PATH:" + own + "' node"), literally);
+        cases.put(List.of("-S", "PATH=\\$PATH:" + own + " node"), literally);
+        cases.put(List.of("-S", "PATH=\\${PATH}:" + own + " node"), literallyBraced);
+        cases.put(List.of("-P", "$PATH:" + own, "node"), literally);
+        cases.put(List.of("PATH=$PATH:" + own, env, "node"), literally);
+        cases.put(List.of("PATH=$PATH:" + own, "starter"), concat(List.of(missingFile(root.resolve("$PATH/starter")), present(starter)),
+                literally));
+        cases.put(List.of("-S", "PATH=${PATH}:" + own + " node"), onServersPath);
+
+        var expected = new LinkedHashMap<List<String>, List<LockedPath>>();
+        var locked = new LinkedHashMap<List<String>, List<LockedPath>>();
+        cases.forEach((words, started) -> {
+            expected.put(words, concat(List.of(present(root.resolve("sys"))), started));
+            locked.put(words, lockedHere(lock(env, words, path)));
+        });
+        assertEquals(expected, locked);
+    }
+
+    /**
+     * JF-1483: JClaw's own {@code PATH}, which the JDK searches for the command of a server run unfenced, is not one env
+     * or a {@code #!} line searches for what it starts: those find it on the server's.
+     */
+    @Test
+    void whatAnUnfencedServersEnvStartsIsLookedUpOnTheServersPathAlone() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var script = executable(root.resolve("srv/run"), "#!" + env + " tool\n");
+        executable(root.resolve("server-path/bin/tool"), ELF);
+        executable(root.resolve("jclaw-path/bin/tool"), ELF);
+        var both = new Host(home, root.resolve("jclaw-path/bin").toString(), root);
+        var path = Map.of("PATH", root.resolve("server-path/bin").toString());
+        var tool = List.of(present(root.resolve("sys")), present(root.resolve("server-path")));
+
+        assertEquals(tool, LoosenedServerPrograms.lockFor(List.of(new Start(env.toString(), List.of("tool"), path, true)),
+                both).locked());
+        assertEquals(concat(List.of(present(script)), tool), LoosenedServerPrograms.lockFor(List.of(new Start(
+                script.toString(), List.of(), path, true)), both).locked());
+    }
+
+    /**
+     * JF-1483: a server's own env whose words are not read exactly keeps the lock on what they name as they stand, as a
+     * script's line does, for a server that starts from it already, though no save loosens one.
+     */
+    @Test
+    void whatAnUnreadEnvCommandsWordsNameIsLockedAsTheyStand() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        var node = executable(root.resolve("tools/node"), ELF);
+        var own = Files.createDirectories(root.resolve("own"));
+        var start = new Start(env, List.of("-S", "PATH=" + own + ":${PATH} node"),
+                Map.of("PATH", node.getParent().toString()), false);
+
+        assertTrue(LoosenedServerPrograms.startsACommandLine(start, host()), "a save that would loosen it is refused");
+        assertEquals(List.of(present(root.resolve("sys")), missingFile(own.resolve("node")), present(node)),
+                lockedHere(LoosenedServerPrograms.lockFor(List.of(start), host())));
+
+        var ownNode = executable(own.resolve("node"), ELF);
+        for (var words : List.of(List.of("-S", "A=${HOME}", "PATH=$PATH:" + own, "node"),
+                List.of("-S", "A=${HOME} PATH=\\$PATH:" + own + " node"))) {
+            assertEquals(List.of(present(root.resolve("sys")), missingFile(root.resolve("$PATH/node")), present(ownNode)),
+                    lockedHere(lock(env, words, start.env())), words + ": a $PATH beside a variable is still a name");
+        }
+
+        var tool = executable(root.resolve("${X}/sub/tool"), ELF);
+        assertEquals(List.of(present(root.resolve("sys")), present(tool)),
+                lockedHere(lock(env, List.of("-S", "-C ${X} sub/tool"), start.env())), "a folder as it is written");
+        assertTrue(lock(env, List.of("-S", "npm_config_cache=${X}/cache npx"), start.env()).covers(root.resolve("${X}/cache/_npx")),
+                "a setting as it is written");
+    }
+
+    /**
+     * JF-1483: a script's line whose env runs env again is refused at a save, and what the second env runs is locked for
+     * a server that starts from it already: on the {@code PATH} the line leaves it or its own words set.
+     */
+    @Test
+    void whatASecondEnvOnAShebangLineRunsIsLocked() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF);
+        var link = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("runner"), env);
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var run = executable(root.resolve("tools/run"), ELF);
+        var own = executable(root.resolve("own/run"), ELF);
+        var script = root.resolve("srv/server");
+        var start = new Start(script.toString(), List.of(), Map.of("PATH", ahead + ":" + run.getParent()), false);
+        var behind = List.of(missingFile(ahead.resolve("run")), present(run));
+        var linked = List.of(new LockedPath(link, Shape.LINK));
+        var cases = new LinkedHashMap<String, List<LockedPath>>();
+        cases.put(env + " run", behind);
+        cases.put(env + " -S run -u", behind);
+        cases.put(env + " " + env + " run", behind);
+        cases.put(env + " PATH=" + own.getParent() + " run", List.of(present(own)));
+        cases.put("PATH=" + own.getParent() + " " + env + " run", List.of(present(own)));
+        cases.put(link + " run", concat(linked, behind));
+
+        var expected = new LinkedHashMap<String, List<LockedPath>>();
+        var locked = new LinkedHashMap<String, List<LockedPath>>();
+        var unread = new LinkedHashMap<String, List<Path>>();
+        for (var line : cases.entrySet()) {
+            executable(script, "#!" + env + " -S " + line.getKey() + "\n");
+            expected.put(line.getKey(), concat(List.of(present(script), present(root.resolve("sys"))), line.getValue()));
+            locked.put(line.getKey(), lockedHere(LoosenedServerPrograms.lockFor(List.of(start), host())));
+            unread.put(line.getKey(), LoosenedServerPrograms.unreadScripts(start, host()));
+        }
+        assertEquals(expected, locked);
+        assertEquals(cases.keySet().stream().collect(Collectors.toMap(line -> line, _ -> List.of(script))), unread);
+
+        var inner = executable(root.resolve("tools/inner"), "#!" + env + " -S " + link + " run\n");
+        executable(script, "#!" + env + " inner\n");
+        assertEquals(List.of(inner), LoosenedServerPrograms.unreadScripts(start, host()), "the script whose line it is");
     }
 
     /** The interpreter a {@code #!} line names, then for env the program it runs: empty where there is no such line. */
@@ -1831,6 +2065,23 @@ class LoosenedServerProgramsTest extends UnitTest {
                 "its own cache is locked for every other process behind the fence");
     }
 
+    /** JF-1483: so does one whose own env starts npx, since env hands npx the cache JClaw names in its environment. */
+    @Test
+    void aFencedServerWhoseOwnEnvStartsNpxGetsRunnerFilesOfItsOwn() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        executable(root.resolve("n/bin/npx"), ELF);
+        var path = Map.of("PATH", root.resolve("n/bin").toString());
+        var fenced = new Start(env, List.of("npx", "-y", "a-mcp"), path, false);
+        var unfenced = new Start(env, List.of("npx", "-y", "b-mcp"), path, true);
+        var own = root.resolve("own");
+
+        var running = LoosenedServerPrograms.asTheyRun(List.of(new Loosened(7, fenced, Set.of("PATH")),
+                new Loosened(8, unfenced, Set.of("PATH"))), host(), own);
+
+        assertEquals(List.of(own.resolve("7/npm").toString(), unfenced), List.of(running.getFirst().env()
+                .getOrDefault("npm_config_cache", "the operator's"), running.get(1)));
+    }
+
     /** Where no other loosened server's start uses what its runner writes, a server keeps the operator's caches. */
     @Test
     void aFencedServerWhoseRunnerSharesNothingKeepsTheOperatorsCaches() throws IOException {
@@ -2191,6 +2442,103 @@ class LoosenedServerProgramsTest extends UnitTest {
         }
         executable(script, "#!" + env + " -S node --flag\n");
         assertNull(LoosenedServerPrograms.startRefusal("jf797", start, null, host(), here), "a line that runs no runner");
+    }
+
+    /**
+     * JF-1483: what a server's own env starts is held as the command itself is: a link to it a command could replace
+     * refuses the start until env is given the real path. A link env does not look through, on a {@code PATH} its own
+     * {@code PATH=} replaces or on JClaw's, refuses nothing.
+     */
+    @Test
+    void aLinkToWhatAServersOwnEnvStartsRefusesTheStartWhereEnvLooksThroughIt() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        var real = executable(root.resolve("opt/node/bin/node"), ELF);
+        var link = Files.createSymbolicLink(Files.createDirectories(root.resolve("links")).resolve("node"), real);
+        var other = executable(root.resolve("other/node"), ELF);
+        var linked = Map.of("PATH", link.getParent().toString());
+
+        var through = new Start(env, List.of("FOO=1", "node", "server.js"), linked, false);
+        assertEquals(linkRefusal(link + " leads to " + real), refusal(through, saved(through)));
+        for (var words : List.of(List.of(real.toString(), "server.js"), List.of("PATH=" + other.getParent(), "node"))) {
+            var start = new Start(env, words, linked, false);
+            assertNull(refusal(start, saved(start)), words.toString());
+        }
+        var unfenced = new Start(env, List.of("node"), Map.of("PATH", other.getParent().toString()), true);
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", unfenced, saved(unfenced),
+                new Host(home, link.getParent().toString(), root), _ -> true), "a link on JClaw's own PATH");
+    }
+
+    /**
+     * JF-1483: a Python virtual environment's {@code python} is a link, and run by its real path it finds none of the
+     * environment's packages (measured with Python 3.14.4 and 3.13.18 on Linux): the refusal names the copy to put in its
+     * place, with which the server starts. A program in the environment's own {@code bin} starts as it is, since the lock
+     * then holds the whole environment, unless its {@code python} goes on through a link outside, as one on uv's own
+     * Python does. A link that is not on the way to that {@code python} is refused as any other.
+     */
+    @Test
+    void aVirtualEnvironmentsLinkedPythonIsToldToBeReplacedByACopy() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        var real = executable(root.resolve("base/bin/python3"), ELF);
+        var venv = Files.createDirectories(root.resolve("venv"));
+        Files.writeString(venv.resolve("pyvenv.cfg"), "home = " + real.getParent() + "\n");
+        var python = Files.createSymbolicLink(Files.createDirectories(venv.resolve("bin")).resolve("python"), real);
+        var tool = executable(venv.resolve("bin/tool"), "#!" + python + "\n");
+        var byPath = new Start(python.toString(), List.of("server.py"), Map.of(), true);
+        var byEnv = new Start(env, List.of("PATH=" + python.getParent(), "python", "server.py"), Map.of(), true);
+        var byTool = new Start(tool.toString(), List.of(), Map.of(), true);
+        var copy = " For this Python virtual environment, put a copy of " + real + " in place of " + python + ": Python run by"
+                + " its real path does not find the environment's packages.";
+        var refused = linkRefusal(python + " leads to " + real) + copy;
+
+        assertEquals(List.of(refused, refused), List.of(String.valueOf(refusal(byPath, Map.of())),
+                String.valueOf(refusal(byEnv, Map.of()))));
+        assertNull(refusal(byTool, Map.of()), "a program in its bin");
+        var config = Files.createSymbolicLink(root.resolve("current.json"), Files.writeString(root.resolve("a.json"), ""));
+        assertEquals(linkRefusal(config + " leads to " + root.resolve("a.json")), refusal(new Start(tool.toString(),
+                List.of(config.toString()), Map.of(), true), Map.of()), "another link");
+
+        var base = Files.createSymbolicLink(root.resolve("python-3"), real.getParent().getParent());
+        Files.delete(python);
+        Files.createSymbolicLink(python, base.resolve("bin/python3"));
+        assertEquals(linkRefusal(base + " leads to " + root.resolve("base")) + copy, refusal(byTool, Map.of()));
+
+        Files.delete(python);
+        executable(python, ELF);
+        assertNull(refusal(byPath, Map.of()), "a copy in the link's place");
+        assertNull(refusal(byEnv, Map.of()), "a copy in the link's place, through env");
+        assertNull(refusal(byTool, Map.of()), "a copy in the link's place, for a program in its bin");
+    }
+
+    /**
+     * JF-1483: a server whose own env starts npm's or uv's runner is held to the project files its save recorded, as one
+     * whose command is that runner is, in the folder env's {@code -C} names.
+     */
+    @Test
+    void aServerWhoseOwnEnvStartsARunnerIsHeldToTheProjectFilesItsSaveRecorded() throws IOException {
+        var env = executable(root.resolve("sys/bin/env"), ELF).toString();
+        for (var name : List.of("node", "npx", "uv")) executable(root.resolve("tools").resolve(name), ELF);
+        var python = executable(root.resolve("py/python3"), ELF).toString();
+        var app = Files.createDirectories(root.resolve("app"));
+        var path = Map.of("PATH", root.resolve("tools").toString());
+        Predicate<Path> here = p -> p.startsWith(root);
+        var starts = new LinkedHashMap<Start, Path>();
+        starts.put(new Start(env, List.of("npx", "-y", "tsx"), path, true), root.resolve("package.json"));
+        starts.put(new Start(env, List.of("-C", app.toString(), "uv", "run", "--python", python, "x.py"), path, true),
+                app.resolve("pyproject.toml"));
+
+        for (var start : starts.entrySet()) {
+            var on = start.getKey().args().toString();
+            assertEquals(NO_RECORD + " Save the server again.",
+                    LoosenedServerPrograms.startRefusal("jf797", start.getKey(), null, host(), here), on);
+            var atSave = saved(start.getKey());
+            assertNull(refusal(start.getKey(), atSave), on + " once saved");
+
+            var made = Files.writeString(start.getValue(), "");
+            assertEquals(madeRefusal(made.toString(), "it"), refusal(start.getKey(), atSave), on);
+            assertNull(refusal(start.getKey(), saved(start.getKey())), on + " saved again");
+        }
+        var node = new Start(env, List.of("node", "server.js"), path, true);
+        assertNull(LoosenedServerPrograms.startRefusal("jf797", node, null, host(), here), "a program that is no runner");
     }
 
     /**

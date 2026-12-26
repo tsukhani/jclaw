@@ -516,6 +516,32 @@ class LoosenedServerProgramLockTest extends UnitTest {
     }
 
     /**
+     * JF-1483: the server's own command is env, which starts its program from the second {@code PATH} folder: the Main
+     * Agent's command can neither leave a program of that name in the first nor change the one env starts, and the server
+     * starts the operator's.
+     */
+    @Test
+    void theMainAgentsCommandCannotLeaveAProgramAheadOfTheOneALoosenedServersOwnEnvStarts() throws Exception {
+        assumeWorkingSandbox();
+        var ahead = Files.createDirectories(root.resolve("ahead"));
+        var tool = executable(root.resolve("tools/jf1483tool"));
+        var path = Map.of("PATH", ahead + ":" + tool.getParent() + ":/usr/bin:/bin");
+        for (var words : List.of(List.of("jf1483tool"), List.of("FOO=1", "jf1483tool"), List.of("-S", "env jf1483tool"))) {
+            var row = seed(Loosening.RUN_UNFENCED, "/usr/bin/env", words, path);
+
+            var planted = run("echo planted > " + ahead.resolve("jf1483tool"));
+            var changed = run("echo echo changed >> " + tool);
+
+            assertNotEquals(0, planted.get("exitCode").getAsInt(), words + ": " + planted);
+            assertNotEquals(0, changed.get("exitCode").getAsInt(), words + ": " + changed);
+            assertEquals("serving", started(startOf(row)), words.toString());
+            Tx.run(() -> {
+                McpServer.delete("id = ?1", row.id);
+            });
+        }
+    }
+
+    /**
      * JF-859: the server is a script whose {@code #!} line has its interpreter run another file first: the Main Agent's
      * command cannot change that file, which this host's kernel and env hand the interpreter, and the server starts it.
      */

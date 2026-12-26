@@ -940,9 +940,12 @@ env looks its program up on `-P`'s folders on macOS, else on a `PATH=` the line 
 `-i` or `-u PATH` leaves none, and from the folder `-C` names (measured with macOS 27.3's env and uutils 0.10.0's), so
 the program is locked there, not on the server's `PATH`. What that program starts in its turn, such as the interpreter
 its own `#!` line names, npm's node or uv's Python, is locked on the `PATH` env leaves it (`Run.inherited`), which `-P`
-does not change (measured on macOS 27.3). One reader, `EnvReader`, reads env's words on a `#!` line and in a server's
+does not change (measured on macOS 27.3). JClaw's own `PATH` finds the command of a server run unfenced and nothing that
+command starts, whose `PATH` is the server's. One reader, `EnvReader`, reads env's words on a `#!` line and in a server's
 own command, so `-S python3 -u`, `-Spython3`, `--split-string=python3` and a quoted or `\_`-parted string all name
-`python3` (JF-859). env is known by the file a link leads to and by its name: `env`, or the name a package gives it
+`python3` (JF-859). `Collector.follow` takes each env, on a line or as the server's command, to what it runs, an env
+under env too, so `env FOO=1 node server.js` locks what `node server.js` does and `env npx` what `npx` does, npm's files
+included (JF-1483); the refusals at a save below read the runs it collected, so they judge what the lock holds. env is known by the file a link leads to and by its name: `env`, or the name a package gives it
 beside a system env of another make, GNU's `genv` (Homebrew, MacPorts) or `gnuenv` (Ubuntu 26.04, the dev image's),
 uutils' `uu-env` (Homebrew, MacPorts, Arch) or `uenv` (Homebrew before 2026). A copy of env under any other name is not
 known as one. What the line runs is a `Run`, as the server's own command is: its words, then the script and the script's
@@ -1157,8 +1160,8 @@ uv run whose Python no absolute path names (below), as in `#!/usr/bin/env -S uv 
 A script's `#!` line read no better, or one that names no program or names `env` again, is refused at the same saves,
 naming the script, whether it is the server's command or an interpreter on the way
 (`LoosenedServerPrograms.shebangRefusal`, JF-859): the operator makes the program the server's command or writes the
-line without the variable. For a server that starts from such a line already, what its words name as they stand stays
-locked. The operator accepted as
+line without the variable. For a server that starts from such a line already, or from an env command of its own not read
+exactly, what the words name as they stand is locked, what a second env runs included. The operator accepted as
 open (2026-12-08), under their rule of gating only what is cheap to reach and escalates, the cases that each need their
 own server settings or a narrow moment: a shell given a command line, or uv started, by a program other than `env`,
 such as `npx -c`, `npm exec --call`, `uv run sh -c`, `uvx --from pkg bash -c`, `nice`, `nohup`, `timeout` or `busybox
@@ -1180,12 +1183,19 @@ accepted as open: a stdio server the operator has not loosened, started behind t
 foreground command still running, each of which holds the lock it started with, and a process started between the
 count and the save. A server loosened with a shell command line, as a uv run that leaves its Python to uv, or
 through a script whose `#!` line is refused, before these refusals keeps starting until a save loosens it or changes how
-it starts, also accepted. On Linux JF-797's refusals of a start still apply to it, and since JF-859 to what a script's
-`#!` line names, refused at a save or not. So a server loosened before then can stop at its next start: where a file the
-line names or its runner reads goes through a link a fenced process could repoint, such as a `current` folder or a
-linked `~/.npmrc`, until the real path is named or the link replaced, which no save does; and where the line runs npm's
-or uv's runner and the server has no record, or one that lacks a project file already there, until the operator saves
-it. A folder uv's `--directory` or
+it starts, also accepted. On Linux JF-797's refusals of a start still apply to it, to what a script's `#!` line names
+(JF-859) and to what an env the server's command is starts (JF-1483), refused at a save or not. So a server an earlier
+release loosened can stop at its next start: where the program env runs, a file the line names or one a runner reads
+goes through a link a fenced process could repoint, such as a venv's `bin/python`, Linuxbrew's `bin/node`, a `mise`
+shim, a `current` folder or a linked `~/.npmrc`, until the real path is named or the link replaced, which no save does.
+A venv's `python` needs the second, and its refusal names the copy to make: run by its real path it found none of the
+venv's packages, where a copy of that file in the link's place did, as did a venv made with `--copies` (measured on Linux
+with Python 3.14.4's venv and with uv 0.14.0's, on the system's Python and on uv's 3.13.18). A program in the venv's own
+`bin`, such as an installed server's, starts as it is, since the lock then holds the whole venv, unless the venv is on
+uv's own Python, which it reaches through a link in uv's data. It can stop too where env or the line runs npm's or uv's
+runner and the server has no record, or one that lacks a project
+file already there, until the operator saves it. An env in front changes nothing there: on made-up nvm, fnm, asdf, mise, Volta, Linuxbrew and pyenv layouts,
+and in the dev image's own system folders, a start was refused where the same words without it were, and nowhere else. A folder uv's `--directory` or
 `--project` or npm's `--prefix` names, or `UV_WORKING_DIRECTORY`, `UV_PROJECT` or npm's `-C` (which the options override,
 measured with uv 0.9.9 and npm 12.2.1), that is not there yet is locked whole as a missing folder (`namedFolders`); npx's
 `-C` and `--prefix` count only ahead of its package, since npx hands the package every word after it, where `npm exec`
