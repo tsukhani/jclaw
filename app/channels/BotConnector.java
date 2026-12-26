@@ -77,6 +77,8 @@ final class BotConnector<C> {
         final Bot bot;
         final BotOffline state;
         final int failures;
+        /** How many retries found no such binding on in the database; guarded by the runner's lock. */
+        int notSaved;
         boolean announced;
 
         Outage(Bot bot, BotOffline state, int failures, boolean announced) {
@@ -244,15 +246,16 @@ final class BotConnector<C> {
         }
     }
 
-    private static long waitMs(int failures) {
+    /** How long the {@code retry}th retry in a row waits, counted from 1. */
+    private static long waitMs(int retry) {
         long first = PlayConfig.intAtLeast(FIRST_WAIT_PROPERTY, 1, DEFAULT_FIRST_WAIT_MS);
-        return Math.min(first << Math.min(failures - 1, 20), LONGEST_WAIT_MS);
+        return Math.min(first << Math.min(retry - 1, 20), LONGEST_WAIT_MS);
     }
 
     private void retryLater(Outage outage) {
         // The scheduler's one thread serves every retry in JClaw, so the network call runs on a thread of its own.
         RetryScheduler.schedule(() -> VirtualThreads.startUnbound("bot-reconnect", () -> retry(outage)),
-                waitMs(outage.failures));
+                waitMs(outage.failures + outage.notSaved));
     }
 
     private void retry(Outage outage) {
@@ -261,7 +264,9 @@ final class BotConnector<C> {
         synchronized (lock) {
             if (outages.get(bot.bindingId()) != outage || EventLogger.isShuttingDown()) return;
             if (!isSaved(bot)) {
-                // Either a delete that never reconciled, or a save that did and has yet to commit: look again later.
+                // Either a save that has yet to commit, which a look or two later finds, or a delete that never
+                // reconciled, which is looked for until some later save: waiting longer each time keeps that cheap.
+                outage.notSaved++;
                 retryLater(outage);
                 return;
             }

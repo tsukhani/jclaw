@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import play.Play;
+import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
@@ -285,6 +287,46 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             EventLogger.clear();
         }
         assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
+    }
+
+    /** Its first wait outlasts the test's other calls, and its last one the test, so only a retry left standing could try. */
+    @Test
+    void aSaveThatFailsDuringAWaitLeavesOnlyItsOwnRetryStanding() {
+        firstWait(500);
+        seed("retry-one-chain", "839:tokOneChain", true);
+        failing(Map.of("839:tokOneChain", Integer.MAX_VALUE));
+        TelegramPollingRunner.reconcile();
+        TelegramPollingRunner.reconcile();
+        firstWait(300_000);
+        TelegramPollingRunner.reconcile();
+
+        // The two waits replaced would end 500 ms and 1 s after their failures.
+        AwaitFixture.await().during(1500, TimeUnit.MILLISECONDS).until(() -> tries("839:tokOneChain") == 3);
+    }
+
+    /** Deleting an agent reconciles nothing (JF-1287), so the row is looked for until some later save does. */
+    @Test
+    void aBindingDeletedWithoutAReconcileIsLookedForLessAndLessOften() {
+        firstWait(200);
+        var id = seed("retry-lookups", "840:tokLookups", true);
+        telegram.beforeRegister(token -> {
+            counted(token);
+            delete(id);
+            throw new IllegalStateException(RESET);
+        });
+        TelegramPollingRunner.reconcile();
+        var before = lookups();
+
+        // They come 200, 600 and 1400 ms after the failure, and the fourth would at 3 s.
+        AwaitFixture.await().during(2200, TimeUnit.MILLISECONDS).until(() -> tries("840:tokLookups") == 1);
+
+        assertEquals(3, lookups() - before);
+    }
+
+    /** How often a binding was looked for by its id: a row that is gone is a miss of the second-level cache each time. */
+    private static long lookups() {
+        return Tx.run(() -> JPA.em().getEntityManagerFactory()).unwrap(SessionFactory.class).getStatistics()
+                .getEntityStatistics(TelegramBinding.class.getName()).getCacheMissCount();
     }
 
     // ===== Races with a retry whose call to Telegram is under way =====
