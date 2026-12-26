@@ -14,8 +14,9 @@ import java.time.Instant;
  * One latency-segment sample (JCLAW-515). Powers the time-windowed Chat
  * Performance dashboard — per-segment p50/p90/p99/p999 percentiles filterable by
  * a 7d/30d/All window plus agent and channel — by storing one row per recorded
- * segment and re-aggregating into {@code HdrHistogram}s at read time (see
- * {@code utils.LatencyStats#aggregate}).
+ * segment; the dashboard reads ended hours from their {@link LatencyRollup}
+ * (JF-1520) and the rest from these rows, into {@code HdrHistogram}s at read time
+ * (see {@code utils.LatencyStats.Segments}).
  *
  * <p>The in-memory {@code utils.LatencyStats} histogram is unchanged: it still
  * feeds the live snapshot endpoint and the load-test harness. These rows are the

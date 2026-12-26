@@ -9,7 +9,9 @@ import services.LatencyMetricRecorder;
 import services.telemetry.TurnMetrics;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -102,13 +104,99 @@ public final class LatencyStats {
      * live aggregation produce an identical shape from one code path.
      */
     public static @NonNull JsonObject aggregate(@NonNull Map<String, ? extends Iterable<Long>> samplesBySegment) {
-        var root = new JsonObject();
+        var segments = new Segments();
         for (var e : samplesBySegment.entrySet()) {
-            var hist = new Histogram();
+            var hist = segments.histogram(e.getKey());
             for (long v : e.getValue()) hist.record(v);
-            root.add(e.getKey(), hist.toJson());
         }
-        return root;
+        return segments.toJson();
+    }
+
+    // Never recorded into: a value's bucket depends on the range and the precision alone.
+    private static final AtomicHistogram BUCKETING = new AtomicHistogram(HIGHEST_TRACKABLE_MS, NUMBER_OF_SIG_DIGITS);
+
+    /**
+     * Samples as an hourly rollup keeps them (JF-1520): the lowest value of each bucket they fall in, ascending, with
+     * {@code :count} when more than one fell in it, comma-separated, as in {@code 12,40:3,1500}.
+     */
+    public static @NonNull String buckets(@NonNull Iterable<Long> valuesMs) {
+        return buckets("", valuesMs);
+    }
+
+    /** {@code buckets} that {@link #buckets(Iterable)} wrote, with more samples added. */
+    public static @NonNull String buckets(@NonNull String buckets, @NonNull Iterable<Long> valuesMs) {
+        var counts = new TreeMap<Long, Long>();
+        forEachBucket(buckets, (value, count) -> counts.merge(value, count, Long::sum));
+        for (long v : valuesMs) counts.merge(BUCKETING.lowestEquivalentValue(clamp(v)), 1L, Long::sum);
+        var out = new StringBuilder();
+        for (var e : counts.entrySet()) {
+            if (!out.isEmpty()) out.append(',');
+            out.append(e.getKey());
+            if (e.getValue() > 1) out.append(':').append(e.getValue());
+        }
+        return out.toString();
+    }
+
+    private interface BucketSink {
+        void accept(long value, long count);
+    }
+
+    /** Each bucket {@link #buckets} wrote, read in place: no substring or boxed number is made for it. */
+    private static void forEachBucket(String buckets, BucketSink into) {
+        long value = 0;
+        long count = 0;
+        boolean counted = false;
+        for (int i = 0; i <= buckets.length(); i++) {
+            char c = i < buckets.length() ? buckets.charAt(i) : ',';
+            if (c == ',') {
+                if (i > 0) into.accept(value, counted ? count : 1);
+                value = 0;
+                count = 0;
+                counted = false;
+            } else if (c == ':') {
+                counted = true;
+            } else if (counted) {
+                count = count * 10 + (c - '0');
+            } else {
+                value = value * 10 + (c - '0');
+            }
+        }
+    }
+
+    private static long clamp(long valueMs) {
+        return Math.clamp(valueMs, 1, HIGHEST_TRACKABLE_MS);
+    }
+
+    /**
+     * A windowed answer in the {@code {segment: histogramJson}} shape {@link #aggregate} gives, built from raw samples
+     * and from hourly rollups alike (JF-1520). A rollup's buckets put each count in the bucket its samples were in, so
+     * the histogram holds the counts the samples would give, and every figure read from it, percentiles, min, max and
+     * the chart's buckets, is the one the raw samples give; its sum is the samples' sum.
+     */
+    public static final class Segments {
+        private final Map<String, Histogram> bySegment = new LinkedHashMap<>();
+
+        /** One raw sample. */
+        public void sample(@NonNull String segment, long valueMs) {
+            histogram(segment).record(valueMs);
+        }
+
+        /** One rollup row: the sum of its samples, and the buckets {@link #buckets} wrote for them. */
+        public void rollup(@NonNull String segment, long sumMs, @NonNull String buckets) {
+            var hist = histogram(segment);
+            hist.sumMs.addAndGet(sumMs);
+            forEachBucket(buckets, hist.hdr::recordValueWithCount);
+        }
+
+        public @NonNull JsonObject toJson() {
+            var root = new JsonObject();
+            bySegment.forEach((segment, hist) -> root.add(segment, hist.toJson()));
+            return root;
+        }
+
+        private Histogram histogram(String segment) {
+            return bySegment.computeIfAbsent(segment, _ -> new Histogram());
+        }
     }
 
     /**
@@ -170,8 +258,7 @@ public final class LatencyStats {
         // S6213: matches public LatencyStats.record API and HdrHistogram.recordValue verb.
         @SuppressWarnings("java:S6213")
         void record(long value) {
-            long clamped = Math.clamp(value, 1, HIGHEST_TRACKABLE_MS);
-            hdr.recordValue(clamped);
+            hdr.recordValue(clamp(value));
             sumMs.addAndGet(value);
         }
 

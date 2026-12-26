@@ -19,6 +19,7 @@ import play.mvc.results.Result;
 import services.CompressionMetrics;
 import services.ConfigService;
 import services.EventLogger;
+import services.LatencyRollups;
 import services.LatencyRowsCache;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
@@ -42,7 +43,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -245,7 +245,8 @@ public class ApiMetricsController extends Controller {
      * [...], "segments": {segment: histogramJson}}}. {@code channels} lists every channel
      * present in the window (ignoring the channel filter) so the dropdown can populate;
      * {@code segments} aggregates only the rows matching the channel filter — all channels
-     * when omitted, with percentiles recomputed from raw samples (not merged).
+     * when omitted. Whole hours come from {@link LatencyRollups}' hourly rollup, which gives the
+     * figures the raw samples would (JF-1520).
      */
     @Operation(summary = "Windowed latency percentiles by segment, filterable by agent and channel; an agent "
             + "other than main reads only its own turns")
@@ -260,41 +261,13 @@ public class ApiMetricsController extends Controller {
     }
 
     private static String latencyRowsBody(Instant since, @Nullable String agentId, @Nullable String channel) {
-
-        // One query: window + agent filter (NOT channel). Derive the channel list from
-        // all fetched rows so the dropdown populates; aggregate only the channel-matching
-        // subset so percentiles are recomputed from raw samples rather than merged.
-        //
-        // Scalar projection (mirrors cost() below): this is the highest-volume table
-        // over a 30-day default window, and only three columns are read per row, so
-        // select (channel, segment, latencyMs) directly instead of hydrating full
-        // LatencyMetric entities.
-        var jpql = new StringBuilder(
-                "SELECT m.channel, m.segment, m.latencyMs FROM LatencyMetric m WHERE m.createdAt >= ?1");
-        if (agentId != null) jpql.append(" AND m.agentId = ?2");
-        var query = JPA.em().createQuery(jpql.toString(), Object[].class);
-        query.setParameter(1, since);
-        if (agentId != null) query.setParameter(2, agentId);
-        var rows = query.getResultList();
-
-        var channels = new TreeSet<String>();
-        var bySegment = new LinkedHashMap<String, List<Long>>();
-        for (var r : rows) {
-            var rowChannel = (String) r[0];
-            var segment = (String) r[1];
-            var latencyMs = (Long) r[2];
-            if (rowChannel != null) channels.add(rowChannel);
-            // INP is not a stage of the chat chain, so it shows only when its channel is picked.
-            boolean included = channel == null ? !BROWSER_CHANNEL.equals(rowChannel) : channel.equals(rowChannel);
-            if (included) {
-                bySegment.computeIfAbsent(segment, _ -> new ArrayList<>()).add(latencyMs);
-            }
-        }
-
+        // INP is not a stage of the chat chain, so it shows only when its channel is picked.
+        var window = LatencyRollups.read(since, agentId,
+                rowChannel -> channel == null ? !BROWSER_CHANNEL.equals(rowChannel) : channel.equals(rowChannel));
         var resp = new JsonObject();
         resp.addProperty(KEY_SINCE, since.toString());
-        resp.add("channels", GSON.toJsonTree(channels));
-        resp.add("segments", LatencyStats.aggregate(bySegment));
+        resp.add("channels", GSON.toJsonTree(window.channels()));
+        resp.add("segments", window.segments());
         return resp.toString();
     }
 
@@ -376,7 +349,7 @@ public class ApiMetricsController extends Controller {
     @Operation(summary = "Clear persisted latency metric rows")
     @AgentAccess(value = OPERATOR_ONLY, reason = "discards the operator's persisted latency rows")
     public static void clearLatencyRows() {
-        LatencyMetric.deleteAll();
+        LatencyRollups.clear();
         LatencyRowsCache.clear();
         renderJSON(GSON.toJson(new StatusResponse(STATUS_RESET)));
     }

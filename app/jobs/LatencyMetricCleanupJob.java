@@ -4,7 +4,7 @@ import models.LatencyMetric;
 import play.jobs.Every;
 import play.jobs.OnApplicationStart;
 import services.EventLogger;
-import services.Tx;
+import services.LatencyRollups;
 import utils.AppClock;
 
 import java.time.temporal.ChronoUnit;
@@ -44,8 +44,9 @@ public class LatencyMetricCleanupJob extends PeriodicJob {
         var retentionDays = resolveRetentionDays();
         if (retentionDays == RETENTION_DISABLED) return;
 
-        var cutoff = AppClock.now().minus(retentionDays, ChronoUnit.DAYS);
-        int deleted = Tx.run(() -> LatencyMetric.delete("createdAt < ?1", cutoff));
+        // On an hour's start, so the samples and their hourly rollup keep the same hours (JF-1520).
+        var cutoff = AppClock.now().minus(retentionDays, ChronoUnit.DAYS).truncatedTo(ChronoUnit.HOURS);
+        int deleted = LatencyRollups.deleteBefore(cutoff);
         if (deleted > 0) {
             EventLogger.info(EVENT_CATEGORY, null, null,
                     "Deleted %d latency metric(s) older than %d day(s) (cutoff=%s)"

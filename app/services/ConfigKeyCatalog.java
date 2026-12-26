@@ -99,6 +99,7 @@ public final class ConfigKeyCatalog {
             javaRuntime.autoDownload
             jtokkit.safetyMultiplier.*
             latency.metrics.retentionDays
+            latency.metrics.rollupSeenId
             llm.breaker.consecutive-failures
             llm.breaker.failure-rate
             llm.breaker.first-chunk-seconds

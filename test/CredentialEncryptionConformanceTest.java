@@ -104,10 +104,13 @@ class CredentialEncryptionConformanceTest extends TransactionalUnitTest {
             BindingCredential.WHATSAPP_APP_SECRET, "appSecret",
             BindingCredential.WHATSAPP_VERIFY_TOKEN, "verifyToken");
 
-    /** Persistent attributes whose names read as credentials but hold none: a hash, a config key's name, a search key. */
+    /**
+     * Persistent attributes whose names read as credentials but hold none: a hash, a config key's name, a search key, a
+     * rollup's group key.
+     */
     private static final Set<String> NOT_CREDENTIALS = Set.of(
             "ApiToken.secretHash", "ChromeBridgeToken.secretHash", "CompressionRollup.rollupKey", "Config.key",
-            "Memory.retrievalKey");
+            "LatencyRollup.rollupKey", "Memory.retrievalKey");
 
     /** The Config keys that hold third-party credentials today. Only asked, never written: later classes read them. */
     private static final List<String> CREDENTIAL_KEYS = List.of(
