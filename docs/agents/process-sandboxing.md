@@ -137,6 +137,25 @@ and writing, while its own workspace is read, written and resolved by `pwd -P`. 
 with the install in the temp folder, `realpath` in its own workspace included. `main`'s fence keeps
 `SandboxHiddenRoots.current()` alone, a run `shell.sandbox` confines `confined()`.
 
+**A shell whose workspace a link leads to a folder hidden from it is refused (JF-1544).** Before it makes the command's
+output file, `ShellExecTool` asks `HarnessSandbox.refuseLinkedWorkspace`, which compares the workspace as
+`WorkspaceFiles.workspacePathAsNamed` names it, for a copy its root's, with the folder the command would open. A custom
+agent's command and the Main Agent's under `shell.sandbox` are refused with `shell_workspace_linked` where a link there
+leads into a hidden folder or a `DENY_READ_HOME` secret, or to a folder that holds one, as the workspaces folder itself
+does. The message names the link, where it leads and what to change, and the model gets it as the tool's result under the
+key too, where a sandbox that cannot start stays an abort. A command refused for a link that was there when it started
+leaves nothing in that folder. A workspace written below a hidden folder works, one in a home folder reached through a
+link too, and so does a link to a folder beside the workspace: a hidden folder that holds both, as the workspaces folder
+does for a custom agent, already held the workspace as written.
+
+`wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. One they
+still find was put there after the check, so they refuse it wherever it leads (`shell_workspace_replaced`, which says to
+send the command again: the next one is judged anew). Each resolves the folder once, and the binds, the reopened folder
+and the built-in skills' rules take that one path. A test that hands them a folder in macOS's temp folder resolves it
+first, since that folder lies behind a link. The check adds well under 1 ms to a command's start.
+`LinkedWorkspaceShellTest` holds the refusals that start no sandbox on any system, and runs the workspaces that work in
+the real sandbox on macOS and Linux.
+
 A custom agent's copies of the built-in skills (`utils.BuiltInSkills`: `skill-creator`, `jclaw-api` and
 `task-creator`) are read-only to its shell, as the file tool keeps them (JF-392). On macOS
 `customAgentMacosProfile` denies writes and hard links on each folder after the workspace reopen, and the unlink

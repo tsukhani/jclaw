@@ -108,7 +108,8 @@ import java.util.stream.Collectors;
  * Linux bwrap already hides it). With the network allowed it still reaches no local service through a socket
  * file outside its workspace and its own temp folder, such as a container runtime's control socket. Where no
  * sandbox can start, its command is refused with {@link ToolErrorTemplates#shellSandboxUnavailable} and nothing
- * runs.
+ * runs. Where its workspace is a link to a folder hidden from it, or to one that holds such a folder, the refusal is
+ * {@link ToolErrorTemplates#shellWorkspaceLinked}, as it is for {@code main} under {@code shell.sandbox}.
  *
  * <p>A signal from such a run reaches only the processes of that run: not the operator's, not JClaw, not
  * another agent's. Each run is a sandbox of its own, so it does not reach what an earlier run of the same
@@ -636,6 +637,11 @@ public class ShellExecTool implements ToolRegistry.Tool {
         var trustedOrigin = HarnessSandbox.nativeToolTrustedOrigin();
         var confinement = confinement(agent, trustedOrigin);
         try {
+            // Ahead of the output file, which would otherwise be made in the folder a refused command may not reach.
+            if (confinement != Confinement.FENCE) {
+                HarnessSandbox.refuseLinkedWorkspace(workspace.toFile(), WorkspaceFiles.workspacePathAsNamed(agent.name),
+                        confinement == Confinement.CUSTOM_AGENT);
+            }
             output = newOutputFile(workspace, ToolContext.conversationId());
             // CREATE_NEW never follows a link: this descriptor is the file just made, and the call
             // reads and empties it through the descriptor alone, never by path again.
@@ -729,13 +735,16 @@ public class ShellExecTool implements ToolRegistry.Tool {
     /**
      * A fenced or custom agent's run that cannot be confined is refused, told to retry where only a process the fence's
      * scan waits on holds it up, and which folder to change where a loosened server's cannot be protected; one under
-     * {@code shell.sandbox} keeps its abort.
+     * {@code shell.sandbox} keeps its abort. Any run whose workspace leads through a link to a folder hidden from it is
+     * told what to change, and one whose workspace a link replaced as it started to send the command again.
      */
     private static String sandboxRefusal(String command, Confinement confinement,
                                              HarnessSandbox.SandboxUnavailableException e) {
-        if (confinement == Confinement.KEY) throw e;
         var reason = String.valueOf(e.getMessage());
         return ToolErrorTemplates.render(switch (e) {
+            case HarnessSandbox.LinkedWorkspaceException _ -> ToolErrorTemplates.shellWorkspaceLinked(command, reason);
+            case HarnessSandbox.WorkspaceReplacedException _ -> ToolErrorTemplates.shellWorkspaceReplaced(command, reason);
+            case HarnessSandbox.SandboxUnavailableException _ when confinement == Confinement.KEY -> throw e;
             case HarnessSandbox.FenceHeldUpException _ -> ToolErrorTemplates.shellFenceHeldUp(command, reason);
             case HarnessSandbox.ProgramLockException _ -> ToolErrorTemplates.shellServerFilesUnprotected(command, reason);
             default -> ToolErrorTemplates.shellSandboxUnavailable(command, reason);

@@ -38,6 +38,8 @@ public final class ToolErrorTemplates {
     public static final String SHELL_FENCE_HELD_UP = "shell_fence_held_up";
     public static final String SHELL_SANDBOX_DISTURBED = "shell_sandbox_disturbed";
     public static final String SHELL_SERVER_FILES_UNPROTECTED = "shell_server_files_unprotected";
+    public static final String SHELL_WORKSPACE_LINKED = "shell_workspace_linked";
+    public static final String SHELL_WORKSPACE_REPLACED = "shell_workspace_replaced";
 
     public static final String FS_PATH_MISSING = "fs_path_missing";
     public static final String FS_PATH_REFUSED = "fs_path_refused";
@@ -165,6 +167,20 @@ public final class ToolErrorTemplates {
         return new ErrorTemplate(SHELL_SERVER_FILES_UNPROTECTED, "`%s` did not run: %s.".formatted(command, reason),
                 "JClaw refuses the command rather than run it where it could change what that server starts.",
                 "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
+    }
+
+    public static ErrorTemplate shellWorkspaceLinked(String command, String reason) {
+        return new ErrorTemplate(SHELL_WORKSPACE_LINKED, "`%s` did not run: %s.".formatted(command, reason),
+                "JClaw refuses every command of this agent while its workspace leads to a folder JClaw keeps from it, or to"
+                        + " one that holds such a folder.",
+                "Do not retry. Tell the operator what to change, as above: commands run again once it is done.");
+    }
+
+    public static ErrorTemplate shellWorkspaceReplaced(String command, String reason) {
+        return new ErrorTemplate(SHELL_WORKSPACE_REPLACED, "`%s` did not run: %s.".formatted(command, reason),
+                "Nothing is wrong with the command. Another program is changing the folder this agent works in, and JClaw"
+                        + " opens no folder it has not checked.",
+                "Send the same command again. If it keeps failing the same way, tell the operator.");
     }
 
     public static ErrorTemplate shellSandboxDisturbed(String command) {

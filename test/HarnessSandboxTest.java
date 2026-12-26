@@ -747,7 +747,9 @@ class HarnessSandboxTest extends UnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void macKeyConfinedRunsEndWithTheSocketSignalAndOwnAttachDeniesAndACustomAgentsKeepsItsOwn() throws Exception {
-        var temp = HarnessSandbox.customAgentTempDir(session.toFile());
+        // A shell's wrap takes a workspace with its links followed, and macOS's temp folder lies behind one.
+        var workspace = session.toRealPath().toFile();
+        var temp = HarnessSandbox.customAgentTempDir(workspace);
         var socket = session.resolve("agent.sock");
         var made = new ArrayList<String>();
         ShellSandboxDefaults.reset();
@@ -762,7 +764,7 @@ class HarnessSandboxTest extends UnitTest {
             allowances.add(socket.toString());
             var harnessArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), allowances,
                     HarnessSandbox.ACP_SANDBOX_KEY, false);
-            var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), session.toFile(), Map.of());
+            var custom = HarnessSandbox.wrapCustomAgentShell(List.of("true"), workspace, Map.of());
             ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
             var deniedArgv = HarnessSandbox.wrap(List.of("true"), session.toFile(), List.of(socket.toString()),
                     HarnessSandbox.SHELL_SANDBOX_KEY, false);
@@ -840,8 +842,7 @@ class HarnessSandboxTest extends UnitTest {
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
-                    """.formatted(home, session.toFile().getAbsolutePath(), temp.toRealPath(),
-                    SandboxHiddenRoots.canonical(session)) + trustRule),
+                    """.formatted(home, workspace, temp.toRealPath(), workspace) + trustRule),
                     customProfile);
         } finally {
             Files.deleteIfExists(socket);
@@ -1342,12 +1343,13 @@ class HarnessSandboxTest extends UnitTest {
      */
     @Test
     @EnabledOnOs(OS.MAC)
-    void macKeyConfinedShellStartsWithTheCommandsWholeEnvironment() {
+    void macKeyConfinedShellStartsWithTheCommandsWholeEnvironment() throws Exception {
         ShellSandboxDefaults.reset();
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         try {
             var environment = Map.of("PATH", "/usr/bin:/bin", "DYLD_INSERT_LIBRARIES", "/w/jf707.dylib");
-            var confined = HarnessSandbox.wrapKeyConfinedShell(List.of("true"), session.toFile(), false, environment);
+            var confined = HarnessSandbox.wrapKeyConfinedShell(List.of("true"), session.toRealPath().toFile(), false,
+                    environment);
             var argv = confined.argv();
             assertEquals(List.of("sandbox-exec", "true"), List.of(argv.getFirst(), argv.getLast()), "argv=" + argv);
             assertFalse(argv.contains("DYLD_INSERT_LIBRARIES=/w/jf707.dylib"), "argv=" + argv);

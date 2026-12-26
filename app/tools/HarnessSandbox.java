@@ -657,6 +657,12 @@ public final class HarnessSandbox {
             if (linked == null) linked = resolved.linkedStateRejection(root, hidden);
             if (linked != null) throw new SandboxUnavailableException(linked);
         }
+        return inPlatformSandbox(argv, root, resolved, configKey, programs);
+    }
+
+    /** {@code argv} in this platform's sandbox, with {@code root} as it was resolved for the check that let it start. */
+    private static List<String> inPlatformSandbox(List<String> argv, Allowance root, Allowances resolved, String configKey,
+                                                  ProgramLock programs) {
         var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (os.contains("mac") || os.contains("darwin")) {
             requireBinary(SANDBOX_EXEC, configKey);
@@ -682,8 +688,10 @@ public final class HarnessSandbox {
      * {@link #linuxOwnRuntime runtime folders of its own} and in a
      * {@link LinuxPids PID namespace and session of its own}.
      *
+     * @param writeRoot   the agent's workspace with every link on the way to it followed
      * @param environment the command's whole environment, which on Linux bwrap gets only in part
      *                    ({@link #withStartVariablesInside})
+     * @throws WorkspaceReplacedException where a link has taken the place of {@code writeRoot}
      * @throws SandboxUnavailableException with the bare reason when no sandbox can start here
      */
     public static ConfinedShell wrapCustomAgentShell(List<String> argv, File writeRoot, Map<String, String> environment) {
@@ -706,21 +714,21 @@ public final class HarnessSandbox {
         var extraReads = extraHomeReads(home);
         var pathEnv = SubprocessEnv.filteredHostEnv().get("PATH");
         var hidden = customAgentHiddenRoots();
+        var root = followedWorkspace(writeRoot);
         if (ready.mechanism().equals(BWRAP)) {
             var readOnly = new ArrayList<>(extraReads);
-            readOnly.addAll(builtInSkillFolders(writeRoot));
+            readOnly.addAll(builtInSkillFolders(root.real()));
             var allowances = Allowances.of(readOnly, home).withTrustFolder();
             var present = linuxHiddenRoots(ownSecretFolders(), hidden);
-            var root = Allowance.writeRoot(writeRoot);
             makeMissingPinnedFolders(confinedLinuxLock(programs, root, allowances, present));
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
             return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), root,
                     allowances, present, deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT,
-                    linuxOwnRuntimeHere(pathEnv), confinedRunPids(), programs), writeRoot)), inside.environment());
+                    linuxOwnRuntimeHere(pathEnv), confinedRunPids(), programs), root.real())), inside.environment());
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
-        var profile = customAgentMacosProfile(writeRoot, home, hidden, deniesNetwork(SHELL_SANDBOX_KEY),
+        var profile = customAgentMacosProfile(root, home, hidden, deniesNetwork(SHELL_SANDBOX_KEY),
                 homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp), programs);
         var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
         out.addAll(argv);
@@ -736,8 +744,11 @@ public final class HarnessSandbox {
      * variables set inside: {@code sandbox-exec} is a platform binary, into which dyld loads no {@code DYLD_} library
      * (measured on macOS 27.2.1, JF-707).
      *
+     * @param writeRoot   the agent's workspace with every link on the way to it followed
      * @param environment the command's whole environment, which on Linux bwrap gets only in part
      *                    ({@link #withStartVariablesInside})
+     * @throws WorkspaceReplacedException when the key confines this run and a link has taken the place of
+     *                                    {@code writeRoot}
      * @throws SandboxUnavailableException when the key confines this run and no sandbox can start here
      */
     public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
@@ -751,11 +762,48 @@ public final class HarnessSandbox {
      */
     public static ConfinedShell wrapKeyConfinedShell(List<String> argv, File writeRoot, boolean trustedOrigin,
                                                      Map<String, String> environment, ProgramLock programs) {
-        var inside = appliesTo(SHELL_SANDBOX_KEY, trustedOrigin) && onLinux()
-                ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
+        if (!appliesTo(SHELL_SANDBOX_KEY, trustedOrigin)) return new ConfinedShell(argv, Map.copyOf(environment));
+        var root = followedWorkspace(writeRoot);
+        var inside = onLinux() ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
                 : new FencedStart(argv, Map.copyOf(environment));
-        return new ConfinedShell(wrap(inside.argv(), writeRoot, List.of(), SHELL_SANDBOX_KEY, trustedOrigin, programs),
+        var resolved = Allowances.of(List.of(), System.getProperty("user.home", ""));
+        return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY, programs),
                 inside.environment());
+    }
+
+    /**
+     * Refuses an agent's shell where a link at {@code named}, its workspace, leads into a folder hidden from it, or to one
+     * that holds such a folder. {@code workspace} is that path with the link followed, as the wraps are given it.
+     *
+     * @throws LinkedWorkspaceException naming the link, where it leads and what to change
+     */
+    public static void refuseLinkedWorkspace(File workspace, Path named, boolean customAgent) {
+        var home = System.getProperty("user.home", "");
+        var root = Allowance.writeRoot(workspace, named, home);
+        // Resolving the hidden folders costs most of the check, and hardly any workspace is a link.
+        if (!root.linked()) return;
+        var hidden = customAgent ? customAgentHiddenRoots() : SandboxHiddenRoots.confined();
+        var allowances = Allowances.of(List.of(), home);
+        var entered = allowances.hiddenFolderEntered(root, named, hidden);
+        if (entered != null) {
+            throw new LinkedWorkspaceException(("%s, the agent's workspace, leads through a link into %s, which its shell"
+                    + " may not read").formatted(named, entered));
+        }
+        var held = allowances.hiddenFolderHeld(root, hidden);
+        if (held != null) {
+            throw new LinkedWorkspaceException(("%s, the agent's workspace, leads through a link to %s, and its shell may"
+                    + " not read %s in it").formatted(named, root.real(), held));
+        }
+    }
+
+    /**
+     * {@code workspace} as the folder a shell opens. Its caller followed every link on the way there and had the result
+     * judged, so a link found now was put there since and leads wherever that program chose: none is followed.
+     */
+    private static Allowance followedWorkspace(File workspace) {
+        var root = Allowance.writeRoot(workspace);
+        if (root.linked()) throw new WorkspaceReplacedException(workspace);
+        return root;
     }
 
     /**
@@ -3657,12 +3705,19 @@ public final class HarnessSandbox {
      */
     public static String customAgentMacosProfile(File writeRoot, String home, List<Path> hidden, boolean denyNetwork,
                                                  List<String> homeReads, String ownTemp, ProgramLock programs) {
+        return customAgentMacosProfile(Allowance.writeRoot(writeRoot), home, hidden, denyNetwork, homeReads, ownTemp,
+                programs);
+    }
+
+    private static String customAgentMacosProfile(Allowance writeRoot, String home, List<Path> hidden, boolean denyNetwork,
+                                                  List<String> homeReads, String ownTemp, ProgramLock programs) {
         var sockets = denyNetwork ? "" : MAC_DENY_UNIX_SOCKETS
-                + socketAllow("subpath", writeRoot.getAbsolutePath())
+                + socketAllow("subpath", writeRoot.written())
                 + socketAllow("subpath", ownTemp)
                 + socketAllow("path-literal", MAC_MDNS_SOCKET);
-        return macosProfile(writeRoot, List.of(), home, hidden, denyNetwork, homeReads)
-                + sockets + sharedTempStaysInPlace(writeRoot.getAbsolutePath(), ownTemp) + builtInSkillsReadOnly(writeRoot)
+        return macosProfile(writeRoot, Allowances.of(List.of(), home), hidden, denyNetwork, homeReads)
+                + sockets + sharedTempStaysInPlace(writeRoot.written(), ownTemp)
+                + builtInSkillsReadOnly(writeRoot.real())
                 + macProgramLock(programs)
                 + MAC_DENY_SCREEN_FOLDERS + MAC_DENY_LAUNCH_SERVICES + MAC_DENY_SIGNALS_OUTSIDE + MAC_DENY_JVM_ATTACH;
     }
@@ -3673,7 +3728,12 @@ public final class HarnessSandbox {
      * the write root's.
      */
     public static List<String> builtInSkillFolders(File writeRoot) {
-        var skills = SandboxHiddenRoots.canonical(writeRoot.toPath()).resolve("skills");
+        return builtInSkillFolders(SandboxHiddenRoots.canonical(writeRoot.toPath()));
+    }
+
+    /** {@link #builtInSkillFolders(File)} in a write root already resolved, so a link put there since names no other. */
+    private static List<String> builtInSkillFolders(Path root) {
+        var skills = root.resolve("skills");
         return BuiltInSkills.NAMES.stream().map(name -> skills.resolve(name).toString()).toList();
     }
 
@@ -3685,8 +3745,13 @@ public final class HarnessSandbox {
      * folder of the run's own the next time (measured in the container image).
      */
     public static List<String> pinSkillsFolder(List<String> bwrapArgv, File writeRoot) {
-        var skills = SandboxHiddenRoots.canonical(writeRoot.toPath()).resolve("skills").toString();
-        var first = builtInSkillFolders(writeRoot).getFirst();
+        return pinSkillsFolder(bwrapArgv, SandboxHiddenRoots.canonical(writeRoot.toPath()));
+    }
+
+    /** {@link #pinSkillsFolder(List, File)} in a write root already resolved: this bind is writable. */
+    private static List<String> pinSkillsFolder(List<String> bwrapArgv, Path root) {
+        var skills = root.resolve("skills").toString();
+        var first = builtInSkillFolders(root).getFirst();
         for (int i = 0; i + 1 < bwrapArgv.size(); i++) {
             var flag = bwrapArgv.get(i);
             var path = bwrapArgv.get(i + 1);
@@ -3706,10 +3771,9 @@ public final class HarnessSandbox {
      * writes the same file, and neither {@code skills/} nor the write root may be renamed or removed, which would carry
      * a built-in folder out from under its rule.
      */
-    private static String builtInSkillsReadOnly(File writeRoot) {
-        var root = SandboxHiddenRoots.canonical(writeRoot.toPath());
+    private static String builtInSkillsReadOnly(Path root) {
         var sb = new StringBuilder();
-        for (var folder : builtInSkillFolders(writeRoot)) {
+        for (var folder : builtInSkillFolders(root)) {
             sb.append(rule("deny", "file-write* file-link", folder));
         }
         for (var dir : List.of(root.resolve("skills"), root)) {
@@ -4196,6 +4260,27 @@ public final class HarnessSandbox {
             }
             return null;
         }
+
+        /**
+         * The hidden folder a link at {@code named}, an agent's workspace, leads {@code workspace} into, or null. A link
+         * to a folder beside the workspace enters none: a hidden folder that holds both held the workspace as written.
+         */
+        private @Nullable Path hiddenFolderEntered(Allowance workspace, Path named, List<Path> hidden) {
+            var holder = named.getParent();
+            var closed = holder == null || !strictlyBelow(workspace.real(), holder) ? hidden
+                    : hidden.stream().filter(h -> !holder.startsWith(h)).toList();
+            return hiddenFolderLinkedTo(workspace, null, closed);
+        }
+
+        /**
+         * The folder of {@code hidden}, or the {@link #DENY_READ_HOME} secret, that lies in {@code workspace}, or null: a
+         * shell may write the folder it opens, so one that holds a hidden folder is no workspace for it.
+         */
+        private @Nullable Path hiddenFolderHeld(Allowance workspace, List<Path> hidden) {
+            var secrets = DENY_READ_HOME.stream().map(s -> SandboxHiddenRoots.canonical(absHome(home, s)));
+            return Stream.concat(hidden.stream(), secrets).filter(h -> h.startsWith(workspace.real())).findFirst()
+                    .orElse(null);
+        }
     }
 
     /** Binds {@code real}, a canonical path, onto itself, among {@code reopened} when it lies below a hidden folder. */
@@ -4258,6 +4343,27 @@ public final class HarnessSandbox {
     public static final class ProgramLockException extends SandboxUnavailableException {
         public ProgramLockException(String message) {
             super(message);
+        }
+    }
+
+    /**
+     * The refusal where a link leads an agent's workspace to a folder hidden from its shell or to one that holds it: the
+     * sandbox works, and the message names the link, where it leads and what to change, so a caller adds no advice of its
+     * own about the sandbox.
+     */
+    public static final class LinkedWorkspaceException extends SandboxUnavailableException {
+        private LinkedWorkspaceException(String where) {
+            super(where + ". Replace the link with a real folder");
+        }
+    }
+
+    /**
+     * The refusal where a link took the place of an agent's workspace while its command started: the sandbox works, and
+     * the next command's workspace is resolved and judged anew, so a caller says to send the command again.
+     */
+    public static final class WorkspaceReplacedException extends SandboxUnavailableException {
+        private WorkspaceReplacedException(File workspace) {
+            super(workspace + ", the agent's workspace, was replaced with a link while the command started");
         }
     }
 
