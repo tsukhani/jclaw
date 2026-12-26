@@ -1,9 +1,18 @@
 import com.google.gson.JsonParser;
+import com.hp.jipp.encoding.AttributeGroup;
+import com.hp.jipp.encoding.IppOutputStream;
+import com.hp.jipp.encoding.IppPacket;
+import com.hp.jipp.encoding.Tag;
+import com.hp.jipp.model.Status;
+import com.hp.jipp.model.Types;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -248,5 +257,37 @@ class ApiPrintersControllerTest extends FunctionalTest {
         login();
         assertEquals("200 {\"options\":[],\"protocols\":[\"IPP\",\"IPPS\",\"RAW\",\"LPD\"],\"mediaReady\":null,\"fromPrinter\":false}",
                 describe(GET(optionsUrl("127.0.0.1", 1))));
+    }
+
+    @Test
+    void aPrinterThatAnswersHasItsOptionsItsPaperAndItsStatusReported() throws Exception {
+        login();
+        var printer = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        printer.createContext("/", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "application/ipp");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = new IppOutputStream(exchange.getResponseBody())) {
+                out.write(new IppPacket(Status.successfulOk, 1,
+                        AttributeGroup.groupOf(Tag.operationAttributes, Types.attributesCharset.of("utf-8"),
+                                Types.attributesNaturalLanguage.of("en")),
+                        AttributeGroup.groupOf(Tag.printerAttributes, Types.sidesSupported.of("one-sided"),
+                                Types.sidesDefault.of("one-sided"), Types.mediaReady.of("na_legal_8.5x14in"))));
+            }
+        });
+        printer.start();
+        try {
+            int port = printer.getAddress().getPort();
+            assertIsOk(putJson("/api/printers/default",
+                    "{\"host\":\"127.0.0.1\",\"port\":" + port + ",\"protocol\":\"IPP\"}"));
+
+            assertEquals("200 {\"options\":[{\"name\":\"sides\",\"label\":\"Sides\",\"values\":[{\"value\":\"one-sided\","
+                    + "\"label\":\"one-sided\"}],\"min\":null,\"max\":null,\"defaultValue\":\"one-sided\"}],"
+                    + "\"protocols\":[\"IPP\",\"IPPS\",\"RAW\",\"LPD\"],\"mediaReady\":\"na_legal_8.5x14in\",\"fromPrinter\":true}",
+                    describe(GET(optionsUrl("127.0.0.1", port))));
+            assertEquals("200 {\"configured\":true,\"reachable\":true,\"host\":\"127.0.0.1\",\"port\":" + port + "}",
+                    describe(GET("/api/printers/default/status")));
+        } finally {
+            printer.stop(0);
+        }
     }
 }

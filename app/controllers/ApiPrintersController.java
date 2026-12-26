@@ -17,7 +17,9 @@ import services.printing.PrintTargetGuard;
 import services.printing.PrinterDefaults;
 import services.printing.PrinterDiscovery;
 import utils.ApiResponses;
+import utils.JvmShutdown;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -91,8 +93,13 @@ public class ApiPrintersController extends Controller {
         // way a directly-addressed printer does: IPP, and that protocol's standard port.
         var port = PrinterDiscovery.direct(
                 saved.host(), saved.port(), PrintProtocol.parse(saved.protocol())).port();
-        renderJSON(GSON.toJson(new DefaultStatus(
-                true, PrinterDiscovery.reachable(saved.host(), port), saved.host(), port)));
+        boolean reachable;
+        try {
+            reachable = JvmShutdown.untilStop(() -> PrinterDiscovery.reachable(saved.host(), port));
+        } catch (IOException _) {
+            reachable = false;
+        }
+        renderJSON(GSON.toJson(new DefaultStatus(true, reachable, saved.host(), port)));
     }
 
     /**
@@ -195,27 +202,32 @@ public class ApiPrintersController extends Controller {
         // The saved default is the operator's choice: Settings reads its options by this address, and a print job to
         // it is dialed unscreened. Any other address is the caller's, so it meets the screen a named print target
         // does before anything dials (JF-294).
-        if (!PrinterDefaults.load().matches(host, printer.port())
-                && PrintTargetGuard.isForbiddenDestination(host)) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
-                    "'%s' is a link-local, multicast or unspecified address, which is never a printer.".formatted(host));
-        }
-
-        List<IppClient.JobOption> discovered;
-        String mediaReady = null;
+        var screened = !PrinterDefaults.load().matches(host, printer.port());
+        PrinterAnswer answer;
         try {
-            discovered = IppClient.jobOptions(printer.ippUri());
-            mediaReady = IppClient.rasterCapabilities(printer.ippUri()).mediaReady();
+            answer = JvmShutdown.untilStop(() -> screened && PrintTargetGuard.isForbiddenDestination(host)
+                    ? PrinterAnswer.REFUSED
+                    : new PrinterAnswer(false, IppClient.jobOptions(printer.ippUri()),
+                            IppClient.rasterCapabilities(printer.ippUri()).mediaReady()));
         } catch (Exception e) {
             // Unreachable, or not an IPP printer. An empty list with
             // fromPrinter=false is honest; inventing options would offer settings
             // this device may reject.
             EventLogger.warn(CATEGORY, "Could not read job options from %s: %s"
                     .formatted(host, e.getMessage()));
-            discovered = List.of();
+            answer = new PrinterAnswer(false, List.of(), null);
         }
-        renderJSON(GSON.toJson(new JobOptionsResponse(discovered, protocols, mediaReady,
-                !discovered.isEmpty())));
+        if (answer.refused()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST,
+                    "'%s' is a link-local, multicast or unspecified address, which is never a printer.".formatted(host));
+        }
+        renderJSON(GSON.toJson(new JobOptionsResponse(answer.options(), protocols, answer.mediaReady(),
+                !answer.options().isEmpty())));
+    }
+
+    /** What one printer said for the settings page, or that its address is one JClaw never dials. */
+    private record PrinterAnswer(boolean refused, List<IppClient.JobOption> options, @Nullable String mediaReady) {
+        static final PrinterAnswer REFUSED = new PrinterAnswer(true, List.of(), null);
     }
 
     private static @Nullable String str(JsonObject body, String key) {
