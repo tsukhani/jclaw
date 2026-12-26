@@ -29,17 +29,18 @@ import java.util.function.Predicate;
  * <p>A sample's {@code createdAt} is set as it is saved, so an ended hour takes no more samples, and its rollup, written
  * once by {@link #rollUpEndedHours}, stays equal to them until retention deletes both. Hours are rolled up in order, so
  * every hour before the latest one in the rollup is in it. A sample saved into an hour already rolled up all the same,
- * by a clock set back or a {@code createdAt} given by hand, is added to that hour at the next run: each run takes the
- * samples up to the newest id it read, {@link #SEEN_KEY}, and the next one adds those after it that fall before the
- * rollup's end.
+ * by a clock set back or a {@code createdAt} given by hand, is found by its id at the next run, which rebuilds that
+ * hour from its samples. A rebuild gives the same rows however often it runs, so the runs look back past the newest id
+ * the last one read, to the one before it ({@link #SEEN_KEY}): a save still open while a run read the ids is caught by
+ * the next, and a run cut short counts nothing twice.
  */
 public final class LatencyRollups {
 
     /** How long an ended hour waits for its rollup, for a flush that saved samples into it to commit. */
     static final Duration SETTLE = Duration.ofMinutes(5);
 
-    /** The newest sample id the last run read; internal state, no setting. */
-    public static final String SEEN_KEY = "latency.metrics.rollupSeenId";
+    /** The newest sample ids the last two runs read, older first: internal state, no setting. */
+    public static final String SEEN_KEY = "latency.metrics.rollupSeenIds";
 
     private LatencyRollups() {}
 
@@ -65,8 +66,8 @@ public final class LatencyRollups {
     }
 
     /**
-     * Adds the samples saved since the last run into hours already rolled up, then rolls up every ended hour after the
-     * latest one, a day of samples to a transaction, and returns the hours written or added to. Run with no
+     * Rebuilds the hours already rolled up that a sample saved since the run before last fell into, then rolls up every
+     * ended hour after the latest one, a day of samples to a transaction, and returns the hours written. Run with no
      * transaction open, so each day commits as it is written.
      */
     public static synchronized int rollUpEndedHours() {
@@ -74,11 +75,11 @@ public final class LatencyRollups {
         var newest = Tx.inOwnTransaction(() -> JPA.em().createQuery("SELECT MAX(m.id) FROM LatencyMetric m", Long.class)
                 .getSingleResult());
         if (newest == null) return 0;
-        var seen = seenId();
+        var seen = seenIds();
         var rolledUpTo = Tx.inOwnTransaction(LatencyRollups::rolledUpTo);
         int hours = 0;
         if (seen != null && rolledUpTo != null) {
-            hours += Tx.inOwnTransaction(() -> addLate(seen, newest, rolledUpTo));
+            hours += Tx.inOwnTransaction(() -> rebuildLate(seen[0], newest, rolledUpTo));
         }
         var from = Tx.inOwnTransaction(() -> firstSampleHour(rolledUpTo));
         while (from != null && from.isBefore(end)) {
@@ -87,8 +88,16 @@ public final class LatencyRollups {
             hours += Tx.inOwnTransaction(() -> rollUp(dayFrom, to, newest));
             from = Tx.inOwnTransaction(() -> firstSampleHour(to));
         }
-        ConfigService.set(SEEN_KEY, Long.toString(newest));
+        ConfigService.set(SEEN_KEY, (seen == null ? newest : seen[1]) + "," + newest);
         return hours;
+    }
+
+    /** Deletes one agent's samples and their rollup rows, in the caller's transaction: a load test's teardown. */
+    public static void deleteAgent(String agentId) {
+        JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.agentId = :agentId").setParameter("agentId", agentId)
+                .executeUpdate();
+        JPA.em().createQuery("DELETE FROM LatencyMetric m WHERE m.agentId = :agentId").setParameter("agentId", agentId)
+                .executeUpdate();
     }
 
     /** Retention: deletes the samples and the rollup before {@code hour}, an hour's start, so both keep the same hours. */
@@ -143,11 +152,12 @@ public final class LatencyRollups {
         }
     }
 
-    /** The newest sample id the last run read; with none, or one that is not a number, this run adds no late sample. */
-    private static @Nullable Long seenId() {
+    /** The newest sample ids the last two runs read, older first; with none, or not two numbers, no hour is rebuilt. */
+    private static long @Nullable [] seenIds() {
         var stored = ConfigService.get(SEEN_KEY);
-        if (stored == null || !stored.matches("\\d{1,18}")) return null;
-        return Long.parseLong(stored);
+        if (stored == null || !stored.matches("\\d{1,18},\\d{1,18}")) return null;
+        var comma = stored.indexOf(',');
+        return new long[]{Long.parseLong(stored.substring(0, comma)), Long.parseLong(stored.substring(comma + 1))};
     }
 
     /** The end of the latest hour rolled up, or null with none. */
@@ -165,7 +175,7 @@ public final class LatencyRollups {
         return first.isEmpty() ? null : first.getFirst().truncatedTo(ChronoUnit.HOURS);
     }
 
-    /** Rolls up the hours from {@code from} to {@code to}, of the samples up to id {@code newest}: the next run adds the rest. */
+    /** Rolls up the hours from {@code from} to {@code to}, of the samples up to id {@code newest}: the next run rebuilds for the rest. */
     private static int rollUp(Instant from, Instant to, long newest) {
         return write(groups(JPA.em().createQuery("SELECT m.agentId, m.channel, m.segment, m.latencyMs, m.createdAt"
                         + " FROM LatencyMetric m WHERE m.createdAt >= :from AND m.createdAt < :to AND m.id <= :newest",
@@ -173,13 +183,24 @@ public final class LatencyRollups {
                 .setParameter("from", from).setParameter("to", to).setParameter("newest", newest).getResultList()));
     }
 
-    /** Adds to their hours the samples after id {@code seen}, up to {@code newest}, saved into hours already rolled up. */
-    private static int addLate(long seen, long newest, Instant rolledUpTo) {
-        return write(groups(JPA.em().createQuery("SELECT m.agentId, m.channel, m.segment, m.latencyMs, m.createdAt"
-                        + " FROM LatencyMetric m WHERE m.id > :seen AND m.id <= :newest AND m.createdAt < :rolledUpTo",
-                        Object[].class)
-                .setParameter("seen", seen).setParameter("newest", newest).setParameter("rolledUpTo", rolledUpTo)
-                .getResultList()));
+    /**
+     * Rebuilds from their samples, up to id {@code newest}, the hours before {@code rolledUpTo} that a sample after id
+     * {@code after} fell into, and returns how many.
+     */
+    private static int rebuildLate(long after, long newest, Instant rolledUpTo) {
+        var hours = new HashSet<Instant>();
+        for (var at : JPA.em().createQuery("SELECT m.createdAt FROM LatencyMetric m"
+                        + " WHERE m.id > :after AND m.id <= :newest AND m.createdAt < :rolledUpTo", Instant.class)
+                .setParameter("after", after).setParameter("newest", newest).setParameter("rolledUpTo", rolledUpTo)
+                .getResultList()) {
+            hours.add(at.truncatedTo(ChronoUnit.HOURS));
+        }
+        for (var hour : hours) {
+            JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.hourStart = :hour").setParameter("hour", hour)
+                    .executeUpdate();
+            rollUp(hour, hour.plus(1, ChronoUnit.HOURS), newest);
+        }
+        return hours.size();
     }
 
     private static Map<String, Group> groups(List<Object[]> samples) {
@@ -195,25 +216,18 @@ public final class LatencyRollups {
         return groups;
     }
 
-    /** Writes each group into its hour's row, adding to a row already there; returns the hours written to. */
+    /** Writes each group's row; returns the hours written to. */
     private static int write(Map<String, Group> groups) {
         var hours = new HashSet<Instant>();
         groups.forEach((key, group) -> {
-            var sum = group.values().stream().mapToLong(Long::longValue).sum();
-            var row = JPA.em().find(LatencyRollup.class, key);
-            if (row == null) {
-                row = new LatencyRollup();
-                row.rollupKey = key;
-                row.hourStart = group.hour();
-                row.agentId = group.agentId();
-                row.channel = group.channel();
-                row.segment = group.segment();
-                row.sumMs = sum;
-                row.buckets = LatencyStats.buckets(group.values());
-            } else {
-                row.sumMs += sum;
-                row.buckets = LatencyStats.buckets(row.buckets, group.values());
-            }
+            var row = new LatencyRollup();
+            row.rollupKey = key;
+            row.hourStart = group.hour();
+            row.agentId = group.agentId();
+            row.channel = group.channel();
+            row.segment = group.segment();
+            row.sumMs = group.values().stream().mapToLong(Long::longValue).sum();
+            row.buckets = LatencyStats.buckets(group.values());
             row.save();
             hours.add(group.hour());
         });

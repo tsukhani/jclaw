@@ -100,13 +100,57 @@ class LatencyRollupsTest extends FunctionalTest {
         seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS).plus(30, ChronoUnit.MINUTES), 2_000);
         assertEquals(3L, total(since).get("count").getAsLong(), "until the next run, the rollup still holds three");
 
-        assertEquals(1, rollUpAt(hour.plus(40, ChronoUnit.MINUTES)), "the one hour it fell in is added to");
+        assertEquals(1, rollUpAt(hour.plus(40, ChronoUnit.MINUTES)), "the one hour it fell in is rebuilt");
         var total = total(since);
         assertEquals(4L, total.get("count").getAsLong());
         assertEquals(2_600L, total.get("sum_ms").getAsLong());
         assertEquals(2_000L, total.get("max_ms").getAsLong());
-        assertEquals(0, rollUpAt(hour.plus(50, ChronoUnit.MINUTES)), "and only once");
-        assertEquals(4L, total(since).get("count").getAsLong());
+        rollUpAt(hour.plus(50, ChronoUnit.MINUTES));
+        assertEquals(4L, total(since).get("count").getAsLong(), "a later run counts it once");
+    }
+
+    /** As after a run that committed its hours and stopped before it recorded the ids it read. */
+    @Test
+    void aRunCutShortBeforeItRecordedWhatItReadCountsNoSampleTwice() {
+        var since = hour.minus(4, ChronoUnit.HOURS);
+        for (int h = 3; h >= 1; h--) seed("7", "verifyweb", "total", hour.minus(h, ChronoUnit.HOURS), 10L * h, 20L * h);
+        rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
+        var before = total(since);
+
+        ConfigService.set(LatencyRollups.SEEN_KEY, "0,0");
+        rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
+
+        assertEquals(before, total(since));
+        assertEquals(6L, before.get("count").getAsLong());
+    }
+
+    /** A sample whose save was still open while the last run read the ids, so its id is below the newest that run read. */
+    @Test
+    void aSaveStillOpenWhileARunReadTheIdsIsCaughtByTheNextRun() {
+        var since = hour.minus(3, ChronoUnit.HOURS);
+        seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS), 100, 200);
+        rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
+        var read = Long.parseLong(ConfigService.get(LatencyRollups.SEEN_KEY).split(",")[1]);
+        seed("7", "verifyweb", "total", hour.minus(2, ChronoUnit.HOURS).plus(30, ChronoUnit.MINUTES), 300);
+        ConfigService.set(LatencyRollups.SEEN_KEY, read + "," + (read + 5));
+
+        rollUpAt(hour.plus(40, ChronoUnit.MINUTES));
+
+        assertEquals(3L, total(since).get("count").getAsLong());
+    }
+
+    @Test
+    void aLoadTestsTeardownDeletesItsAgentsRollupRowsWithItsSamples() {
+        seed("7", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 10);
+        seed("8", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 20);
+        rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
+
+        Tx.run(() -> LatencyRollups.deleteAgent("8"));
+
+        assertEquals(List.of("7"), Tx.run(() -> JPA.em().createQuery("SELECT r.agentId FROM LatencyRollup r", String.class)
+                .getResultList()));
+        assertEquals(List.of("7"), Tx.run(() -> JPA.em().createQuery("SELECT m.agentId FROM LatencyMetric m", String.class)
+                .getResultList()));
     }
 
     @Test

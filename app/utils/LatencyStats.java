@@ -120,13 +120,7 @@ public final class LatencyStats {
      * {@code :count} when more than one fell in it, comma-separated, as in {@code 12,40:3,1500}.
      */
     public static @NonNull String buckets(@NonNull Iterable<Long> valuesMs) {
-        return buckets("", valuesMs);
-    }
-
-    /** {@code buckets} that {@link #buckets(Iterable)} wrote, with more samples added. */
-    public static @NonNull String buckets(@NonNull String buckets, @NonNull Iterable<Long> valuesMs) {
         var counts = new TreeMap<Long, Long>();
-        forEachBucket(buckets, (value, count) -> counts.merge(value, count, Long::sum));
         for (long v : valuesMs) counts.merge(BUCKETING.lowestEquivalentValue(clamp(v)), 1L, Long::sum);
         var out = new StringBuilder();
         for (var e : counts.entrySet()) {

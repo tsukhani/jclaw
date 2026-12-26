@@ -1372,10 +1372,9 @@ public final class LoadTestRunner {
                     // Samples written before the exclusion above existed — a run on a build
                     // that predates it, or the rows already in the table. Without this the
                     // dashboard keeps reporting synthetic percentiles for the whole 30-day
-                    // window. LatencyMetric.agentId is the id as a string, not the name.
-                    JPA.em().createQuery("DELETE FROM LatencyMetric l WHERE l.agentId = :agentId")
-                            .setParameter("agentId", String.valueOf(agent.id))
-                            .executeUpdate();
+                    // window, from their hourly rollup too (JF-1520). LatencyMetric.agentId is the id as a string,
+                    // not the name.
+                    LatencyRollups.deleteAgent(String.valueOf(agent.id));
                     accumulatedIds.addAll(messageIds);
                 }
                 if (!accumulatedIds.isEmpty()) {
