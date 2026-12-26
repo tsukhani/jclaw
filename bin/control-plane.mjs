@@ -51,7 +51,8 @@ function java(source) {
       LINE_END.lastIndex = i;
       i = LINE_END.exec(text)?.index ?? text.length;
     } else if (text.startsWith("/*", i)) {
-      i = text.indexOf("*/", i + 2) + 2 || text.length;
+      const close = text.indexOf("*/", i + 2);
+      i = close < 0 ? text.length : close + 2;
     } else if (text.startsWith('"""', i)) {
       for (i += 3; i < text.length && !text.startsWith('"""', i); i += text[i] === "\\" ? 2 : 1);
       i = Math.min(text.length, i + 3);
@@ -209,8 +210,9 @@ function closing(text) {
   return text.length;
 }
 
-// An annotation by its last name, as @org.junit.jupiter.api.Disabled or "@ Disabled" is one too.
-const ANNOTATION = String.raw`(?<![\w$])@\s*(?:[\w$]+\s*\.\s*)*`;
+// An annotation by its last name, as @org.junit.jupiter.api.Disabled or "@ Disabled" is one too. Read in the masked
+// code, where an @ can only begin one, even straight after another, as in @Test@Disabled.
+const ANNOTATION = String.raw`@\s*(?:[\w$]+\s*\.\s*)*`;
 
 /**
  * The name of the class, method or field that the annotations opening `text` stand on, past more annotations among its

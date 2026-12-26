@@ -343,6 +343,32 @@ test("Java is read as javac reads it: Unicode escapes first, and a line comment 
   }
 });
 
+test("an annotation straight after another counts, so @Test@Disabled switches a rule off and @Disabled@Test drops none", () => {
+  const path = "test/CapabilityRulesTest.java";
+  const rule = (annotations) => `class CapabilityRulesTest {\n  ${annotations}\n  void x() { check(); }\n}\n`;
+  for (const annotations of ["@Test@Disabled", "@Test@org.junit.jupiter.api.Disabled", "@Test\\u0040Disabled", "@Test @Timeout(5)@Disabled",
+    "@Disabled@Test", "@ArchIgnore@Test"]) {
+    deepStrictEqual(between(path, rule("@Test"), rule(annotations)), [{ path, why: "disables its rule x", item: "x", approval: "item" }], annotations);
+  }
+});
+
+test("a comment never closed reads as running to the end of the file, which hides what comes after it, and the read ends", () => {
+  const cases = [["test/CapabilityRulesTest.java", "class CapabilityRulesTest {\n  @Test\n  void x() {}\n}\n",
+    "class CapabilityRulesTest {\n  /* never closed\n  @Test\n  void x() {}\n}\n"],
+  ["test/ArchitectureTest.java", 'class A {\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n',
+    'class A {\n  /* never closed\n  Set<String> INTENTIONALLY_UNGATED = Set.of("A.a");\n}\n'],
+  ["renovate.json5", "{}", "{ /* never closed\n  automerge: false }"]];
+  // In a process of its own and on a clock, since a reader that never ends blocks this one, where no test timeout reaches.
+  const read = `import { loosened } from ${JSON.stringify(new URL("control-plane.mjs", import.meta.url).href)};
+    const [path, before, after] = JSON.parse(process.argv[1]);
+    const git = (command, revision) => (command === "diff" ? \`M\\0\${path}\\0\` : revision.startsWith("old:") ? before : after);
+    process.stdout.write(JSON.stringify(loosened(git, "old", "new").map(({ why }) => why)));`;
+  const whysOf = (pair) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", read, JSON.stringify(pair)],
+    { encoding: "utf8", timeout: 20_000 }));
+  deepStrictEqual(cases.map(whysOf), [["drops its rule x"], ["its list of exemptions from the access gate can no longer be read"],
+    ["is gone or is no JSON5, so whether Renovate now automerges cannot be told"]]);
+});
+
 test("a line of a properties file or a store that a lone CR ends is read as a line of its own", () => {
   deepStrictEqual(whys("conf/archunit.properties", "freeze.store.default.allowStoreUpdate=false\n",
     "freeze.store.default.allowStoreUpdate=false\n# a note\rfreeze.refreeze=true\n"), ["sets freeze.refreeze=true"]);
