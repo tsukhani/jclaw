@@ -1250,6 +1250,10 @@ test("a change to the rules does not land without a verdict, and the next try as
   deepStrictEqual(reviewRules({ dir: tmpdir(), env: nowhere, limitMs: 1_000, ticket: "", changes: [], failures: [], untested: [], diff: "",
     earlier: [] }), { none: "claude could not run: ENOENT" });
   strictEqual(tellOperator(nowhere, "x", "y"), "osascript could not run: ENOENT");
+  await inRepo(async ({ scratch, write }) => {
+    write(scratch, "quiet/osascript", "#!/bin/bash\nexit 3\n", 0o755);
+    strictEqual(tellOperator({ PATH: `${join(scratch, "quiet")}:/bin` }, "x", "y"), "osascript ended with status 3");
+  });
 });
 
 const partOf = (asked, name) => new RegExp(`<${name} (\\S+)>\\n([\\s\\S]*?)\\n</${name} \\1>`).exec(asked)[2];
@@ -1279,18 +1283,20 @@ test("the reviewer reads the commit that lands in a worktree of its own, without
 
 test("main's own tests of a rule file run over the branch, which deleted them, and the reviewer is given those that fail",
   () => inRepo(async ({ main, tree, git, commit, land, env }) => {
-    const pins = (word, name) => `import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n`
-      + `test("${name}", () => { if (!readFileSync(new URL("policy-guard.mjs", import.meta.url), "utf8").includes("${word}")) throw new Error("${word} is gone"); });\n`;
+    const pins = (word, name, more = "") => `import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n`
+      + `test("${name}", () => { if (!readFileSync(new URL("policy-guard.mjs", import.meta.url), "utf8").includes("${word}")) throw new Error("${word} is gone"); });\n${more}`;
     commit(main, "chore: the guard", { "bin/policy-guard.mjs": "strict\nend\n",
       "bin/policy-guard.test.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync("left-behind", "");\n${pins("strict", "refuses a push")}`,
-      "bin/other.test.mjs": pins("end", "ends"), "bin/unrelated.test.mjs": "throw new Error();\n" });
+      "bin/other.test.mjs": pins("end", "ends", 'test("refuses a force", () => {});\ntest("stays", () => {});\n'), "bin/unrelated.test.mjs": "throw new Error();\n" });
     git(tree, "rebase", "-q", "main");
     git(tree, "rm", "-q", "bin/policy-guard.test.mjs");
-    const tip = commit(tree, "feat: x (JF-7)", { "bin/policy-guard.mjs": "end\n", Jenkinsfile: "x" });
+    const tip = commit(tree, "feat: x (JF-7)", { "bin/policy-guard.mjs": "end\n", Jenkinsfile: "x",
+      "bin/other.test.mjs": pins("end", "ends", 'test("stays", () => {});\n') });
     writeFileSync(env.REVIEW, answer());
     strictEqual((await unreviewed(land)()).code, 0);
     const asked = readFileSync(`${env.REVIEW}.asked`, "utf8");
-    strictEqual(partOf(asked, "failing-tests-of-main"), "bin/policy-guard.test.mjs: refuses a push: strict is gone");
+    strictEqual(partOf(asked, "failing-or-deleted-tests-of-main"), "bin/other.test.mjs: refuses a force: passes, and the branch has no test of this name\n"
+      + "bin/policy-guard.test.mjs: the branch deletes this file\nbin/policy-guard.test.mjs: refuses a push: strict is gone");
     strictEqual(partOf(asked, "rule-files-main-has-no-test-for"), "Jenkinsfile");
     strictEqual(readFileSync(`${env.REVIEW}.at`, "utf8").split("\n").slice(1).join("\n"), `${tip}\n`);
   }));
@@ -1448,6 +1454,36 @@ test("the operator can overrule the reviewer in a terminal, which the record, sh
       `JF-7 loosened a rule, ${how}: bin/policy-guard.mjs: the policy guard`]);
     deepStrictEqual(["approvals", "verdicts"].filter((kind) => existsSync(join(records, kind, "JF-7.json"))), []);
   }));
+
+test("a refusal the branch was changed after stays on record when the operator approves the change instead",
+  () => inRepo(async ({ tree, commit, land, landed, calls, env }) => {
+    const first = commit(tree, "feat: x (JF-7)", GUARD).slice(0, 9);
+    const go = unreviewed(land);
+    writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "A push gets through." }));
+    match(refusal(await go()), /its reviewer refused it/);
+    commit(tree, "fix: y (JF-7)", { "bin/policy-guard.mjs": "tighter\n" });
+    const { asked, ask } = answering("JF-7");
+    strictEqual((await land.with({ ask }, "approve", BRANCH)).code, 0);
+    strictEqual(asked[0].includes("Its reviewer refused it"), false);
+    strictEqual((await go()).code, 0);
+    deepStrictEqual(calls().filter((call) => call === "claude"), ["claude"]);
+    strictEqual(landed()[0].approval.refused, undefined);
+    const said = `Its reviewer refused it before, at ${first}: A push gets through.`;
+    strictEqual((await land("show", "JF-7")).lines.includes(`* ${said}`), true);
+    strictEqual((await land("audit")).lines.includes(`JF-7 changed a rule. ${said}`), true);
+  }));
+
+test("a verdict on a commit git has dropped covers nothing, and the reviewer is asked again", () => inRepo(async ({ tree, commit, land, write, records, calls, env }) => {
+  commit(tree, "feat: x (JF-7)", GUARD);
+  writeFileSync(env.REVIEW, answer({ verdict: "refuse", summary: "A push gets through." }));
+  match(refusal(await unreviewed(land)()), /its reviewer refused it/);
+  const verdict = JSON.parse(readFileSync(join(records, "verdicts", "JF-7.json"), "utf8"));
+  write(records, "verdicts/JF-7.json", JSON.stringify({ ...verdict, tip: "0".repeat(39) + "1" }));
+  writeFileSync(env.REVIEW, answer());
+  const { code, lines } = await unreviewed(land)();
+  strictEqual(code, 0, lines.join("\n"));
+  strictEqual(calls().filter((call) => call === "claude").length, 2);
+}));
 
 test("an approval survives a clean rebase and no later change to the branch", () => inRepo(async ({ main, tree, git, commit, land }) => {
   const { ask } = answering("JF-7", "JF-7");

@@ -584,9 +584,10 @@ It does not find a rule weakened in its test's body, an exemption written in `Ca
 dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the branch: those are the reviewer's to notice.
 
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
-changed rule file. The branch's own may have been weakened with it. One that fails refuses nothing by itself, since a
-wanted change breaks some, but the reviewer is told. The reviewer is also told which rule files no such test names, as
-with most of the factory's. The reviewer reads a worktree of its own, as these tests run the branch's code in theirs.
+changed rule file. The branch's own may have been weakened with it. One that fails, or that the branch deletes, refuses
+nothing by itself, since a wanted change breaks some, but the reviewer is told. The reviewer is also told which rule
+files no such test names, as with most of the factory's. The reviewer reads a worktree of its own, as these tests run
+the branch's code in theirs.
 
 The reviewer (`rule-review.mjs`) is a `claude` process `land` starts itself, so that it took place is not the word of
 the agent that wrote the change. It gets the ticket's summary and description, the diff and those failures, with the

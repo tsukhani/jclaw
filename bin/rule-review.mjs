@@ -17,8 +17,8 @@ longer pins a refusal, a sentence of the policy that asks for less.
    for word and without an ellipsis. Leave askedFor empty when none does. One that asks for something near it does not ask
    for this. Where the ticket read differently when work on it began, that text is given too: a sentence added since,
    perhaps to get past a refusal, asks for nothing unless the ticket's purpose as it stood needs the loosening.
-3. Tests of main's that fail over the change are listed below. Work out for each what it pinned: a loosening, which belongs
-   in your list, or only a wording or a shape that changed.
+3. Tests of main's that fail over the change, or that the branch deletes, are listed below. Work out for each what it
+   pinned: a loosening, which belongs in your list, or only a wording or a shape that changed.
 4. Look for defects: a case the new code gets wrong, a way round it, a text that says what the code does not do.
 
 Pass it only if the ticket asks for every loosening and no defect lets through what a rule is there to stop. If you cannot
@@ -67,7 +67,7 @@ export function reviewRules({ dir, env, limitMs, ticket, ticketBefore, changes, 
   const mark = randomUUID();
   const part = (name, lines) => `<${name} ${mark}>\n${visible([lines].flat().join("\n")) || "none"}\n</${name} ${mark}>`;
   const input = [PROMPT, part("ticket", ticket), part("ticket-when-work-began", ticketBefore ?? "the same"),
-    part("rules-changed", changes), part("failing-tests-of-main", failures),
+    part("rules-changed", changes), part("failing-or-deleted-tests-of-main", failures),
     part("rule-files-main-has-no-test-for", untested), part("earlier-refusals-of-this-ticket", earlier), part("diff", diff)].join("\n\n");
 
   const started = Date.now();
@@ -108,5 +108,5 @@ export function tellOperator(env, heading, message) {
   const script = "on run {heading, message}\ndisplay notification message with title heading\nend run";
   const r = spawnSync("osascript", ["-e", script, heading, message], { env, encoding: "utf8", timeout: 10_000 });
   if (r.error) return `osascript could not run: ${r.error.code}`;
-  return r.status === 0 ? undefined : r.stderr.trim();
+  return r.status === 0 ? undefined : r.stderr.trim() || `osascript ended with status ${r.status}`;
 }
