@@ -15,7 +15,8 @@ longer pins a refusal, a sentence of the policy that asks for less.
 1. Read the diff, and the files around it. Your working directory holds the repository with the change applied.
 2. Name every rule the change loosens. For each, copy from the ticket the one sentence or list item that asks for it, word
    for word and without an ellipsis. Leave askedFor empty when none does. One that asks for something near it does not ask
-   for this.
+   for this. Where the ticket was changed after a refusal listed below, its text from before is given there: a sentence
+   added only to get past that refusal asks for nothing, unless the ticket's purpose needs the loosening.
 3. Tests of main's that fail over the change are listed below. Work out for each what it pinned: a loosening, which belongs
    in your list, or only a wording or a shape that changed.
 4. Look for defects: a case the new code gets wrong, a way round it, a text that says what the code does not do.
@@ -82,16 +83,21 @@ export function reviewRules({ dir, env, limitMs, ticket, changes, failures, unte
   if (r.status !== 0 || answer?.is_error || !isVerdict(given)) {
     return { none: `claude ended with status ${r.status} and no verdict: ${visible(String(answer?.result ?? "").slice(0, 200))}` };
   }
+  const { summary, findings } = given;
   const invented = given.loosenings.find((l) => l.askedFor.trim() && !holds(ticket, l.askedFor));
-  if (invented) return { none: `it says that the ticket asks for a loosening with words the ticket does not hold: "${visible(invented.askedFor)}"` };
-  const { verdict, summary, loosenings, findings } = given;
-  return { verdict: { pass: verdict === "pass" && loosenings.every((l) => l.askedFor.trim()), summary, loosenings, findings,
+  const loosenings = given.loosenings.map((l) => (holds(ticket, l.askedFor) ? l : { ...l, askedFor: "" }));
+  const pass = given.verdict === "pass" && loosenings.every((l) => l.askedFor);
+  // Only a pass is worth nothing for a wrong quote. A refusal stands, or asking again would be a way round it.
+  if (invented && given.verdict === "pass") {
+    return { none: `it says that the ticket asks for a loosening with words the ticket does not hold: "${visible(invented.askedFor)}"` };
+  }
+  return { verdict: { pass, summary, loosenings, findings,
     seconds: Math.round((Date.now() - started) / 1000), usd: answer.total_cost_usd } };
 }
 
 /** What a refusal rests on, a line each. */
 export const objections = ({ summary, loosenings, findings }) => [summary,
-  ...loosenings.filter((l) => !l.askedFor.trim()).map((l) => `The ticket does not ask for this loosening: ${l.file}: ${l.how}`),
+  ...loosenings.filter((l) => !l.askedFor).map((l) => `The ticket does not ask for this loosening: ${l.file}: ${l.how}`),
   ...findings.map((f) => `${f.file}: ${f.problem}`)].map(visible);
 
 /** Shows the operator a notification. Returns why it could not, or undefined. */

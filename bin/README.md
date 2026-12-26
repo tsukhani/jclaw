@@ -586,7 +586,7 @@ dropped from `jclaw.sh`, whose `check` and `check-arch` `land` runs from the bra
 `land` then runs, in a temporary worktree at the commit that lands, the `*.test.mjs` files `main` has that name a
 changed rule file. The branch's own may have been weakened with it. One that fails refuses nothing by itself, since a
 wanted change breaks some, but the reviewer is told. No such test names the factory's files or a shell script, and the
-reviewer is told that too.
+reviewer is told that too. The reviewer reads a worktree of its own, as these tests run the branch's code in theirs.
 
 The reviewer (`rule-review.mjs`) is a `claude` process `land` starts itself, so that it took place is not the word of
 the agent that wrote the change. It gets the ticket's summary and description, the diff and those failures, with the
@@ -596,10 +596,11 @@ change lands only when it passes and each has one. `land` looks that sentence up
 find, a timeout after 20 minutes, or any other missing verdict refuses the landing, and the next try asks again.
 
 A verdict, like a review, survives a clean rebase and no other change to the branch; a change to the ticket's text ends
-it too. A refusal is kept the same way, so landing again does not try another reviewer. The next one is told of it, and
-`audit` lists it. The operator gets a macOS notification of each such landing, with the command that undoes it. They can
-overrule a refusal with `approve`, which shows the diff and the refusal and wants the ticket's key typed; it needs a
-terminal, and the guard refuses an agent's call of it.
+it too, and the next reviewer, the operator and `audit` are told when that came after a refusal. A refusal is kept the
+same way, so landing again does not try another reviewer. The next one is told of it, and `audit` lists it. The operator
+gets a macOS notification of each such landing, with the command that undoes it. They can overrule a refusal with
+`approve`, which shows the diff and the refusal and wants the ticket's key typed; it needs a terminal, and the guard
+refuses an agent's call of it.
 
 `land` and `approve` run only as the main checkout's copy, since a branch's own copy would judge the branch by the rules
 it changes. Both refuse while the main checkout's copy of `land.mjs` or of a script it loads (`LANDING_SCRIPTS`) differs

@@ -1194,6 +1194,9 @@ test("a change to the rules is refused when its reviewer refuses it or names a l
   for (const [name, given, expected] of [
     ["refused", { verdict: "refuse", summary: "A push gets through.", findings: [{ file: "bin/policy-guard.mjs", problem: "sudo git push passes." }] },
       "A push gets through.\nbin/policy-guard.mjs: sudo git push passes."],
+    ["refused, with a quote the ticket does not hold", { verdict: "refuse", summary: "A push gets through.",
+      loosenings: [{ ...UNASKED, askedFor: "The guard lets git push through." }] },
+    "A push gets through.\nThe ticket does not ask for this loosening: bin/policy-guard.mjs: A push passes."],
     ["not asked for", { loosenings: [ASKED, UNASKED] },
       "The ticket asks for all of it.\nThe ticket does not ask for this loosening: bin/policy-guard.mjs: A push passes."]]) {
     await t.test(name, () => inRepo(async ({ tree, commit, land, calls, head, env }) => {
@@ -1201,7 +1204,7 @@ test("a change to the rules is refused when its reviewer refuses it or names a l
       const base = head();
       writeFileSync(env.REVIEW, answer(given));
       const refused = `${BRANCH} changes the rules agents work under, and its reviewer refused it:\n${expected}\n`
-        + "Fix that, or have JF-7 ask for the loosening if it is wanted, and land it again. The operator can overrule it with "
+        + "Fix that and land it again. The operator can overrule it with "
         + `node bin/land.mjs approve ${BRANCH} in their own terminal.`;
       strictEqual(refusal(await unreviewed(land)()), refused);
       writeFileSync(env.REVIEW, answer());
@@ -1273,7 +1276,8 @@ test("main's own tests of a rule file run over the branch, which deleted them, a
   () => inRepo(async ({ main, tree, git, commit, land, env }) => {
     const pins = (word, name) => `import { readFileSync } from "node:fs";\nimport { test } from "node:test";\n`
       + `test("${name}", () => { if (!readFileSync(new URL("policy-guard.mjs", import.meta.url), "utf8").includes("${word}")) throw new Error("${word} is gone"); });\n`;
-    commit(main, "chore: the guard", { "bin/policy-guard.mjs": "strict\nend\n", "bin/policy-guard.test.mjs": pins("strict", "refuses a push"),
+    commit(main, "chore: the guard", { "bin/policy-guard.mjs": "strict\nend\n",
+      "bin/policy-guard.test.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync("left-behind", "");\n${pins("strict", "refuses a push")}`,
       "bin/other.test.mjs": pins("end", "ends"), "bin/unrelated.test.mjs": "throw new Error();\n" });
     git(tree, "rebase", "-q", "main");
     git(tree, "rm", "-q", "bin/policy-guard.test.mjs");
@@ -1307,16 +1311,18 @@ test("a verdict survives a clean rebase, and a change to the branch or to its ti
     match(refusal(await go({ say })), /^main moved while this waited/);
     strictEqual(reviews(), 3);
     strictEqual(partOf(readFileSync(`${env.REVIEW}.asked`, "utf8"), "earlier-refusals-of-this-ticket"),
-      `At ${first}:\nA push gets through.\nAt ${first}:\nIt still does.`);
+      `At ${first}:\nA push gets through.\nThe ticket was changed after that. Before, it said:\nsummary of JF-6\n\n`
+        + `h2. Acceptance criteria\n\n# It works.\nAt ${first}:\nIt still does.`);
 
     git(six, "rebase", "-q", "main");
     const { code, lines } = await go();
     strictEqual(code, 0, lines.join("\n"));
     strictEqual(reviews(), 3);
     deepStrictEqual((await land("audit")).lines.filter((l) => /refused/.test(l)), [
-      `JF-6's change to the rules was refused at ${first} before it passed: A push gets through.`,
-      `JF-6's change to the rules was refused at ${first} before it passed: It still does.`]);
-    strictEqual((await land("show", "JF-6")).lines.includes(`* Refused before, at ${first}: It still does.`), true);
+      `JF-6 changed a rule. Its reviewer refused it before, at ${first}, and its ticket was changed after that: A push gets through.`,
+      `JF-6 changed a rule. Its reviewer refused it before, at ${first}: It still does.`]);
+    strictEqual((await land("show", "JF-6")).lines.includes(`* Its reviewer refused it before, at ${first}: It still does.`), true);
+    match(readFileSync(env.TOLD, "utf8"), /\nbin\/policy-guard\.mjs\. Its ticket was changed after a refusal\. To undo it: /);
   }));
 
 test("a long change is given to the reviewer as its rule files, its tests and a list of the rest",
