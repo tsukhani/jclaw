@@ -25,6 +25,7 @@ const CANDIDATE_REF = /^refs\/heads\/candidate\/v(\d+\.\d+\.\d+)-rc\.[1-9]\d*$/;
 const STOPS = new Set(["restart", "stop", "restore", "repair", "compact", "reset", "upgrade", "uninstall"]);
 const APPROVAL = "JCLAW_OPERATOR_APPROVED";
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const GRADLE = /^gradlew?(?:\.bat)?$/;
 const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
   "function", "select", "{", "}", "!", "time", "coproc"]);
 // What a crash still refuses: a parser bug must not open the push path, nor block every other command. The `jclaw`
@@ -33,7 +34,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_transition_issue`
   + String.raw`|\b(?:merge|rebase|cherry-pick)\b(?!-)|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -69,6 +70,11 @@ export const REASONS = {
     + "(AGENTS.md Policy): change it on a ticket's branch in that ticket's worktree. It lands with the operator's approval.",
   stop: "This stops the JClaw instance, which may be serving live work (AGENTS.md Policy): ask the operator in chat, and "
     + `once they approve, rerun the same command prefixed with ${APPROVAL}=1.`,
+  gradleStop: "gradle --stop is not scoped to this checkout: Gradle stops every daemon of its version on the host, a "
+    + "live restart's precompile and other sessions' builds and test runs among them (AGENTS.md Policy, JF-1522). "
+    + "Nothing a session does needs it: removing a worktree does not, and an idle daemon exits by itself. A one-off "
+    + "build that must leave no daemon behind runs with --no-daemon. If the operator wants the daemons stopped, they "
+    + "run it in their own terminal.",
   stopMatch: "This pkill -f also reaches the live JClaw server through its command line, which lists every library it "
     + "loads, so it would stop JClaw along with whatever it targets (AGENTS.md Policy). To clean up other processes, "
     + "list them with pgrep -fl and kill those by pid or with a narrower pattern. Only to stop JClaw itself, ask the "
@@ -852,6 +858,8 @@ function commandRule(cmd, ctx, line) {
     : SHELLS.has(name) && isScript(basename(words[1] ?? "")) ? words.slice(2) : null;
   if (script && !approved && script.some((a) => STOPS.has(a))) return deny("stop");
   if (name === "kill" && !approved && killsServer(cmd, ctx, line)) return deny("stop");
+  const gradle = GRADLE.test(name) ? words.slice(1) : SHELLS.has(name) && GRADLE.test(basename(words[1] ?? "")) ? words.slice(2) : null;
+  if (gradle?.includes("--stop")) return deny("gradleStop");
   if ((name === "pkill" || name === "killall") && !approved) {
     const rule = pkillsServer(cmd, ctx, line);
     if (rule) return deny(rule);

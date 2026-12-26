@@ -407,6 +407,22 @@ const CASES = [
   ["pkill -f 'vitest$'", null],
   ["jclaw.cmd restart", "stop"],
   ["jclaw.cmd status", null],
+  // gradle --stop stops every daemon on the host (JF-1534), here as the review subagent of 2026-12-26 ran it
+  ["(cd .claude/worktrees/tmp-review && ./gradlew --stop >/dev/null 2>&1; true)", "gradleStop"],
+  ["./gradlew --stop", "gradleStop"],
+  ["gradle --stop", "gradleStop"],
+  ["./gradlew -q --stop", "gradleStop"],
+  ["sh ./gradlew --stop", "gradleStop"],
+  ["bash -c './gradlew --stop'", "gradleStop"],
+  ["rtk ./gradlew --stop", "gradleStop"],
+  ["gradlew.bat --stop", "gradleStop"],
+  ["./gradlew test --rerun --tests RestartProgressScriptTest", null],
+  ["./gradlew --status", null],
+  ["./gradlew --no-daemon playPrecompile", null],
+  ['/usr/bin/git commit -m "never run ./gradlew --stop"', null],
+  ["/usr/bin/git grep -n -e '--stop' -- jclaw.sh", null],
+  ["grep -rn -- '--stop' jclaw.sh", null],
+  ["echo ./gradlew --stop", null],
 ];
 
 for (const [command, rule] of CASES) {
@@ -669,7 +685,8 @@ test("a hook input the guard cannot read is refused only when it mentions what t
   const run = (input) => spawnSync("node", [GUARD, "hook"], { input, encoding: "utf8" });
   strictEqual(JSON.parse(run("{not json git push").stdout).hookSpecificOutput.permissionDecision, "deny");
   strictEqual(run("{not json ls").stdout, "");
-  for (const command of ["jclaw restart", "~/.local/bin/jclaw --dev stop", "bash ~/.local/bin/jclaw stop", "pkill java"]) {
+  for (const command of ["jclaw restart", "~/.local/bin/jclaw --dev stop", "bash ~/.local/bin/jclaw stop", "pkill java",
+    "./gradlew --stop"]) {
     strictEqual(JSON.parse(run(`{not json ${command}`).stdout).hookSpecificOutput.permissionDecision, "deny", command);
   }
   for (const command of ["jclaw status", "ls ~/.jclaw/jclaw", "cd ~/Programming/jclaw && ls"]) {
