@@ -112,12 +112,7 @@ function requireClean(ticket) {
 const recordFile = (repo, kind, key) => join(repo.records, kind, `${key}.json`);
 
 function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
 }
 
 function writeJson(path, value) {
@@ -366,21 +361,39 @@ function busyWith(env) {
   })?.[0];
 }
 
-async function waitWhile(ctx, busyNow) {
+/** Waits until `busyNow` names nothing any more. `stillWorthIt` refuses once what is waited for would be for nothing. */
+async function waitWhile(ctx, busyNow, stillWorthIt = () => {}) {
   const until = Date.now() + ctx.waitMs;
-  for (let said = null, busy; (busy = busyNow()); said = busy) {
+  for (let said = null; ; await sleep(ctx.pollMs)) {
+    const busy = busyNow();
+    stillWorthIt();
+    if (!busy) return;
     if (Date.now() >= until) fail(`${busy} is still running, so the tests were not started. Try again once it ends.`);
     if (busy !== said) ctx.say(`waiting for ${busy} to end`);
-    await sleep(ctx.pollMs);
+    said = busy;
   }
 }
 
-const waitForQuiet = (ctx) => waitWhile(ctx, () => busyWith(ctx.env));
+const waitForQuiet = (ctx, stillWorthIt) => waitWhile(ctx, () => busyWith(ctx.env), stillWorthIt);
 
+/** When a process started, or "" when it has ended. ps still lists a killed one that its parent has not collected, as Z. */
 function startOf(env, pid) {
-  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...env, LC_ALL: "C", TZ: "UTC" } });
+  const r = spawnSync("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...env, LC_ALL: "C", TZ: "UTC" } });
   if (r.error) fail(`ps could not run: ${r.error.message}`);
-  return r.stdout.trim();
+  return /^(?!Z)\S+\s+(.+)$/.exec(r.stdout.trim())?.[1] ?? "";
+}
+
+/** Whose landing holds the turn. A turn that cannot be read is no landing's, or it would hold up every one from then on. */
+function holderOf(ctx, file) {
+  let held;
+  try {
+    held = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+  }
+  // The system gives a process number out again, so the start time tells whether this is still the landing.
+  const runs = held?.started && startOf(ctx.env, held.pid) === held.started;
+  return runs ? `${held.key}'s landing (process ${held.pid}, ${file})` : undefined;
 }
 
 /**
@@ -389,10 +402,9 @@ function startOf(env, pid) {
  */
 function takeTurn(ctx, repo, key) {
   const file = join(repo.records, "turn.json");
-  const held = readJson(file);
-  // The system gives a process number out again, so the start time tells whether this is still the landing.
-  if (held && startOf(ctx.env, held.pid) === held.started) return `${held.key}'s landing (process ${held.pid}, ${file})`;
-  if (held) rmSync(file, { force: true });
+  const holder = holderOf(ctx, file);
+  if (holder) return holder;
+  rmSync(file, { force: true });
   const draft = `${file}.${process.pid}`;
   try {
     writeJson(draft, { key, pid: process.pid, started: startOf(ctx.env, process.pid) });
@@ -704,13 +716,13 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   const selected = testsToRun(ticket, changedPaths(repo, ticket, ["--diff-filter=d"]),
     [...named, ...criteria.flatMap((c) => c.tests).map((reference) => testNamed(reference).name), ...showedTheBug]);
 
-  const requireSameMain = (since) => {
+  const requireUnmoved = (since) => {
+    if (git(ticket.worktree, "rev-parse", "HEAD") !== ticket.tip) refuse(`${branch} moved while ${since}: land it again.`);
     if (git(repo.main, "rev-parse", MAIN) !== main) refuse(`main moved while ${since}: run git rebase main in ${ticket.worktree} and land again.`);
   };
-  await waitWhile(ctx, () => takeTurn(ctx, repo, ticket.key));
-  requireSameMain("this waited");
-  await waitForQuiet(ctx);
-  requireSameMain("this waited");
+  const stillWorthIt = () => requireUnmoved("this waited");
+  await waitWhile(ctx, () => takeTurn(ctx, repo, ticket.key), stillWorthIt);
+  await waitForQuiet(ctx, stillWorthIt);
   const checks = ["check", "check-arch"];
   const check = (name) => {
     const step = runStep(ctx, ticket, name, ticket.worktree, "./jclaw.sh", [name]);
@@ -725,8 +737,7 @@ async function land(ctx, repo, branch, { tests: named, unreviewed, noRed }) {
   check(checks[1]);
 
   requireClean(ticket);
-  if (git(ticket.worktree, "rev-parse", "HEAD") !== ticket.tip) refuse(`${branch} moved while its tests ran: land it again.`);
-  requireSameMain("the tests ran");
+  requireUnmoved("the tests ran");
   // Another session may have switched the main checkout's branch since, and the fast-forward moves whichever is out.
   mainIsFree();
   const commits = linesOf(git(repo.main, "rev-list", `${main}..${ticket.tip}`));

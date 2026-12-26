@@ -4,12 +4,14 @@
 
 import { deepStrictEqual, match, strictEqual } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { after, suite, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { LANDING_SCRIPTS, criteriaIn, run, testCases, testOf } from "./land.mjs";
@@ -383,24 +385,85 @@ const startOf = (pid) => spawnSync("ps", ["-o", "lstart=", "-p", String(pid)],
   { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).stdout.trim();
 const turnOf = (pid, started = startOf(pid)) => JSON.stringify({ key: "JF-9", pid, started });
 
+// As a session starts one, but asking again every 20 ms rather than every 10 s.
+function landingProcess(main, env, branch) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    const { run } = await import(process.argv[1]);
+    const { code, lines } = await run(["land", process.argv[2], "--unreviewed", "a test"], { cwd: process.cwd(), pollMs: 20,
+      waitMs: 60_000, self: process.argv[3], say: (line) => process.stderr.write(line + "\\n") });
+    process.stdout.write(JSON.stringify({ code, lines }));`,
+  fileURLToPath(new URL("land.mjs", import.meta.url)), branch, join(main, "bin", "land.mjs")], { cwd: main, env });
+  const output = { said: "", result: "" };
+  child.stderr.on("data", (data) => { output.said += data; });
+  child.stdout.on("data", (data) => { output.result += data; });
+  return { child, output, ended: once(child, "close") };
+}
+
 test("of two landings started at once one lands, and the other waits for it and is told to rebase before anything of its own runs",
-  () => inRepo(async ({ main, scratch, records, tree, git, commit, land, evidence, calls, said, head }) => {
+  () => inRepo(async ({ main, scratch, records, tree, git, commit, evidence, env, calls, head }) => {
     const other = join(scratch, "other");
     git(main, "worktree", "add", "-q", "-b", "story/JF-8", other);
     evidence("JF-8");
-    const tips = { "JF-7": commit(tree, "feat: x (JF-7)", { "m.txt": "" }), "JF-8": commit(other, "feat: y (JF-8)", { "n.txt": "" }) };
-    // Holds whichever is first at its own wait for a full suite, long enough for the other to come up to it.
-    writeFileSync(join(scratch, "busy"), "1 java -jar /r/gradle/wrapper/gradle-wrapper.jar test --rerun\n".repeat(20));
+    const tips = [commit(tree, "feat: x (JF-7)", { "m.txt": "" }), commit(other, "feat: y (JF-8)", { "n.txt": "" })];
+    // Holds the first at its own wait for a full suite until the other has come up to it.
+    writeFileSync(join(scratch, "busy"), "1 java -jar /r/gradle/wrapper/gradle-wrapper.jar test --rerun\n");
+    env.STAYS_BUSY = "1";
 
-    const results = await Promise.all([BRANCH, "story/JF-8"].map((branch) => land("land", branch, "--unreviewed", "a test")));
+    const landings = [BRANCH, "story/JF-8"].map((branch) => landingProcess(main, env, branch));
+    const waiting = /^waiting for (JF-\d)'s landing \(process (\d+), (.*)\) to end$/m;
+    while (!landings.some(({ output }) => waiting.test(output.said)) && landings.every(({ child }) => child.exitCode === null)) await sleep(20);
+    rmSync(join(scratch, "busy"));
+    await Promise.all(landings.map(({ ended }) => ended));
 
-    const [first, second, worktree] = head() === tips["JF-7"] ? [...results, other] : [...results.reverse(), tree];
-    strictEqual(first.code, 0, first.lines.join("\n"));
-    deepStrictEqual(second, { code: 1, lines: [`main moved while this waited: run git rebase main in ${worktree} and land again.`] });
+    const won = tips.indexOf(head());
+    const [first, second] = [landings[won], landings[1 - won]];
+    strictEqual(JSON.parse(first.output.result).code, 0, first.output.result);
+    deepStrictEqual(JSON.parse(second.output.result), { code: 1,
+      lines: [`main moved while this waited: run git rebase main in ${[other, tree][won]} and land again.`] });
     deepStrictEqual(calls(), ["jclaw.sh check", "jclaw.sh check-arch"]);
-    const winner = worktree === other ? "JF-7" : "JF-8";
-    strictEqual(said.includes(`waiting for ${winner}'s landing (process ${process.pid}, ${join(records, "turn.json")}) to end`), true, said.join("\n"));
+    deepStrictEqual(waiting.exec(second.output.said).slice(1), [["JF-7", "JF-8"][won], String(first.child.pid), join(records, "turn.json")]);
     strictEqual(existsSync(join(records, "turn.json")), false);
+  }));
+
+test("a landing that waits is refused as soon as main or its branch moves, having run nothing", async (t) => {
+  const suiteRuns = ({ scratch, env }) => {
+    writeFileSync(join(scratch, "busy"), "1 java -jar /r/gradle/wrapper/gradle-wrapper.jar test --rerun\n");
+    env.STAYS_BUSY = "1";
+  };
+  const landingRuns = ({ records, write }) => write(records, "turn.json", turnOf(process.pid));
+  const mainMoves = ({ main, git }) => git(main, "commit", "-q", "--allow-empty", "-m", "chore: another session");
+  const branchMoves = ({ tree, git }) => git(tree, "commit", "-q", "--allow-empty", "-m", "feat: more (JF-7)");
+  for (const [name, busy, moves, expected] of [
+    ["main, behind another landing", landingRuns, mainMoves, ({ tree }) => `main moved while this waited: run git rebase main in ${tree} and land again.`],
+    ["main, behind a full suite", suiteRuns, mainMoves, ({ tree }) => `main moved while this waited: run git rebase main in ${tree} and land again.`],
+    ["the branch", landingRuns, branchMoves, () => `${BRANCH} moved while this waited: land it again.`]]) {
+    await t.test(name, () => inRepo(async (repo) => {
+      repo.commit(repo.tree, "feat: x (JF-7)", { "m.txt": "" });
+      busy(repo);
+      repo.limits.waitMs = 5_000;
+      const say = (line) => { if (line.startsWith("waiting for")) moves(repo); };
+      deepStrictEqual(await repo.land.with({ say }, "land", BRANCH, "--unreviewed", "a test"), { code: 1, lines: [expected(repo)] });
+      deepStrictEqual(repo.calls(), []);
+    }));
+  }
+});
+
+test("a landing that loses the race for a free turn waits for the one that got it",
+  () => inRepo(async ({ scratch, records, tree, commit, land, env, write, head }) => {
+    const tip = commit(tree, "feat: x (JF-7)", { "m.txt": "" });
+    const file = join(records, "turn.json");
+    write(scratch, "rival.json", turnOf(process.pid));
+    // The landing asks ps for its own start time after it found the turn free and before it takes it.
+    write(scratch, "path/ps", `#!/bin/bash\nmv "${scratch}/rival.json" "${file}" 2>/dev/null\nexec /bin/ps "$@"\n`, 0o755);
+    env.PATH = `${join(scratch, "path")}:${env.PATH}`;
+    const said = [];
+    const say = (line) => {
+      said.push(line);
+      if (line.startsWith("waiting for")) rmSync(file);
+    };
+    strictEqual((await land.with({ say }, "land", BRANCH, "--unreviewed", "a test")).code, 0);
+    strictEqual(said[0], `waiting for JF-9's landing (process ${process.pid}, ${file}) to end`);
+    strictEqual(head(), tip);
   }));
 
 test("a landing goes on once the one it waits for ends without landing, whether that gave its turn back or was killed", async (t) => {
@@ -439,13 +502,32 @@ test("a landing gives up on another that stays, having run nothing, and leaves i
     strictEqual(readFileSync(file, "utf8"), turnOf(process.pid));
   }));
 
-test("a turn left by a process that is gone, or whose number another has now, is taken over at once", async (t) => {
-  for (const [name, left] of [["gone", () => turnOf(spawnSync("true").pid, "Fri Dec 25 00:00:00 2026")],
-    ["another has its number", () => turnOf(process.pid, "Fri Dec 25 00:00:00 2026")]]) {
-    await t.test(name, () => inRepo(async ({ records, tree, commit, land, write, said }) => {
+test("a turn that is no running landing's is taken over at once", async (t) => {
+  const zombie = () => {
+    // The shell becomes a sleep, which never collects the child it had.
+    const parent = spawn("bash", ["-c", "sleep 0.1 & echo $!; exec sleep 60"]);
+    return once(parent.stdout, "data").then(async ([data]) => {
+      const pid = Number(data);
+      const state = () => spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout;
+      while (!state().startsWith("Z")) await sleep(20);
+      return { text: turnOf(pid), end: () => parent.kill("SIGKILL") };
+    });
+  };
+  for (const [name, left] of [["its process is gone", () => ({ text: turnOf(spawnSync("true").pid, "Fri Dec 25 00:00:00 2026") })],
+    ["another process has its number", () => ({ text: turnOf(process.pid, "Fri Dec 25 00:00:00 2026") })],
+    ["it was killed and its parent has not collected it", zombie],
+    ["it names no start time", () => ({ text: turnOf(spawnSync("true").pid, "") })],
+    ["it is empty", () => ({ text: "" })], ["it is cut short", () => ({ text: '{"key": "JF-9", "pi' })], ["it is null", () => ({ text: "null" })]]) {
+    await t.test(name, () => inRepo(async ({ records, tree, commit, land, limits, write, said }) => {
       commit(tree, "feat: x (JF-7)", { "m.txt": "" });
-      write(records, "turn.json", left());
-      strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+      const { text, end } = await left();
+      write(records, "turn.json", text);
+      limits.waitMs = 2_000;
+      try {
+        strictEqual((await land("land", BRANCH, "--unreviewed", "a test")).code, 0);
+      } finally {
+        end?.();
+      }
       strictEqual(said[0], "check: ./jclaw.sh check");
     }));
   }
