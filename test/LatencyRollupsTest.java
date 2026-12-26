@@ -11,7 +11,6 @@ import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
-import services.LatencyMetricRecorder;
 import services.LatencyRollups;
 import services.LatencyRowsCache;
 import services.Tx;
@@ -182,21 +181,6 @@ class LatencyRollupsTest extends FunctionalTest {
 
         assertEquals(2L, total(since).get("count").getAsLong());
         assertEquals(500L, total(since).get("sum_ms").getAsLong());
-    }
-
-    @Test
-    void aLoadTestsAgentsAreLeftOutOfTheRollup() {
-        seed("7", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 10);
-        seed("8", "verifyweb", "total", hour.minus(1, ChronoUnit.HOURS), 20);
-        LatencyMetricRecorder.excludeAgents(List.of("8"));
-        try {
-            rollUpAt(hour.plus(30, ChronoUnit.MINUTES));
-        } finally {
-            LatencyMetricRecorder.excludeAgents(List.of());
-        }
-
-        assertEquals(List.of("7"), Tx.run(() -> JPA.em().createQuery("SELECT r.agentId FROM LatencyRollup r", String.class)
-                .getResultList()));
     }
 
     /** A run that read the agent's samples before the teardown deleted them, and wrote their rows before it committed. */

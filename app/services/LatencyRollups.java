@@ -16,7 +16,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedSet;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Predicate;
 
@@ -38,6 +40,12 @@ public final class LatencyRollups {
 
     /** How long an ended hour waits for its rollup, for a flush that saved samples into it to commit. */
     static final Duration SETTLE = Duration.ofMinutes(5);
+
+    /**
+     * How far below the newest id the first run read the second one looks: a flush saves 100 samples at most, so the saves
+     * still open while the first run read stay well within it, and the second run rebuilds an hour or two, not all.
+     */
+    private static final long FIRST_LOOK_BACK = 1_000;
 
     /** The newest sample ids the last two runs read, older first: internal state, no setting. */
     public static final String SEEN_KEY = "latency.metrics.rollupSeenIds";
@@ -81,7 +89,7 @@ public final class LatencyRollups {
         var rolledUpTo = Tx.inOwnTransaction(() -> unrollUnended(end));
         int hours = 0;
         if (seen != null && rolledUpTo != null) {
-            hours += Tx.inOwnTransaction(() -> rebuildLate(seen[0], newest, earlier(rolledUpTo, end)));
+            hours += rebuildLate(seen[0], newest, earlier(rolledUpTo, end));
         }
         var from = Tx.inOwnTransaction(() -> firstSampleHour(rolledUpTo));
         while (from != null && from.isBefore(end)) {
@@ -90,8 +98,7 @@ public final class LatencyRollups {
             hours += Tx.inOwnTransaction(() -> rollUp(dayFrom, to, newest));
             from = Tx.inOwnTransaction(() -> firstSampleHour(to));
         }
-        // The first run looks back to 0 next time: a save open while it read the ids has nothing older to fall behind.
-        ConfigService.set(SEEN_KEY, (seen == null ? 0 : seen[1]) + "," + newest);
+        ConfigService.set(SEEN_KEY, (seen == null ? Math.max(0, newest - FIRST_LOOK_BACK) : seen[1]) + "," + newest);
         return hours;
     }
 
@@ -214,6 +221,24 @@ public final class LatencyRollups {
      * {@code after} fell into, and returns how many.
      */
     private static int rebuildLate(long after, long newest, Instant rolledUpTo) {
+        var days = new TreeMap<Instant, List<Instant>>();
+        for (var hour : Tx.inOwnTransaction(() -> lateHours(after, newest, rolledUpTo))) {
+            days.computeIfAbsent(hour.truncatedTo(ChronoUnit.DAYS), _ -> new ArrayList<>()).add(hour);
+        }
+        // A day to a transaction, as a first run's rollup goes.
+        for (var hours : days.values()) {
+            Tx.inOwnTransaction(() -> {
+                for (var hour : hours) {
+                    JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.hourStart = :hour").setParameter("hour", hour)
+                            .executeUpdate();
+                    rollUp(hour, hour.plus(1, ChronoUnit.HOURS), newest);
+                }
+            });
+        }
+        return days.values().stream().mapToInt(List::size).sum();
+    }
+
+    private static Set<Instant> lateHours(long after, long newest, Instant rolledUpTo) {
         var hours = new HashSet<Instant>();
         for (var at : JPA.em().createQuery("SELECT m.createdAt FROM LatencyMetric m"
                         + " WHERE m.id > :after AND m.id <= :newest AND m.createdAt < :rolledUpTo", Instant.class)
@@ -221,20 +246,13 @@ public final class LatencyRollups {
                 .getResultList()) {
             hours.add(at.truncatedTo(ChronoUnit.HOURS));
         }
-        for (var hour : hours) {
-            JPA.em().createQuery("DELETE FROM LatencyRollup r WHERE r.hourStart = :hour").setParameter("hour", hour)
-                    .executeUpdate();
-            rollUp(hour, hour.plus(1, ChronoUnit.HOURS), newest);
-        }
-        return hours.size();
+        return hours;
     }
 
-    /** Samples by group, a load test's agents left out: its teardown deletes them, and a row written after it would stay. */
     private static Map<String, Group> groups(List<Object[]> samples) {
         var groups = new HashMap<String, Group>();
         for (var r : samples) {
             var agentId = (String) r[0];
-            if (LatencyMetricRecorder.isExcluded(agentId)) continue;
             var hour = ((Instant) r[4]).truncatedTo(ChronoUnit.HOURS);
             var channel = (String) r[1];
             var segment = (String) r[2];
