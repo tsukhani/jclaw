@@ -1262,6 +1262,9 @@ test("an agent cannot approve a change to the rules or a ticket's loosenings its
   // Each of these hands the script a terminal, which approve would otherwise refuse to ask its question without.
   for (const target of ["JF-7", "bug/JF-7"]) {
     for (const command of [`script -q /dev/null node bin/land.mjs approve ${target}`, `script -t 0 /dev/null node bin/land.mjs approve ${target}`,
+      `script -qt 0 /dev/null node bin/land.mjs approve ${target}`, `script -qT 0 /dev/null node bin/land.mjs approve ${target}`,
+      `script -t0 /dev/null node bin/land.mjs approve ${target}`, `script -q -t 0 /dev/null node bin/land.mjs approve ${target}`,
+      `script -q -- /dev/null node bin/land.mjs approve ${target}`,
       `script -aq log.txt env node bin/land.mjs approve ${target}`, `script -q -c "node bin/land.mjs approve ${target}" /dev/null`,
       `script --command="node bin/land.mjs approve ${target}" /dev/null`, `unbuffer node bin/land.mjs approve ${target}`,
       `unbuffer -p node bin/land.mjs approve ${target}`, `expect -c "spawn node bin/land.mjs approve ${target}; interact"`,

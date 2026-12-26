@@ -94,7 +94,7 @@ function json5(text) {
       if (i >= text.length || text[i] === "\n") fail();
       if (text[i] !== "\\") {
         out += text[i++];
-      } else if (/[\r\n]/.test(text[++i])) {
+      } else if (/[\r\n\u2028\u2029]/.test(text[++i])) {
         i += text.startsWith("\r\n", i) ? 2 : 1;
       } else if (text[i] === "x" || text[i] === "u") {
         const digits = text.slice(i + 1, i + (text[i] === "x" ? 3 : 5));

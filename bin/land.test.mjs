@@ -1948,7 +1948,8 @@ test("where the reviewer puts a loosening it is placed among the branch's files,
     for (const [file, path, more = {}] of [["./bin/policy-guard.mjs:12", "bin/policy-guard.mjs"], ["policy-guard.mjs", "bin/policy-guard.mjs"],
       ["`bin/policy-guard.mjs`", "bin/policy-guard.mjs"], ["bin/land.mjs", "bin/land.mjs"], ["the guard", "the guard"],
       // A bare name that ends more than one changed path is taken for the one approved at landing, or is not placed.
-      ["policy-guard.mjs", "bin/policy-guard.mjs", { "a/policy-guard.mjs": "decoy\n" }], ["x.conf", "x.conf", { "a/x.conf": "1\n", "b/x.conf": "2\n" }]]) {
+      ["policy-guard.mjs", "bin/policy-guard.mjs", { "a/policy-guard.mjs": "decoy\n" }], ["x.conf", "x.conf", { "a/x.conf": "1\n", "b/x.conf": "2\n" }],
+      ["policy-guard.mjs", "bin/policy-guard.mjs", { "policy-guard.mjs": "decoy at the top level\n" }]]) {
       await t.test(`${file} ${Object.keys(more).join(" ")}`, () => inRepo(async ({ tree, commit, land, head, env }) => {
         commit(tree, "feat: x (JF-7)", { ...GUARD, ...more });
         const base = head();

@@ -329,6 +329,10 @@ c", hex: 0x1F, half: .5, more: +1e3, list: [1, 2,], nested: { $key_1: null, },
     automerge: true,
   }`;
   deepStrictEqual(itemsOf(path, "{}", json5), ["top level: automerge: true"]);
+  // A backslash before either Unicode line separator continues the string, as before a line break.
+  for (const separator of ["\u2028", "\u2029", "\r\n"]) {
+    deepStrictEqual(itemsOf(path, "{}", `{ "auto\\${separator}merge": true }`), ["top level: automerge: true"], JSON.stringify(separator));
+  }
   const unread = "is gone or is no JSON5, so whether Renovate now automerges cannot be told";
   for (const after of [null, "{ automerge: true", "{ automerge: yes }", "{ a: 1 } trailing", "{ a: 'unterminated }", "[1 2]", "{ a: '\\x4' }"]) {
     deepStrictEqual(itemsOf(path, "{}", after), [unread], String(after));

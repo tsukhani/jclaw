@@ -360,9 +360,14 @@ function unwrap(tokens, depth, sink, inputs) {
     if (name === "script") {
       const c = words.findIndex((w, k) => k > 0 && (w === "-c" || w === "--command" || w.startsWith("--command=")));
       if (c > 0) return simpleCommands(words[c].startsWith("--command=") ? words[c].slice(10) : words[c + 1] ?? "", depth + 1, sink);
-      // macOS: script [-aeFkqr] [-t time] [file [command ...]]; util-linux names its command with -c alone.
+      // macOS: script [-aeFkqr] [-t time] [file [command ...]]; util-linux names its command with -c alone. A group of
+      // flags that ends in t or T takes the next word as its value, as -qt 0 does.
       const command = words.slice(1);
-      while (command.length && command[0].startsWith("-") && command[0] !== "-") command.splice(0, ["-t", "-T"].includes(command[0]) ? 2 : 1);
+      while (command.length && command[0].startsWith("-") && command[0] !== "-") {
+        const flag = command.shift();
+        if (flag === "--") break;
+        if (/^-[^-]*[tT]$/.test(flag)) command.shift();
+      }
       if (command.length > 1) { shift(words.length - command.length + 1); continue; }
     }
     if (name === "expect") {

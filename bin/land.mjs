@@ -353,13 +353,15 @@ function useItems(repo, key, changes) {
 const approvedAtLanding = (path) => Boolean(enforces(path)) || path === "AGENTS.md";
 
 /**
- * Where a loosening its reviewer names lies: a path the branch changes, an enforcing file or AGENTS.md, or undefined. A
- * name that ends more than one changed path lies in the one approved at landing, if any, or is not placed.
+ * Where a loosening its reviewer names lies: a path the branch changes, an enforcing file or AGENTS.md, or undefined.
+ * Of the changed paths the name is or ends, one approved at landing comes first, so a file of the same name elsewhere,
+ * at the top level too, cannot take it; a name that ends several others is not placed.
  */
 function placed(file, changed) {
   const path = file.trim().replace(/^[`'"]+|[`'"]+$/g, "").replace(/^\.\//, "").replace(/(?::\d+)+$/, "");
+  const exact = changed.find((p) => p === path);
   const ending = changed.filter((p) => p.endsWith(`/${path}`));
-  return changed.find((p) => p === path) ?? (ending.length === 1 ? ending[0] : ending.find(approvedAtLanding))
+  return [exact, ...ending].find((p) => p && approvedAtLanding(p)) ?? exact ?? (ending.length === 1 ? ending[0] : undefined)
     ?? (ending.length === 0 && approvedAtLanding(path) ? path : undefined);
 }
 
