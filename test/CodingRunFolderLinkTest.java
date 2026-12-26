@@ -24,6 +24,8 @@ import utils.TestJvm;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -140,6 +142,22 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         return run.get("error").getAsString();
     }
 
+    /**
+     * As {@link #assertRefusedLeavingNothing(String, String)}, and {@code parent}, the folder the run's own would be made
+     * in, was not even touched: one made there and removed again leaves a new time on it.
+     */
+    private void assertRefusedMakingNothingIn(Path parent, String request, String reason) throws Exception {
+        assertEquals(reason, assertRefusedMakingNothingIn(parent, request));
+    }
+
+    private String assertRefusedMakingNothingIn(Path parent, String request) throws Exception {
+        var longAgo = FileTime.from(Instant.parse("2001-02-03T04:05:06Z"));
+        Files.setLastModifiedTime(parent, longAgo);
+        var reason = assertRefusedLeavingNothing(request);
+        assertEquals(longAgo, Files.getLastModifiedTime(parent), "something was made in " + parent + " and removed again");
+        return reason;
+    }
+
     private void assertWorks(Path parent, String folder, Path worksIn) throws Exception {
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, parent.toString());
         var run = spawn("jf1545-" + UUID.randomUUID(), inFolder(folder));
@@ -202,7 +220,8 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, code.toString());
 
         for (var folder : List.of("bin", "not-made-yet")) {
-            assertRefusedLeavingNothing(inFolder(folder), changesTheProgram(code.resolve(folder), jclaw.resolve(folder), jclaw));
+            assertRefusedMakingNothingIn(jclaw, inFolder(folder),
+                    changesTheProgram(code.resolve(folder), jclaw.resolve(folder), jclaw));
         }
     }
 
@@ -214,7 +233,7 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         var ssh = Files.createDirectory(home.resolve(".ssh"));
         var keys = Files.createSymbolicLink(base.resolve("keys"), underTheDataVolume(ssh));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, keys.toString());
-        assertRefusedLeavingNothing(inFolder("authorized_keys"), leadsIntoHidden(keys.resolve("authorized_keys"), ssh));
+        assertRefusedMakingNothingIn(ssh, inFolder("authorized_keys"), leadsIntoHidden(keys.resolve("authorized_keys"), ssh));
 
         var staging = Files.createDirectories(WorkspaceFiles.skillStagingRoot()).toRealPath();
         var skills = Files.createSymbolicLink(base.resolve("skills"), underTheDataVolume(staging));
@@ -238,6 +257,17 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         var coding = Files.createSymbolicLink(base.resolve("coding"), jclaw.resolve(".git"));
         assertEquals(0, new ProcessBuilder("/bin/chmod", "-h", "000", coding.toString()).start().waitFor());
         assertRefusedForALinkNothingFollows(coding);
+    }
+
+    /** Java alone resolves such a link, to a second name for the hidden folder that a call given it by path would open. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aRunBehindALinkWithMacOssNoFollowPrefixOrInAFolderWrittenWithItIsRefusedLeavingNothing() throws Exception {
+        assumeASandbox();
+        var hidden = Path.of("/.nofollow" + jclaw.resolve(".git"));
+        assertTrue(Files.isSameFile(hidden, jclaw.resolve(".git")), "this Mac gives " + hidden + " another meaning");
+        assertRefusedForALinkNothingFollows(Files.createSymbolicLink(base.resolve("coding"), hidden));
+        assertRefusedForALinkNothingFollows(hidden);
     }
 
     /** The kernel follows the last of these links, whose way there is longer than the longest path it takes. */
@@ -269,9 +299,9 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
     private void assertRefusedForALinkNothingFollows(Path coding) throws Exception {
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, coding.toString());
-        assertRefusedLeavingNothing("{\"task\":\"commondir\",\"runtime\":\"acp\"}", "no folder could be created for the coding"
-                + " run under '" + coding + "' (a link on the way to " + coding + " cannot be followed); check acp.workdir in"
-                + " Settings, Coding");
+        assertRefusedMakingNothingIn(jclaw.resolve(".git"), "{\"task\":\"commondir\",\"runtime\":\"acp\"}",
+                "no folder could be created for the coding run under '" + coding + "' (a link on the way to " + coding
+                        + " cannot be followed); check acp.workdir in Settings, Coding");
 
         var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
                 () -> HarnessSandbox.wrap(List.of("true"), coding.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
@@ -311,7 +341,8 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, up.toString());
 
         for (var folder : List.of("jre", "jre.staged")) {
-            assertRefusedLeavingNothing(inFolder(folder), changesTheProgram(up.resolve(folder), base.resolve(folder), base.resolve(folder)));
+            assertRefusedMakingNothingIn(base, inFolder(folder),
+                    changesTheProgram(up.resolve(folder), base.resolve(folder), base.resolve(folder)));
         }
     }
 
@@ -326,17 +357,19 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
     void aRunRefusedForWhereItsFolderLeadsCreatesNothing() throws Exception {
         var git = Files.createSymbolicLink(base.resolve("git"), jclaw.resolve(".git"));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, git.toString());
-        assertRefusedLeavingNothing(inFolder("index.lock"), leadsIntoHidden(git.resolve("index.lock"), jclaw.resolve(".git")));
+        assertRefusedMakingNothingIn(jclaw.resolve(".git"), inFolder("index.lock"),
+                leadsIntoHidden(git.resolve("index.lock"), jclaw.resolve(".git")));
 
         var code = Files.createSymbolicLink(base.resolve("code"), jclaw.resolve("bin"));
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, code.toString());
-        assertRefusedLeavingNothing(inFolder("not-made-yet"),
-                changesTheProgram(code.resolve("not-made-yet"), jclaw.resolve("bin/not-made-yet"), jclaw));
-        assertRefusedLeavingNothing(NEW_FOLDER, changesTheProgram(code.resolve("read-it"), jclaw.resolve("bin/read-it"), jclaw));
+        var bin = jclaw.resolve("bin");
+        assertRefusedMakingNothingIn(bin, inFolder("not-made-yet"),
+                changesTheProgram(code.resolve("not-made-yet"), bin.resolve("not-made-yet"), jclaw));
+        assertRefusedMakingNothingIn(bin, NEW_FOLDER, changesTheProgram(code.resolve("read-it"), bin.resolve("read-it"), jclaw));
 
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, code.resolve("no/parent").toString());
-        assertRefusedLeavingNothing(NEW_FOLDER,
-                changesTheProgram(code.resolve("no/parent/read-it"), jclaw.resolve("bin/no/parent/read-it"), jclaw));
+        assertRefusedMakingNothingIn(bin, NEW_FOLDER,
+                changesTheProgram(code.resolve("no/parent/read-it"), bin.resolve("no/parent/read-it"), jclaw));
     }
 
     @Test
@@ -351,13 +384,13 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
                 + jclaw.resolve("data") + ", which a confined run may not read. Make it a real file or folder, and start the run"
                 + " again";
 
-        assertRefusedLeavingNothing(inFolder("not-made-yet"), refusal);
+        assertRefusedMakingNothingIn(base, inFolder("not-made-yet"), refusal);
 
         ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "batch");
         assertWorks(base, "ordinary", ordinary);
 
         AcpCapabilityCatalog.setLaunchCommandForTest("claude", "/bin/sh harness.sh");
-        assertRefusedLeavingNothing(inFolder("not-made-yet"), refusal);
+        assertRefusedMakingNothingIn(base, inFolder("not-made-yet"), refusal);
     }
 
     /** A Mac asked as Linux has no bwrap, so neither the run's sandbox nor the fence of one left unconfined can start. */
@@ -370,12 +403,14 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
             System.setProperty("os.name", "Linux");
             var ready = HarnessSandbox.availability();
             assumeTrue(!ready.available(), "bwrap starts on this Mac");
-            for (var sandbox : List.of("true", "false")) {
-                ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, sandbox);
-                for (var request : List.of(inFolder("not-made-yet"), NEW_FOLDER)) {
-                    var error = assertRefusedLeavingNothing(request);
-                    assertTrue(error.contains("bwrap"), error);
-                }
+            for (var request : List.of(inFolder("not-made-yet"), NEW_FOLDER)) {
+                ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+                var confined = assertRefusedMakingNothingIn(base, request);
+                assertTrue(confined.contains("bwrap"), confined);
+                // Refused at its launch, once its folder was made.
+                ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
+                var fenced = assertRefusedLeavingNothing(request);
+                assertTrue(fenced.contains("bwrap"), fenced);
             }
         } finally {
             System.setProperty("os.name", os);

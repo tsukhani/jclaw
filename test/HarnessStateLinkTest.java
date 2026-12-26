@@ -507,7 +507,7 @@ class HarnessStateLinkTest extends UnitTest {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
         var behind = Files.createDirectories(application("logs").resolve("jf1528-" + UUID.randomUUID() + "/run"));
-        // Among the agents' workspaces: a link to anywhere else in the checkout is refused too.
+        // A folder the check lets through.
         var ordinary = Files.createDirectories(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot())
                 .resolve("jf1528-" + UUID.randomUUID() + "/run"));
         var coding = Files.createSymbolicLink(home.resolve("coding"), ordinary.getParent());

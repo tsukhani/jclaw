@@ -104,6 +104,15 @@ unconfined whose fence cannot start included, loses the folders that were made f
 (`CodingRunFolders.Folder.removeMade`). `CodingRunFolderLinkTest` runs each case confined, with a stand-in for JClaw's
 folder.
 
+**JClaw makes and removes that folder through the folder above it, held open, never by its path.** JClaw is not sandboxed,
+another process may put a link on the way between any two calls, and even `toRealPath` looks up one name after another. So
+`CodingRunFolders` opens the folder above from the root down, checking at each step that it opened a folder and no link
+(`held`), makes the new one under a name nothing else has, fails the run when that name is not in the open folder, and only
+then renames it to its own there (`SecureDirectoryStream.move`). It removes only an empty folder whose key is that of the one
+it made (`SecureDirectoryStream.deleteDirectory`, which refuses a file). Where Java cannot hold a folder open, as on Windows,
+the folder is made by its path and never removed. `CodingRunFoldersTest` swaps a folder on the way for a link while each
+runs.
+
 Two independent tri-state keys drive it, both `false` by default, both accepting
 `true` (confine every run) or `untrusted` (confine only runs whose origin channel is not the
 operator's own web chat or voice mode):

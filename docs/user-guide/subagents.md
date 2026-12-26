@@ -442,12 +442,12 @@ Every `runtime=acp` coding run but one that [edits JClaw](/guide#subagents-edit-
 
 Both sit under one parent folder. By default, the parent is in the child agent's workspace: `workspace/<agent>/coding/`. Because the files live in the workspace, the agent's filesystem and documents tools can read them directly in later turns. Setting `subagent.acp.workdir` (the **acp.workdir** field in Settings → **Coding**) moves the parent to the folder you name: `<workdir>/<folder>/`. The agent's tools can then read the output only if that folder is inside its workspace.
 
-JClaw records the folder on the run. When you named the folder, it is the first line of the [log](/guide#subagents-coding-run-log): `new folder PATH` or `continuing in PATH`. A **Tool** line shows the full path of the file it touched.
+JClaw records the folder on the run. When you named the folder, it is the first line of the [log](/guide#subagents-coding-run-log): `new folder PATH` or `continuing in PATH`. If JClaw then refuses to start the run, that line stays, although the new folder is gone. A **Tool** line shows the full path of the file it touched.
 
 Two rules protect your files:
 
 - **JClaw never falls back to another folder.** If it cannot create the run's folder, the run fails and says why. A typo in **acp.workdir** or a drive that is not connected causes this.
-- **JClaw never deletes a coding folder.** Deleting a run, a chat, or a task removes the run's record and log. The folder and the files in it stay until you remove them.
+- **JClaw never deletes a coding folder a run worked in.** Deleting a run, a chat, or a task removes the run's record and log. The folder and the files in it stay until you remove them. JClaw removes only an empty folder that it made for a run it then refused to start.
 
 :::tip Running JClaw from a source checkout
 The default parent, `workspace/<agent>/coding/`, is inside the folder JClaw runs from. If that folder is a Git checkout, a harness that looks upward for a repository finds JClaw's own, with its instruction files. Set **acp.workdir** to a folder outside the checkout, for example `~/coding-runs`, so that each run starts in a clean folder. If you do put it inside JClaw's own folder with **acp.sandbox** on, and the path to JClaw or to a folder in it goes through a link, write **acp.workdir** as the real path, without the link.

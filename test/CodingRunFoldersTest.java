@@ -1,18 +1,38 @@
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.test.UnitTest;
 import services.CodingRunFolders;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.invoke.MethodHandle;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /** One folder per coding run under a parent directory, and a named folder a run continues in. */
 class CodingRunFoldersTest extends UnitTest {
@@ -69,6 +89,24 @@ class CodingRunFoldersTest extends UnitTest {
 
         assertEquals(fresh.resolve("task-one"), run.dir());
         assertTrue(Files.isDirectory(run.dir()));
+    }
+
+    /** As some systems keep {@code /home}. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aFolderBelowOneThatMayBePassedThroughButNotReadIsMadeAndRemoved() throws Exception {
+        var passed = Files.createDirectory(parent.resolve("passed"));
+        var coding = Files.createDirectory(passed.resolve("coding"));
+        Files.setPosixFilePermissions(passed, PosixFilePermissions.fromString("--x--x--x"));
+        try {
+            var folder = CodingRunFolders.open(coding, "task", "named");
+            assertEquals(List.of(coding.resolve("named")), in(coding));
+            assertFalse(folder.existing());
+            assertTrue(removeMade(folder));
+            assertEquals(List.of(), in(coding));
+        } finally {
+            Files.setPosixFilePermissions(passed, PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     @Test
@@ -133,10 +171,20 @@ class CodingRunFoldersTest extends UnitTest {
 
             var e = assertThrows(IOException.class, () -> openJudged(coding, name, _ -> relink(coding, outside)));
 
-            assertEquals("a link was put on the way to " + coding.resolve(name == null ? "task" : name)
-                    + " while the folder was opened", e.getMessage());
+            assertEquals("a link was put on the way to " + coding + " while the folder was opened", e.getMessage());
             assertEquals(List.of(), in(outside));
         }
+    }
+
+    @Test
+    void aFolderFoundBehindALinkPutInPlaceAfterItWasJudgedFailsTheRunAndStays() throws Exception {
+        var coding = Files.createDirectory(parent.resolve("coding"));
+        var found = Files.createDirectory(outside.resolve("named"));
+
+        var e = assertThrows(IOException.class, () -> openJudged(coding, "named", _ -> relink(coding, outside)));
+
+        assertEquals("a link was put on the way to " + coding + " while the folder was opened", e.getMessage());
+        assertEquals(List.of(found), in(outside));
     }
 
     @Test
@@ -169,6 +217,19 @@ class CodingRunFoldersTest extends UnitTest {
     }
 
     @Test
+    void runsOfOneTaskStartedAtOnceEachGetAFolderOfTheirOwn() throws Exception {
+        try (var threads = Executors.newFixedThreadPool(8)) {
+            var opening = IntStream.range(0, 400).mapToObj(_ -> threads.submit(() -> CodingRunFolders.open(parent, "task", null))).toList();
+            var dirs = new HashSet<Path>();
+            for (var folder : opening) {
+                assertFalse(folder.get(30, TimeUnit.SECONDS).existing());
+                assertTrue(dirs.add(folder.get().dir()), "two runs were given " + folder.get().dir());
+            }
+            assertEquals(dirs, Set.copyOf(in(parent)));
+        }
+    }
+
+    @Test
     void whatWasMadeForARefusedRunIsRemovedWithTheFoldersMadeAboveIt() throws Exception {
         var folder = CodingRunFolders.open(parent.resolve("not/yet"), "task", null);
 
@@ -194,6 +255,186 @@ class CodingRunFoldersTest extends UnitTest {
         assertEquals(List.of("coding", "moved", "replaced", "there"),
                 in(parent).stream().map(p -> p.getFileName().toString()).toList());
         assertEquals("a", Files.readString(filled.dir().resolve("a.txt")));
+    }
+
+    private interface Step {
+        void run() throws Exception;
+    }
+
+    /** One system call that gives two paths each other's place, which Java has no method for and any other process can make. */
+    private static final MethodHandle EXCHANGE = OS.WINDOWS.isCurrentOs() ? null : Linker.nativeLinker().downcallHandle(
+            Linker.nativeLinker().defaultLookup().findOrThrow(OS.MAC.isCurrentOs() ? "renameatx_np" : "renameat2"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
+
+    private static void exchange(Path one, Path other) {
+        var workingFolder = OS.MAC.isCurrentOs() ? -2 : -100;
+        try (var arena = Arena.ofConfined()) {
+            var result = (int) EXCHANGE.invokeExact(workingFolder, arena.allocateFrom(one.toString()),
+                    workingFolder, arena.allocateFrom(other.toString()), 2);
+            assertEquals(0, result, "the two were not exchanged");
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Runs {@code step} while the folder {@code real} and a link to {@link #outside} keep taking each other's place. */
+    private void whileSwappedForALink(Path real, Step step) throws Exception {
+        var link = Files.createSymbolicLink(real.resolveSibling("link-" + real.getFileName()), outside);
+        var stop = new AtomicBoolean();
+        var swapped = new CountDownLatch(1);
+        var swaps = CompletableFuture.runAsync(() -> {
+            try {
+                while (!stop.get()) {
+                    exchange(link, real);
+                    exchange(link, real);
+                    swapped.countDown();
+                }
+            } finally {
+                swapped.countDown();
+            }
+        });
+        assertTrue(swapped.await(30, TimeUnit.SECONDS));
+        try {
+            step.run();
+        } finally {
+            stop.set(true);
+            swaps.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    private Path codingFor(Path run) throws IOException {
+        return Files.createDirectories(parent.resolve("for-" + run.getFileName() + "/coding"));
+    }
+
+    private List<Path> runsOutside(int count) {
+        return IntStream.range(0, count).mapToObj("run-%04d"::formatted).map(outside::resolve).toList();
+    }
+
+    /**
+     * {@code folder}, which a link led to, holds what it held before, {@code kept}, and nothing of the name a run asked for.
+     * One made there under a name of its own is removed unless the link stayed away all the while JClaw looked for it, as on
+     * a busy host: with none removed, a third of 300 runs left one.
+     */
+    private static void assertHoldsOnly(List<Path> kept, Path folder) throws IOException {
+        var drafts = in(folder).stream().collect(Collectors.partitioningBy(p -> p.getFileName().toString().startsWith(".jclaw-new-")));
+        assertEquals(List.of(), kept.stream().filter(p -> !Files.exists(p)).toList(), "taken from behind the link");
+        assertEquals(kept.size(), drafts.get(false).size(), "made behind the link");
+        assertTrue(drafts.get(true).size() < 30, "left behind the link: " + drafts.get(true).size());
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void removingWhatWasMadeTakesNoFileBehindALinkPutInPlaceOfTheFolderAbove() throws Exception {
+        var files = runsOutside(1000);
+        for (var file : files) Files.writeString(file, "kept");
+
+        for (var i = 0; i < files.size(); i++) {
+            var name = files.get(i).getFileName().toString();
+            var coding = codingFor(files.get(i));
+            var folder = CodingRunFolders.open(coding, "task", name);
+            var link = Files.createSymbolicLink(coding.resolveSibling("link"), outside);
+            var started = new CountDownLatch(1);
+            var swap = CompletableFuture.runAsync(() -> {
+                started.countDown();
+                exchange(link, coding);
+            });
+            assertTrue(started.await(30, TimeUnit.SECONDS));
+            // The removal takes a few microseconds, so each starts a little later against the swap than the one before.
+            for (var n = i % 200; n > 0; n--) Files.exists(outside);
+            removeMade(folder);
+            swap.get(30, TimeUnit.SECONDS);
+        }
+
+        assertHoldsOnly(files, outside);
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void openingAFolderTakesNoEmptyOneBehindALinkPutInPlaceOfTheFolderAbove() throws Exception {
+        var folders = runsOutside(300);
+        for (var empty : folders) Files.createDirectory(empty);
+
+        for (var empty : folders) {
+            var coding = codingFor(empty);
+            whileSwappedForALink(coding, () -> {
+                try {
+                    CodingRunFolders.open(coding, "task", empty.getFileName().toString());
+                } catch (IOException _) {
+                    // Refused for the link.
+                }
+            });
+        }
+
+        assertHoldsOnly(folders, outside);
+    }
+
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aFolderJudgedWhereItsNameLedIsMadeNowhereElseWhileALinkKeepsTakingTheFolderAboves() throws Exception {
+        var refusal = new IllegalStateException("refused");
+        // What the path leads to while the folder above "coding" is the one swapped.
+        var behind = Files.createDirectory(outside.resolve("coding"));
+        var judged = 0;
+        for (var run : runsOutside(300)) {
+            var coding = codingFor(run);
+            var passed = new AtomicBoolean();
+            whileSwappedForALink(judged % 2 == 0 ? coding : coding.getParent(), () -> {
+                try {
+                    openJudged(coding, run.getFileName().toString(), dir -> {
+                        if (!dir.startsWith(coding)) throw refusal;
+                        passed.set(true);
+                    });
+                } catch (IOException _) {
+                    // Refused for the link.
+                } catch (IllegalStateException e) {
+                    assertSame(refusal, e);
+                }
+            });
+            if (passed.get()) judged++;
+        }
+
+        assertHoldsOnly(List.of(behind), outside);
+        assertHoldsOnly(List.of(), behind);
+        assertTrue(judged > 1, "no folder was judged where its name led, so none could be made elsewhere");
+    }
+
+    @Test
+    void aNameTakenByAFileWhileTheFolderIsJudgedFailsTheRunLeavingNothingBesideIt() throws Exception {
+        var taken = parent.resolve("taken");
+
+        var e = assertThrows(FileAlreadyExistsException.class, () -> openJudged(parent, "taken", dir -> {
+            try {
+                Files.writeString(dir, "another's");
+            } catch (IOException x) {
+                throw new UncheckedIOException(x);
+            }
+        }));
+
+        assertEquals(taken.toString(), e.getMessage());
+        assertEquals(List.of(taken), in(parent));
+        assertEquals("another's", Files.readString(taken));
+    }
+
+    /** Opening one waits for a writer that never comes. */
+    @Test
+    @EnabledOnOs({OS.MAC, OS.LINUX})
+    void aFifoPutInPlaceOfTheFolderAboveHoldsTheRemovalUpNoTime() throws Exception {
+        var coding = Files.createDirectory(parent.resolve("coding"));
+        var folder = CodingRunFolders.open(coding, "task", "made");
+        Files.move(coding, parent.resolve("aside"));
+        assertEquals(0, new ProcessBuilder("mkfifo", coding.toString()).start().waitFor());
+
+        var removal = CompletableFuture.supplyAsync(() -> {
+            try {
+                return removeMade(folder);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        // The run's folder is gone from its path, whoever took it from there.
+        assertTrue(removal.get(30, TimeUnit.SECONDS));
+        assertTrue(Files.isDirectory(parent.resolve("aside/made")));
     }
 
     @Test

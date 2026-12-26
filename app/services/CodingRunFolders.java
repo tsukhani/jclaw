@@ -1,21 +1,28 @@
 package services;
 
+import com.google.errorprone.annotations.MustBeClosed;
 import org.jspecify.annotations.Nullable;
 import tools.SubagentSpawnTool;
 import utils.SandboxHiddenRoots;
 import utils.WorkspacePathGuard;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -27,6 +34,10 @@ import java.util.function.Consumer;
 public final class CodingRunFolders {
 
     private static final int MAX_NAME = 100;
+    private static final String DRAFT_PREFIX = ".jclaw-new-";
+    private static final int STRAY_LOOKS = 1000;
+    /** Held from the look for a name to the rename that takes it, which would replace another run's empty folder. */
+    private static final Lock TAKING_A_NAME = new ReentrantLock();
 
     private CodingRunFolders() {}
 
@@ -35,7 +46,7 @@ public final class CodingRunFolders {
      *
      * @param dir      its real path
      * @param existing whether it was there before the run
-     * @param made     the folders {@link #open} made for the run, the deepest first
+     * @param made     the folders {@link #open} made for the run and can tell from any other, the deepest first
      */
     public record Folder(Path dir, boolean existing, List<Made> made) {
 
@@ -50,18 +61,26 @@ public final class CodingRunFolders {
     }
 
     /** A folder {@link #open} made, with the key that tells it from another one moved or linked to its path since. */
-    public record Made(Path path, @Nullable Object key) {
-
-        private static Made at(Path path) throws IOException {
-            var real = path.toRealPath();
-            return new Made(real, Files.readAttributes(real, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey());
-        }
+    public record Made(Path path, Object key) {
 
         private boolean removeEmpty() {
+            try (var above = openedAbove(path)) {
+                return above != null && removeEmptyFrom(above);
+            } catch (IOException _) {
+                return false;
+            }
+        }
+
+        /**
+         * Never by path, which may lead behind a link by the time it is looked up again, to a file of the same name.
+         * {@code deleteDirectory} takes nothing but an empty folder.
+         */
+        private boolean removeEmptyFrom(SecureDirectoryStream<Path> above) {
+            var name = path.getFileName();
+            var entry = entry(above, name);
+            if (entry == null || !key.equals(entry.fileKey())) return false;
             try {
-                var now = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                if (!now.isDirectory() || !Objects.equals(key, now.fileKey())) return false;
-                Files.delete(path);
+                above.deleteDirectory(name);
                 return true;
             } catch (IOException _) {
                 // It holds something by now, or is gone.
@@ -179,16 +198,9 @@ public final class CodingRunFolders {
         var made = new ArrayList<Made>();
         var existing = true;
         try {
-            for (var p : missing) {
-                existing = !makes(p);
-                if (!existing) made.addFirst(Made.at(p));
-            }
+            for (var p : missing) existing = !makes(p, made);
             if (!Files.isDirectory(dir)) throw new FileAlreadyExistsException(dir.toString());
-            var real = dir.toRealPath();
-            // On macOS spelled() lists each folder on the way, so ask it only where the two differ.
-            if (!real.equals(dir) && !real.equals(SandboxHiddenRoots.spelled(dir))) {
-                throw new IOException("a link was put on the way to " + dir + " while the folder was opened");
-            }
+            requireNoLinkTo(dir);
             return new Folder(dir, existing, List.copyOf(made));
         } catch (IOException e) {
             removeEmpty(made);
@@ -202,12 +214,147 @@ public final class CodingRunFolders {
         }
     }
 
+    /**
+     * Makes {@code folder} and adds it to {@code made}, or returns false where its name is taken. It is made under a name
+     * nothing else has and takes its own only in the folder above, held open: made by its path behind a link put on the way
+     * meanwhile, it could be a name that means something there, and could not be told from a folder that was there before.
+     */
+    private static boolean makes(Path folder, List<Made> made) throws IOException {
+        try (var above = held(folder.getParent())) {
+            if (above == null) return makes(folder);
+            var draft = folder.resolveSibling(DRAFT_PREFIX + UUID.randomUUID());
+            Files.createDirectory(draft);
+            var landed = entry(above, draft.getFileName());
+            if (landed == null || landed.fileKey() == null) {
+                removeStray(draft);
+                throw linkPutOnTheWayTo(folder);
+            }
+            var named = false;
+            try {
+                named = takesName(above, draft.getFileName(), folder.getFileName());
+            } finally {
+                if (!named) new Made(draft, landed.fileKey()).removeEmptyFrom(above);
+            }
+            if (named) made.addFirst(new Made(folder, landed.fileKey()));
+            return named;
+        }
+    }
+
+    /** Where no folder can be held open. Nothing made here joins a run's {@link Folder#made}, so nothing removes it. */
     private static boolean makes(Path folder) throws IOException {
         try {
             Files.createDirectory(folder);
             return true;
         } catch (FileAlreadyExistsException _) {
             return false;
+        }
+    }
+
+    /** Gives {@code draft} in {@code above} its {@code name}, or returns false where something has that name. */
+    private static boolean takesName(SecureDirectoryStream<Path> above, Path draft, Path name) throws IOException {
+        TAKING_A_NAME.lock();
+        try {
+            if (entry(above, name) != null) return false;
+            above.move(draft, above, name);
+            return true;
+        } finally {
+            TAKING_A_NAME.unlock();
+        }
+    }
+
+    /** Looks for {@code draft} wherever its path leads now, again and again since a link on the way may keep changing. */
+    private static void removeStray(Path draft) {
+        for (int n = 0; n < STRAY_LOOKS; n++) {
+            try (var above = openedAbove(draft)) {
+                if (above != null && entry(above, draft.getFileName()) != null) {
+                    above.deleteDirectory(draft.getFileName());
+                    return;
+                }
+            } catch (IOException _) {
+                // The way there was changing.
+            }
+        }
+    }
+
+    private static void requireNoLinkTo(Path folder) throws IOException {
+        try (var _ = held(folder)) {
+            // Held at all, it was reached with no link.
+        }
+    }
+
+    private static IOException linkPutOnTheWayTo(Path folder) {
+        return new IOException("a link was put on the way to " + folder + " while the folder was opened");
+    }
+
+    /**
+     * {@code folder} held open, so that what is done in it is done there wherever its path leads by then, and reached from
+     * the root through folders alone: resolving its path looks up one name after another, between which a link can come and
+     * go. Null where this system cannot hold a folder open.
+     *
+     * @throws IOException when a link is on the way
+     */
+    @MustBeClosed
+    private static @Nullable SecureDirectoryStream<Path> held(@Nullable Path folder) throws IOException {
+        if (folder == null) return null;
+        var parent = folder.getParent();
+        if (parent != null) {
+            try (var above = held(parent)) {
+                if (above == null) return null;
+                var name = folder.getFileName();
+                return reachedByNoLink(above.newDirectoryStream(name.resolve(".")), entry(above, name), folder);
+            } catch (AccessDeniedException _) {
+                // A folder above may be passed through but not read, as some systems keep /home: start below it.
+            }
+        }
+        return reachedByNoLink(Files.newDirectoryStream(folder.resolve(".")), entry(folder), folder);
+    }
+
+    /**
+     * {@code opened}, whose path is {@code folder}, where {@code entry}, what that path names, is the same folder and no
+     * link; null where this system cannot hold it open.
+     */
+    @MustBeClosed
+    private static @Nullable SecureDirectoryStream<Path> reachedByNoLink(DirectoryStream<Path> opened,
+                                                                         @Nullable BasicFileAttributes entry, Path folder) throws IOException {
+        var held = false;
+        try {
+            if (!(opened instanceof SecureDirectoryStream<Path> secure)) return null;
+            var key = secure.getFileAttributeView(BasicFileAttributeView.class).readAttributes().fileKey();
+            held = key != null && entry != null && entry.isDirectory() && key.equals(entry.fileKey());
+            if (!held) throw linkPutOnTheWayTo(folder);
+            return secure;
+        } finally {
+            if (!held) opened.close();
+        }
+    }
+
+    /**
+     * The folder {@code entry} is in, wherever its path leads now, held open, or null where this system cannot hold one.
+     * Opened with a {@code /.} at its end, which fails at once on a FIFO, whose own open waits for a writer.
+     */
+    @MustBeClosed
+    private static @Nullable SecureDirectoryStream<Path> openedAbove(Path entry) throws IOException {
+        var stream = Files.newDirectoryStream(entry.resolveSibling("."));
+        if (stream instanceof SecureDirectoryStream<Path> secure) return secure;
+        stream.close();
+        return null;
+    }
+
+    /** What {@code path} names, a link at its end not followed, or null where it names nothing. */
+    private static @Nullable BasicFileAttributes entry(Path path) {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException _) {
+            return null;
+        }
+    }
+
+    /** What {@code above} holds at {@code name}, a link not followed, or null where it holds nothing there. */
+    private static @Nullable BasicFileAttributes entry(SecureDirectoryStream<Path> above, Path name) {
+        try {
+            return above.getFileAttributeView(name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+        } catch (IOException _) {
+            return null;
         }
     }
 

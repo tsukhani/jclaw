@@ -31,8 +31,11 @@ public final class SandboxHiddenRoots {
     private static final List<String> REPOSITORY_DIRS = List.of(".git", ".claude");
     /** Where macOS mounts its data volume, most of whose folders it shows at the root too, the name Seatbelt goes by. */
     private static final Path MAC_DATA_VOLUME = Path.of("/System/Volumes/Data");
-    /** The prefixes macOS reads as how to look a path up and follows in no link, though resolving one may give them back. */
-    private static final List<Path> MAC_LOOKUP_PREFIXES = List.of(Path.of("/.nofollow"), Path.of("/.resolve"), Path.of("/.vol"));
+    /**
+     * What macOS takes at the front of a path to have no link in it followed. No program can use a link that leads to such
+     * a path, but {@link Path#toRealPath} resolves one and keeps the prefix, giving a hidden folder a second name.
+     */
+    private static final Path MAC_NO_FOLLOW = Path.of("/.nofollow");
 
     private SandboxHiddenRoots() {}
 
@@ -167,7 +170,7 @@ public final class SandboxHiddenRoots {
     public static @Nullable Path resolved(Path path) {
         try {
             var c = WorkspacePathGuard.canonicalize(path.toAbsolutePath().normalize());
-            return c == null || MAC_LOOKUP_PREFIXES.stream().anyMatch(c::startsWith) ? null : shownAtTheRoot(c);
+            return c == null || c.startsWith(MAC_NO_FOLLOW) ? null : shownAtTheRoot(c);
         } catch (IOException _) {
             return null;
         }
