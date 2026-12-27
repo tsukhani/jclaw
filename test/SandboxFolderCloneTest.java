@@ -76,9 +76,8 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
         home = Files.createDirectories(base.resolve("homes/operator"));
         run = Files.createDirectory(base.resolve("run"));
         holdingAFile(jclaw.resolve("data"));
-        // One name before "data" and one after it, so a copy that stops at the hidden folder misses the second.
-        holdingAFile(jclaw.resolve("bin"));
-        holdingAFile(jclaw.resolve("lib"));
+        // A copy reaches "conf" after "data" on APFS, which lists by a hash of the name, and "lib" where names are sorted.
+        for (var folder : List.of("bin", "conf", "lib")) holdingAFile(jclaw.resolve(folder));
         holdingAFile(home.resolve(".ssh"));
         holdingAFile(home.resolve(".config/gcloud"));
         holdingAFile(run.resolve("project/src"));
@@ -286,18 +285,28 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
         }
     }
 
+    /** The names in {@code folder} in the order the file system lists them, which is the order {@code cp} copies them in. */
+    private static List<String> listed(Path folder) throws IOException {
+        try (var entries = Files.list(folder)) {
+            return entries.map(entry -> entry.getFileName().toString()).toList();
+        }
+    }
+
     /** {@code cp -Rc} clones file by file, so in a folder that holds a hidden one it still copies the rest. */
     @Test
     @EnabledOnOs(OS.MAC)
     void aFolderThatHoldsAHiddenOneIsStillCopiedFileByFileWithoutIt() throws Exception {
         assumeSandbox();
+        var names = listed(jclaw);
+        assertNotEquals("data", names.getLast(), "nothing is copied after the hidden folder: " + names);
         var to = newName();
         var copy = List.of("/bin/cp", "-Rc", jclaw.toString(), to.toString());
         var printed = output(Wrapper.MAIN_AGENTS_FENCE.argv(copy, run), run);
 
         assertEquals("cp: " + jclaw + "/data: " + REFUSED, printed);
-        assertEquals(MADE_UP, Files.readString(to.resolve("bin/key.txt")));
-        assertEquals(MADE_UP, Files.readString(to.resolve("lib/key.txt")));
+        for (var name : List.of("bin", "conf", "lib")) {
+            assertEquals(MADE_UP, Files.readString(to.resolve(name).resolve("key.txt")), names.toString());
+        }
         assertFalse(Files.exists(to.resolve("data/key.txt")), "the hidden file was copied");
     }
 
@@ -345,8 +354,7 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
     }
 
     private static final Pattern PLACE = Pattern.compile("\\((?:subpath|literal) \"([^\"]+)\"\\)");
-    /** A rule that hides places by path; one that hides them by pattern has no folder to name. */
-    private static final Pattern HIDES = Pattern.compile("\\(deny [^(]*file-read(?!.*\\(regex ).*");
+    private static final Pattern HIDES = Pattern.compile("\\(deny [^(]*file(?:-read|\\*).*");
 
     private static Stream<String> places(String rules) {
         return PLACE.matcher(rules).results().map(place -> place.group(1));
