@@ -227,9 +227,13 @@ with 5 agents, 1.3 ms with 50, on a busy Mac).
 says apart what stays where it is: for a custom agent `builtInSkillsReadOnly` (below), and for the Main Agent under
 `shell.sandbox` its workspace and each folder above it, pinned as `macProgramLock` pins the folders above a loosened
 server's files. The command makes, renames and removes what it likes inside. On Linux the workspace is a mount point, which
-the kernel neither renames nor removes. `MainAgentWorkspaceStaysInPlaceTest` tries a move, a removal and an exchange of two
-folders in one call on both systems, and holds each to the system's own refusal, so an attempt that never reached the
-workspace fails it.
+the kernel neither renames nor removes. Where the workspace is a link to an ordinary folder, the macOS rules name that
+folder and those above it, not the link: the link stays because a command may not write beside its workspace, which it may
+where the whole install lies in a shared temp folder. `MainAgentWorkspaceStaysInPlaceTest` tries a move, a removal and an
+exchange of two folders in one call, as the Main Agent and as a custom agent on both systems, and holds each to the
+system's own refusal, so an attempt that never reached the workspace fails it. Each starts on the workspace's own file
+system, since a rename between two fails for any folder: on Linux, where a run's `/tmp` is its own, from the folder that
+holds the workspace.
 
 `wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. A link
 one of them finds there as it resolves the folder was put there after the check, so it refuses the command wherever that

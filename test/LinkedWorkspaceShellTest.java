@@ -135,9 +135,9 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
 
     private void assertReadsAndWrites(Agent agent, Path folder) throws IOException {
         removeTempFolderOf(folder);
-        var result = JsonParser.parseString(tool.execute(arguments(READ_AND_WRITE), agent)).getAsJsonObject();
+        var result = tool.execute(arguments(READ_AND_WRITE), agent);
 
-        assertEquals("jf1544-key\nwrote", result.get("output").getAsString(), agent.name + ": " + result);
+        assertEquals("jf1544-key\nwrote", outcome(result), agent.name + ": " + result);
         assertEquals("mine\n", Files.readString(folder.resolve("new.txt")));
         Files.delete(folder.resolve("new.txt"));
     }
