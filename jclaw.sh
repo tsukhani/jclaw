@@ -192,9 +192,9 @@ Commands:
             test failure and ArchUnit violation as one JSON array — the
             machine-readable form of what 'test' prints for a human.
   check     Run what fails without running a test: wildcard imports,
-            import order, the compile with NullAway and Error Prone, Ruff,
-            ShellCheck, ESLint, Stylelint and the typecheck. --backend-only
-            leaves the frontend out.
+            import order, the compile of app/ and test/ with NullAway and
+            Error Prone, Ruff, ShellCheck, ESLint, Stylelint and the
+            typecheck. --backend-only leaves the frontend out.
   check-arch
             Run the ArchUnit and conformance test classes alone.
   land      Land a branch on main: check and check-arch on its tip in its
@@ -1348,11 +1348,12 @@ usage_check() {
 Usage: ${INVOKE} check [--backend-only]
 
 Run what fails without running a test: the wildcard-import grep, spotlessCheck,
-compileJava with NullAway and Error Prone's error-level checks, Ruff over the
-sidecars, ShellCheck over the shell scripts, ESLint over bin/ and frontend/,
-Stylelint and the typecheck. Every check runs, so one pass names everything to
-fix; one whose tool is not installed (ruff, shellcheck) is reported as skipped.
-Logs at logs/check-*.log. Exits non-zero if any check fails.
+compileJava and compileTestJava (NullAway over app/, Error Prone's error-level
+checks over app/ and test/), Ruff over the sidecars, ShellCheck over the shell
+scripts, ESLint over bin/ and frontend/, Stylelint and the typecheck. Every
+check runs, so one pass names everything to fix; one whose tool is not
+installed (ruff, shellcheck) is reported as skipped. Logs at logs/check-*.log.
+Exits non-zero if any check fails.
 
   --backend-only   Leave the frontend checks out
 
@@ -6227,7 +6228,8 @@ do_check() {
     check_step wildcards check_wildcard_imports
     check_step spotless ./gradlew --quiet spotlessCheck
     # JCLAW-1149: Play's own javac compile loads no javac plugin (-proc:none), so the Gradle compileJava is the only place NullAway runs.
-    check_step compile ./gradlew --quiet compileJava
+    # compileTestJava carries test/'s gates (JF-1320's idiom checks, MustBeClosed, doclint): without it they fail only in a test run.
+    check_step compile ./gradlew --quiet compileJava compileTestJava
     check_step ruff check_ruff
     check_step shellcheck check_shellcheck
     check_step eslint-bin check_eslint_bin
