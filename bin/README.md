@@ -1158,7 +1158,7 @@ not run never reads as a clean one.
 ## sonar-java-rules.mjs
 
 ```bash
-node bin/sonar-java-rules.mjs   # All 125 Java rules that are off have a reason, and the 25 Sonar removed.
+node bin/sonar-java-rules.mjs   # All 124 Java rules that are off have a reason, and the 25 Sonar removed.
 ```
 
 The quality profile `JClaw Java` is a copy with no parent, so a rule a Sonar upgrade brings stays off until someone
