@@ -194,17 +194,35 @@ public final class McpStdioTransport implements McpTransport {
         // non-interruptible read that only the subprocess's end of the pipe
         // closing returns; closing stdout first stalled ShutdownJob's full 15s
         // on any MCP server that doesn't exit on stdin EOF.
-        try { if (stdin != null) stdin.close(); } catch (IOException _) { /* best effort */ }
-        if (process != null) {
-            process.destroy();
+        boolean sawEof = closeInput();
+        var p = process;
+        if (p != null) {
+            // The write that kept the input open ends only once nothing holds the pipe, so a server that saw no EOF is
+            // stopped with what it started: under bwrap, the server is itself a child of p.
+            var doomed = Stream.concat(Stream.of(p.toHandle()), sawEof ? Stream.empty() : p.descendants()).toList();
+            // Through the handles: Process.destroy closes stdin as well, and so waits for that write (JF-1625).
+            doomed.forEach(ProcessHandle::destroy);
             try {
-                if (!process.waitFor(Duration.ofSeconds(2))) process.destroyForcibly();
+                p.waitFor(Duration.ofSeconds(2));
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-                process.destroyForcibly();
             }
+            doomed.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
         }
         try { if (stdout != null) stdout.close(); } catch (IOException _) { /* best effort */ }
+    }
+
+    /** False when a message is still being written, since closing waits for it, for good if the server stopped reading. */
+    private boolean closeInput() {
+        if (!sendLock.tryLock()) return false;
+        try {
+            if (stdin != null) stdin.close();
+        } catch (IOException _) {
+            /* best effort */
+        } finally {
+            sendLock.unlock();
+        }
+        return true;
     }
 
     // S1141: outer try catches IOException (terminates the loop); inner try

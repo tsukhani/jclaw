@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * Stdio transport contract: spawn a Node-based fixture MCP server, exchange
@@ -225,6 +226,40 @@ class McpStdioTransportTest extends UnitTest {
             assertTimeoutPreemptively(Duration.ofSeconds(5), idle::close,
                     "close() must not deadlock on the stdout reader lock");
         }
+    }
+
+    /** Its child holds the pipe the message is still being written to, as the server itself does under bwrap. */
+    @Test
+    void closeStopsAServerThatLeftAMessageHalfRead() throws Exception {
+        var sleep = "sleep 300." + System.nanoTime();
+        // dd takes one byte of the message, so the line printed after it says the write has begun.
+        var script = """
+                dd bs=1 count=1 >/dev/null 2>&1
+                echo '{"jsonrpc":"2.0","method":"reading"}'
+                %s
+                true
+                """.formatted(sleep);
+        try (var stuck = new McpStdioTransport("stuck", List.of("/bin/sh", "-c", script), Map.of())) {
+            try {
+                var reading = new CountDownLatch(1);
+                stuck.start(_ -> reading.countDown(), error::set);
+                var message = new JsonRpc.Notification("long", Map.of("text", "x".repeat(1_000_000)));
+                var refused = CompletableFuture.supplyAsync(() -> assertThrows(IOException.class, () -> stuck.send(message)),
+                        send -> Thread.ofPlatform().daemon(true).start(send));
+                assertTrue(reading.await(10, TimeUnit.SECONDS), "the server never got the message's first byte");
+
+                assertTimeoutPreemptively(Duration.ofSeconds(10), stuck::close, "close() must not wait for the write");
+
+                refused.get(10, TimeUnit.SECONDS);
+                AwaitFixture.await().untilAsserted(() -> assertEquals(0, running(sleep).count(), "processes left behind"));
+            } finally {
+                running(sleep).forEach(ProcessHandle::destroyForcibly);
+            }
+        }
+    }
+
+    private static Stream<ProcessHandle> running(String command) {
+        return ProcessHandle.allProcesses().filter(p -> p.info().commandLine().orElse("").contains(command));
     }
 
     @Test
