@@ -18,6 +18,7 @@ import services.AgentService;
 import services.ConversationService;
 import services.EventLogger;
 import services.Tx;
+import services.WorkspaceFiles;
 import utils.AppClock;
 
 import java.io.IOException;
@@ -27,10 +28,17 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -73,6 +81,8 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
 
     @AfterEach
     void putBack() throws IOException {
+        // The next class in this JVM lists every agent's workspace, and one of these has a name that leads out of the folder.
+        Fixtures.deleteDatabase();
         Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedRoot);
         deleteTree(base);
     }
@@ -283,6 +293,45 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
         }
     }
 
+    /** A command can put a link at the agent's name, or rename what is there, while a delete or a rename reads it. */
+    @Test
+    void whatIsPutAtTheAgentsNameMeanwhileNeverMakesADeleteOrARenameActElsewhere() throws Exception {
+        agent(OTHER);
+        agent(LINKED);
+        var entry = workspaces.resolve(LINKED);
+        var folder = workspaces.resolve("folder-aside");
+        var link = link("link-aside", workspaces.resolve(OTHER));
+        var workspaceEntry = WorkspaceFiles.class.getDeclaredMethod("workspaceEntry", String.class);
+        workspaceEntry.setAccessible(true);
+        var swaps = new AtomicInteger();
+        var stop = new AtomicBoolean();
+        var swapping = new FutureTask<Void>(() -> {
+            while (!stop.get()) {
+                Files.move(entry, folder);
+                Files.move(link, entry);
+                swaps.incrementAndGet();
+                Files.move(entry, link);
+                Files.move(folder, entry);
+            }
+            return null;
+        });
+
+        Thread.ofPlatform().start(swapping);
+        try {
+            AwaitFixture.await().untilAsserted(() -> assertNotEquals(0, swaps.get()));
+            var before = swaps.get();
+            var taken = Tx.run(() -> IntStream.range(0, 5_000)
+                    .mapToObj(_ -> assertDoesNotThrow(() -> workspaceEntry.invoke(null, LINKED)))
+                    .collect(Collectors.toUnmodifiableSet()));
+
+            assertEquals(Set.of(entry), taken);
+            assertNotEquals(before, swaps.get(), "no link was put there meanwhile");
+        } finally {
+            stop.set(true);
+            swapping.get(30, TimeUnit.SECONDS);
+        }
+    }
+
     // --- after the link is gone ---
 
     @Test
@@ -424,8 +473,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
         assumeTrue(ignoresLetterCase(), "this file system tells letter cases apart");
         var agent = agent(LINKED);
         holdingAKey(agent);
-        Files.move(workspaces.resolve(LINKED), workspaces.resolve("moving"));
-        Files.move(workspaces.resolve("moving"), workspaces.resolve("JF1609-Linked"));
+        putInAnotherLetterCase();
 
         assertIsOk(DELETE("/api/agents/" + agent.id));
 
@@ -436,8 +484,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
     void aLinkWhoseNameIsInAnotherLetterCaseIsRenamedAndDeletedAlone() throws IOException {
         assumeTrue(ignoresLetterCase(), "this file system tells letter cases apart");
         var agent = linked(Target.ANOTHER_AGENTS_WORKSPACE);
-        Files.move(workspaces.resolve(LINKED), workspaces.resolve("moving"));
-        Files.move(workspaces.resolve("moving"), workspaces.resolve("JF1609-Linked"));
+        putInAnotherLetterCase();
         var expected = filesUnder(base);
         var link = expected.remove("workspace/JF1609-Linked");
         assertNotNull(link);
@@ -449,7 +496,27 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
         assertEquals(expected, filesUnder(base));
     }
 
+    /** A rename that rolls back leaves no trace, the letter case of the name on the disk included. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRenameThatRollsBackPutsBackTheLetterCaseOfTheName(boolean link) throws IOException {
+        assumeTrue(ignoresLetterCase(), "this file system tells letter cases apart");
+        var agent = link ? linked(Target.ANOTHER_AGENTS_WORKSPACE) : agent(LINKED);
+        putInAnotherLetterCase();
+        var before = filesUnder(base);
+
+        assertRollsBack(() -> rename(Agent.findById(agent.id)));
+
+        assertEquals(before, filesUnder(base));
+    }
+
     // --- helpers ---
+
+    /** Moved twice: a move to the same name in another letter case changes nothing on macOS. */
+    private void putInAnotherLetterCase() throws IOException {
+        Files.move(workspaces.resolve(LINKED), workspaces.resolve("moving"));
+        Files.move(workspaces.resolve("moving"), workspaces.resolve("JF1609-Linked"));
+    }
 
     private boolean ignoresLetterCase() {
         return Files.exists(base.resolve("WORKSPACE"));

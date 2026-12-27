@@ -64,7 +64,8 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
     void teardown() {
         sleepers("sleep 4751", "sleep 4752", "sleep 4753", "sleep 4754", "sleep 4755", "sleep 4756", "sleep 4757",
                 "sleep 4758", "sleep 4759", "sleep 4760", "sleep 4761", "sleep 4762", "sleep 4763", "sleep 4764",
-                "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4771")
+                "sleep 4765", "sleep 4766", "sleep 4767", "sleep 4768", "sleep 4769", "sleep 4770", "sleep 4775",
+                "sleep 4776", "sleep 4777", "sleep 4778")
                 .forEach(ProcessHandle::destroyForcibly);
         ConfigService.delete(BackgroundProcesses.LIFETIME_KEY);
         ShellSandboxDefaults.reset();
@@ -344,17 +345,38 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
         try {
             linkWorkspaceTo(folder);
             execIn(1L, "sleep 4770 & echo started");
-            execIn(null, "sleep 4771 & echo started");
+            execIn(null, "sleep 4775 & echo started");
             awaitListed("sleep 4770");
-            awaitListed("sleep 4771");
+            awaitListed("sleep 4775");
 
             AgentService.delete(agent);
 
             awaitGone("sleep 4770");
-            awaitGone("sleep 4771");
+            awaitGone("sleep 4775");
         } finally {
             deleteDir(folder);
         }
+    }
+
+    /** A subagent works in its root's workspace, where only what its own conversations started is its to stop. */
+    @Test
+    void deletingASubagentStopsWhatItLeftRunningAndNothingOfItsRoots() {
+        var subagent = new Agent();
+        subagent.name = "bg-process-sub";
+        subagent.modelProvider = "openrouter";
+        subagent.modelId = "gpt-4.1";
+        subagent.parentAgent = agent;
+        subagent.save();
+        execIn(subagent, conversation(subagent, null).id, "sleep 4776 & echo started");
+        execIn(conversation(agent, null).id, "sleep 4777 & echo started");
+        execIn(null, "sleep 4778 & echo started");
+        for (var command : List.of("sleep 4776", "sleep 4777", "sleep 4778")) awaitListed(command);
+
+        AgentService.delete(subagent);
+
+        awaitGone("sleep 4776");
+        assertEquals(1, sleepers("sleep 4777").size(), "its root's conversation's process keeps running");
+        assertEquals(1, sleepers("sleep 4778").size(), "so does its root's outside a conversation");
     }
 
     @Test

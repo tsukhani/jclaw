@@ -1276,13 +1276,22 @@ public final class WorkspaceFiles {
         var root = SandboxHiddenRoots.canonical(workspaceRoot());
         var named = workspacePathAsNamed(agentName).normalize();
         var folder = named.getParent();
-        var entry = folder == null ? named : SandboxHiddenRoots.canonical(folder).resolve(named.getFileName());
-        // macOS opens a folder in any letter case: what is moved, locked and counted goes by the name on the disk.
-        if (!Files.isSymbolicLink(entry)) entry = SandboxHiddenRoots.canonical(entry);
+        var entry = folder == null ? named
+                : asTheDiskSpells(SandboxHiddenRoots.canonical(folder).resolve(named.getFileName()));
         if (!entry.startsWith(root) || entry.equals(root)) {
             throw new SecurityException("Agent name '" + agentName + "' resolves outside the workspace root");
         }
         return entry;
+    }
+
+    /**
+     * {@code entry} by its name on the disk, which is what is moved, locked and counted: macOS opens a name in any letter
+     * case. A link a command puts there meanwhile is not followed, and an entry it renames meanwhile, whose new name macOS
+     * then gives, keeps the name asked for.
+     */
+    private static Path asTheDiskSpells(Path entry) {
+        var name = SandboxHiddenRoots.spelled(entry).getFileName().toString();
+        return name.equalsIgnoreCase(entry.getFileName().toString()) ? entry.resolveSibling(name) : entry;
     }
 
     /**
@@ -1337,9 +1346,8 @@ public final class WorkspaceFiles {
      */
     static void deleteWorkspaceDirectory(String agentName, Path entry) {
         if (!Files.exists(entry, LinkOption.NOFOLLOW_LINKS)) return;
-        // The path an image's write locks, which has every link followed.
-        var written = resolveContained(workspaceRoot(), agentName);
-        ToolImages.removeBetweenWrites(written == null ? entry : written, () -> deleteUnlessTakenAgain(agentName, entry));
+        // Waits for no image's write behind a link: that write locks the folder the link leads to, which stays.
+        ToolImages.removeBetweenWrites(entry, () -> deleteUnlessTakenAgain(agentName, entry));
     }
 
     /**
