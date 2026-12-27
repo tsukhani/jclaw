@@ -1,6 +1,7 @@
 import agents.AgentRunner;
 import agents.GeneratedAttachment;
 import agents.SkillLoader;
+import agents.SystemPromptAssembler;
 import agents.ToolContext;
 import agents.ToolRegistry;
 import agents.VisionAudioAssembler;
@@ -229,8 +230,7 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertEquals(SOUL, PersonaFileApprovals.promptText(old.name, "SOUL.md"));
     }
 
-    @Test
-    void aFileSentOnAChannelFailsWithTheReasonAndNothingIsSaved() throws IOException {
+    private void serveATelegramFile() {
         llmServer.createContext("/botTOKEN/getFile", exchange -> {
             var body = "{\"ok\":true,\"result\":{\"file_id\":\"FID\",\"file_path\":\"photos/1.jpg\",\"file_size\":3}}"
                     .getBytes(StandardCharsets.UTF_8);
@@ -238,6 +238,23 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
             exchange.getResponseBody().write(body);
             exchange.close();
         });
+        llmServer.createContext("/file/botTOKEN/photos/1.jpg", exchange -> {
+            exchange.sendResponseHeaders(200, PNG.length);
+            exchange.getResponseBody().write(PNG);
+            exchange.close();
+        });
+    }
+
+    private TelegramFileDownloader.Result telegramFileFor(String agentName) {
+        var api = "http://127.0.0.1:" + llmServer.getAddress().getPort();
+        return TelegramFileDownloader.download("TOKEN",
+                new PendingAttachment("FID", "photo.jpg", "image/jpeg", 3, MessageAttachment.KIND_IMAGE), agentName,
+                api + "/botTOKEN", api + "/file/botTOKEN");
+    }
+
+    @Test
+    void aFileSentOnAChannelFailsWithTheReasonAndNothingIsSaved() throws IOException {
+        serveATelegramFile();
         llmServer.createContext("/wa/1001", exchange -> {
             var body = "{\"url\":\"https://mmg.whatsapp.net/d/abc.enc\",\"mime_type\":\"image/jpeg\",\"id\":\"1001\"}"
                     .getBytes(StandardCharsets.UTF_8);
@@ -249,11 +266,8 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         var before = LinkedWorkspaceFixture.filesIn(behind);
         var api = "http://127.0.0.1:" + llmServer.getAddress().getPort();
 
-        var result = TelegramFileDownloader.download("TOKEN",
-                new PendingAttachment("FID", "photo.jpg", "image/jpeg", 3, MessageAttachment.KIND_IMAGE), AGENT,
-                api + "/botTOKEN", api + "/file/botTOKEN");
-
-        assertEquals(new TelegramFileDownloader.DownloadFailed("Failed to create staging dir: " + reason), result);
+        assertEquals(new TelegramFileDownloader.DownloadFailed("Failed to create staging dir: " + reason),
+                telegramFileFor(AGENT));
         assertEquals(new SlackFileDownloader.DownloadFailed("Failed to create staging dir: " + reason),
                 SlackFileDownloader.download("xoxb-t", new SlackPendingFile("F1", "https://files.slack.com/files-pri/T1/F1/photo.png",
                         "photo.png", "image/png", 3, null), AGENT));
@@ -344,16 +358,59 @@ class LinkedWorkspaceTurnTest extends TransactionalUnitTest {
         assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
     }
 
-    /** Where only an untrusted turn is confined, the Main Agent's own turn and the operator's page open the folder. */
+    /** JClaw works for a guest outside a tool call too, where nothing says for whom, so whoever asks is refused. */
     @Test
-    void onlyAnUntrustedTurnOfTheMainAgentIsRefusedWhereOnlyThatIsConfined() throws IOException {
-        ConfigService.set("shell.sandbox", "untrusted");
-        var link = links.link(Agent.MAIN_AGENT_NAME, behind);
-        var reason = LinkedWorkspaceFixture.intoAnothers(link, behind, OTHER);
+    void theMainAgentIsRefusedWhoeverAsksWhereOnlyUntrustedTurnsAreConfined() throws IOException {
+        var reason = linkedMain("untrusted");
 
-        assertNull(WorkspaceFiles.workspaceRefusal(Agent.MAIN_AGENT_NAME), "the operator's page");
-        assertNull(refusalInACallFrom("web"));
+        assertEquals(reason, WorkspaceFiles.workspaceRefusal(Agent.MAIN_AGENT_NAME), "outside a tool call");
+        assertEquals(reason, refusalInACallFrom("web"));
         assertEquals(reason, refusalInACallFrom("telegram"));
+    }
+
+    @Test
+    void aGuestOfTheMainAgentIsAnsweredWithoutTheOtherAgentsFilesAndSavesNothingThere() throws IOException {
+        Files.writeString(behind.resolve("SOUL.md"), "THEIR_PERSONA");
+        var main = AgentService.create(Agent.MAIN_AGENT_NAME, provider, "test-model");
+        var reason = linkedMain("untrusted");
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+
+        var prompt = SystemPromptAssembler.assemble(main, "Hi", null, "telegram", null,
+                ConversationService.create(main, "telegram", "guest")).systemPrompt();
+
+        assertFalse(prompt.contains("their-skill"), prompt);
+        assertFalse(prompt.contains("wait for the operator's approval"), prompt);
+        serveATelegramFile();
+        assertEquals(new TelegramFileDownloader.DownloadFailed("Failed to create staging dir: " + reason),
+                telegramFileFor(Agent.MAIN_AGENT_NAME));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
+    /** Text and skills read while the workspace was open are not given out once it is refused, nor the other way round. */
+    @Test
+    void whatWasReadBeforeTheAnswerChangedIsNotGivenOut() throws IOException {
+        Files.writeString(behind.resolve("SOUL.md"), "THEIR_PERSONA");
+        linkedMain("false");
+        assertEquals("THEIR_PERSONA", WorkspaceFiles.readWorkspaceFile(Agent.MAIN_AGENT_NAME, "SOUL.md"));
+        assertEquals(List.of("their-skill"), skillsOfMain());
+
+        var reason = linkedMain("true");
+
+        assertEquals(reason, assertThrows(WorkspaceFiles.WorkspaceRefusedException.class,
+                () -> WorkspaceFiles.readWorkspaceFile(Agent.MAIN_AGENT_NAME, "SOUL.md")).getMessage());
+        assertEquals(List.of(), skillsOfMain());
+        ConfigService.set("shell.sandbox", "false");
+        assertEquals(List.of("their-skill"), skillsOfMain());
+    }
+
+    private static List<String> skillsOfMain() {
+        return SkillLoader.loadSkills(Agent.MAIN_AGENT_NAME).stream().map(SkillLoader.SkillInfo::name).toList();
+    }
+
+    /** Links the Main Agent's workspace under {@code sandbox}, and gives the reason a refusal carries. */
+    private String linkedMain(String sandbox) throws IOException {
+        ConfigService.set("shell.sandbox", sandbox);
+        return LinkedWorkspaceFixture.intoAnothers(links.link(Agent.MAIN_AGENT_NAME, behind), behind, OTHER);
     }
 
     private String refusalInACallFrom(String channel) {

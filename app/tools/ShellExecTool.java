@@ -407,7 +407,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
      * commands left running is stopped. Any other pid, another agent's process included, is answered as a
      * pid that names nothing, with the pids the agent can stop.
      *
-     * @throws WorkspaceFiles.WorkspaceRefusedException for a workspace JClaw opens no file in for the agent
+     * @throws WorkspaceFiles.WorkspaceRefusedException where the agent's shell is confined and its workspace is refused
      */
     private static String stopBackground(JsonElement stop, String command, String why, Agent agent) {
         if (!command.isEmpty()) {
@@ -428,8 +428,10 @@ public class ShellExecTool implements ToolRegistry.Tool {
                             ? given.substring(0, STOP_LISTING_COMMAND_CHARS) + "…" : given),
                     "Re-send with 'stop' set to the pid an earlier result named, and no 'command'."));
         }
-        // Refused through a link where the agent's files are: BackgroundProcesses follows it, to another agent's commands.
-        WorkspaceFiles.workspacePath(agent.name);
+        // BackgroundProcesses follows a link to another agent's commands, so a stop is refused where a run would be.
+        if (confinement(agent, HarnessSandbox.nativeToolTrustedOrigin()) != Confinement.FENCE) {
+            WorkspaceFiles.workspacePath(agent.name);
+        }
         EventLogger.info("tool", agent.name, "exec", "exec: stop background process %d%s".formatted(
                 pid, why.isEmpty() ? "" : " — why: " + why));
         if (BackgroundProcesses.stop(agent, pid)) {

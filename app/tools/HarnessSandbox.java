@@ -839,7 +839,8 @@ public final class HarnessSandbox {
      * Why JClaw opens no file in {@code workspace} for the agent, or null: {@link #refuseLinkedWorkspace} would refuse its
      * shell there (JF-1568). Where {@code shell.sandbox} does not confine the Main Agent, its shell may write in every
      * agent's workspace, so its files are refused only at JClaw's secret folders, which its fence keeps its shell from
-     * changing. Outside a tool call, as on the operator's page, no origin is untrusted.
+     * changing. {@code untrusted} counts as on, whoever asks: a guest's download, prompt or queued job is JClaw's own work
+     * outside a tool call, where no origin says for whom it is.
      *
      * @param workspace that path with the link followed
      * @param named     {@link WorkspaceFiles#workspacePathAsNamed}
@@ -850,7 +851,7 @@ public final class HarnessSandbox {
         String where;
         if (!WorkspaceFiles.isMainAgents(named)) {
             where = linkedWhereClosed(root, named, "the agent", customAgentHiddenRoots(), true);
-        } else if (appliesTo(SHELL_SANDBOX_KEY, !ToolContext.inToolCall() || nativeToolTrustedOrigin())) {
+        } else if (scope(SHELL_SANDBOX_KEY) != Scope.OFF) {
             where = linkedWhereClosed(root, named, "the agent", SandboxHiddenRoots.confined(), true);
         } else {
             where = linkedWhereClosed(root, named, "the agent", SandboxHiddenRoots.secrets(), false);

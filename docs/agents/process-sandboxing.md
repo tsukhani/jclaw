@@ -294,10 +294,11 @@ written.
 
 **JClaw opens no file for an agent in the folder its shell is refused in (JF-1568).** `WorkspaceFiles.workspacePath`, which
 every reader and writer of an agent's files goes through, asks `HarnessSandbox.workspaceFilesRejection`, the same judgment,
-and throws `WorkspaceRefusedException` with the reason. The Main Agent is judged as its shell is: under `shell.sandbox` by
-the folders a confined run may not open and by the other agents' workspaces, and without it by JClaw's secret folders alone,
-since its shell may then write in every agent's workspace. `shell.sandbox=untrusted` confines only an untrusted turn's tool
-calls, so the operator's page and JClaw's own work open what a trusted turn may. What a caller does with a refusal:
+and throws `WorkspaceRefusedException` with the reason. The Main Agent is judged by the folders a confined run may not open
+and by the other agents' workspaces under `shell.sandbox`, and without it by JClaw's secret folders alone, since its shell may
+then write in every agent's workspace. `untrusted` counts as on, whoever asks: a guest's download, prompt or queued scrape
+job is work outside a tool call, where nothing says for whom it is, so an origin asked there would pass it as the operator's.
+A trusted turn's shell still runs there, and may stop what it started. What a caller does with a refusal:
 
 - A tool answers `fs_workspace_linked`, rendered in one place (`ToolRegistry.executeRich`), which also asks for the path of a
   result with files to keep, since the turn saves those as it commits the call.
@@ -310,8 +311,12 @@ calls, so the operator's page and JClaw's own work open what a trusted turn may.
   what a deleted conversation saved.
 
 A caller that opens no file for the agent, or judges the folder itself, takes `followedWorkspacePath`: the shell, a coding
-run, an MCP server's fence, and the list and the sweep of background commands, which go over every agent. A workspace that is
-no link costs about 10 µs more and no query. A linked one costs 2 to 3 ms and one query each time it is asked for.
+run, an MCP server's fence, and the list and the sweep of background commands, which go over every agent. A cache of what a
+workspace holds is asked only after `workspacePath` (`WorkspaceFiles.readIn`) or keeps its answers by the folder it gave
+(`SkillLoader.ScanKey`), so nothing read while a workspace was open is given out once it is refused. A workspace that is
+no link costs about 10 µs more and no query. A linked one costs 2 to 5 ms and one query each time it is asked for. A turn's
+prompt asks twice, once for the persona files and once for the skills: about 0.1 ms, or 6 to 8 ms where it is linked (5 and
+50 agents, on a busy Mac).
 `LinkedWorkspaceFilesTest`, `LinkedWorkspaceTurnTest` and `ApiLinkedWorkspaceTest` hold these.
 
 **A rename and a delete act on the agent's own entry in the workspaces folder (JF-1609)**, its folder or the link there

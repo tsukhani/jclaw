@@ -99,11 +99,6 @@ public final class ToolContext {
         return s == null ? null : s.conversationId();
     }
 
-    /** True inside a tool dispatch, of a chat's turn or any other. */
-    public static boolean inToolCall() {
-        return SCOPE.get() != null;
-    }
-
     /**
      * True inside a tool dispatch whose turn has no saved conversation: every
      * {@link AgentRunner#runForTask} turn, a task fire or an eval capture alike, since its stub

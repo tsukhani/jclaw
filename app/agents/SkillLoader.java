@@ -148,7 +148,21 @@ public class SkillLoader {
     private record Loaded(List<SkillInfo> offered, List<WithheldSkill> withheld, Set<String> enabledFolders,
                           long generation) {}
 
-    private static final Cache<String, Loaded> skillCache = Caches.named(
+    /**
+     * An agent's scan is kept for the folder it read, so none outlives JClaw's answer on the workspace: {@code workspace} is
+     * null, and {@code refusal} says why, where JClaw refuses it.
+     */
+    private record ScanKey(String agentName, @Nullable Path workspace, @Nullable String refusal) {
+        static ScanKey of(String agentName) {
+            try {
+                return new ScanKey(agentName, WorkspaceFiles.workspacePath(agentName), null);
+            } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+                return new ScanKey(agentName, null, e.getMessage());
+            }
+        }
+    }
+
+    private static final Cache<ScanKey, Loaded> skillCache = Caches.named(
             SKILLS,
             CacheConfig.newBuilder()
                     .expireAfterWrite(Duration.ofSeconds(30))
@@ -280,23 +294,23 @@ public class SkillLoader {
      * after a few clears in a row, a scan of its own, not cached.
      */
     private static Loaded loaded(String agentName) {
-        var loaded = skillCache.get(agentName, SkillLoader::loadFromDisk);
+        var key = ScanKey.of(agentName);
+        var loaded = skillCache.get(key, SkillLoader::loadFromDisk);
         for (int retry = 0; retry < STALE_RETRIES && loaded.generation() != GENERATION.get(); retry++) {
             // Play's Cache has no conditional remove: check first, so a fresh scan another reader stored stays.
-            if (skillCache.getIfPresent(agentName) == loaded) skillCache.invalidate(agentName);
-            loaded = skillCache.get(agentName, SkillLoader::loadFromDisk);
+            if (skillCache.getIfPresent(key) == loaded) skillCache.invalidate(key);
+            loaded = skillCache.get(key, SkillLoader::loadFromDisk);
         }
-        return loaded.generation() == GENERATION.get() ? loaded : loadFromDisk(agentName);
+        return loaded.generation() == GENERATION.get() ? loaded : loadFromDisk(key);
     }
 
-    private static Loaded loadFromDisk(String agentName) {
+    private static Loaded loadFromDisk(ScanKey key) {
         long began = GENERATION.get();
-        Path workspace;
-        try {
-            workspace = AgentService.workspacePath(agentName);
-        } catch (WorkspaceFiles.WorkspaceRefusedException e) {
+        var agentName = key.agentName();
+        var workspace = key.workspace();
+        if (workspace == null) {
             // A turn's prompt reads this, and the agent can answer without its skills.
-            EventLogger.warn(SKILLS, agentName, null, "The agent answers without its skills and files: " + e.getMessage());
+            EventLogger.warn(SKILLS, agentName, null, "The agent answers without its skills and files: " + key.refusal());
             return new Loaded(List.of(), List.of(), Set.of(), began);
         }
         var enabled = enabledSkillsFromDisk(agentName, workspace);

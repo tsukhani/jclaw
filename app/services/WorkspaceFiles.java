@@ -32,8 +32,10 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -1255,6 +1257,26 @@ public final class WorkspaceFiles {
      * @throws WorkspaceRefusedException for a workspace JClaw refuses, whose files are neither missing nor empty
      */
     public static @Nullable String readWorkspaceFile(String agentName, String filename) {
+        return readIn(workspacePath(agentName), agentName, filename);
+    }
+
+    /**
+     * {@link #readWorkspaceFile} for each of {@code filenames}, without those that are missing or unreadable. The workspace
+     * is judged once, which takes milliseconds where it is a link.
+     */
+    public static Map<String, String> readWorkspaceFiles(String agentName, List<String> filenames) {
+        var workspace = workspacePath(agentName);
+        var texts = new HashMap<String, String>();
+        for (var filename : filenames) {
+            var text = readIn(workspace, agentName, filename);
+            if (text != null) texts.put(filename, text);
+        }
+        return texts;
+    }
+
+    // Takes the folder, so no caller reaches the cache before the workspace is judged: a text read while it was open is
+    // not given out once it is refused.
+    private static @Nullable String readIn(Path workspace, String agentName, String filename) {
         var cacheKey = agentName + "/" + filename;
         var cached = fileCache.getIfPresent(cacheKey);
         if (cached != null) return cached;
@@ -1264,14 +1286,12 @@ public final class WorkspaceFiles {
         // raised IOException would propagate; we want to swallow + log
         // I/O failures and just return null).
         try {
-            var path = acquireWorkspacePath(agentName, filename);
+            var path = acquireContained(workspace, filename);
             if (Files.exists(path)) {
                 var content = Files.readString(path);
                 fileCache.put(cacheKey, content);
                 return content;
             }
-        } catch (WorkspaceRefusedException e) {
-            throw e;
         } catch (SecurityException e) {
             EventLogger.warn(LOG_CATEGORY, "Path traversal blocked for %s/%s: %s"
                     .formatted(agentName, filename, e.getMessage()));

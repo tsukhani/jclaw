@@ -1,3 +1,4 @@
+import agents.ToolContext;
 import agents.ToolRegistry;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -8,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 import services.AgentService;
 import services.ConfigService;
+import services.ConversationService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 
@@ -115,7 +117,8 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
     }
 
     private static List<String> namesFound(Agent agent) throws IOException {
-        return WorkspaceFiles.searchWorkspace(agent.name, "key", 10).entries().stream().map(e -> e.path()).toList();
+        return WorkspaceFiles.searchWorkspace(agent.name, "key", 10).entries().stream()
+                .map(WorkspaceFiles.WorkspaceEntry::path).toList();
     }
 
     @Test
@@ -175,6 +178,23 @@ class LinkedWorkspaceFilesTest extends TransactionalUnitTest {
         var theirs = holdingAKey(workspace(AGENT));
         assertRefused(LinkedWorkspaceFixture.main(), LinkedWorkspaceFixture.intoAnothers(
                 links.link(Agent.MAIN_AGENT_NAME, theirs), theirs, AGENT), theirs);
+    }
+
+    /** A stop is judged as a run is: the shell of a trusted turn still works there, so what it left running can be ended. */
+    @Test
+    void whereOnlyUntrustedTurnsAreConfinedATrustedTurnOfTheMainAgentStopsItsCommands() throws IOException {
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "untrusted");
+        var theirs = holdingAKey(workspace(AGENT));
+        var reason = LinkedWorkspaceFixture.intoAnothers(links.link(Agent.MAIN_AGENT_NAME, theirs), theirs, AGENT);
+
+        assertTrue(stopFrom("web").contains("No background process 1 of this agent's is running."), stopFrom("web"));
+        assertTrue(stopFrom("telegram").startsWith("Error: " + reason + ".\n"), stopFrom("telegram"));
+    }
+
+    private String stopFrom(String channel) {
+        var conversation = ConversationService.create(custom, channel, "peer");
+        return ToolContext.withConversation(conversation.id, () -> ToolRegistry.executeRich("exec", """
+                {"stop":1}""", LinkedWorkspaceFixture.main(), null).text());
     }
 
     /** What its shell's fence hides, with {@code shell.sandbox} or without. */

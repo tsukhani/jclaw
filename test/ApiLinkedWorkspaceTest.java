@@ -11,10 +11,18 @@ import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.AgentService;
 import services.AttachmentService;
+import services.ConfigService;
 import services.ConversationService;
 import services.Tx;
+import services.scrape.ScrapeJobService;
+import services.scrape.ScrapeReason;
+import services.scrape.ScrapeRung;
+import tools.WebScrapeTool;
+import tools.scrape.CrawlListener;
+import tools.scrape.ScrapeJobRequest;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -150,6 +158,34 @@ class ApiLinkedWorkspaceTest extends FunctionalTest {
 
         assertIsOk(DELETE("/api/scrape-jobs/" + job));
         assertEquals(0, Tx.run(() -> ScrapeJob.count()));
+    }
+
+    /** A job runs on a thread of its own, which no turn's trust reaches, and may start before the link is there. */
+    @Test
+    void aScrapeJobOfTheMainAgentWritesNothingBehindALinkPutThereWhileItRuns() throws IOException {
+        Tx.run(() -> ConfigService.set("shell.sandbox", "untrusted"));
+        var before = LinkedWorkspaceFixture.filesIn(behind);
+        var job = Tx.run(() -> ScrapeJobService.submitForTest(LinkedWorkspaceFixture.custom(Agent.MAIN_AGENT_NAME), null,
+                ScrapeJobRequest.forOperator(JsonParser.parseString("""
+                        {"url":"https://site.test/jf1568"}""").getAsJsonObject()), false,
+                (_, listener, _) -> {
+                    linkMain();
+                    listener.page(new CrawlListener.Page("https://site.test/a", "https://site.test/a", 0,
+                            ScrapeRung.PLAIN, ScrapeReason.OK, "# Alpha", null));
+                    return new WebScrapeTool.JobCrawl("Scraped 1 page\n", null, null);
+                }, (_, _, _, _) -> {}).id);
+
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1L, Tx.run(() ->
+                ScrapeJob.count("id = ?1 AND completedAt IS NOT NULL", job))));
+        assertEquals(before, LinkedWorkspaceFixture.filesIn(behind));
+    }
+
+    private void linkMain() {
+        try {
+            links.link(Agent.MAIN_AGENT_NAME, behind);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static Long finishedJob() {

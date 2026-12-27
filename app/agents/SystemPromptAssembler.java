@@ -18,7 +18,6 @@ import models.MemoryScope;
 import org.jspecify.annotations.Nullable;
 import play.Play;
 import play.db.jpa.JPA;
-import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
@@ -35,6 +34,7 @@ import utils.LatencyTrace;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -412,9 +412,11 @@ public class SystemPromptAssembler {
         // Each section is skipped silently when the file is missing or blank, so an
         // agent that only populates AGENT.md produces the same prompt as before the
         // four persona files were added.
-        for (var filename : WorkspaceFiles.personaFiles(agent, !guestOfMainsFiles)) {
+        var personaFiles = WorkspaceFiles.personaFiles(agent, !guestOfMainsFiles);
+        var onDisk = textsOnDisk(agent, personaFiles);
+        for (var filename : personaFiles) {
             b.startSection(filename);
-            appendPersonaFile(b.sb, agent, filename);
+            appendPersonaFile(b.sb, agent, filename, onDisk);
         }
 
         // 4. Skills
@@ -912,8 +914,10 @@ public class SystemPromptAssembler {
      * inspect. Alerts and logs nothing: the assembly reports a change that waits for approval.
      */
     public static List<PersonaFileScan> scanPersonaFiles(Agent agent) {
-        return WorkspaceFiles.personaFiles(agent).stream().map(filename -> {
-            var content = AgentService.readWorkspaceFile(agent.name, filename);
+        var personaFiles = WorkspaceFiles.personaFiles(agent);
+        var onDisk = WorkspaceFiles.readWorkspaceFiles(agent.name, personaFiles);
+        return personaFiles.stream().map(filename -> {
+            var content = onDisk.get(filename);
             if (content == null) return new PersonaFileScan(filename, List.of());
             int from = personaScanStart(content);
             var findings = MemorySafety.injectionMatches(content.substring(from)).stream().map(m -> {
@@ -927,17 +931,25 @@ public class SystemPromptAssembler {
         }).toList();
     }
 
+    /** The texts by file name, or null where JClaw refuses the workspace; {@link SkillLoader} logs why. */
+    private static @Nullable Map<String, String> textsOnDisk(Agent agent, List<String> filenames) {
+        try {
+            return WorkspaceFiles.readWorkspaceFiles(agent.name, filenames);
+        } catch (WorkspaceFiles.WorkspaceRefusedException _) {
+            return null;
+        }
+    }
+
     // The agent can rewrite these files, which the Role section calls authoritative, so the prompt carries only an
     // approved version (JF-136). The note names only the file, so a change left waiting keeps the cached prefix stable.
-    private static void appendPersonaFile(StringBuilder sb, Agent agent, String filename) {
-        String disk;
-        try {
-            disk = AgentService.readWorkspaceFile(agent.name, filename);
-        } catch (WorkspaceFiles.WorkspaceRefusedException _) {
-            // Nothing says the file on disk was changed, so the turn has what the operator approved. SkillLoader logs why.
+    private static void appendPersonaFile(StringBuilder sb, Agent agent, String filename,
+                                          @Nullable Map<String, String> onDisk) {
+        if (onDisk == null) {
+            // Nothing says the file on disk was changed, so the turn has what the operator approved.
             appendSection(sb, PersonaFileApprovals.promptText(agent.name, filename));
             return;
         }
+        var disk = onDisk.get(filename);
         var file = PersonaFileApprovals.forPrompt(agent, filename, disk);
         // A subagent reads its root's files, so the root's name keeps one change from alerting per subagent.
         var owner = WorkspaceFiles.workspaceOwnerName(agent);
