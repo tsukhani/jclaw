@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
@@ -101,11 +100,7 @@ public final class SkillExporter {
 
     /** The declared tools the body names in backticks, as skill-creator has a skill name them. */
     private static List<String> calledTools(List<String> tools, String body) {
-        var called = new ArrayList<String>();
-        for (var tool : tools) {
-            if (body.contains("`" + tool + "`")) called.add(tool);
-        }
-        return called;
+        return tools.stream().filter(tool -> body.contains("`" + tool + "`")).toList();
     }
 
     /** A frontmatter YAML refuses, rebuilt from what the line reader makes of it. */

@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Brings a skill into the vault format (JF-410), the one format import, upload and promotion write to the library:
@@ -174,9 +175,8 @@ public final class SkillVaultConverter {
         /** This record with an import's {@code warnings} after its own checks, so a result shows them in one list. */
         public Conversion withWarnings(List<String> warnings) {
             if (warnings.isEmpty()) return this;
-            var all = new ArrayList<>(checks);
-            for (var w : warnings) all.add(Check.warning(w));
-            return new Conversion(declared, valueFiles, moved, leftOut, List.copyOf(all), declaresValues);
+            return new Conversion(declared, valueFiles, moved, leftOut,
+                    Stream.concat(checks.stream(), warnings.stream().map(Check::warning)).toList(), declaresValues);
         }
     }
 
@@ -586,8 +586,8 @@ public final class SkillVaultConverter {
             var skillMd = text(SKILL_MD);
             var existing = new LinkedHashSet<String>();
             if (skillMd != null) {
-                for (var d : SkillSecrets.declaredIn(skillMd)) existing.add(d.name());
-                for (var d : SkillSecrets.settingsIn(skillMd)) existing.add(d.name());
+                existing.addAll(SkillSecrets.declaredIn(skillMd).stream().map(SkillSecrets.Declared::name).toList());
+                existing.addAll(SkillSecrets.settingsIn(skillMd).stream().map(SkillSecrets.DeclaredSetting::name).toList());
             }
             this.book = new Book(existing);
         }
@@ -1041,13 +1041,8 @@ public final class SkillVaultConverter {
         }
 
         private static boolean declaresRequired(String skillMd) {
-            for (var d : SkillSecrets.declaredIn(skillMd)) {
-                if (!d.optional() && !d.renewed()) return true;
-            }
-            for (var d : SkillSecrets.settingsIn(skillMd)) {
-                if (!d.optional()) return true;
-            }
-            return false;
+            return SkillSecrets.declaredIn(skillMd).stream().anyMatch(d -> !d.optional() && !d.renewed())
+                    || SkillSecrets.settingsIn(skillMd).stream().anyMatch(d -> !d.optional());
         }
 
         // -------------------------------------------------------------- kinds
@@ -1091,10 +1086,7 @@ public final class SkillVaultConverter {
         }
 
         private static boolean endsWithAny(String lower, Set<String> extensions) {
-            for (var ext : extensions) {
-                if (lower.endsWith(ext)) return true;
-            }
-            return false;
+            return extensions.stream().anyMatch(lower::endsWith);
         }
 
         private static boolean inTemplatesFolder(String path) {
@@ -1148,10 +1140,8 @@ public final class SkillVaultConverter {
             }
             if (kind == Kind.LICENSE && underReferences) {
                 var lower = name.toLowerCase(Locale.ROOT);
-                for (var ext : List.of(".txt", ".md", ".rst")) {
-                    if (lower.endsWith(ext)) return folder + name.substring(0, name.length() - ext.length()) + ".md";
-                }
-                return folder + name + ".md";
+                var ext = Stream.of(".txt", ".md", ".rst").filter(lower::endsWith).findFirst().orElse("");
+                return folder + name.substring(0, name.length() - ext.length()) + ".md";
             }
             return path;
         }
@@ -1176,11 +1166,9 @@ public final class SkillVaultConverter {
             var takenBy = new HashMap<String, String>();
             for (var path : groups.staying()) takenBy.put(path, path);
             var inPlace = new ArrayList<String>(groups.inReferences());
-            for (var entry : groups.folders().entrySet()) {
-                if (under(entry.getKey(), REFERENCES) && !toToolsFolders.contains(entry.getKey())) {
-                    inPlace.addAll(entry.getValue());
-                }
-            }
+            inPlace.addAll(groups.folders().entrySet().stream()
+                    .filter(entry -> under(entry.getKey(), REFERENCES) && !toToolsFolders.contains(entry.getKey()))
+                    .flatMap(entry -> entry.getValue().stream()).toList());
             for (var path : inPlace) {
                 if (destinationInReferences(path).equals(path)) takenBy.put(path, path);
             }
@@ -1309,12 +1297,10 @@ public final class SkillVaultConverter {
          * the format's folder; null for any other file, as one that leaves the folder or takes another name.
          */
         private static @Nullable String recasedFolder(String path, String to) {
-            for (var folder : List.of(TOOLS, REFERENCES)) {
-                if (under(path, folder) && !path.startsWith(folder) && to.equals(folder + path.substring(folder.length()))) {
-                    return path.substring(0, folder.length());
-                }
-            }
-            return null;
+            return Stream.of(TOOLS, REFERENCES)
+                    .filter(folder -> under(path, folder) && !path.startsWith(folder)
+                            && to.equals(folder + path.substring(folder.length())))
+                    .findFirst().map(folder -> path.substring(0, folder.length())).orElse(null);
         }
 
         /** Every folder that moves whole, old {@code folder/} to new: the format's folders recased and those kept. */
@@ -1364,10 +1350,7 @@ public final class SkillVaultConverter {
                 if (taken.containsKey(folder)) return folder;
             }
             var under = to + "/";
-            for (var path : taken.keySet()) {
-                if (path.startsWith(under)) return path;
-            }
-            return null;
+            return taken.keySet().stream().filter(path -> path.startsWith(under)).findFirst().orElse(null);
         }
 
         /** {@code path}, or the first of {@code name-2.ext}, {@code name-3.ext} … that clashes with no taken path. */
@@ -1398,10 +1381,7 @@ public final class SkillVaultConverter {
 
         /** The folder that moves whole with {@code path} in it, or null. */
         private @Nullable String movingFolderOf(String path) {
-            for (var folder : keptFolders.keySet()) {
-                if (path.startsWith(folder)) return folder;
-            }
-            return null;
+            return keptFolders.keySet().stream().filter(path::startsWith).findFirst().orElse(null);
         }
 
         /** Moves SKILL.md and scripts name one by one: those outside a folder that moves whole, and renamed files. */
@@ -1441,9 +1421,10 @@ public final class SkillVaultConverter {
                 if (isRichDocument(path)) notes.add(TEXT_ONLY);
                 out.add(new Moved(path, entry.getValue(), 1, false, notes.isEmpty() ? null : String.join("; ", notes)));
             }
-            for (var entry : keptFolders.entrySet()) {
-                out.add(new Moved(entry.getKey(), entry.getValue(), inFolders.getOrDefault(entry.getKey(), 0), false, null));
-            }
+            out.addAll(keptFolders.entrySet().stream()
+                    .map(entry -> new Moved(entry.getKey(), entry.getValue(), inFolders.getOrDefault(entry.getKey(), 0),
+                            false, null))
+                    .toList());
             return out;
         }
 
@@ -1549,10 +1530,8 @@ public final class SkillVaultConverter {
         }
 
         private static String sourceOf(String to, Map<String, String> placed) {
-            for (var entry : placed.entrySet()) {
-                if (entry.getValue().equals(to)) return entry.getKey();
-            }
-            return to;
+            return placed.entrySet().stream().filter(entry -> entry.getValue().equals(to)).findFirst()
+                    .map(Map.Entry::getKey).orElse(to);
         }
 
         /**

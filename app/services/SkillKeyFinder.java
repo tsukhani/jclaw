@@ -948,21 +948,13 @@ final class SkillKeyFinder {
         int scheme = url.indexOf("://");
         int path = url.indexOf('/', scheme < 0 ? 0 : scheme + 3);
         if (path < 0) return false;
-        for (var run : NOT_ALPHANUMERIC.split(url.substring(path))) {
-            if (run.length() >= MIN_TOKEN_RUN && run.chars().anyMatch(Character::isLetter)
-                    && run.chars().anyMatch(Character::isDigit)) {
-                return true;
-            }
-        }
-        return false;
+        return Arrays.stream(NOT_ALPHANUMERIC.split(url.substring(path))).anyMatch(run -> run.length() >= MIN_TOKEN_RUN
+                && run.chars().anyMatch(Character::isLetter) && run.chars().anyMatch(Character::isDigit));
     }
 
     private static boolean namesAWebhook(@Nullable String beside) {
         if (beside == null) return false;
-        for (var part : beside.split("_")) {
-            if (part.contains("WEBHOOK") || part.equals("HOOK")) return true;
-        }
-        return false;
+        return Arrays.stream(beside.split("_")).anyMatch(part -> part.contains("WEBHOOK") || part.equals("HOOK"));
     }
 
     /**
@@ -989,12 +981,8 @@ final class SkillKeyFinder {
 
     /** Whether {@code v} holds a run of 20 or more letters and digits mixing both, as a webhook URL's token does. */
     static boolean holdsAKeyRun(String v) {
-        for (var part : NOT_ALPHANUMERIC.split(v)) {
-            if (part.length() >= 20 && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit)) {
-                return true;
-            }
-        }
-        return false;
+        return Arrays.stream(NOT_ALPHANUMERIC.split(v)).anyMatch(part -> part.length() >= 20
+                && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit));
     }
 
     /**

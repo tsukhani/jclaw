@@ -10,14 +10,15 @@ import utils.GsonHolder;
 import utils.SecretRedactor;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * How the vault converter (JF-410) reads a file of values: a skill's {@code credentials/} file, or a file outside that
@@ -464,11 +465,8 @@ final class SkillValueFiles {
     }
 
     private static boolean flat(JsonObject object) {
-        if (object.isEmpty()) return false;
-        for (var entry : object.entrySet()) {
-            if (!entry.getValue().isJsonPrimitive() && !entry.getValue().isJsonNull()) return false;
-        }
-        return true;
+        return !object.isEmpty() && object.entrySet().stream()
+                .allMatch(entry -> entry.getValue().isJsonPrimitive() || entry.getValue().isJsonNull());
     }
 
     /**
@@ -599,8 +597,8 @@ final class SkillValueFiles {
 
     /** Each of {@code found} by its name, its section's in front where two sections share its key. */
     private static List<Value> named(List<Assignment> found) {
-        var sharedBy = new HashMap<String, Set<String>>();
-        for (var a : found) sharedBy.computeIfAbsent(name(a.key()), _ -> new HashSet<>()).add(Objects.toString(a.section()));
+        var sharedBy = found.stream().collect(Collectors.groupingBy(a -> name(a.key()), HashMap::new,
+                Collectors.mapping(a -> Objects.toString(a.section()), Collectors.toUnmodifiableSet())));
         var out = new ArrayList<Value>();
         for (var a : found) {
             boolean shared = sharedBy.getOrDefault(name(a.key()), Set.of()).size() > 1;
@@ -732,11 +730,7 @@ final class SkillValueFiles {
 
     /** A run longer than 24 characters that mixes letters and digits reads as a key, not a word or an address. */
     private static boolean looksRandom(String value) {
-        for (var part : value.split("[^A-Za-z0-9]+")) {
-            if (part.length() > 24 && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit)) {
-                return true;
-            }
-        }
-        return false;
+        return Arrays.stream(value.split("[^A-Za-z0-9]+")).anyMatch(part -> part.length() > 24
+                && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit));
     }
 }

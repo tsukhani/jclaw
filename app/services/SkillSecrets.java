@@ -21,7 +21,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,6 +33,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The operator's store of skill secrets (JF-323): what the Secrets panel lists, writes and deletes. Only
@@ -150,10 +152,8 @@ public final class SkillSecrets {
             }
 
             static @Nullable From of(String wire) {
-                for (var from : values()) {
-                    if (from.wire().equalsIgnoreCase(wire.strip())) return from;
-                }
-                return null;
+                return Arrays.stream(values()).filter(from -> from.wire().equalsIgnoreCase(wire.strip())).findFirst()
+                        .orElse(null);
             }
         }
 
@@ -362,9 +362,7 @@ public final class SkillSecrets {
 
     public static List<Listing> list(Agent owner, String skill) {
         List<SkillSecret> rows = SkillSecret.find("agent = ?1 AND skillName = ?2 ORDER BY name", owner, skill).fetch();
-        var out = new ArrayList<Listing>();
-        for (var row : rows) out.add(listing(row));
-        return out;
+        return rows.stream().map(SkillSecrets::listing).toList();
     }
 
     /** Whether {@code skill} of the agent holds a secret named {@code name}, of either kind. */
@@ -520,8 +518,7 @@ public final class SkillSecrets {
      */
     private static void refuseSharedJarHost(Agent owner, String skill, String name, List<String> hosts) {
         List<SkillSecret> jars = SkillSecret.find("agent = ?1 AND jar = true", owner).fetch();
-        var mine = new HashSet<String>();
-        for (var host : hosts) mine.add(onDefaultPort(host));
+        var mine = hosts.stream().map(SkillSecrets::onDefaultPort).collect(Collectors.toUnmodifiableSet());
         for (var other : jars) {
             if (other.skillName.equals(skill) && other.name.equals(name)) continue;
             for (var host : other.hosts.split("\n")) {
@@ -604,8 +601,8 @@ public final class SkillSecrets {
             throw new Refused(("%s has no value yet, so a sign-in that sends it sends nothing, and the rule could never"
                     + " take a value for %s: give %s a value first.").formatted(credential, name, credential));
         }
-        var theirs = new HashSet<String>();
-        for (var host : row.hosts.split("\n")) theirs.add(onDefaultPort(host));
+        var theirs = Arrays.stream(row.hosts.split("\n")).map(SkillSecrets::onDefaultPort)
+                .collect(Collectors.toUnmodifiableSet());
         if (hosts.stream().map(SkillSecrets::onDefaultPort).noneMatch(theirs::contains)) {
             throw new Refused(("%s is sent only to %s, none of the hosts %s's sign-in goes to, so the rule could never"
                     + " take a value: give the two secrets a host in common.").formatted(credential,
@@ -666,11 +663,8 @@ public final class SkillSecrets {
         List<SkillSecret> rows = SkillSecret.find("agent = ?1 AND jar = true ORDER BY skillName, name", owner).fetch();
         if (rows.isEmpty()) return List.of();
         var enabled = SkillLoader.enabledSkillFolders(owner.name);
-        var out = new ArrayList<Jar>();
-        for (var row : rows) {
-            if (enabled.contains(row.skillName)) out.add(new Jar(row.skillName, row.name, List.of(row.hosts.split("\n"))));
-        }
-        return out;
+        return rows.stream().filter(row -> enabled.contains(row.skillName))
+                .map(row -> new Jar(row.skillName, row.name, List.of(row.hosts.split("\n")))).toList();
     }
 
     /**
@@ -878,7 +872,7 @@ public final class SkillSecrets {
         if (at == null) return null;
         var fenced = String.join("\n", Arrays.asList(lines).subList(at.open(), at.close() + 1));
         var block = new StringBuilder();
-        for (int i = at.open() + 1; i < at.close(); i++) block.append(lines[i]).append('\n');
+        IntStream.range(at.open() + 1, at.close()).forEach(i -> block.append(lines[i]).append('\n'));
         var text = new ArrayList<String>(Arrays.asList(lines).subList(0, at.open()));
         text.add(replacement);
         text.addAll(Arrays.asList(lines).subList(at.close() + 1, lines.length));
@@ -1103,14 +1097,10 @@ public final class SkillSecrets {
             var block = skillMd == null ? null : splitDeclaration(skillMd).block();
             if (block == null || folder == null) return List.of();
             var declarations = parse(block);
-            var out = new ArrayList<String>();
-            for (var d : declarations.secrets()) {
-                if (!d.optional() && !d.renewed() && !to(folder.toString(), d.name())) out.add(d.name());
-            }
-            for (var d : declarations.settings()) {
-                if (!d.optional() && !to(folder.toString(), d.name())) out.add(d.name());
-            }
-            return List.copyOf(out);
+            return Stream.concat(
+                            declarations.secrets().stream().filter(d -> !d.optional() && !d.renewed()).map(Declared::name),
+                            declarations.settings().stream().filter(d -> !d.optional()).map(DeclaredSetting::name))
+                    .filter(name -> !to(folder.toString(), name)).toList();
         }
 
         /**
@@ -1160,10 +1150,7 @@ public final class SkillSecrets {
      * alone would mask it.
      */
     public static boolean holdsMoreThanDeclarations(String text) {
-        for (var line : text.split("\\R")) {
-            if (!line.isBlank() && lineHoldsMore(line)) return true;
-        }
-        return false;
+        return Arrays.stream(text.split("\\R")).anyMatch(line -> !line.isBlank() && lineHoldsMore(line));
     }
 
     private static boolean lineHoldsMore(String line) {
@@ -1184,20 +1171,14 @@ public final class SkillSecrets {
         var rule = parts.rule();
         // A suggested rule is a method, a path and a field name: none of them random, none of them a key.
         if (rule != null && (masked(rule) || looksRandom(rule.split("[^A-Za-z0-9]+")))) return true;
-        for (var example : parts.hosts().split("[,\\s]+")) {
-            if (!example.isBlank() && (!isPlausibleExampleHost(example) || masked(example))) return true;
-        }
-        return false;
+        return Arrays.stream(parts.hosts().split("[,\\s]+"))
+                .anyMatch(example -> !example.isBlank() && (!isPlausibleExampleHost(example) || masked(example)));
     }
 
     /** A part longer than 24 characters that mixes letters and digits reads as a key, not a word or a label. */
     private static boolean looksRandom(String[] parts) {
-        for (var part : parts) {
-            if (part.length() > 24 && part.chars().anyMatch(Character::isLetter) && part.chars().anyMatch(Character::isDigit)) {
-                return true;
-            }
-        }
-        return false;
+        return Arrays.stream(parts).anyMatch(part -> part.length() > 24 && part.chars().anyMatch(Character::isLetter)
+                && part.chars().anyMatch(Character::isDigit));
     }
 
     /**
@@ -1221,10 +1202,7 @@ public final class SkillSecrets {
 
     /** Whether {@code name} reads as a key, token or password, so that it is only ever a secret (JF-357). */
     public static boolean looksLikeCredential(String name) {
-        for (var part : name.split("_")) {
-            if (CREDENTIAL_PART.matcher(part).matches()) return true;
-        }
-        return false;
+        return Arrays.stream(name.split("_")).anyMatch(part -> CREDENTIAL_PART.matcher(part).matches());
     }
 
     /** Why {@code name} cannot name a secret, or null when it can. */
@@ -1245,14 +1223,10 @@ public final class SkillSecrets {
      */
     public static List<Usable> usable(Agent owner) {
         List<SkillSecret> rows = SkillSecret.find("agent = ?1 ORDER BY skillName, name", owner).fetch();
-        var out = new ArrayList<Usable>();
-        for (var row : rows) {
-            if (row.value != null) {
-                out.add(new Usable(row.skillName, row.name, row.value, List.of(row.hosts.split("\n")),
-                        row.renewedAt != null && captureOf(row) != null, row.jar));
-            }
-        }
-        return out;
+        return rows.stream().filter(row -> row.value != null)
+                .map(row -> new Usable(row.skillName, row.name, row.value, List.of(row.hosts.split("\n")),
+                        row.renewedAt != null && captureOf(row) != null, row.jar))
+                .toList();
     }
 
     /**

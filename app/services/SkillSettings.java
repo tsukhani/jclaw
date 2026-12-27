@@ -7,7 +7,6 @@ import models.SkillSetting;
 import utils.SecretRedactor;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -29,9 +28,7 @@ public final class SkillSettings {
 
     public static List<Listing> list(Agent owner, String skill) {
         List<SkillSetting> rows = SkillSetting.find("agent = ?1 AND skillName = ?2 ORDER BY name", owner, skill).fetch();
-        var out = new ArrayList<Listing>();
-        for (var row : rows) out.add(new Listing(row.name, row.value, row.updatedAt));
-        return out;
+        return rows.stream().map(row -> new Listing(row.name, row.value, row.updatedAt)).toList();
     }
 
     /** Create or replace {@code name}. A name is used once on an agent, across its secrets and its settings. */
@@ -100,9 +97,7 @@ public final class SkillSettings {
     /** Every setting of the agent, for a command's environment and for whether a skill is runnable. */
     public static List<Usable> usable(Agent owner) {
         List<SkillSetting> rows = SkillSetting.find("agent = ?1 ORDER BY skillName, name", owner).fetch();
-        var out = new ArrayList<Usable>();
-        for (var row : rows) out.add(new Usable(row.skillName, row.name, row.value));
-        return out;
+        return rows.stream().map(row -> new Usable(row.skillName, row.name, row.value)).toList();
     }
 
     /** As {@link SkillSecrets#moveToSkill}, for setting {@code name}. */

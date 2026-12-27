@@ -263,11 +263,10 @@ public final class SkillConformanceService {
         }
 
         var commands = new ArrayList<>(stagedBinaries != null ? stagedBinaries : Set.<String>of());
-        for (var command : commands) {
-            if (!SkillFrontmatter.isWord(command)) {
-                return GateOutcome.reject("imported skill ships a binary whose name cannot be a shell command: \"%s\""
-                        .formatted(command));
-            }
+        var unusable = commands.stream().filter(command -> !SkillFrontmatter.isWord(command)).findFirst().orElse(null);
+        if (unusable != null) {
+            return GateOutcome.reject("imported skill ships a binary whose name cannot be a shell command: \"%s\""
+                    .formatted(unusable));
         }
 
         var icon = proposed.icon() != null ? proposed.icon().strip() : "";

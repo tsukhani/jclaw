@@ -112,10 +112,7 @@ public final class SkillCategoryClassifier {
 
     /** Icon for a category name; the Other icon for {@link #OTHER} or unknowns. */
     public static String iconFor(String category) {
-        for (var c : TAXONOMY) {
-            if (c.name().equals(category)) return c.icon();
-        }
-        return OTHER_ICON;
+        return TAXONOMY.stream().filter(c -> c.name().equals(category)).findFirst().map(Category::icon).orElse(OTHER_ICON);
     }
 
     /**
@@ -133,12 +130,8 @@ public final class SkillCategoryClassifier {
      */
     public static String classifyText(String text) {
         var t = nz(text).toLowerCase();
-        for (var c : TAXONOMY) {
-            for (var k : c.keywords()) {
-                if (t.contains(k)) return c.name();
-            }
-        }
-        return OTHER;
+        return TAXONOMY.stream().filter(c -> c.keywords().stream().anyMatch(t::contains)).findFirst()
+                .map(Category::name).orElse(OTHER);
     }
 
     private static String nz(@Nullable String s) {

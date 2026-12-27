@@ -26,6 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static java.util.stream.Collectors.joining;
 
@@ -468,8 +470,8 @@ public class SkillPromotionService {
                                            LinkedHashMap<String, String> sanitized) {
         var body = declared == null ? null : sanitized.get(SKILL_FILE_NAME);
         if (declared == null || body == null) return;
-        var reviewed = new HashMap<String, SkillSecrets.Declared>();
-        for (var d : SkillSecrets.declaredIn(body)) reviewed.put(d.name(), d);
+        var reviewed = SkillSecrets.declaredIn(body).stream().collect(Collectors.toMap(SkillSecrets.Declared::name,
+                Function.identity(), (_, last) -> last, HashMap::new));
         var rebuilt = new ArrayList<SkillSecrets.Declared>();
         for (var d : declared.secrets()) {
             var kept = reviewed.get(d.name());
@@ -481,8 +483,8 @@ public class SkillPromotionService {
             rebuilt.add(new SkillSecrets.Declared(kept.name(), SkillSecrets.keepOptional(kept.description(), d.optional()),
                     kept.exampleHosts(), d.optional(), d.renewed(), d.renewed() ? kept.suggested() : null, null, d.jar()));
         }
-        var reviewedSettings = new HashMap<String, SkillSecrets.DeclaredSetting>();
-        for (var d : SkillSecrets.settingsIn(body)) reviewedSettings.put(d.name(), d);
+        var reviewedSettings = SkillSecrets.settingsIn(body).stream().collect(Collectors.toMap(
+                SkillSecrets.DeclaredSetting::name, Function.identity(), (_, last) -> last, HashMap::new));
         var rebuiltSettings = new ArrayList<SkillSecrets.DeclaredSetting>();
         for (var d : declared.settings()) {
             var kept = reviewedSettings.get(d.name());

@@ -45,7 +45,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The files an update of an agent's skill takes out of the old copy before the registry's copy replaces it (JF-352):
@@ -535,10 +538,8 @@ public final class KeptSkillFiles {
         if (!origins.containsKey(name)) return null;
         var key = origins.get(name);
         if (key == null) return new Reading(text.strip(), true);
-        for (var v : SkillValueFiles.read(path, text)) {
-            if (key.equals(v.key())) return new Reading(v.value(), false);
-        }
-        return null;
+        return SkillValueFiles.read(path, text).stream().filter(v -> key.equals(v.key())).findFirst()
+                .map(v -> new Reading(v.value(), false)).orElse(null);
     }
 
     /**
@@ -706,10 +707,10 @@ public final class KeptSkillFiles {
 
     /** The names the skill in {@code skillDir} declares, secrets and settings, by their upper-case spelling. */
     private static Map<String, String> declaredByUpperCase(Path skillDir) {
-        var out = new HashMap<String, String>();
-        for (var d : SkillSecrets.declared(skillDir)) out.put(d.name().toUpperCase(Locale.ROOT), d.name());
-        for (var d : SkillSecrets.declaredSettings(skillDir)) out.put(d.name().toUpperCase(Locale.ROOT), d.name());
-        return out;
+        return Stream.concat(SkillSecrets.declared(skillDir).stream().map(SkillSecrets.Declared::name),
+                        SkillSecrets.declaredSettings(skillDir).stream().map(SkillSecrets.DeclaredSetting::name))
+                .collect(Collectors.toMap(name -> name.toUpperCase(Locale.ROOT), Function.identity(),
+                        (_, last) -> last, HashMap::new));
     }
 
     /** The declared names {@code text} assigns, in any letter case, each once and in order. */

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * The LLM sanitizer pass of the skill-promotion pipeline (JCLAW-727), extracted from
@@ -179,11 +180,8 @@ public final class SkillSanitizer {
             return result;
         } catch (Exception e) {
             EventLogger.warn(EVENT_CATEGORY_SKILLS, "LLM sanitization batch failed, using originals: " + e.getMessage());
-            var result = new LinkedHashMap<String, String>();
-            for (var entry : batch) {
-                result.put(entry.getKey(), originals.get(entry.getKey()));
-            }
-            return result;
+            return batch.stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
+                    (_, last) -> last, LinkedHashMap::new));
         }
     }
 }

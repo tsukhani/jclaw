@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * What deleting or switching off an agent's skill does to the values it holds (JF-356). A name is used once on an
@@ -176,10 +177,10 @@ public final class SkillRemoval {
 
     // Required as Provided#missing counts it: a renewed secret is filled by its own skill's sign-in.
     private static Declares declares(Path dir) {
-        var secrets = new TreeMap<String, Boolean>();
-        for (var d : SkillSecrets.declared(dir)) secrets.put(d.name(), !d.optional() && !d.renewed());
-        var settings = new TreeMap<String, Boolean>();
-        for (var d : SkillSecrets.declaredSettings(dir)) settings.put(d.name(), !d.optional());
+        var secrets = SkillSecrets.declared(dir).stream().collect(Collectors.toMap(SkillSecrets.Declared::name,
+                d -> !d.optional() && !d.renewed(), (_, last) -> last, TreeMap::new));
+        var settings = SkillSecrets.declaredSettings(dir).stream().collect(Collectors.toMap(
+                SkillSecrets.DeclaredSetting::name, d -> !d.optional(), (_, last) -> last, TreeMap::new));
         return new Declares(secrets, settings);
     }
 
