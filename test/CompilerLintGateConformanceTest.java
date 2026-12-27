@@ -22,16 +22,19 @@ import java.util.stream.Stream;
 /**
  * The build-time lint gate's own guard rail (JF-1578).
  *
- * <p>javac's deprecation, removal, this-escape and dangling-doc-comments lints fail {@code compileJava}
- * and {@code compileTestJava} through {@code -Xlint} and {@code -Werror}. Nothing else in the suite would
- * notice a flag dropped from either compile, so these assertions read {@code build.gradle.kts}, then run
- * the arguments it gives each compile through this JDK's javac on one probe per lint.
+ * <p>javac's this-escape and dangling-doc-comments lints, which judge only JClaw's own code, fail {@code compileJava}
+ * and {@code compileTestJava} through {@code -Xlint} and {@code -Werror}, with {@code -Xlint:none} turning every
+ * other lint off, the removal lint javac runs by default among them: a library or JDK bump that deprecates an API
+ * JClaw calls leaves a note and never fails the build ({@link DeprecatedApiConformanceTest} judges the JDK's and
+ * JClaw's deprecations). Nothing else in the suite would notice a flag dropped from either compile, so these
+ * assertions read {@code build.gradle.kts}, then run the arguments it gives each compile through this JDK's javac on
+ * one probe per lint and on calls to deprecated APIs.
  */
 class CompilerLintGateConformanceTest extends UnitTest {
 
     private static final List<String> COMPILES = List.of("compileJava", "compileTestJava");
-    private static final List<String> LINTS = List.of("deprecation", "removal", "this-escape", "dangling-doc-comments");
-    private static final String GATE_ARGS = "\"-Xlint:" + String.join(",", LINTS) + "\", \"-Werror\"";
+    private static final List<String> LINTS = List.of("this-escape", "dangling-doc-comments");
+    private static final String GATE_ARGS = "\"-Xlint:none\", \"-Xlint:" + String.join(",", LINTS) + "\", \"-Werror\"";
 
     /** The blocks this test reads compilerArgs from: every JavaCompile, one by name, or a list of names. */
     private static final Pattern COMPILE_BLOCK = Pattern.compile(
@@ -51,7 +54,7 @@ class CompilerLintGateConformanceTest extends UnitTest {
     private static final Pattern COMPILER_ARGS = Pattern.compile("\\bcompilerArgs\\b");
     private static final Pattern QUOTED_TEXT = Pattern.compile("\"([^\"]*)\"");
 
-    /** Measured on JDK 25: -nowarn silences the two non-mandatory lints, while deprecation and removal still warn. */
+    /** Measured on JDK 25. */
     private static final String NOWARN_EFFECT = "silences this-escape and dangling-doc-comments";
 
     /** Gradle settings that defeat the gate without a compilerArgs entry this test would see. */
@@ -61,14 +64,27 @@ class CompilerLintGateConformanceTest extends UnitTest {
 
     private static final Pattern WARNED = Pattern.compile("warning: \\[([\\w-]+)]");
     private static final String WERROR_ERROR = "error: warnings found and -Werror specified";
+    /** The note javac prints in place of a warning for a deprecation whose lint is off. */
+    private static final Pattern NOTED = Pattern.compile("Note: \\S+ uses or overrides a deprecated API( that is marked "
+            + "for removal)?\\.");
+
+    /** A library of the probes' own, so no library bump can break them. */
+    private static final String LIBRARY = """
+            package probelib;
+            public class Library {
+                @Deprecated public static void old() { }
+                @Deprecated(forRemoval = true) public static void doomed() { }
+            }
+            """;
 
     private static final List<Probe> PROBES = List.of(
-            new Probe("deprecation",
-                    "public class Probe { Object url() throws Exception { return new java.net.URL(\"https://example.com\"); } }"),
-            new Probe("removal", "public class Probe { void finalizeAll() { System.runFinalization(); } }"),
             new Probe("this-escape", "public class Probe { public Probe() { init(); } protected void init() { } }"),
             new Probe("dangling-doc-comments",
                     "public class Probe { @SuppressWarnings(\"unused\") /** Documents nothing. */ void probe() { } }"),
+            new Probe("deprecated-jdk",
+                    "public class Probe { Object url() throws Exception { return new java.net.URL(\"https://example.com\"); } }"),
+            new Probe("deprecated-library",
+                    "public class Probe { void call() { probelib.Library.old(); probelib.Library.doomed(); } }"),
             new Probe("clean", "public class Probe { }"));
 
     private record SwitchOff(String token, String effect) {}
@@ -87,19 +103,26 @@ class CompilerLintGateConformanceTest extends UnitTest {
     }
 
     @Test
-    void theBuildPassesTheFourLintsAndWerrorToBothCompiles() throws Exception {
+    void theBuildPassesXlintNoneTheTwoLintsAndWerrorToBothCompiles() throws Exception {
         assertEquals(List.of(), gateProblems(buildScript()),
-                "JF-1578's lints must fail both compiles: give compileJava and compileTestJava "
+                "JF-1578's lints must fail both compiles, and no other lint may: give compileJava and compileTestJava "
                         + "options.compilerArgs.addAll(listOf(" + GATE_ARGS + ")) in build.gradle.kts");
     }
 
     @Test
-    void theArgumentsEachCompileGetsFailEveryLintProbeByItsLintName(@TempDir Path dir) throws Exception {
-        var expected = Stream.concat(LINTS.stream().map(lint -> lint + ": warned [" + lint + "], failed by -Werror"),
-                Stream.of("clean: warned [], compiled")).toList();
+    void theArgumentsEachCompileGetsFailEachLintProbeAndCompileADeprecatedJdkOrLibraryCall(@TempDir Path dir)
+            throws Exception {
+        var expected = List.of(
+                "this-escape: warned [this-escape], noted [], failed by -Werror",
+                "dangling-doc-comments: warned [dangling-doc-comments], noted [], failed by -Werror",
+                "deprecated-jdk: warned [], noted [deprecation], compiled",
+                "deprecated-library: warned [], noted [deprecation, removal], compiled",
+                "clean: warned [], noted [], compiled");
+        var library = compileLibrary(dir.resolve("library"));
         var args = compilerArgs(buildScript(), new ArrayList<>());
         for (var compile : COMPILES) {
-            var runs = PROBES.stream().map(probe -> compileProbe(args.get(compile), probe, dir.resolve(compile))).toList();
+            var runs = PROBES.stream()
+                    .map(probe -> compileProbe(args.get(compile), library, probe, dir.resolve(compile))).toList();
             assertEquals(expected, runs.stream().map(ProbeRun::outcome).toList(), compile + " compiled each probe with "
                     + args.get(compile) + " and javac printed:\n"
                     + String.join("\n", runs.stream().map(ProbeRun::output).toList()));
@@ -115,8 +138,10 @@ class CompilerLintGateConformanceTest extends UnitTest {
                     }
                 }
                 """.formatted(GATE_ARGS);
-        assertEquals(List.of("compileTestJava: -Xlint does not enable deprecation, removal, this-escape, "
-                        + "dangling-doc-comments", "compileTestJava: no -Werror, so the lints only warn"),
+        assertEquals(List.of("compileTestJava: -Xlint does not enable this-escape, dangling-doc-comments",
+                        "compileTestJava: no -Xlint:none, so a lint javac runs by default, removal among them, fails the "
+                                + "compile on a library's or the JDK's deprecation",
+                        "compileTestJava: no -Werror, so the lints only warn"),
                 gateProblems(script));
     }
 
@@ -127,17 +152,31 @@ class CompilerLintGateConformanceTest extends UnitTest {
                     options.compilerArgs.addAll(listOf(%s))
                 }
                 tasks.named<JavaCompile>("compileTestJava") {
-                    options.compilerArgs.addAll(listOf("-Xlint:deprecation,removal,dangling-doc-comments", "-Werror"))
+                    options.compilerArgs.addAll(listOf("-Xlint:none", "-Xlint:dangling-doc-comments", "-Werror"))
                 }
                 """.formatted(GATE_ARGS);
         assertEquals(List.of("compileTestJava: -Xlint does not enable this-escape"), gateProblems(script));
     }
 
     @Test
+    void xlintNoneLeftOutOfOneCompileIsNamed() {
+        var script = """
+                tasks.named<JavaCompile>("compileJava") {
+                    options.compilerArgs.addAll(listOf("-Xlint:this-escape,dangling-doc-comments", "-Werror"))
+                }
+                tasks.named<JavaCompile>("compileTestJava") {
+                    options.compilerArgs.addAll(listOf(%s))
+                }
+                """.formatted(GATE_ARGS);
+        assertEquals(List.of("compileJava: no -Xlint:none, so a lint javac runs by default, removal among them, fails "
+                + "the compile on a library's or the JDK's deprecation"), gateProblems(script));
+    }
+
+    @Test
     void theSharedBlockReachesBothCompilesInEveryAddForm() {
         var script = """
                 tasks.withType<JavaCompile>().configureEach {
-                    options.compilerArgs.add("-Xlint:deprecation,removal")
+                    options.compilerArgs.add("-Xlint:none")
                     options.compilerArgs += listOf("-Xlint:this-escape", "-Xlint:dangling-doc-comments")
                     options.compilerArgs += "-Werror"
                 }
@@ -201,6 +240,10 @@ class CompilerLintGateConformanceTest extends UnitTest {
         if (!missing.isEmpty()) {
             problems.add(compile + ": -Xlint does not enable " + String.join(", ", missing));
         }
+        if (!enabled.contains("none")) {
+            problems.add(compile + ": no -Xlint:none, so a lint javac runs by default, removal among them, fails the "
+                    + "compile on a library's or the JDK's deprecation");
+        }
         if (!args.contains("-Werror")) {
             problems.add(compile + ": no -Werror, so the lints only warn");
         }
@@ -249,19 +292,31 @@ class CompilerLintGateConformanceTest extends UnitTest {
         return block.group("names") != null ? quoted(block.group("names")) : COMPILES;
     }
 
-    private static ProbeRun compileProbe(List<String> args, Probe probe, Path dir) {
+    /** Compiles {@link #LIBRARY} with javac's defaults, for the probes' class path. */
+    private static Path compileLibrary(Path dir) throws IOException {
+        var source = Files.writeString(Files.createDirectories(dir.resolve("probelib")).resolve("Library.java"), LIBRARY);
+        var printed = new ByteArrayOutputStream();
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, printed, printed, "-d", dir.toString(),
+                source.toString()), "the probe library compiles:\n" + printed.toString(StandardCharsets.UTF_8));
+        return dir;
+    }
+
+    private static ProbeRun compileProbe(List<String> args, Path library, Probe probe, Path dir) {
         try {
             var probeDir = Files.createDirectories(dir.resolve(probe.name()));
             var source = Files.writeString(probeDir.resolve("Probe.java"), probe.source());
-            var command = Stream.concat(args.stream(), Stream.of("-d", probeDir.toString(), source.toString()))
+            var command = Stream.concat(args.stream(),
+                    Stream.of("-cp", library.toString(), "-d", probeDir.toString(), source.toString()))
                     .toArray(String[]::new);
             var printed = new ByteArrayOutputStream();
             int exit = ToolProvider.getSystemJavaCompiler().run(null, printed, printed, command);
             var output = printed.toString(StandardCharsets.UTF_8);
             var warned = WARNED.matcher(output).results().map(result -> result.group(1)).toList();
+            var noted = NOTED.matcher(output).results()
+                    .map(result -> result.group(1) == null ? "deprecation" : "removal").toList();
             var failure = output.contains(WERROR_ERROR) ? "failed by -Werror" : "failed";
-            return new ProbeRun(probe.name() + ": warned " + warned + ", " + (exit == 0 ? "compiled" : failure),
-                    probe.name() + ":\n" + output);
+            return new ProbeRun(probe.name() + ": warned " + warned + ", noted " + noted + ", "
+                    + (exit == 0 ? "compiled" : failure), probe.name() + ":\n" + output);
         } catch (IOException e) {
             throw new AssertionError("could not write the " + probe.name() + " probe under " + dir, e);
         }

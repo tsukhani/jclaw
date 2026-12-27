@@ -72,8 +72,9 @@ tasks.named<JavaCompile>("compileTestJava") {
 listOf("compileJava", "compileTestJava").forEach { taskName ->
     tasks.named<JavaCompile>(taskName) {
         options.compilerArgs.add("-Xdoclint:reference/private")
-        // JF-1578: -Werror fails every warning, so only lints at 0 in both trees go here (not serial, classfile, try).
-        options.compilerArgs.addAll(listOf("-Xlint:deprecation,removal,this-escape,dangling-doc-comments", "-Werror"))
+        // JF-1578: only lints about JClaw's own code fail it; -Xlint:none also turns off the default-on removal lint, so a
+        // library or JDK bump that deprecates an API cannot fail the build (DeprecatedApiConformanceTest covers the JDK).
+        options.compilerArgs.addAll(listOf("-Xlint:none", "-Xlint:this-escape,dangling-doc-comments", "-Werror"))
     }
 }
 

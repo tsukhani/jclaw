@@ -64,7 +64,7 @@ class GateSuppressionConformanceTest extends UnitTest {
 
     private static final Path ROOT = Path.of(Play.applicationPath.getAbsolutePath());
     private static final Path STORE = ROOT.resolve("archunit_store").resolve("gate-suppressions");
-    private static final Set<String> GATED_LINTS = Set.of("deprecation", "removal", "this-escape", "dangling-doc-comments");
+    private static final Set<String> GATED_LINTS = Set.of("this-escape", "dangling-doc-comments");
     private static final Pattern LINT_KEY = Pattern.compile("(?m)^ {4}(\\S+)");
     private static final Set<String> UNWATCHED = unwatchedNames();
     private static final String SONAR_MARKER_NAME = "NOSONAR";
@@ -131,7 +131,7 @@ class GateSuppressionConformanceTest extends UnitTest {
                         @SuppressWarnings(Elsewhere.NAME) var b = 2;
                     }
 
-                    @java.lang.SuppressWarnings("deprecation")
+                    @java.lang.SuppressWarnings({"deprecation", "this-escape"})
                     int field = 0; // NOSONAR
 
                     Runnable task = new Runnable() {
@@ -149,7 +149,7 @@ class GateSuppressionConformanceTest extends UnitTest {
         assertEquals(List.of("x.java:5 java:S1186 in Probe.<init>", "x.java:8 java:S107 in Probe.plain",
                 "x.java:11 MustBeClosed in Probe.named", "x.java:11 all in Probe.named",
                 "x.java:12 NullAway in Probe.named", "x.java:13 MustBeClosed in Probe.named",
-                "x.java:14 <unreadable: Elsewhere.NAME> in Probe.named", "x.java:17 deprecation in Probe.field",
+                "x.java:14 <unreadable: Elsewhere.NAME> in Probe.named", "x.java:17 this-escape in Probe.field",
                 "x.java:18 NOSONAR in Probe.field", "x.java:21 PatternMatchingInstanceof in Probe.task.run",
                 "x.java:29 NOSONAR in Probe"),
                 scan(List.of(new Source("x.java", source))).stream()
