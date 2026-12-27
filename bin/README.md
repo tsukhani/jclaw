@@ -375,8 +375,8 @@ all 8 releases from v1.1.13 to v1.1.20 had a red first candidate, 10 of their 14
 `JClaw-main` job runs the release's Jenkinsfile with `MAIN_BUILD` set: Build, Test and Sonar, about 7 minutes, with
 no zip, rehearsal, image or release. It is green only when Sonar shows 0 open issues, as a candidate is.
 
-- `landed` prints the last finished build's verdict: green, or red with the failed tests, the open Sonar issues or the
-  error that ended it. Then it starts a build of `main`'s HEAD, without waiting. It starts none when HEAD has its
+- `landed` prints the last finished build's verdict: green, or red with the failed tests, the open Sonar issues, the
+  compile errors or the error that ended it. Then it starts a build of `main`'s HEAD, without waiting. It starts none when HEAD has its
   verdict, while `JClaw`, `JClaw-candidate` or `JClaw-main` runs or is queued, since they share a lock and one Sonar
   project, or while a release is under way: `/release-check`'s worktree exists, or the newest `Release vX.Y.Z` commit
   on `main` has no tag yet. A build of `main` then could leave an issue open that closes the release's own gate.

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withJenkins } from "./jenkins-stub.mjs";
-import { credentialsIn, issuesIn, run } from "./main-build.mjs";
+import { credentialsIn, issuesIn, reasonIn, run } from "./main-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IDLE = { inQueue: false, builds: [] };
@@ -151,6 +151,16 @@ test("a red build names the Sonar issues it left open, and otherwise the error t
     deepStrictEqual(await lines("Finished: FAILURE\n"), [`${name}its log names no error`]);
     deepStrictEqual(await lines(500), [`${name}its log could not be read: Jenkins answered 500`]);
   });
+});
+
+test("a build whose script failed is told by the compiler's errors, each once, or else by Gradle's reason", () => {
+  const scripted = "ERROR: script returned exit code 1\nFinished: FAILURE\n";
+  const at = "/var/lib/jenkins/workspace/JClaw-main/test/FooTest.java:320: error: [Bar] Prefer the import";
+  const wrong = `${T} * What went wrong:\n${T} Execution failed for task ':compileTestJava'.\n`;
+  deepStrictEqual(reasonIn(`${T} ${at}\n${T}     @Bar\n${wrong}${T}   ${at}\n${T}   app/A.java:7: error: cannot find symbol\n${scripted}`),
+    ["2 compile errors", "  test/FooTest.java:320: error: [Bar] Prefer the import", "  app/A.java:7: error: cannot find symbol"]);
+  deepStrictEqual(reasonIn(`${wrong}${scripted}`), ["Execution failed for task ':compileTestJava'."]);
+  deepStrictEqual(reasonIn(scripted), ["its log names no error"]);
 });
 
 test("a credential in an unreleased commit stops the push, even one a later commit removed, and its value is not printed", async () => {

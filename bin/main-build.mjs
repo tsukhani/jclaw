@@ -112,7 +112,22 @@ export function issuesIn(log) {
   return [...new Set([...stage.matchAll(/^(?:\[[^\]\n]*\] ?)* {2}([\w-]+:[\w-]+ \S+:(?:\d+|-) .+)$/gm)].map((m) => m[1].trimEnd()))];
 }
 
-/** What a red build failed on: its failed tests, or the Sonar issues it left open, or the error that ended it. */
+/**
+ * Why a build with no failed test ended red, first the kind and then its lines: the Sonar issues it left open, or the
+ * pipeline's own error, or, when that only says a script failed, the compiler's errors or Gradle's reason.
+ */
+export function reasonIn(log) {
+  const issues = issuesIn(log);
+  if (issues.length > 0) return [counted(issues.length, "open Sonar issue"), ...listed(issues)];
+  const matches = (pattern) => [...new Set([...log.matchAll(pattern)].map((m) => m[1].trimEnd()))];
+  const error = matches(/^(?:\[[^\]\n]*\] ?)*ERROR: (.+)$/gm).findLast((e) => !/^script returned exit code/.test(e));
+  if (error) return [error];
+  const compile = matches(/^(?:\[[^\]\n]*\] ?)*\s*(?:\/\S*\/workspace\/[^/\s]+\/)?(\S+:\d+: error: .+)$/gm);
+  if (compile.length > 0) return [counted(compile.length, "compile error"), ...listed(compile)];
+  return [matches(/^(?:\[[^\]\n]*\] ?)*\* What went wrong:\n(?:\[[^\]\n]*\] ?)*(.+)$/gm)[0] ?? "its log names no error"];
+}
+
+/** What a red build failed on: its failed tests, or what its log says. */
 async function whyRed(jenkins, build) {
   if (build.failedTests > 0) {
     const cases = (await testReport(jenkins, MAIN_JOB, build.number, { cases: true }))?.suites?.flatMap((s) => s.cases) ?? [];
@@ -121,13 +136,7 @@ async function whyRed(jenkins, build) {
   }
   const response = await fetch(`${jenkins.base}/job/${MAIN_JOB}/${build.number}/consoleText`,
     { headers: { Authorization: jenkins.authorization }, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) return [`its log could not be read: Jenkins answered ${response.status}`];
-  const log = await response.text();
-  const error = [...log.matchAll(/^(?:\[[^\]\n]*\] ?)*ERROR: (.+)$/gm)].map((m) => m[1].trimEnd())
-    .findLast((e) => !/^script returned exit code/.test(e));
-  const issues = issuesIn(log);
-  if (issues.length > 0) return [counted(issues.length, "open Sonar issue"), ...listed(issues)];
-  return [error ?? "its log names no error"];
+  return response.ok ? reasonIn(await response.text()) : [`its log could not be read: Jenkins answered ${response.status}`];
 }
 
 async function verdict({ cwd, jenkins }, build, head) {
