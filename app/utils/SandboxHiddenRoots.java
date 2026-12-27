@@ -94,11 +94,39 @@ public final class SandboxHiddenRoots {
         return roots(SECRET_STATE_DIRS);
     }
 
+    /**
+     * {@link #secrets()} but for the entry of the backup folder, which the Main Agent may read. A folder the backup folder's
+     * path leads to as well has an entry of its own, so it stays.
+     */
+    public static List<Path> secretsButBackups() {
+        return found(asNamed(SECRET_STATE_DIRS, List.of()));
+    }
+
+    /**
+     * Whether the operator names the backup folder by a path inside one of {@link #secretsButBackups}, by any name JClaw has
+     * for that one and no link followed. A path from elsewhere may lead into one by a link a command made.
+     */
+    public static boolean backupsNamedInASecretFolder() {
+        var named = DatabaseService.backupsDirAsNamed().toAbsolutePath().normalize();
+        var byInstallName = SECRET_STATE_DIRS.stream().map(OwnFolders.installAsNamed()::resolve);
+        return Stream.of(asNamed(SECRET_STATE_DIRS, List.of()).stream(), byInstallName, secretsButBackups().stream())
+                .flatMap(roots -> roots).map(p -> p.toAbsolutePath().normalize())
+                .anyMatch(p -> named.startsWith(p) && !named.equals(p));
+    }
+
     private static List<Path> roots(List<String> stateDirs) {
-        return asNamed(stateDirs).stream().map(OwnFolders::real).distinct().toList();
+        return found(asNamed(stateDirs));
+    }
+
+    private static List<Path> found(List<Path> named) {
+        return named.stream().map(OwnFolders::real).distinct().toList();
     }
 
     private static List<Path> asNamed(List<String> stateDirs) {
+        return asNamed(stateDirs, List.of(DatabaseService.backupsDirAsNamed()));
+    }
+
+    private static List<Path> asNamed(List<String> stateDirs, List<Path> backups) {
         var bases = new ArrayList<Path>();
         bases.add(Play.applicationPath.toPath());
         var cwd = System.getProperty("user.dir", "");
@@ -107,8 +135,8 @@ public final class SandboxHiddenRoots {
         var state = bases.stream().flatMap(base -> stateDirs.stream().map(base::resolve));
         var inWorkspaces = Stream.of(WorkspaceFiles.skillStagingRoot(), WorkspaceFiles.mcpRunnerFilesRoot())
                 .map(dir -> workspaces.resolve(dir.getFileName()));
-        return Stream.concat(Stream.concat(state, Stream.of(DatabaseService.backupsDirAsNamed(), KeptSkillFiles.rootAsNamed())),
-                inWorkspaces).toList();
+        return Stream.of(state, backups.stream(), Stream.of(KeptSkillFiles.rootAsNamed()), inWorkspaces)
+                .flatMap(named -> named).toList();
     }
 
     /**

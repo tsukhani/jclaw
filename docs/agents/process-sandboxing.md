@@ -355,9 +355,9 @@ does (`LockedMountCheck`, below; JF-1491).
 **The Main Agent's shell is fenced from JClaw's own files (JF-325).** While `shell.sandbox` does not
 confine it, `main`'s `exec` and its copies run through `HarnessSandbox.wrapMainFence` (`Confinement.FENCE`):
 everything stays as it was except `HarnessSandbox.MainFence` and, on Linux, the folders of the services that run as
-JClaw's own user (below). The secret folders (`SandboxHiddenRoots.current()`
-minus `conf/`, which holds no secret) can be neither read nor written, except the backup folder, which stays
-readable because the operator's backup task uploads it. The program files (`Play.applicationPath`,
+JClaw's own user (below). The secret folders (`SandboxHiddenRoots.secretsButBackups()`) can be neither read nor written.
+The backup folder is read-only, because the operator's backup task uploads it: reopened inside a secret folder, and an entry
+of `MainFence.readOnly` elsewhere, which keeps it in place too (JF-1611, below). The program files (`Play.applicationPath`,
 `Play.frameworkPath` and `~/.gradle`, which a restart loads its jars from) are read-only, with the workspace root
 writable again inside them. It fails closed like a custom agent's run, and honours `setCustomAgentOverrideForTest`
 the same way. A command that names a skill secret still reaches JClaw's loopback secrets proxy (JF-324).
@@ -708,12 +708,22 @@ the operator started a bundle by goes to the JVM in `-Djclaw.install.path`, and 
 in `JCLAW_INSTALL_PATH`. With it the macOS rules keep that link in place, the `jclaw` command keeps the name, and
 `kill_orphan_jvms` finds the JVM by it after the operator points the link at another install.
 
+The backup folder opens no other secret folder. One that is or holds such a folder, or is named by a path outside them all
+that leads into one, takes nothing off the hidden list (`SandboxHiddenRoots.backupsNamedInASecretFolder`). So a backup folder
+the operator names by a link elsewhere that leads into `data/` is hidden from the Main Agent; name it by its path in `data/`
+to have it read. A backup folder in the workspaces, or one that holds the home folder, the temp folder or a folder the fence
+covers, stays writable, since read-only it would stop other work (the agent's decision of 2026-12-28, delegated by the
+operator).
+
 A new start follows every link anew, so JClaw asks for none while one leads elsewhere than it did: a restart, an upgrade and
-the database maintenance that restarts are refused with the link, both folders and what to do (`OwnFolders.changedLink`), and
-asked again once the turn that wanted the restart has ended. An operator who changed the link runs `jclaw.sh restart` in a
-terminal. Refusing each command once a link has changed was turned down: it would stop all of an operator's commands for a
-change of their own. So was holding the link in place, which on Linux takes a mount on its whole parent folder (the agent's
-decision of 2026-12-28, delegated by the operator).
+the database maintenance that restarts are refused with the link, both folders and what to do (`OwnFolders.changedLink`).
+The link is looked at again right before the hand-over, after the turn that wanted the restart or the look for the latest
+release. An operator who changed the link runs `jclaw.sh restart` in a terminal. That start follows the link and asks
+nothing: JClaw writes down nowhere where a link led, since a link the operator points at another folder before a start is
+the usual way to switch, and a start that waits for an answer would leave JClaw down after a reboot (the agent's decision of
+2026-12-28, delegated by the operator). Refusing each command once a link has changed was turned down: it would stop all of
+an operator's commands for a change of their own. So was holding the link in place, which on Linux takes a mount on its
+whole parent folder (the agent's decision of 2026-12-28, delegated by the operator).
 
 A hidden folder that was there at the start and is gone stops no command either: an operator may have removed it, and nothing
 is left there to hide. JClaw makes its own secret folders again before the command starts (`HarnessSandbox.ownSecretFolders`),

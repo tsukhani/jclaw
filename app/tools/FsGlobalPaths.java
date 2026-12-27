@@ -6,6 +6,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.WorkspaceFiles;
 import utils.ErrorTemplate;
+import utils.OwnFolders;
 import utils.SandboxHiddenRoots;
 import utils.ToolErrorTemplates;
 import utils.WorkspacePathGuard;
@@ -73,7 +74,9 @@ final class FsGlobalPaths {
             }
         }
         if (mutating && !target.startsWith(fence.writable()) && fence.readOnly().stream().anyMatch(target::startsWith)) {
-            return Resolution.refused(ToolErrorTemplates.fsProgramFiles(path));
+            var program = OwnFolders.program().stream().anyMatch(target::startsWith);
+            return Resolution.refused(program ? ToolErrorTemplates.fsProgramFiles(path)
+                    : ToolErrorTemplates.fsJclawFolder(path));
         }
         var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
         if (target.startsWith(workspaces) && target.getNameCount() > workspaces.getNameCount()) {

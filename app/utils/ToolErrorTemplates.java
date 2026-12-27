@@ -281,7 +281,7 @@ public final class ToolErrorTemplates {
     /** JF-394: a global path of the Main Agent's that lies in one of JClaw's own folders, as its shell's fence hides them. */
     public static ErrorTemplate fsJclawFolder(String path) {
         return new ErrorTemplate(FS_JCLAW_FOLDER,
-                "'%s' is in one of JClaw's own folders (data, certs or logs), which no agent tool reads or writes."
+                "'%s' is in one of JClaw's own folders (data, certs, logs or backups), which no agent tool reads or writes."
                         .formatted(path),
                 "They hold JClaw's database, its keys and its logs. JClaw's own data is reached through the jclaw_api "
                         + "tool; the backup folder alone can be read.",

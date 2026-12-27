@@ -378,7 +378,8 @@ public final class UpgradeService {
      * source checkout, where the tests run, is refused before it.
      *
      * @throws IllegalArgumentException if the plan's target is not a release version
-     * @throws IllegalStateException in test mode without {@link #spawnerForTest}
+     * @throws IllegalStateException once a link to a folder of JClaw's own has changed ({@link OwnFolders#changedLink}),
+     *         or in test mode without {@link #spawnerForTest}
      * @throws IOException if the helper process cannot be started
      */
     public static Plan handOff(Plan plan) throws IOException {
@@ -388,6 +389,9 @@ public final class UpgradeService {
             // A test that forgot the stub would launch the real upgrade against this checkout.
             throw new IllegalStateException("Refusing to spawn the upgrade helper in test mode without spawnerForTest");
         }
+        // Asked again, since the latest release may have been looked up in between.
+        var changed = OwnFolders.changedLink();
+        if (changed != null) throw new IllegalStateException("Cannot upgrade: " + changed);
         // Before the helper is spawned: the JVM it stops runs nothing after.
         var event = SystemEvents.record(SystemEvents.Kind.UPGRADE, null, null, plan.targetVersion());
         try {

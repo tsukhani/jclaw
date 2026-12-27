@@ -1,13 +1,17 @@
+import agents.SkillLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
 import services.SystemEvents;
 import services.UpgradeService;
+import utils.OwnFolders;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -209,6 +213,33 @@ class UpgradeServiceTest extends UnitTest {
                 thrown.getMessage());
         assertEquals(List.of(), spawned);
         assertEquals(List.of(), SystemEvents.allForTest());
+    }
+
+    /** The latest release is looked up in between, over the network. */
+    @Test
+    void aHandOffIsRefusedOnceALinkToAFolderOfJClawsOwnHasChanged(@TempDir Path tmp) throws IOException {
+        var spawned = new ArrayList<UpgradeService.Plan>();
+        UpgradeService.spawnerForTest = spawned::add;
+        var root = tmp.toRealPath();
+        var skills = Files.createDirectory(root.resolve("skills"));
+        var link = Files.createSymbolicLink(root.resolve("link"), skills);
+        SkillsPathFixture.point(link);
+        try {
+            var plan = UpgradeService.plan("1.0.40");
+            assertEquals(skills, SkillLoader.globalSkillsPath());
+            Files.delete(link);
+            Files.createDirectory(link);
+
+            var thrown = assertThrows(IllegalStateException.class, () -> UpgradeService.handOff(plan));
+
+            assertEquals("Cannot upgrade: " + OwnFolders.changedLink(), thrown.getMessage());
+            assertTrue(thrown.getMessage().startsWith("Cannot upgrade: " + link + " led to " + skills + " when JClaw started"),
+                    thrown.getMessage());
+            assertEquals(List.of(), spawned);
+            assertEquals(List.of(), SystemEvents.allForTest(), "JClaw stays up, so no boot reports it");
+        } finally {
+            SkillsPathFixture.restore();
+        }
     }
 
     /**

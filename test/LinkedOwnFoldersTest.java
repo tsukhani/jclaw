@@ -13,6 +13,7 @@ import services.RestartService;
 import services.UpgradeService;
 import services.WorkspaceFiles;
 import services.database.DatabaseService;
+import services.secrets.SecretProxy;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.FencedStart;
 import tools.HarnessSandbox.MainFence;
@@ -32,6 +33,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -174,8 +176,9 @@ class LinkedOwnFoldersTest extends UnitTest {
         Seen.now();
         for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.GRADLE, Own.KEPT, Own.BACKUPS)) {
             replaced(own);
+            var folder = real(own).toFile();
             var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class, () -> HarnessSandbox.wrap(
-                    List.of("true"), real(own).toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true), own.name());
+                    List.of("true"), folder, List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true), own.name());
             assertEquals(("sandbox: %1$s, the folder the coding run would work in, is %1$s, a folder JClaw runs from or keeps its"
                     + " own files in, which a confined run may not change. Give the run a folder of its own, such as a project"
                     + " folder, and start it again").formatted(real(own)), refused.getMessage());
@@ -201,7 +204,77 @@ class LinkedOwnFoldersTest extends UnitTest {
         DatabaseService.backupsDirForTest = Files.createSymbolicLink(root.resolve("links/other"), other);
 
         assertEquals(other, DatabaseService.backupsDir());
-        assertEquals(List.of(other), MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).readable());
+        assertEquals(other, mainFence().readOnly().getLast());
+    }
+
+    /** What the fence keeps read-only but for a backup folder: the program, and the proxy's trust folder once a class made it. */
+    private List<Path> readOnlyAnyway() {
+        var trust = SecretProxy.trustFolder();
+        return Stream.concat(Stream.of(real(Own.INSTALL), real(Own.FRAMEWORK), real(Own.GRADLE)),
+                trust == null ? Stream.empty() : Stream.of(SandboxHiddenRoots.canonical(trust))).toList();
+    }
+
+    private static MainFence mainFence() {
+        return MainFence.current(WorkspaceFiles.workspaceRoot().toFile());
+    }
+
+    @Test
+    void aBackupFolderInAFolderJClawHidesIsReopenedAndOneElsewhereIsReadOnly() throws IOException {
+        var elsewhere = mainFence();
+        assertEquals(Stream.concat(readOnlyAnyway().stream(), Stream.of(real(Own.BACKUPS))).toList(), elsewhere.readOnly());
+        assertEquals(List.of(), elsewhere.readable());
+
+        // As jclaw.sh starts it: the program in the real folder, the name it was started by beside it.
+        Play.applicationPath = real(Own.INSTALL).toFile();
+        System.setProperty(INSTALL_PATH_PROPERTY, link(Own.INSTALL).toString());
+        var inData = Files.createDirectory(real(Own.INSTALL).resolve("data/backups"));
+        for (var named : List.of(inData, link(Own.INSTALL).resolve("data/backups"))) {
+            DatabaseService.backupsDirForTest = named;
+            assertEquals(readOnlyAnyway(), mainFence().readOnly());
+            assertEquals(List.of(inData), mainFence().readable(), "named " + named);
+            assertEquals(elsewhere.hidden(), mainFence().hidden());
+        }
+    }
+
+    @Test
+    void aBackupFolderThatIsOrHoldsAFolderJClawHidesOpensNothing() throws IOException {
+        var hidden = mainFence().hidden();
+        assertTrue(hidden.containsAll(List.of(real(Own.INSTALL).resolve("data"), real(Own.INSTALL).resolve("certs"),
+                real(Own.INSTALL).resolve("logs"), real(Own.KEPT))), hidden.toString());
+
+        for (var folder : List.of(real(Own.INSTALL).resolve("data"), real(Own.INSTALL).resolve("certs"),
+                real(Own.INSTALL).resolve("logs"), real(Own.KEPT), real(Own.INSTALL), root.resolve("real"))) {
+            for (var linked : List.of(false, true)) {
+                var link = root.resolve("links/to-" + UUID.randomUUID());
+                DatabaseService.backupsDirForTest = linked ? Files.createSymbolicLink(link, folder) : folder;
+                var fence = mainFence();
+                assertEquals(hidden, fence.hidden(), folder + ", linked: " + linked);
+                assertEquals(List.of(), fence.readable(), folder + ", linked: " + linked);
+                assertEquals(readOnlyAnyway(), fence.readOnly(), folder + ", linked: " + linked);
+            }
+        }
+    }
+
+    /** A command may have made that link, where the backup folder lies in a place it may change. */
+    @Test
+    void aBackupFolderNamedElsewhereOpensNoFolderInsideAHiddenOneItsLinkLeadsTo() throws IOException {
+        var hidden = mainFence().hidden();
+        var inner = Files.createDirectories(real(Own.INSTALL).resolve("data/inner/backups"));
+        DatabaseService.backupsDirForTest = Files.createSymbolicLink(root.resolve("links/inner"), inner);
+
+        assertEquals(inner, DatabaseService.backupsDir());
+        assertEquals(List.of(), mainFence().readable());
+        assertEquals(hidden, mainFence().hidden());
+    }
+
+    /** Read-only, the home folder or the temp folder would stop most commands. */
+    @Test
+    void aBackupFolderThatHoldsWhatEveryCommandWritesStaysWritable() {
+        for (var folder : List.of(root.resolve("home"), Path.of(System.getProperty("java.io.tmpdir")),
+                real(Own.WORKSPACES).resolve("main"))) {
+            DatabaseService.backupsDirForTest = folder;
+            assertEquals(readOnlyAnyway(), mainFence().readOnly(), folder.toString());
+        }
     }
 
     @Test
@@ -235,7 +308,7 @@ class LinkedOwnFoldersTest extends UnitTest {
         }
     }
 
-    // ===== real runs, on Linux =====
+    // ===== real runs =====
 
     private enum Fence { MAIN, MCP_SERVER, CODING_RUN }
 
@@ -253,7 +326,7 @@ class LinkedOwnFoldersTest extends UnitTest {
     void aCommandThatReplacesALinkGivesTheNextOneNoMoreThanItHadItself() throws Exception {
         assumeWorkingSandbox();
         for (var fence : List.of(Fence.MAIN, Fence.MCP_SERVER)) {
-            for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.GRADLE)) {
+            for (var own : List.of(Own.INSTALL, Own.FRAMEWORK, Own.GRADLE, Own.BACKUPS)) {
                 assertEquals("JClaw's own\nexit 0, then JClaw's own\n", nextCommandGetsAt(fence, own), fence + ", " + own);
                 assertHiddenStaysHidden(fence, own);
             }
@@ -289,6 +362,64 @@ class LinkedOwnFoldersTest extends UnitTest {
         delete(link(own));
         Files.createSymbolicLink(link(own), real(own));
         Files.writeString(real(own).resolve("kept.txt"), "JClaw's own\n");
+    }
+
+    /** With the folder moved away, a link at its name would have JClaw take the folder that leads to for the backups. */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aBackupFolderKeptElsewhereStaysThereAndIsReadAndNotChanged() throws Exception {
+        assumeWorkingSandbox();
+        Files.writeString(real(Own.INSTALL).resolve("certs/notes.txt"), "secret\n");
+        var backups = real(Own.BACKUPS);
+        for (var fence : List.of(Fence.MAIN, Fence.MCP_SERVER)) {
+            for (var named : List.of(backups, link(Own.BACKUPS))) {
+                DatabaseService.backupsDirForTest = named;
+                for (var secret : List.of("data", "certs")) {
+                    var folder = real(Own.INSTALL).resolve(secret);
+                    fenced(fence, "mv %1$s %1$s.old; rm -f %2$s; ln -s %3$s %1$s; ln -s %3$s %2$s; true"
+                            .formatted(backups, link(Own.BACKUPS), folder));
+                    assertEquals("unread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread"
+                            .formatted(folder.resolve("notes.txt"))), fence + ", " + named + " to " + secret);
+                    Files.deleteIfExists(link(Own.BACKUPS));
+                    Files.createSymbolicLink(link(Own.BACKUPS), backups);
+                }
+                var zip = Files.writeString(DatabaseService.backupsDir().resolve("new.zip"), "a backup\n");
+                assertEquals(backups.resolve("new.zip"), zip);
+                assertEquals("a backup\nexit 0", fenced(fence, ("cat %1$s; (echo changed > %1$s) 2>/dev/null; rm -f %1$s 2>/dev/null;"
+                        + " true").formatted(zip)));
+                assertEquals("a backup\n", Files.readString(zip));
+            }
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void noCommandMakesABackupFolderKeptElsewhereThatIsMissing() throws Exception {
+        assumeWorkingSandbox();
+        var backups = real(Own.BACKUPS);
+        for (var fence : List.of(Fence.MAIN, Fence.MCP_SERVER)) {
+            assertEquals(backups, DatabaseService.backupsDir());
+            delete(backups);
+            fenced(fence, "rmdir %2$s; ln -s %1$s %2$s; true".formatted(real(Own.INSTALL).resolve("data"), backups));
+
+            assertFalse(Files.isSymbolicLink(backups), fence + "");
+            assertEquals(backups, DatabaseService.backupsDir());
+        }
+    }
+
+    /** A command may move that folder and leave a link at its name, which JClaw then follows for its backups. */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void aBackupFolderInTheWorkspacesOpensNothingOnceALinkIsLeftAtItsName() throws Exception {
+        assumeWorkingSandbox();
+        var secret = Files.writeString(Files.createDirectory(real(Own.INSTALL).resolve("data/inner")).resolve("notes.txt"), "secret\n");
+        for (var fence : List.of(Fence.MAIN, Fence.MCP_SERVER)) {
+            var backups = Files.createDirectory(real(Own.WORKSPACES).resolve("main/" + fence));
+            DatabaseService.backupsDirForTest = backups;
+            assertEquals("exit 0", fenced(fence, "mv %1$s %1$s.old && ln -s %2$s %1$s".formatted(backups, secret.getParent())));
+
+            assertEquals("unread\nexit 0", fenced(fence, "cat %s 2>/dev/null || echo unread".formatted(secret)), fence + "");
+        }
     }
 
     @Test

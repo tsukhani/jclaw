@@ -147,6 +147,21 @@ class FileToolGlobalPathsTest extends UnitTest {
     }
 
     @Test
+    void aBackupFolderKeptElsewhereIsReadableButNotWritable() throws IOException {
+        var backups = remember(Files.createDirectory(SandboxHiddenRoots.canonical(outside).resolve("backups")));
+        DatabaseService.backupsDirForTest = backups;
+        try {
+            var probe = Files.writeString(backups.resolve("probe.txt"), "backup");
+            assertEquals("backup", run(main, action("readFile", probe.toString(), null)));
+            assertEquals(ToolErrorTemplates.render(ToolErrorTemplates.fsJclawFolder(probe.toString())),
+                    run(main, action("writeFile", probe.toString(), "changed")));
+            assertEquals("backup", Files.readString(probe));
+        } finally {
+            DatabaseService.backupsDirForTest = null;
+        }
+    }
+
+    @Test
     void programFilesAreReadOnlyWhileTheWorkspacesInsideThemStayWritable() throws IOException {
         var conf = SandboxHiddenRoots.canonical(Play.applicationPath.toPath().resolve("conf/application.conf"));
         assertEquals(Files.readString(conf), run(main, action("readFile", conf.toString(), null)));

@@ -36,7 +36,8 @@ public final class OwnFolders {
 
     /**
      * {@link #at} by its real path. The link is followed again only once that folder is gone and the link leads to another, as
-     * after the operator moved it: no command moves or removes a folder its sandbox covers.
+     * after the operator moved it: no command moves or removes a folder its sandbox covers. One it leaves alone, as a backup
+     * folder in the workspaces, opens nothing wherever its name leads since ({@link SandboxHiddenRoots#backupsNamedInASecretFolder}).
      */
     public static Path real(Path named) {
         return FOUND.compute(named.toAbsolutePath().normalize(), (path, found) -> {
@@ -69,7 +70,7 @@ public final class OwnFolders {
     }
 
     /** JClaw's application folder by the path the operator started it at. */
-    private static Path installAsNamed() {
+    static Path installAsNamed() {
         var named = System.getProperty(INSTALL_PATH_PROPERTY);
         return named == null ? Play.applicationPath.toPath() : Path.of(named);
     }

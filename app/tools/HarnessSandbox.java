@@ -1004,14 +1004,15 @@ public final class HarnessSandbox {
     /**
      * What the Main Agent's fence protects (JF-325), as canonical paths, the form Seatbelt and bwrap match.
      *
-     * @param readOnly the checkout, the Play framework, the Gradle cache a restart loads its jars from and the
-     *                 secrets proxy's trust folder, readable and never writable
+     * @param readOnly the checkout, the Play framework, the Gradle cache a restart loads its jars from, the
+     *                 secrets proxy's trust folder and a backup folder kept outside all of these, readable and never
+     *                 writable
      * @param writable the agents' workspaces, writable inside the read-only checkout
-     * @param hidden   JClaw's secret folders, neither readable nor writable: {@link SandboxHiddenRoots#current()}
-     *                 but {@code conf/}, which holds no secret
-     * @param readable paths inside a hidden one that stay readable, never writable: the backup folder, which the
-     *                 operator's backup task uploads (JF-325), and for a stdio MCP server the files the operator lists
-     *                 for it (JF-396)
+     * @param hidden   JClaw's secret folders, neither readable nor writable:
+     *                 {@link SandboxHiddenRoots#secretsButBackups()}
+     * @param readable paths inside a hidden one that stay readable, never writable: a backup folder kept there, which
+     *                 the operator's backup task uploads (JF-325), and for a stdio MCP server the files the operator
+     *                 lists for it (JF-396)
      * @param jvmPid   JClaw's own process, whose memory holds what {@code hidden} keeps off disk: the fenced shell
      *                 attaches to any JVM but this one
      * @param launchServices whether LaunchServices stays open on macOS, so the process can open an app, a file or a
@@ -1040,14 +1041,28 @@ public final class HarnessSandbox {
             var readOnly = new ArrayList<>(OwnFolders.program());
             var trust = SecretProxy.trustFolder();
             if (trust != null) readOnly.add(SandboxHiddenRoots.canonical(trust));
+            var writable = SandboxHiddenRoots.canonical(workspaceRoot.toPath());
+            var hidden = SandboxHiddenRoots.secretsButBackups();
             var backups = SandboxHiddenRoots.canonical(DatabaseService.backupsDir());
-            // The backup folder leaves the list so it can be reopened for reading; inside data/ it is still hidden
-            // first. conf/ leaves it too: it holds no secret, and the checkout's read-only rule covers it.
-            var hidden = SandboxHiddenRoots.current().stream()
-                    .filter(p -> !p.equals(backups) && (p.getFileName() == null
-                            || !p.getFileName().toString().equals("conf"))).toList();
-            return new MainFence(List.copyOf(readOnly), SandboxHiddenRoots.canonical(workspaceRoot.toPath()), hidden,
-                    List.of(backups), ProcessHandle.current().pid());
+            var reopened = SandboxHiddenRoots.backupsNamedInASecretFolder()
+                    && SandboxHiddenRoots.beneath(backups, hidden) != null;
+            if (!beneathOrAt(backups, hidden) && !beneathOrAt(backups, readOnly) && !backups.startsWith(writable)
+                    && !holdsWhatIsInUse(backups, readOnly, writable, hidden)) {
+                readOnly.add(backups);
+            }
+            return new MainFence(List.copyOf(readOnly), writable, hidden, reopened ? List.of(backups) : List.of(),
+                    ProcessHandle.current().pid());
+        }
+
+        /**
+         * Whether {@code folder} holds one of the fence's own folders, the home folder or the temp folder, so that read-only
+         * it would stop work the fence leaves alone.
+         */
+        private static boolean holdsWhatIsInUse(Path folder, List<Path> readOnly, Path writable, List<Path> hidden) {
+            var home = SandboxHiddenRoots.canonical(System.getProperty("user.home", ""));
+            var temp = SandboxHiddenRoots.canonical(System.getProperty("java.io.tmpdir", ""));
+            return Stream.of(readOnly, hidden, List.of(writable, home, temp)).flatMap(List::stream)
+                    .anyMatch(p -> p.startsWith(folder));
         }
 
         /**
@@ -1399,9 +1414,11 @@ public final class HarnessSandbox {
             makeMissingPinnedFolders(fence.programs());
             var existing = existingServiceFolders(UID, Objects.requireNonNull(SandboxHiddenRoots.lexical(LINUX_TMP)));
             // A tmpfs needs its mount point, so only the secret folders that exist are hidden. Nor is a read-only one that
-            // is missing named: bwrap would make it on the host to mount a view in it (keptInPlace).
+            // is missing named: bwrap would make it on the host to mount a view in it (keptInPlace). The secret folders
+            // come first, since that makes a backup folder that is missing, and one kept elsewhere is read-only.
+            var hidden = linuxHiddenRoots(ownSecretFolders(), fence.hidden());
             var present = new MainFence(fence.readOnly().stream().filter(Files::isDirectory).toList(), fence.writable(),
-                    linuxHiddenRoots(ownSecretFolders(), fence.hidden()), fence.readable(), fence.jvmPid(),
+                    hidden, fence.readable(), fence.jvmPid(),
                     fence.launchServices(), fence.programs(), fence.ownFolders());
             var services = mainFenceServiceMounts(UID, existing,
                     RUNS_AS_ROOT ? linuxOwnRuntimeHere(SubprocessEnv.filteredHostEnv().get("PATH")) : null, perms);
