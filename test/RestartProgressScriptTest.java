@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarOutputStream;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -76,7 +77,10 @@ class RestartProgressScriptTest extends UnitTest {
             narrator_start() {
                 local before="${NARRATOR_JOB:-}"
                 jclaw_narrator_start
-                if [[ -n "${NARRATOR_JOB:-}" && "$NARRATOR_JOB" != "$before" ]]; then echo "launch narrator" >> "$STUB_CALLS"; fi
+                if [[ -n "${NARRATOR_JOB:-}" && "$NARRATOR_JOB" != "$before" ]]; then
+                    echo "launch narrator" >> "$STUB_CALLS"
+                    echo "$NARRATOR_JOB" >> "$STUB_NARRATOR_JOBS"
+                fi
             }
             """;
 
@@ -198,10 +202,14 @@ class RestartProgressScriptTest extends UnitTest {
     void stopWhatIsLeft() throws Exception {
         oldJvm.destroyForcibly().waitFor(Duration.ofSeconds(10));
         for (var p : spares) p.destroyForcibly().waitFor(Duration.ofSeconds(10));
-        // A failed restart's narrator outlives the harness by minutes; each test that leaves one waits for it to bind.
-        var pidFile = home.resolve("logs/restart-narrator.pid");
-        if (Files.exists(pidFile)) {
-            ProcessHandle.of(Long.parseLong(Files.readAllLines(pidFile).getFirst().strip())).ifPresent(ProcessHandle::destroyForcibly);
+        // A failed restart's narrator outlives the harness and may still be starting, its pid file unwritten, when JUnit
+        // deletes the folder it writes into (JF-1598): stop each one by the pid jclaw.sh launched it under.
+        for (var job : lines(tmp.resolve("narrator-jobs"))) {
+            var narrator = ProcessHandle.of(Long.parseLong(job));
+            if (narrator.isPresent()) {
+                narrator.get().destroyForcibly();
+                narrator.get().onExit().get(10, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -848,6 +856,7 @@ class RestartProgressScriptTest extends UnitTest {
         penv.put("STUB_PORT", Integer.toString(port));
         penv.put("STUB_PIDFILE", home.resolve("logs/restart-narrator.pid").toString());
         penv.put("STUB_NARRATOR_JVM", tmp.resolve("narrator-jvm.pid").toString());
+        penv.put("STUB_NARRATOR_JOBS", tmp.resolve("narrator-jobs").toString());
         penv.put("STUB_CACHE", home.resolve("build/play/aot/app.aot").toString());
         penv.put("STUB_COOKIE", cookie());
         for (var e : env.entrySet()) {
