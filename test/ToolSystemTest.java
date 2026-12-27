@@ -91,10 +91,10 @@ class ToolSystemTest extends TransactionalUnitTest {
     @Test
     void executeToolCatchesExceptions() {
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
-            public String name() { return "throwing_tool"; }
-            public String description() { return "Throws"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { throw new RuntimeException("boom"); }
+            @Override public String name() { return "throwing_tool"; }
+            @Override public String description() { return "Throws"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { throw new RuntimeException("boom"); }
         }));
         var result = ToolRegistry.execute("throwing_tool", "{}", agent);
         assertTrue(result.contains("Error executing tool"));
@@ -113,10 +113,10 @@ class ToolSystemTest extends TransactionalUnitTest {
     void executeToolRejectsTruncatedArgsJson() {
         var sentinel = new boolean[]{false};
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
-            public String name() { return "never_called_tool"; }
-            public String description() { return "stub"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { sentinel[0] = true; return "ok"; }
+            @Override public String name() { return "never_called_tool"; }
+            @Override public String description() { return "stub"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { sentinel[0] = true; return "ok"; }
         }));
         // Args missing the content field and closing brace — same shape the
         // user's Bedrock log produced.
@@ -131,10 +131,10 @@ class ToolSystemTest extends TransactionalUnitTest {
     @Test
     void executeToolRejectsEmptyArgsJson() {
         ToolRegistry.publish(List.of(new ToolRegistry.Tool() {
-            public String name() { return "empty_args_tool"; }
-            public String description() { return "stub"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { return "ok"; }
+            @Override public String name() { return "empty_args_tool"; }
+            @Override public String description() { return "stub"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { return "ok"; }
         }));
         var result = ToolRegistry.execute("empty_args_tool", "", agent);
         assertTrue(result.startsWith("Error:"));

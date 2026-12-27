@@ -431,6 +431,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      *
      * @param chunk the new token batch to append; null / empty is a no-op
      */
+    @Override
     public void update(String chunk) {
         if (chunk == null || chunk.isEmpty()) return;
         // JCLAW-98: first visible content means the placeholder is about to
@@ -461,6 +462,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      *
      * @param finalResponse the complete LLM response text
      */
+    @Override
     public void seal(String finalResponse) {
         if (!sealed.compareAndSet(false, true)) return;
         // JCLAW-98: terminal path — the final edit / planner send will
@@ -648,6 +650,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      *
      * <p>Idempotent: a second call after seal/error/cancel is a no-op.
      */
+    @Override
     public void cancel() {
         quiesce();
     }
@@ -714,6 +717,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      *
      * @param e the error that ended the streaming run
      */
+    @Override
     public void errorFallback(Exception e) {
         if (!sealed.compareAndSet(false, true)) return;
         cancelTypingHeartbeat();
@@ -808,6 +812,7 @@ public final class TelegramStreamingSink implements ChannelStreamingSink {
      * are no-ops. Canceled automatically by the first {@link #update}
      * call, by {@link #seal}, or by {@link #errorFallback}.
      */
+    @Override
     public void startTypingHeartbeat() {
         if (sealed.get()) return;
         stateLock.lock();

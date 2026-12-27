@@ -242,20 +242,20 @@ class CredentialMaskTest extends UnitTest {
     @Test
     void toolResultsAreMaskedWhateverToolProducedThem() throws Exception {
         var echo = new ToolRegistry.Tool() {
-            public String name() { return "jf361_echo"; }
-            public String description() { return "Stands in for an MCP, browser or web tool"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { return executeRich(args, a).text(); }
+            @Override public String name() { return "jf361_echo"; }
+            @Override public String description() { return "Stands in for an MCP, browser or web tool"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { return executeRich(args, a).text(); }
             @Override
             public ToolRegistry.ToolResult executeRich(String args, Agent a) {
                 return new ToolRegistry.ToolResult("page says " + SECRET, "{\"field\":\"" + PROVIDER_KEY + "\"}");
             }
         };
         var thrower = new ToolRegistry.Tool() {
-            public String name() { return "jf361_throw"; }
-            public String description() { return "Fails with a credential in its message"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { throw new IllegalStateException("bad token " + SECRET); }
+            @Override public String name() { return "jf361_throw"; }
+            @Override public String description() { return "Fails with a credential in its message"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { throw new IllegalStateException("bad token " + SECRET); }
         };
         var previous = ConfigService.get("shell.allowlist", null);
         ConfigService.set("shell.allowlist", "cat");
@@ -287,10 +287,10 @@ class CredentialMaskTest extends UnitTest {
     void aMaskedResultKeepsTheImagesItCarriesForTheModel() throws Exception {
         var shot = new ToolImage("screenshot-1.png", new byte[] {(byte) 0xFF, (byte) 0xD8, 1}, 2, 2, 2, 2);
         var shooter = new ToolRegistry.Tool() {
-            public String name() { return "jf828_shot"; }
-            public String description() { return "Stands in for a tool that returns a screenshot"; }
-            public Map<String, Object> parameters() { return Map.of(); }
-            public String execute(String args, Agent a) { return executeRich(args, a).text(); }
+            @Override public String name() { return "jf828_shot"; }
+            @Override public String description() { return "Stands in for a tool that returns a screenshot"; }
+            @Override public Map<String, Object> parameters() { return Map.of(); }
+            @Override public String execute(String args, Agent a) { return executeRich(args, a).text(); }
             @Override
             public ToolRegistry.ToolResult executeRich(String args, Agent a) {
                 return ToolRegistry.ToolResult.text("page shows " + SECRET).withModelImages(List.of(shot));

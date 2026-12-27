@@ -139,7 +139,7 @@ public class ApiAgentsController extends Controller {
      */
     private static boolean isHiddenFromList(String name) {
         return isReservedName(name)
-                || (Agent.EVALTEST_AGENT_NAME.equalsIgnoreCase(name));
+                || Agent.EVALTEST_AGENT_NAME.equalsIgnoreCase(name);
     }
 
     @SuppressWarnings("java:S2259")

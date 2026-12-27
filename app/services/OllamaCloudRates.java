@@ -146,7 +146,7 @@ public final class OllamaCloudRates {
                 + "they were left out").formatted(URL, offPeakNames.get(orphan))));
         var text = document.text().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
         if (models.values().stream().anyMatch(m -> m.offPeak() != null) && !text.contains(PEAK_HOURS)) {
-            warnings.add(("%s no longer says off-peak prices apply %s, so turns may be priced at the wrong hours")
+            warnings.add("%s no longer says off-peak prices apply %s, so turns may be priced at the wrong hours"
                     .formatted(URL, "outside 12:00 and 18:00 UTC on weekdays and all day on weekends"));
         }
         return new Page(models, warnings);
@@ -268,7 +268,7 @@ public final class OllamaCloudRates {
                 return new Refreshed(0, List.of(("%s listed %d model prices, fewer than half the %d stored, so the "
                         + "stored prices were kept").formatted(URL, listed.size(), stored.size())));
             }
-            warnings.add(("%s listed the same %d model prices on %d reads since %s, so they replaced the %d stored")
+            warnings.add("%s listed the same %d model prices on %d reads since %s, so they replaced the %d stored"
                     .formatted(URL, listed.size(), shrink.reads(), shrink.since(), stored.size()));
             stored = new JsonObject();
         }

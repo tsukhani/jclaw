@@ -151,7 +151,7 @@ public class CredentialEncryptionJob extends Job<Void> {
                     .formatted(pass.rekeyed(), CredentialCipher.PREVIOUS_SECRET_VAR));
         }
         if (hasPrevious) {
-            EventLogger.info("system", ("No stored credential needs %s any more: remove it from certs/.env")
+            EventLogger.info("system", "No stored credential needs %s any more: remove it from certs/.env"
                     .formatted(CredentialCipher.PREVIOUS_SECRET_VAR));
         }
         if (pass.unreadable() > 0) {

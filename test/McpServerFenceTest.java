@@ -122,7 +122,7 @@ class McpServerFenceTest extends UnitTest {
 
     @Test
     void theKeyFileIsRefusedWhoeverListsIt() {
-        assertEquals(("'%s' holds the key every stored credential is encrypted under, so no MCP server may read it.")
+        assertEquals("'%s' holds the key every stored credential is encrypted under, so no MCP server may read it."
                 .formatted(keyFile()), McpServerFence.readableRejection(keyFile().toString()));
     }
 

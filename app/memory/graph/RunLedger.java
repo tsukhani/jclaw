@@ -120,18 +120,21 @@ public final class RunLedger {
 
         /** Every digest of one model name. */
         record Model(String name) implements Selector {
+            @Override
             public boolean matches(Entry entry) {
                 return entry.model().equals(name);
             }
         }
 
         record Digest(String digest) implements Selector {
+            @Override
             public boolean matches(Entry entry) {
                 return entry.digest().equals(digest);
             }
         }
 
         record Certificate(String id) implements Selector {
+            @Override
             public boolean matches(Entry entry) {
                 return entry.certificate().equals(id);
             }

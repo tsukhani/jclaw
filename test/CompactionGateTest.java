@@ -810,7 +810,7 @@ class CompactionGateTest extends TransactionalUnitTest {
                 port == 0 ? "http://127.0.0.1:1" : "http://127.0.0.1:" + port);
         ConfigService.set("provider.test-provider.apiKey", "sk-test");
         ConfigService.set("provider.test-provider.models",
-                ("[{\"id\":\"%s\",\"name\":\"Test\",\"contextWindow\":%d,\"maxTokens\":%d}]")
+                "[{\"id\":\"%s\",\"name\":\"Test\",\"contextWindow\":%d,\"maxTokens\":%d}]"
                         .formatted(modelId, contextWindow, maxTokens));
         ProviderRegistry.refresh();
     }

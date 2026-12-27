@@ -738,7 +738,7 @@ class ApiChatControllerTest extends FunctionalTest {
         if (convMatcher.find()) {
             var convId = convMatcher.group(1);
             var second = POST("/api/chat/send", "application/json",
-                    ("{\"agentId\":%s,\"message\":\"/help\",\"conversationId\":%s}")
+                    "{\"agentId\":%s,\"message\":\"/help\",\"conversationId\":%s}"
                             .formatted(id, convId));
             assertIsOk(second);
             assertTrue(getContent(second).contains("\"agentName\""),

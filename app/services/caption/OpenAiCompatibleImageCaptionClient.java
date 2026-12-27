@@ -94,6 +94,7 @@ public class OpenAiCompatibleImageCaptionClient extends OpenAiCompatibleClientBa
      * failure (the {@link #caption} wrapper catches it and returns ""). The unit-test seam: no JPA
      * or on-disk attachment needed.
      */
+    @Override
     public String captionDataUrl(String imageDataUrl) {
         var creds = resolveCredentials();
         var model = ConfigService.get("caption.model");

@@ -103,8 +103,8 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         private Server(ServerSocketChannel channel, Path socket, String body) {
             this.channel = channel;
             this.socket = socket;
-            var response = ("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-                    .formatted(body.length(), body)).getBytes(StandardCharsets.US_ASCII);
+            var response = "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+                    .formatted(body.length(), body).getBytes(StandardCharsets.US_ASCII);
             Thread.ofPlatform().daemon().name("jf302-server").start(() -> {
                 while (true) {
                     try (var client = channel.accept()) {

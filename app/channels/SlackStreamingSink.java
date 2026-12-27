@@ -245,6 +245,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
     /** Per-token-batch hook. Native (assistant thread + recipient) lazily starts a
      *  chat.startStream and appends throttled deltas; off-thread it drives a
      *  chat.update draft preview (JCLAW-346). */
+    @Override
     public void update(String token) {
         lock.lock();
         try {
@@ -337,6 +338,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
 
     /** Completion: finalize the native stream, the draft preview (a last formatted
      *  edit), or — when neither posted anything — post the full reply once. */
+    @Override
     public void seal(String fullText) {
         lock.lock();
         try {
@@ -375,6 +377,7 @@ public final class SlackStreamingSink implements ChannelStreamingSink {
 
     /** Error: append a notice to the native stream, edit the draft in place, or
      *  post one — then finalize. */
+    @Override
     public void errorFallback(Exception e) {
         lock.lock();
         try {

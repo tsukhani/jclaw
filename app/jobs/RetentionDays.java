@@ -54,7 +54,7 @@ public final class RetentionDays {
             if (parsed == 0) return DISABLED;
             if (parsed > maxDays) {
                 EventLogger.warn(eventCategory,
-                        ("%s out of range (%d); using default %d. Allowed: 0 (disabled) or 1..%d.")
+                        "%s out of range (%d); using default %d. Allowed: 0 (disabled) or 1..%d."
                                 .formatted(keyName, parsed, defaultDays, maxDays));
                 return defaultDays;
             }

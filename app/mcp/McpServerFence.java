@@ -241,8 +241,8 @@ public final class McpServerFence {
         if (!p.isAbsolute()) return "'%s' is not an absolute path: give the file's full path.".formatted(path);
         var canonical = SandboxHiddenRoots.canonical(p);
         if (isKeyFile(canonical)) {
-            return ("'%s' holds the key every stored credential is encrypted under, so no MCP server may read it."
-                    .formatted(path));
+            return "'%s' holds the key every stored credential is encrypted under, so no MCP server may read it."
+                    .formatted(path);
         }
         if (!inHiddenFolder(canonical)) {
             return ("'%s' is not in one of JClaw's own folders (data/, certs/, logs/ or the kept skill files), which"

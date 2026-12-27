@@ -574,7 +574,7 @@ public final class SkillSecrets {
                     .formatted(credential, skill, name));
         }
         if (row.jar) {
-            throw new Refused(("%s is a cookie jar, which no sign-in sends in a field: name the secret the sign-in sends.")
+            throw new Refused("%s is a cookie jar, which no sign-in sends in a field: name the secret the sign-in sends."
                     .formatted(credential));
         }
         refuseUnsendable(credential, row, name, hosts);

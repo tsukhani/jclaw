@@ -1382,7 +1382,7 @@ class ConversationTopicsTest extends UnitTest {
 
     @Test
     void aHeadingIsCutAtAWordPastItsLimit() {
-        var atTheLimit = ("word ".repeat(24)).strip() + "s";
+        var atTheLimit = "word ".repeat(24).strip() + "s";
         assertEquals(ConversationTopics.HEADING_CHARS, atTheLimit.length());
         assertEquals(atTheLimit, ConversationTopics.clean(atTheLimit));
         assertEquals("word ".repeat(23).strip() + "…", ConversationTopics.clean(atTheLimit + "x"));
