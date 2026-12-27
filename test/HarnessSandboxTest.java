@@ -49,6 +49,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 
 /**
@@ -825,7 +826,8 @@ class HarnessSandboxTest extends UnitTest {
      * JVMs' attach sockets, named after env before the command; under shell.sandbox.network=deny main's run gets none,
      * and may rename or link no socket. The custom agent's run keeps its own rules, which refuse every JVM's attach
      * socket, and its temp folder, made by the wrap and named as TMPDIR. Only the harness's declared socket is
-     * reopened: the same socket passed to main's confined run opens nothing.
+     * reopened: the same socket passed to main's confined run opens nothing. The harness's profile also keeps the run's
+     * folder and those above it in place (JF-1567).
      */
     @Test
     @EnabledOnOs(OS.MAC)
@@ -889,12 +891,12 @@ class HarnessSandboxTest extends UnitTest {
                     (deny file-write-unlink file-link (require-all (vnode-type SOCKET) (require-not (regex #"^%1$s/%2$s/\\.java_pid[0-9]+(\\.tmp)?$"))))
                     %3$s(allow network-outbound (remote unix-socket (path-literal "%4$s")))
                     (deny file-write-unlink (require-any%5$s))
-                    (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
+                    %6$s(deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
-                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%6$d$"))
+                    (deny network-outbound file-write* file-link (regex #"/\\.java_pid%7$d$"))
                     """.formatted(regexOf(folders.temp()), harnessAttach, runFolders, real, literals(socket.toRealPath()),
-                    pid) + trustRule, harnessArgv.get(2));
+                    staysInPlace(workspace.toPath()), pid) + trustRule, harnessArgv.get(2));
             assertEquals(List.of("sandbox-exec", "-p", deniedArgv.get(2), "true"), deniedArgv);
             assertEquals(HarnessSandbox.macosProfile(session.toFile(), List.of(socket.toString()), home,
                     SandboxHiddenRoots.confined(), true) + """
@@ -981,6 +983,12 @@ class HarnessSandboxTest extends UnitTest {
     /** {@code path} as the profile's regex rules name it. */
     private static String regexOf(Path path) {
         return path.toString().replace(".", "\\.");
+    }
+
+    /** The rules, in path order, that let nothing make, rename, remove or cover {@code folder} or one above it but the root. */
+    private static String staysInPlace(Path folder) {
+        return Stream.iterate(folder, p -> p.getParent() != null, Path::getParent).sorted()
+                .map("(deny file-write-create file-write-unlink file-mount (literal \"%s\"))\n"::formatted).collect(Collectors.joining());
     }
 
     /** {@code (literal …)} for {@code path} and each folder above it but the root, as the profile names them. */

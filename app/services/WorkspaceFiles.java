@@ -563,6 +563,11 @@ public final class WorkspaceFiles {
         return SandboxHiddenRoots.canonical(workspaceRoot()).resolve(resolveWorkspaceOwnerName(agentName));
     }
 
+    /** Whether {@code own}, a {@link #workspacePathAsNamed}, is the Main Agent's, in any letter case its row may have. */
+    public static boolean isMainAgents(Path own) {
+        return Agent.MAIN_AGENT_NAME.equalsIgnoreCase(String.valueOf(own.getFileName()));
+    }
+
     /** An agent and {@code folder}, the real path it works at: its workspace, or where a link there leads. */
     public record AgentWorkspace(String agent, Path folder) {}
 
@@ -572,13 +577,15 @@ public final class WorkspaceFiles {
      * since it works in its root's. Nor does a renamed or a deleted agent's old name: its folder moved or was deleted with
      * it, and a new agent of that name takes what is there as its own. A link to the folder of all workspaces, or out of
      * it, is left out: it makes no folder there one agent's.
+     *
+     * @param own null to leave no agent out
      */
-    public static List<AgentWorkspace> workspacesOfOthers(Path own) {
+    public static List<AgentWorkspace> workspacesOfOthers(@Nullable Path own) {
         var root = SandboxHiddenRoots.canonical(workspaceRoot());
         var named = Tx.run(() -> JPA.em().createQuery("select a.name from Agent a where a.parentAgent is null",
                 String.class).getResultList());
-        // A row may spell the Main Agent's name in another letter case, which on macOS is the same folder.
-        var forMain = Agent.MAIN_AGENT_NAME.equalsIgnoreCase(String.valueOf(own.getFileName()));
+        // On macOS another letter case of its name is the same folder.
+        var forMain = own != null && isMainAgents(own);
         return Stream.concat(Stream.of(Agent.MAIN_AGENT_NAME), named.stream()).distinct()
                 .filter(name -> forMain ? !Agent.MAIN_AGENT_NAME.equalsIgnoreCase(name) : !root.resolve(name).equals(own))
                 .map(name -> new AgentWorkspace(name, SandboxHiddenRoots.canonical(root.resolve(name))))

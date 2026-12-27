@@ -103,16 +103,16 @@ final class SubagentAcpRunner {
      * it where the approved fence is a developer's (JF-1248); for one {@code subagent.acp.sandbox} confines, that sandbox
      * around its own folder; and for any other, {@link HarnessSandbox#wrapCodingRunFence}, never unconfined (JF-1241).
      *
-     * @param named       {@code dir}'s path before any link in it was followed ({@link CodingRunFolders#asNamed})
+     * @param folder      the folder, by its path before any link in it was followed too ({@link CodingRunFolders#asNamed})
      * @param runnerFiles where the run's runners keep their caches while a loosened MCP server's are locked: its own
      *                    folder, or for a developer's run in the checkout, its agent's workspace, so none lands there
      * @param opened      the run's own folder, or null for an approved edit, which works in the checkout
      */
-    private record Workplace(File dir, Path named, HarnessSandbox.@Nullable JclawEditFence jclawEdit, Path runnerFiles,
-                             CodingRunFolders.@Nullable Folder opened) {
+    private record Workplace(HarnessSandbox.RunFolder folder, HarnessSandbox.@Nullable JclawEditFence jclawEdit,
+                             Path runnerFiles, CodingRunFolders.@Nullable Folder opened) {
 
-        Workplace(CodingRunFolders.Folder opened, Path named) {
-            this(opened.dir().toFile(), named, null, opened.dir(), opened);
+        File dir() {
+            return folder.dir();
         }
 
         /**
@@ -140,7 +140,7 @@ final class SubagentAcpRunner {
             if (jclawEdit == null) {
                 var trusted = sandboxTrustedOrigin(runId);
                 if (HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, trusted)) {
-                    return new Launch(HarnessSandbox.wrap(argv, dir, named, adapter, trusted), whole);
+                    return new Launch(HarnessSandbox.wrapCodingRun(argv, folder, adapter, trusted), whole);
                 }
             }
             var programs = LoosenedServerPrograms.current();
@@ -361,21 +361,25 @@ final class SubagentAcpRunner {
         var confined = HarnessSandbox.confines(HarnessSandbox.ACP_SANDBOX_KEY, Workplace.sandboxTrustedOrigin(runId));
         try {
             var run = CodingRunFolders.open(parent, task, name, dir -> {
-                if (!confined) return;
-                HarnessSandbox.refuseBeforeFolderIsMade(dir.toFile(), CodingRunFolders.asNamed(agentName, name, dir), state);
+                if (confined) HarnessSandbox.refuseBeforeFolderIsMade(runFolder(agentName, name, dir), state);
             });
             if (name != null) {
                 // Seq -2 keeps it ahead of the model-override and channel-approval steps.
                 dispatchHarnessEvent(runId, new HarnessEvent(HarnessEvent.STEP,
                         (run.existing() ? "continuing in " : "new folder ") + run.dir(), null), -2);
             }
-            return new Workplace(run, CodingRunFolders.asNamed(agentName, name, run.dir()));
+            return new Workplace(runFolder(agentName, name, run.dir()), null, run.dir(), run);
         } catch (IOException e) {
             throw new IllegalStateException(name != null
                     ? "coding folder '%s' could not be opened: %s".formatted(name, e.getMessage())
                     : "no folder could be created for the coding run under '%s' (%s); check acp.workdir in Settings, Coding"
                             .formatted(parent, e.getMessage()), e);
         }
+    }
+
+    private static HarnessSandbox.RunFolder runFolder(@Nullable String agentName, @Nullable String name, Path dir) {
+        return new HarnessSandbox.RunFolder(dir.toFile(), CodingRunFolders.asNamed(agentName, name, dir),
+                agentName == null ? null : WorkspaceFiles.workspacePathAsNamed(agentName));
     }
 
     /**
@@ -397,8 +401,8 @@ final class SubagentAcpRunner {
                         + (hidden.isEmpty() ? "" : "; hidden: " + String.join(", ", hidden))
                         + (readOnly.isEmpty() ? "" : "; read only: " + String.join(", ", readOnly))
                         + (fence.developer() ? "" : "; changes stay uncommitted for the operator"), null), -2);
-        return new Workplace(fence.checkout().toFile(), fence.checkout(), fence, WorkspaceFiles.workspacePath(childAgent.name),
-                null);
+        return new Workplace(new HarnessSandbox.RunFolder(fence.checkout().toFile(), fence.checkout(), null), fence,
+                WorkspaceFiles.workspacePath(childAgent.name), null);
     }
 
     /** JCLAW-666: persist the resolved session directory on the run row so the

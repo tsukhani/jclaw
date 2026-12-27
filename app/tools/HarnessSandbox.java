@@ -22,6 +22,7 @@ import utils.ChannelOriginTrust;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 import utils.UnixFileType;
+import utils.WorkspacePathGuard;
 
 import java.io.File;
 import java.io.IOException;
@@ -630,12 +631,19 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@link #wrap(List, File, HarnessAdapter, boolean)} for a run whose folder is named {@code named}, where a link on the
-     * way to {@code session} may have been followed already.
+     * The folder a coding run works in.
+     *
+     * @param dir   its path with the links on the way followed already, which need not exist
+     * @param named its path before any link in it was followed
+     * @param own   the workspace of the run's agent ({@link WorkspaceFiles#workspacePathAsNamed}), or null where the run has
+     *              no agent: every workspace is another's then
      */
-    public static List<String> wrap(List<String> argv, File session, Path named, HarnessAdapter adapter,
-                                    boolean trustedOrigin) {
-        return wrap(argv, session, named, adapter.sandboxAllowances(), ACP_SANDBOX_KEY, trustedOrigin, ProgramLock.NONE);
+    public record RunFolder(File dir, Path named, @Nullable Path own) {}
+
+    /** {@link #wrap(List, File, HarnessAdapter, boolean)} for a run whose folder may have been reached through a link. */
+    public static List<String> wrapCodingRun(List<String> argv, RunFolder session, HarnessAdapter adapter,
+                                             boolean trustedOrigin) {
+        return wrap(argv, session, adapter.sandboxAllowances(), ACP_SANDBOX_KEY, trustedOrigin, ProgramLock.NONE);
     }
 
     /**
@@ -659,28 +667,30 @@ public final class HarnessSandbox {
 
     private static List<String> wrap(List<String> argv, @Nullable File writeRoot, List<String> allowances,
                                      String configKey, boolean trustedOrigin, ProgramLock programs) {
-        return wrap(argv, writeRoot, writeRoot == null ? null : writeRoot.toPath(), allowances, configKey, trustedOrigin,
-                programs);
+        return wrap(argv, writeRoot == null ? null : new RunFolder(writeRoot, writeRoot.toPath(), null), allowances, configKey,
+                trustedOrigin, programs);
     }
 
-    private static List<String> wrap(List<String> argv, @Nullable File writeRoot, @Nullable Path named,
-                                     List<String> allowances, String configKey, boolean trustedOrigin,
-                                     ProgramLock programs) {
+    private static List<String> wrap(List<String> argv, @Nullable RunFolder run, List<String> allowances, String configKey,
+                                     boolean trustedOrigin, ProgramLock programs) {
         if (!appliesTo(configKey, trustedOrigin)) return argv;
-        if (writeRoot == null || named == null) {
+        if (run == null) {
             throw new SandboxUnavailableException(
                     "sandboxing requires a session working directory, but none was resolved");
         }
+        var named = run.named();
         var resolved = Allowances.of(allowances, System.getProperty("user.home", ""));
-        var root = Allowance.writeRoot(writeRoot, named, resolved.home());
+        var root = Allowance.writeRoot(run.dir(), named, resolved.home());
         if (configKey.equals(ACP_SANDBOX_KEY)) {
             // First: where a secret is itself a link, linkedFolderRejection's advice to replace the link would be wrong.
             refuseFolderOfHomeSecret(root.real(), named);
             var hidden = SandboxHiddenRoots.confined();
             var linked = resolved.linkedFolderRejection(root, named, hidden);
+            if (linked == null) linked = linkedWorkspaceRejection(root, named, run.own());
             if (linked == null) linked = resolved.linkedStateRejection(root, hidden);
             if (linked != null) throw new SandboxUnavailableException(linked);
             refuseFolderOfJclawsOwn(root.real(), named);
+            return inPlatformSandbox(argv, root, resolved, configKey, withWriteRootInPlace(root, programs));
         }
         return inPlatformSandbox(argv, root, resolved, configKey, programs);
     }
@@ -794,11 +804,17 @@ public final class HarnessSandbox {
         var inside = onLinux() ? withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv())
                 : new FencedStart(argv, Map.copyOf(environment));
         var resolved = Allowances.of(List.of(), System.getProperty("user.home", ""));
-        // The next command must open the same folder. On Linux it is a mount point, which the kernel neither renames nor
-        // removes; on macOS the write grant covers the folder's own name too, so rules of their own keep it in place.
-        var locked = onMac() ? programs.pinning(withFoldersAbove(List.of(root.real()))) : programs;
-        return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY, locked),
-                inside.environment());
+        return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY,
+                withWriteRootInPlace(root, programs)), inside.environment());
+    }
+
+    /**
+     * {@code programs}, with what keeps {@code root} where it is, since the next run must open the same folder. On Linux it
+     * is a mount point, which the kernel neither renames nor removes; on macOS the write grant covers the folder's own name
+     * too, so it takes rules of its own.
+     */
+    private static ProgramLock withWriteRootInPlace(Allowance root, ProgramLock programs) {
+        return onMac() ? programs.pinning(withFoldersAbove(List.of(root.real()))) : programs;
     }
 
     /**
@@ -827,12 +843,15 @@ public final class HarnessSandbox {
         }
         var other = otherAgentsWorkspace(root.real(), named);
         if (other != null) {
-            throw new LinkedWorkspaceException(isIn(root.real(), other.folder())
-                    ? "%s, the agent's workspace, leads through a link into %s, the workspace of the agent %s"
-                            .formatted(named, other.folder(), other.agent())
-                    : "%s, the agent's workspace, leads through a link to %s, which holds %s, the workspace of the agent %s"
-                            .formatted(named, root.real(), other.folder(), other.agent()));
+            throw new LinkedWorkspaceException("%s, the agent's workspace, leads through a link %s"
+                    .formatted(named, whereToOthers(root.real(), other)));
         }
+    }
+
+    /** How a refusal says where a link leads: {@code real}, which is in the workspace of {@code other} or holds it. */
+    private static String whereToOthers(Path real, WorkspaceFiles.AgentWorkspace other) {
+        return isIn(real, other.folder()) ? "into %s, the workspace of the agent %s".formatted(other.folder(), other.agent())
+                : "to %s, which holds %s, the workspace of the agent %s".formatted(real, other.folder(), other.agent());
     }
 
     /**
@@ -840,14 +859,71 @@ public final class HarnessSandbox {
      * that workspace, lies in it or holds it, or null (JF-1569). It looks every agent up, so ask it only where a link
      * leads to {@code folder}.
      *
-     * @param own {@link WorkspaceFiles#workspacePathAsNamed}, for a subagent its root's
+     * @param own {@link WorkspaceFiles#workspacePathAsNamed}, for a subagent its root's, or null for no agent
      */
-    public static WorkspaceFiles.@Nullable AgentWorkspace otherAgentsWorkspace(Path folder, Path own) {
+    public static WorkspaceFiles.@Nullable AgentWorkspace otherAgentsWorkspace(Path folder, @Nullable Path own) {
         var all = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
         var holdsAll = isIn(all, folder);
         return WorkspaceFiles.workspacesOfOthers(own).stream()
                 .filter(other -> holdsAll || isIn(folder, other.folder(), all) || isIn(other.folder(), folder, all))
                 .findFirst().orElse(null);
+    }
+
+    /**
+     * Why a confined coding run of the agent whose workspace is {@code own} is refused {@code folder}, or null: a link in
+     * {@code named} leads it to another agent's workspace, to its own as a whole, to a folder beside the agents' own, or, for
+     * a custom agent's run, to a built-in skill of its own that only the Main Agent may change (JF-1567).
+     */
+    private static @Nullable String linkedWorkspaceRejection(Allowance folder, Path named, @Nullable Path own) {
+        if (!folder.linked()) return null;
+        var real = folder.real();
+        // The agent's own files stay its own where another agent's workspace is a link to them. By name, since no link is
+        // left in the real path: it goes through no workspace that is itself a link.
+        var inOwn = own != null && strictlyBelow(real, SandboxHiddenRoots.spelled(own));
+        var where = inOwn ? null : amongWorkspaces(real, own);
+        if (where == null && own != null) where = atOwnBuiltInSkill(real, own);
+        return where == null ? null : ("sandbox: %s, the folder the coding run would work in, leads through a link %s. Replace"
+                + " the link with a real folder, and start the run again").formatted(named, where);
+    }
+
+    /**
+     * Where {@code real}, which is no folder in the workspace {@code own}, is among the workspaces, for a refusal, or null
+     * where a link may lead a run there.
+     */
+    private static @Nullable String amongWorkspaces(Path real, @Nullable Path own) {
+        var all = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
+        if (isIn(all, real)) return "to %s, which holds the agents' workspaces".formatted(real);
+        var other = otherAgentsWorkspace(real, own);
+        if (other != null) return whereToOthers(real, other);
+        var workspace = own == null ? null : Way.to(own);
+        if (workspace != null && workspace.heldBy(real) != null) {
+            return isSame(workspace.real(), real) ? "to %s, the agent's own workspace".formatted(real)
+                    : "to %s, where the run could replace %s, the agent's own workspace".formatted(real, workspace.real());
+        }
+        // A new agent takes the folder of its name there with all it holds.
+        return isSame(all, Objects.requireNonNull(real.getParent()))
+                ? "to %s, which lies beside the agents' workspaces in %s".formatted(real, all) : null;
+    }
+
+    /**
+     * Where {@code real} is, for a refusal, if a run there could change a built-in skill its agent may only read, or make one
+     * the agent has no copy of, or null.
+     */
+    private static @Nullable String atOwnBuiltInSkill(Path real, Path own) {
+        if (WorkspaceFiles.isMainAgents(own)) return null;
+        var workspace = SandboxHiddenRoots.canonical(own);
+        var skills = workspace.resolve("skills");
+        // The file tools take the names in any letter case, on Linux too, where isIn tells the cases apart.
+        var byName = Stream.iterate(real, Objects::nonNull, Path::getParent)
+                .filter(p -> p.getNameCount() == skills.getNameCount() + 1 && WorkspacePathGuard.isInBuiltInSkill(workspace, p));
+        var copies = BuiltInSkills.NAMES.stream().map(skills::resolve);
+        return Stream.concat(byName, copies).map(Way::to)
+                .filter(skill -> isIn(real, skill.real()) || Files.isDirectory(skill.real()) && skill.heldBy(real) != null)
+                .findFirst()
+                .map(skill -> "to %s, where the run could change %s%s, a built-in skill that the agent may only read"
+                        .formatted(real, skill.written(),
+                                skill.links().isEmpty() ? "" : ", which leads to %s".formatted(skill.real())))
+                .orElse(null);
     }
 
     /**
@@ -868,20 +944,20 @@ public final class HarnessSandbox {
     public record ConfinedShell(List<String> argv, Map<String, String> env) {}
 
     /**
-     * Refuses the coding run {@link #wrap(List, File, Path, HarnessAdapter, boolean)} would refuse in {@code session}, for
-     * where that folder or its harness's {@code state} leads or because no sandbox can start here. For a caller to ask
-     * before it makes the folder, which would otherwise be made wherever a link led (JF-1545).
+     * Refuses the coding run {@link #wrapCodingRun} would refuse in {@code session}, for where that folder or its harness's
+     * {@code state} leads or because no sandbox can start here. For a caller to ask before it makes the folder, which would
+     * otherwise be made wherever a link led (JF-1545).
      *
-     * @param session the run's folder, which need not exist
-     * @param named   its path before any link in it was followed
      * @throws SandboxUnavailableException with the reason the run would end with
      */
-    public static void refuseBeforeFolderIsMade(File session, Path named, List<String> state) {
+    public static void refuseBeforeFolderIsMade(RunFolder session, List<String> state) {
+        var named = session.named();
         var resolved = Allowances.of(state, System.getProperty("user.home", ""));
-        var folder = Allowance.writeRoot(session, named, resolved.home());
+        var folder = Allowance.writeRoot(session.dir(), named, resolved.home());
         refuseFolderOfHomeSecret(folder.real(), named);
         var hidden = SandboxHiddenRoots.confined();
         var linked = resolved.linkedFolderRejection(folder, named, hidden);
+        if (linked == null) linked = linkedWorkspaceRejection(folder, named, session.own());
         if (linked == null) linked = resolved.linkedStateRejection(folder, hidden);
         if (linked != null) throw new SandboxUnavailableException(linked);
         refuseFolderOfJclawsOwn(folder.real(), named);
@@ -4681,7 +4757,7 @@ public final class HarnessSandbox {
             var real = allowance.real();
             var closed = own != null && real.startsWith(own) ? Stream.<Path>empty() : hidden.stream();
             var secrets = DENY_READ_HOME.stream().map(s -> SandboxHiddenRoots.canonical(absHome(home, s)));
-            return Stream.concat(closed, secrets).filter(real::startsWith).findFirst().orElse(null);
+            return Stream.concat(closed, secrets).filter(folder -> isIn(real, folder)).findFirst().orElse(null);
         }
 
         /**

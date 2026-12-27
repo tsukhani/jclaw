@@ -142,9 +142,12 @@ through a link into a folder JClaw's program runs from, or to one that holds suc
 checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and `JavaRuntimeService.runtimeFolders`
 adds the Java JClaw runs on and the one its next start may take. A run's default folder and a link to an ordinary folder
 both work. A link that cannot be followed is refused, since nothing says where the run would write
-(`SandboxHiddenRoots.resolved`). These folders are compared as the home secrets above are (`isIn`): by what the file system
-says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives a folder of macOS's
-data volume the name it has at the root, which is the one Seatbelt matches.
+(`SandboxHiddenRoots.resolved`). These folders, and the hidden ones above, are compared as the home secrets are (`isIn`): by
+what the file system says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives
+a folder of macOS's data volume the name it has at the root, which is the one Seatbelt matches. `isIn` asks about the folder
+and each one above it, so it knows such a folder by a second mount of it, or of one that holds it, but not by a mount of a
+folder inside it alone. That takes a mount made by whoever runs the host, such as one host folder mounted at two paths of a
+container.
 
 **And so is one whose folder is or holds one of JClaw's own, link or no link (JF-1574).** The same check compares the run's
 folder with each of those program folders, with each folder hidden from the run, and with each link on the way to one and each
@@ -166,6 +169,29 @@ is or holds a program folder, it allows nothing in that one. The reason says to 
 clear it. A hidden folder outside the program folders, as a backup folder kept elsewhere is, still gives a run a folder
 written below it. A test that starts a confined run in the checkout therefore points `jclaw.workspace.path` or
 `Play.applicationPath` at a stand-in.
+
+**So is one whose folder a link leads to another agent's workspace (JF-1567).** By the operator's ruling of 2026-12-27, no
+agent works in another's workspace through a link. `HarnessSandbox.linkedWorkspaceRejection` asks `otherAgentsWorkspace`
+(JF-1569, below), as a shell's check does, and refuses four more places a link may lead a run to:
+
+- a folder that holds the agents' workspaces, the workspaces folder itself included;
+- the agent's own workspace as a whole, and, where that workspace is itself a link, a folder that holds the place it leads
+  to or a link on the way there, since a run could put another folder in its place;
+- a folder directly in the workspaces folder, also one that is nobody's: a new agent takes the folder of its name with what
+  it holds. An ordinary folder deeper in the workspaces folder, or outside it, works;
+- for a custom agent's run, a copy of a built-in skill in the agent's own workspace, a folder in one or a folder that holds
+  one, since only the Main Agent may change those (JF-392, below). Where the copy, or `skills/`, is itself a link, the folder
+  it leads to counts as the copy, and a folder that holds a link on the way there is refused too (`Way.heldBy`). Where
+  the agent has no copy, a folder at that name or in it is refused, in any letter case, as the file tools refuse it
+  (`WorkspacePathGuard.isInBuiltInSkill`); a `skills/` that holds no copy works.
+
+Any other folder of the agent's own workspace works behind a link, also one that another agent's workspace is a link to: the
+other agent is the one refused there. The workspace is that of the root of the run's agent (`HarnessSandbox.RunFolder`), so
+a subagent works in the one it shares. The Main Agent's runs are held to all but the last of these, as its shell is under
+`shell.sandbox`: the key asks that a run write in its own folder alone, whichever agent starts it. None of this, the
+built-in skills included, is asked where no link leads the run to its folder: `subagent.acp.workdir`, which applies to every
+agent's runs, may name a workspace or a folder in one. Only a run behind a link has the other agents looked up.
+`CodingRunWorkspaceLinkTest` runs each case confined on both platforms.
 
 **A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
 `HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,
@@ -276,17 +302,17 @@ Folders are compared as the home secrets above are (`isIn`), so another spelling
 folder. A workspace that is no link costs no lookup, and one that is adds one query and about 25 µs an agent (0.4 ms
 with 5 agents, 1.3 ms with 50, on a busy Mac).
 
-**A command cannot take its workspace's place.** `file-write*` on a folder covers that folder's own name, so a macOS profile
-says apart what stays where it is: for a custom agent `builtInSkillsReadOnly` (below), and for the Main Agent under
-`shell.sandbox` its workspace and each folder above it, pinned as `macProgramLock` pins the folders above a loosened
-server's files. The command makes, renames and removes what it likes inside. On Linux the workspace is a mount point, which
-the kernel neither renames nor removes. Where the workspace is a link to an ordinary folder, the macOS rules name that
-folder and those above it, not the link: the link stays because a command may not write beside its workspace, which it may
-where the whole install lies in a shared temp folder. `MainAgentWorkspaceStaysInPlaceTest` tries a move, a removal and an
-exchange of two folders in one call, as the Main Agent and as a custom agent on both systems, and holds each to the
-system's own refusal, so an attempt that never reached the workspace fails it. Each starts on the workspace's own file
-system, since a rename between two fails for any folder: on Linux, where a run's `/tmp` is its own, from the folder that
-holds the workspace.
+**A command cannot take its workspace's place, nor a confined coding run its folder's.** `file-write*` on a folder covers
+that folder's own name, so a macOS profile says apart what stays where it is: for a custom agent `builtInSkillsReadOnly`
+(below), and for the Main Agent under `shell.sandbox` and a confined coding run (JF-1567) the folder it may write in and
+each folder above it (`withWriteRootInPlace`), pinned as `macProgramLock` pins the folders above a loosened server's files.
+The command makes, renames and removes what it likes inside. On Linux the workspace is a mount point, which the kernel
+neither renames nor removes. Where the workspace is a link to an ordinary folder, the macOS rules name that folder and those
+above it, not the link: the link stays because a command may not write beside its workspace, which it may where the whole
+install lies in a shared temp folder. `MainAgentWorkspaceStaysInPlaceTest` tries a move, a removal and an exchange of two
+folders in one call, as the Main Agent and as a custom agent on both systems, and holds each to the system's own refusal, so
+an attempt that never reached the workspace fails it. Each starts on the workspace's own file system, since a rename between
+two fails for any folder: on Linux, where a run's `/tmp` is its own, from the folder that holds the workspace.
 
 `wrapCustomAgentShell` and `wrapKeyConfinedShell` take the workspace with every link on the way to it followed. A link
 one of them finds there as it resolves the folder was put there after the check, so it refuses the command wherever that
