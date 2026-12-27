@@ -270,7 +270,7 @@ class LinkedWorkspaceDeleteRenameTest extends FunctionalTest {
 
         assertEquals(List.of("A rename was rolled back, and the agent's workspace could not be moved back from %s to %s: %s"
                         .formatted(workspaces.resolve(RENAMED), link, link)),
-                logged.stream().filter(event -> "ERROR".equals(event.level())).map(event -> event.message()).toList());
+                logged.stream().filter(event -> "ERROR".equals(event.level())).map(EventLogger.Captured::message).toList());
         assertEquals(workspaces.resolve(OTHER), Files.readSymbolicLink(workspaces.resolve(RENAMED)));
     }
 
