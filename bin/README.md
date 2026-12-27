@@ -62,6 +62,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | `sign-release.sh` | Signs `SHA256SUMS` and `IMAGE_DIGEST` in the Release stage |
 | `upgrade-rehearsal.sh` | A candidate's upgrade rehearsals: the last release, seeded, upgraded to the candidate's bundle, and with `--large` the oldest release GitHub still lists, holding 400,000 messages (`upgrade-rehearsal-seed.sql`) — see below |
 | `upgrade-rehearsal.test.mjs` | Its tests, of how it installs the release, up to the release's first start: `node --test bin/upgrade-rehearsal.test.mjs` |
+| `openrewrite.sh`, `openrewrite.init.gradle.kts` | OpenRewrite's Java recipes over `app/` and `test/`, and the versions and recipes it runs — see below |
 | `verify-debug-stripped.sh` | Fails the Package stage when a shipped zip's classes keep a LocalVariableTable |
 
 ## diagnostics.mjs
@@ -925,6 +926,26 @@ so it does not answer within the 120 s its own `jclaw.sh` gives it, and is rolle
 | 1 | A step failed, named with its evidence |
 | 2 | Not given a bundle that exists |
 
+
+## openrewrite.sh
+
+```bash
+bin/openrewrite.sh         # exit 1 when a recipe would change a file, naming the file and the recipe
+bin/openrewrite.sh --fix   # makes the changes instead; commit them alone, since a rebase can then make them again
+```
+
+It runs the 17 recipes `openrewrite.init.gradle.kts` lists over `app/` and `test/`, without the vendored
+`app/com/aspose/` (JF-1433). Only this command loads that
+script, so no other build resolves OpenRewrite. The exact changes land in `build/reports/rewrite/rewrite.patch`. A dry
+run took 59 to 69 s and 2.0 GB on this Mac, and 194 s when it compiled both trees first (2026-12-27). It finished with a
+1.5 GB heap and ran out of memory with 1.25 GB, so raise the heap in the script once a run ends that way.
+
+- Four recipes of JF-1331's list are left out, for the reasons the init script gives.
+- `IfElseIfConstructToSwitch` ends a switch over a sealed type of JClaw's own with `case null, default`, which
+  `SwitchCasesConformanceTest` refuses: list the cases by hand.
+- `UseTryWithResources` drops the comments of the `finally` it removes, so read its changes before committing them.
+- OpenRewrite publishes new releases only to a repository that needs an account (since 2026-08-26). The two pins are the
+  newest set the public repositories hold whole; `renovate.json5` caps the plugin and says when to lift it.
 
 ## retired-release-files.mjs
 

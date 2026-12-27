@@ -157,6 +157,14 @@
       matchPackageNames: ["jsdom"],
       allowedVersions: "<31.3",
     },
+    // Keep OpenRewrite's plugin below 7.40: since 2026-08-26 OpenRewrite releases only to a repository that needs an
+    // account, and 7.40.0 and 7.41.0 on the plugin portal import a rewrite-bom (8.91.0) Maven Central does not hold, so
+    // bin/openrewrite.sh could not resolve them. Lift once the rewrite-bom the newest plugin's POM names is on Maven
+    // Central. The recipe module needs no cap: Renovate reads its versions from Maven Central itself.
+    {
+      matchPackageNames: ["org.openrewrite:plugin"],
+      allowedVersions: "<7.40",
+    },
     // Keep POI on the latest release of the major Tika pins: PoiAlignment in build.gradle.kts moves
     // Tika's poi, poi-ooxml and poi-scratchpad with poi-ooxml-lite, so a POI major Tika was not built
     // against would reach every Office file an agent reads. Raise the bound to the next major once the

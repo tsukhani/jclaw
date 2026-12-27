@@ -147,6 +147,8 @@ Goal: upgrade stale syntax to modern Java 25 in `app/` and `test/`, behavior-pre
     - A map's get, check and put → `computeIfAbsent`, `merge` or `getOrDefault`.
     - In `test/`, a modernization changes how a test reads, never what it checks: the same assertions on the same values.
 
+    **OpenRewrite's part is one command** (JF-1433): `bin/openrewrite.sh` names each file its recipes would change, and `--fix` makes the changes ([bin/README.md](../../bin/README.md) § openrewrite.sh). Run it before the hand sweep.
+
     **Exclusions every idiom tool keeps.** Each idiom tool epic JF-1429 adds keeps these, and so does a hand sweep:
     - **Play `Model` finders, and lambdas passed to `Tx.run`, `SeparateTx.run` or `Tx.inOwnTransaction`, stay lambdas.** A method reference to a finder names `GenericModel`, the class that declares it, not the entity, so it compiles and throws `UnsupportedOperationException` at run time. OpenRewrite's `ReplaceLambdaWithMethodReference` wrote 8 method references into `Tx.run`, 5 of them `GenericModel::findAll` or `GenericModel::deleteAll`, so it stays off, and Sonar S1612 on such a lambda is a false positive.
     - **A collector swap keeps what the caller relied on.** `toList()` is unmodifiable, `toMap` throws on a duplicate key where `put` kept the last, and the `toUnmodifiable*` collectors reject null, as does `contains(null)` or `get(null)` on what they build, and iterate in an order that changes with each start. Error Prone Support's `CollectorMutability` fails the compile and offers `toUnmodifiable*` first, so each of its sites is a choice, made as **Loops that only transform** says.
