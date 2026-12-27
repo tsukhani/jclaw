@@ -155,6 +155,19 @@ class ApiDatabaseControllerTest extends FunctionalTest {
     }
 
     @Test
+    void aBackupFolderBehindALinkIsShownByTheNameTheOperatorGaveIt() throws Exception {
+        login();
+        seedBackup("jclaw-20260909T120000Z.zip");
+        var link = Files.createSymbolicLink(tmp.resolve("link"), DatabaseService.backupsDirForTest);
+        DatabaseService.backupsDirForTest = link;
+
+        var json = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();
+
+        assertEquals(link.toString(), json.get("backupsDir").getAsString());
+        assertEquals(1, json.getAsJsonArray("backups").size());
+    }
+
+    @Test
     void statusReportsTheNewestOfSeveralBackupsAndItsAge() throws Exception {
         login();
         var none = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();

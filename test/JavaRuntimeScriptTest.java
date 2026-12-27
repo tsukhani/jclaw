@@ -80,6 +80,24 @@ class JavaRuntimeScriptTest extends UnitTest {
         assertEquals(List.of(next), listing(home.resolve("jre")));
     }
 
+    /** The folder beside the link is no part of the install, and JClaw stages nothing there. */
+    @Test
+    void aBundleKeptBehindALinkGetsItsRuntimeBesideItsRealFolder() throws Exception {
+        var home = install();
+        var links = Files.createDirectory(tmp.resolve("links"));
+        var link = Files.createSymbolicLink(links.resolve("jclaw"), home.resolve("jclaw"));
+        stage(home, TARBALL, tarGz(runtime(NEW_TOP, "25.0.5", true)));
+
+        var out = runIn(link, link.toRealPath(), Map.of(), "apply_staged_jre; echo \"JAVA=$(command -v java)\"");
+
+        var real = home.toRealPath();
+        assertEquals("==> Installing the downloaded Java runtime...\n    Java runtime: upgraded 25.0.4 → 25.0.5\nJAVA="
+                + real.resolve("jre/" + NEW_TOP + HOME_IN_ARCHIVE + "/bin/java") + "\n", out);
+        assertEquals(List.of("jclaw", "jre", "jre.previous"), listing(home));
+        assertEquals(List.of(NEW_TOP), listing(home.resolve("jre")));
+        assertEquals(List.of("jclaw"), listing(links));
+    }
+
     @Test
     void aRespinOfTheSameJavaVersionIsInstalledAndTheLastStartNamesBothBuilds() throws Exception {
         var oldTop = "zulu25.38.105-ca-jre25.0.5-macosx_aarch64";
@@ -666,9 +684,14 @@ class JavaRuntimeScriptTest extends UnitTest {
     }
 
     private String run(Path home, Map<String, String> env, String commands) throws Exception {
+        return runIn(home.resolve("jclaw"), home.resolve("jclaw"), env, commands);
+    }
+
+    /** The commands in the install {@code dir}, which the script calls {@code real} once it has followed the links in it. */
+    private String runIn(Path dir, Path real, Map<String, String> env, String commands) throws Exception {
         var script = Files.readString(repo().resolve("jclaw.sh"));
-        var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + home.resolve("jclaw")
-                + "'\nREAL_DIR=\"$SCRIPT_DIR\"\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0") + "\n");
+        var harness = new StringBuilder("set -euo pipefail\nSCRIPT_DIR='" + dir + "'\nREAL_DIR='" + real
+                + "'\nIS_WINDOWS=" + env.getOrDefault("IS_WINDOWS", "0") + "\n");
         for (var name : VARIABLES) {
             var m = Pattern.compile("(?m)^" + Pattern.quote(name) + "=.*\\n").matcher(script);
             assertTrue(m.find(), "jclaw.sh no longer sets " + name);

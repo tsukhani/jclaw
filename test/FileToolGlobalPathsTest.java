@@ -121,7 +121,11 @@ class FileToolGlobalPathsTest extends UnitTest {
             var probe = remember(SandboxHiddenRoots.canonical(dir.resolve("jf394-probe-" + UUID.randomUUID() + ".txt")));
             Files.writeString(probe, "probe");
             var path = probe.toString();
-            var refusal = ToolErrorTemplates.render(ToolErrorTemplates.fsJclawFolder(path));
+            var refusal = """
+                    Error: '%s' is in one of JClaw's own folders (data, certs, logs or backups), which no agent tool reads or writes.
+
+                    What to check: They hold JClaw's database, its keys and its logs. JClaw's own data is reached through the \
+                    jclaw_api tool; the backup folder alone can be read.""".formatted(path);
             assertEquals(refusal, run(main, action("readFile", path, null)), folder);
             assertEquals(refusal, run(main, action("writeFile", path, "changed")), folder);
             var link = outside.resolve(folder + "-link.txt");

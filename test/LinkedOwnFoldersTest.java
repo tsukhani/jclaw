@@ -197,6 +197,27 @@ class LinkedOwnFoldersTest extends UnitTest {
         assertEquals(moved, MainFence.current(WorkspaceFiles.workspaceRoot().toFile()).writable());
     }
 
+    /** The operator moved the folder and left a link where it was. Seatbelt matches no rule on a path with a link in it. */
+    @Test
+    void aFolderTheOperatorLeftALinkInPlaceOfIsCoveredWhereItIsNow() throws IOException {
+        var before = mainFence();
+        assertEquals(real(Own.INSTALL), before.readOnly().getFirst());
+        assertTrue(before.hidden().contains(real(Own.INSTALL).resolve("data")), before.hidden().toString());
+        var moved = Files.move(real(Own.INSTALL), root.resolve("moved"));
+        Files.createSymbolicLink(real(Own.INSTALL), moved);
+
+        assertEquals(moved, OwnFolders.real(link(Own.INSTALL)));
+        var since = mainFence();
+        assertEquals(inPlaceOf(before.readOnly(), moved), since.readOnly());
+        assertEquals(inPlaceOf(before.hidden(), moved), since.hidden());
+    }
+
+    /** {@code folders}, each in the install by the install's new place. */
+    private List<Path> inPlaceOf(List<Path> folders, Path moved) {
+        return folders.stream().map(p -> p.startsWith(real(Own.INSTALL))
+                ? moved.resolve(real(Own.INSTALL).relativize(p)) : p).toList();
+    }
+
     @Test
     void aBackupFolderSetWhileJClawRunsIsUsedAtOnce() throws IOException {
         Seen.now();

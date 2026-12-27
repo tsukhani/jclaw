@@ -74,10 +74,10 @@ class OrphanJvmSweepScriptTest extends UnitTest {
     void theServerStartedThroughALinkIsTerminatedOnceTheLinkLeadsToAnotherInstall() throws Exception {
         var link = checkout + "/link";
         var other = checkout + "/next";
-        var started = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + checkout, "-Djclaw.install.path=" + link,
+        var server = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + checkout, "-Djclaw.install.path=" + link,
                 "play.server.Server");
-        assertEquals(terminating(started), sweep(other, link));
-        assertTrue(started.waitFor(Duration.ofSeconds(5)), "the server started by the link's name outlived the sweep");
+        assertEquals(terminating(server), sweep(other, link));
+        assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server started by the link's name outlived the sweep");
 
         var byAnEarlierRelease = start(EXITS_ON_SIGTERM, "-Dapplication.path=" + link, "play.server.Server");
         assertEquals(terminating(byAnEarlierRelease), sweep(other, link));

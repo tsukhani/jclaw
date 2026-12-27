@@ -68,9 +68,10 @@ on each folder above a hidden one, up to the root (`HarnessSandbox.macStayInPlac
 another, removed or covered by a mount, nor made while it is missing. The Main Agent's fence, a stdio MCP server's and a
 coding run's have that rule on the workspaces folder itself too, which they write in, and on the folders above each read-only
 one. Every macOS wrap but a script's adds it for each link JClaw follows to a folder of its own or to the shared skills
-(`macOwnLinksStayInPlace`), which JClaw's next start follows again (JF-1611, below). `HarnessSandbox.Way` walks such a path one name at a time and keeps every link on it, each by the name Seatbelt matches, and every folder a
-link's target goes into and out of again with `..`: those stay too. JClaw takes the `..` out of a path the operator
-configures before it opens it (`WorkspaceFiles.workspaceRootAsNamed`, `DatabaseService.backupsDirAsNamed`,
+(`macOwnLinksStayInPlace`), which JClaw's next start follows again (JF-1611, below). `HarnessSandbox.Way` walks such a
+path one name at a time and keeps every link on it, each by the name Seatbelt matches, and every folder a link's target
+goes into and out of again with `..`: those stay too. JClaw takes the `..` out of a path the operator configures before it
+opens it (`WorkspaceFiles.workspaceRootAsNamed`, `DatabaseService.backupsDirAsNamed`,
 `SkillLoader.globalSkillsPathAsNamed`), so it opens the folder the rules name.
 
 The rule names the folder alone, so what is in it is made, renamed and deleted as before. `rename`, `renameat`,

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import play.Play;
 import play.test.UnitTest;
 
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,28 +66,50 @@ class ShimScriptTest extends UnitTest {
         assertEquals(link, shimTarget(link, other), "the name the operator called it by comes first");
     }
 
-    /** The bundle's launcher gives the JVM the folder it is started by, so a link changed later is no part of it. */
+    /** A bundle's launcher gives the JVM the folder it is called in, so a link changed later is no part of what the JVM uses. */
     @Test
-    void aBundleCalledThroughALinkRunsItsLauncherInTheRealFolder() throws Exception {
+    void aBundleStartedThroughALinkCallsItsLauncherInTheRealFolderAndNamesTheLink() throws Exception {
         var root = tmp.toRealPath();
         var real = Files.createDirectories(root.resolve("real"));
-        var link = Files.createSymbolicLink(root.resolve("link"), real);
+        var link = Files.createSymbolicLink(root.resolve("the link"), real);
         Files.copy(REPO.resolve("jclaw.sh"), real.resolve("jclaw.sh"));
-        Files.createDirectory(real.resolve("certs"));
+        Files.writeString(Files.createDirectory(real.resolve("certs")).resolve(".env"), "PLAY_SECRET=test\n");
         Files.writeString(Files.createDirectory(real.resolve("conf")).resolve("application.conf"),
                 "application.secret=${PLAY_SECRET}\n");
-        var launcher = Files.writeString(real.resolve("play"),
-                "#!/bin/sh\necho \"$0 $1\" > calls\necho PLAY_SECRET=new >> certs/.env\n");
+        Files.createFile(Files.createDirectory(real.resolve("precompiled")).resolve("classes.jar"));
+        Files.createDirectories(real.resolve("public/spa"));
+        // The server it names has already exited, so the start ends at once instead of waiting for an answer.
+        var launcher = Files.writeString(real.resolve("play"), """
+                #!/bin/sh
+                printf '%s\\n' "$0" "$@" > calls
+                sh -c 'echo $$' > server.pid
+                """);
         assertTrue(launcher.toFile().setExecutable(true));
 
-        var done = finish(new ProcessBuilder("/bin/bash", link.resolve("jclaw.sh").toString(), "secret").directory(tmp.toFile())
-                .redirectErrorStream(true));
-
-        assertEquals(0, done.exitCode, done.run.out());
-        assertEquals(launcher + " secret\n", Files.readString(real.resolve("calls")));
+        assertEquals(List.of("-Djclaw.install.path=" + link), startedBy(link, launcher));
+        assertEquals(List.of(), startedBy(real, launcher), "no link, nothing to tell");
     }
 
     // --- helpers ---
+
+    /** What {@code launcher} is told about the install's name when the script in {@code dir} starts it. */
+    private List<String> startedBy(Path dir, Path launcher) throws Exception {
+        int port;
+        try (var free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        var start = new ProcessBuilder("/bin/bash", dir.resolve("jclaw.sh").toString(), "--backend-port", Integer.toString(port),
+                "start").directory(tmp.toFile()).redirectErrorStream(true);
+        start.environment().put("JCLAW_AOT", "off");
+        start.environment().remove("JCLAW_INSTALL_PATH");
+        start.environment().remove("PLAY_SECRET");
+        var done = finish(start);
+        assertEquals(1, done.exitCode, done.run.out());
+        assertTrue(done.run.out().contains("Error: Play backend exited during startup (pid "), done.run.out());
+        var called = Files.readAllLines(launcher.resolveSibling("calls"));
+        assertEquals(List.of(launcher.toString(), "start"), called.subList(0, 2));
+        return called.stream().filter(a -> a.contains("install.path")).toList();
+    }
 
     /** The folder the shim runs jclaw.sh in, written by the script in {@code dir} with {@code handedOn} as the install's name. */
     private Path shimTarget(Path dir, @Nullable Path handedOn) throws Exception {

@@ -1,12 +1,17 @@
+import jobs.ChannelRunnerJob;
 import jobs.DbSchedulerBootstrapJob;
 import jobs.DbSchedulerSchemaInitJob;
 import jobs.DefaultConfigJob;
 import jobs.LmStudioProbeJob;
+import jobs.McpStartupJob;
 import jobs.OllamaLocalProbeJob;
+import jobs.OwnFoldersJob;
 import jobs.ToolRegistrationJob;
 import org.junit.jupiter.api.Test;
 import play.jobs.OnApplicationStart;
 import play.test.UnitTest;
+
+import java.util.List;
 
 /**
  * JCLAW-413: boot-ordering invariants enforced via {@code @OnApplicationStart}
@@ -47,6 +52,17 @@ class BootOrderingTest extends UnitTest {
                 "DefaultConfigJob must run before the Ollama probe reads config");
         assertTrue(config < priority(LmStudioProbeJob.class),
                 "DefaultConfigJob must run before the LM-Studio probe reads config");
+    }
+
+    /** A command, a server or a turn could replace a link before JClaw has followed it (JF-1611). */
+    @Test
+    void theLinksToJClawsOwnFoldersAreFollowedBeforeAnythingThatRunsACommandStarts() {
+        int links = priority(OwnFoldersJob.class);
+        assertTrue(isSync(OwnFoldersJob.class), "OwnFoldersJob must be synchronous");
+        assertTrue(priority(DefaultConfigJob.class) < links, "the backup folder is a setting");
+        for (var starter : List.of(McpStartupJob.class, ChannelRunnerJob.class, DbSchedulerBootstrapJob.class)) {
+            assertTrue(links < priority(starter), "OwnFoldersJob must run before " + starter.getSimpleName());
+        }
     }
 
     @Test
