@@ -3,6 +3,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import play.Play;
 import play.test.UnitTest;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
@@ -13,6 +14,7 @@ import tools.HarnessSandbox.LockedPath.Shape;
 import tools.HarnessSandbox.MainFence;
 import tools.HarnessSandbox.ProgramLock;
 import tools.LockedMountCheck;
+import utils.BuiltInSkills;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
 
@@ -41,6 +43,14 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class SandboxMountSwapTest extends UnitTest {
 
     private static final String REFUSED = LockedMountCheck.REFUSAL + "\nexit 126";
+
+    /** Changes a file in the folder it is given, or says that it may not. */
+    private static final String WRITES_KEPT = "echo started; { echo changed > %s/notes.txt; } 2>/dev/null || echo read-only";
+
+    /** Prints the files it is given, or says that it could not read every one. */
+    private static final String READS = "echo started; cat %s 2>/dev/null || echo unread";
+
+    private static final String READ_NOTHING = "started\nunread\nexit 0";
 
     private Path root;
     private Path workspace;
@@ -75,9 +85,8 @@ class SandboxMountSwapTest extends UnitTest {
     void everyConfinedLinuxCommandStartsBehindTheCheck() {
         var command = List.of("/usr/bin/true", "a b");
         for (var pids : List.of(LinuxPids.OWN, LinuxPids.OWN_UNDER_OUTER_PROC)) {
-            assertBehindTheCheck(command, HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(command, workspace.toFile(),
-                    HarnessSandbox.builtInSkillFolders(workspace.toFile()), "/home/op", List.of(), false, false, List.of(),
-                    pids), workspace.toFile()));
+            assertBehindTheCheck(command, HarnessSandbox.customAgentLinuxArgv(command, workspace.toFile(), List.of(), "/home/op",
+                    new HarnessSandbox.LinuxLimits(List.of(), false, false, List.of(), pids, ProgramLock.NONE)));
             assertBehindTheCheck(command, HarnessSandbox.linuxArgv(command, workspace.toFile(), List.of(".claude"),
                     HarnessSandbox.ACP_SANDBOX_KEY, List.of(), pids));
             assertBehindTheCheck(command, HarnessSandbox.jclawEditLinuxArgv(command, new JclawEditFence(workspace,
@@ -124,7 +133,8 @@ class SandboxMountSwapTest extends UnitTest {
         assumeWorkingSandbox();
         for (var programs : List.of(ProgramLock.NONE, lockInTheWorkspace())) {
             for (var folder : List.of(skills, workspace, workspace.getParent())) {
-                var start = customAgents("echo started; echo changed > " + kept.resolve("notes.txt"), programs);
+                var start = customAgents(WRITES_KEPT.formatted(kept), programs);
+                assertEquals("started\nread-only\nexit 0", outputOf(start), "with nothing swapped it runs");
 
                 var out = withLinkInPlaceOf(folder, kept, () -> outputOf(start));
 
@@ -134,21 +144,86 @@ class SandboxMountSwapTest extends UnitTest {
         }
     }
 
-    /** The skills folder a link into a folder the sandbox hides: bwrap refuses that itself where nothing stands there. */
+    /**
+     * The skills folder a link to a folder the sandbox emptied before, or to one that holds it: bound over itself, that
+     * folder would show again what the sandbox hides, and writable.
+     */
     @Test
     @EnabledOnOs(OS.LINUX)
-    void aCustomAgentsCommandReadsNothingOnceItsSkillsFolderLeadsToAHiddenOne() throws Exception {
+    void aCustomAgentsCommandDoesNotStartOnceItsSkillsFolderLeadsToAHiddenOne() throws Exception {
         assumeWorkingSandbox();
-        var secret = secretInAHiddenFolder();
-        try {
+        inAHomeFolderOfItsOwn((script, target) -> {
             for (var programs : List.of(ProgramLock.NONE, lockInTheWorkspace())) {
-                var start = customAgents("echo started; cat " + skills.resolve(secret.getFileName()), programs);
-                var out = withLinkInPlaceOf(skills, secret.getParent(), () -> outputOf(start));
-                assertTrue(out.lines().noneMatch(l -> l.equals("started") || l.equals("secret")), "it ran: " + out);
+                var start = customAgents(script, programs);
+                assertEquals(READ_NOTHING, outputOf(start), "with nothing swapped it reads nothing");
+                assertNotStarted(withLinkInPlaceOf(skills, target, () -> outputOf(start)),
+                        "a link to " + target + ", the lock " + programs.locked());
             }
-        } finally {
-            Files.delete(secret);
-        }
+        });
+    }
+
+    /**
+     * A built-in skill's folder, bound read-only, a link to a folder the sandbox emptied before, or to one that holds it:
+     * bound over itself, that folder would show again what the sandbox hides, as read-only as it was asked to be.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aCustomAgentsCommandDoesNotStartOnceABuiltInSkillsFolderLeadsAboveAHiddenOne() throws Exception {
+        assumeWorkingSandbox();
+        inAHomeFolderOfItsOwn((script, target) -> {
+            for (var programs : List.of(ProgramLock.NONE, lockInTheWorkspace())) {
+                var start = customAgents(script, programs);
+                assertEquals(READ_NOTHING, outputOf(start), "with nothing swapped it reads nothing");
+                assertNotStarted(withLinkInPlaceOf(skills.resolve("skill-creator"), target, () -> outputOf(start)),
+                        "a link to " + target + ", the lock " + programs.locked());
+            }
+        });
+    }
+
+    /** One missing when the arguments are built, and a link there by the start, is given to no command. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aCustomAgentsCommandReadsNothingThroughALinkMadeAtAMissingBuiltInSkillsName() throws Exception {
+        assumeWorkingSandbox();
+        inAHomeFolderOfItsOwn((script, target) -> {
+            var start = customAgents(script, ProgramLock.NONE);
+            var link = Files.createSymbolicLink(skills.resolve("jclaw-api"), skills.relativize(target));
+            try {
+                assertEquals(READ_NOTHING, outputOf(start), "a link to " + target);
+            } finally {
+                Files.delete(link);
+            }
+        });
+    }
+
+    /** Nor through one that stood there before: a link is never followed to what it names. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aCustomAgentsCommandReadsNothingThroughALinkThatStoodAtABuiltInSkillsName() throws Exception {
+        assumeWorkingSandbox();
+        inAHomeFolderOfItsOwn((script, target) -> {
+            for (var name : BuiltInSkills.NAMES) {
+                var folder = Files.createDirectories(skills.resolve(name));
+                assertEquals(READ_NOTHING, withLinkInPlaceOf(folder, target,
+                        () -> outputOf(customAgents(script, ProgramLock.NONE))), name + ", a link to " + target);
+            }
+        });
+    }
+
+    /** A file an approved edit of JClaw keeps read-only, a link to the folder above the home folder by the start. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void anEditOfJclawDoesNotStartOnceAFileItKeepsLeadsAboveTheHomeFolder() throws Exception {
+        assumeWorkingSandbox();
+        var home = Files.createDirectories(root.resolve("homes/op"));
+        Files.writeString(home.resolve("notes.txt"), "of the home folder\n");
+        var guard = Files.writeString(Files.createDirectories(workspace.resolve("bin")).resolve("guard"), "guard\n");
+        var start = processOf(HarnessSandbox.jclawEditLinuxArgv(List.of("/bin/sh", "-c", READS.formatted(home.resolve("notes.txt"))),
+                new JclawEditFence(workspace, List.of(guard), List.of(), List.of()), List.of(), home.toString(),
+                HarnessSandbox.runsAsRoot(), List.of(), LinuxPids.OWN_UNDER_OUTER_PROC), SubprocessEnv.filteredHostEnv());
+
+        assertEquals(READ_NOTHING, outputOf(start), "with nothing swapped it reads nothing");
+        assertNotStarted(withLinkInPlaceOf(guard, home.getParent(), () -> outputOf(start)), "the file swapped");
     }
 
     /** The skills folder a link only while bwrap looked up what to bind there, and itself again when bwrap bound it. */
@@ -159,7 +234,7 @@ class SandboxMountSwapTest extends UnitTest {
         var secret = secretInAHiddenFolder();
         try {
             for (var programs : List.of(ProgramLock.NONE, lockInTheWorkspace())) {
-                var start = customAgents("echo started; cat " + skills.resolve(secret.getFileName()), programs);
+                var start = customAgents(READS.formatted(skills.resolve(secret.getFileName())), programs);
                 bindFrom(secret.getParent(), skills, start);
                 assertEquals(REFUSED, outputOf(start));
             }
@@ -180,6 +255,7 @@ class SandboxMountSwapTest extends UnitTest {
             for (var ofHost : List.of("/proc", "/dev", "/dev/shm", "/dev/pts")) {
                 var start = customAgents("echo started", programs);
                 if (ofHost.equals("/proc") && !start.command().contains("--proc")) continue;
+                assertEquals("started\nexit 0", outputOf(start), "with nothing swapped it runs");
                 assertNotStarted(withLinkInPlaceOf(skills, Path.of(ofHost), () -> outputOf(start)), ofHost);
             }
         }
@@ -190,8 +266,10 @@ class SandboxMountSwapTest extends UnitTest {
     @EnabledOnOs(OS.LINUX)
     void aCustomAgentsCommandSeesNoProcessOfTheHosts() throws Exception {
         assumeWorkingSandbox();
-        var start = customAgents("echo started; ls -d /proc/" + ProcessHandle.current().pid(), ProgramLock.NONE);
+        var start = customAgents("echo started; ls -d /proc/" + ProcessHandle.current().pid() + " 2>/dev/null || echo unseen",
+                ProgramLock.NONE);
         assumeTrue(start.command().contains("--proc"), "this host lets bwrap mount no process list");
+        assertEquals("started\nunseen\nexit 0", outputOf(start), "with nothing swapped it runs");
         assertNotStarted(withLinkInPlaceOf(skills, Path.of("/proc"), () -> outputOf(start)), "/proc");
     }
 
@@ -219,7 +297,8 @@ class SandboxMountSwapTest extends UnitTest {
         assumeWorkingSandbox();
         var home = Files.createDirectories(root.resolve("home/op"));
         for (var folder : List.of(workspace, workspace.getParent())) {
-            var start = codingRun(home, "echo started; echo changed > " + kept.resolve("notes.txt"));
+            var start = codingRun(home, WRITES_KEPT.formatted(kept));
+            assertEquals("started\nread-only\nexit 0", outputOf(start), "with nothing swapped it runs");
 
             var out = withLinkInPlaceOf(folder, kept, () -> outputOf(start));
 
@@ -236,9 +315,9 @@ class SandboxMountSwapTest extends UnitTest {
         var cookie = cookie();
         var session = cookie.getParent();
         var secret = secretInAHiddenFolder();
-        var script = "echo started; cat " + session.resolve(secret.getFileName());
+        var script = READS.formatted(session.resolve(secret.getFileName()));
         try {
-            assertEquals("started\nexit 1", withoutErrors(outputOf(fenced(script, cookie))), "with nothing swapped it runs");
+            assertEquals(READ_NOTHING, outputOf(fenced(script, cookie)), "with nothing swapped it runs");
             var start = fenced(script, cookie);
             assertNotStarted(withLinkInPlaceOf(session, secret.getParent(), () -> outputOf(start)), "the folder swapped");
         } finally {
@@ -255,7 +334,7 @@ class SandboxMountSwapTest extends UnitTest {
         var session = cookie.getParent();
         var secret = secretInAHiddenFolder();
         try {
-            var start = fenced("echo started; cat " + session.resolve(secret.getFileName()), cookie);
+            var start = fenced(READS.formatted(session.resolve(secret.getFileName())), cookie);
             bindFrom(secret.getParent(), session, start);
             assertEquals(REFUSED, outputOf(start));
         } finally {
@@ -290,6 +369,36 @@ class SandboxMountSwapTest extends UnitTest {
 
     // ===== helpers =====
 
+    private interface Probe {
+        void in(String script, Path target) throws Exception;
+    }
+
+    /**
+     * Runs {@code probe} in a stand-in home folder that lies outside the install, as in the container image, with a script
+     * that tries to read a file of the home folder and one in a hidden folder of the install's: once for the home folder
+     * and once for the folder above each. In a home folder that held the checkout, bwrap would find nothing at a link into
+     * the install and stop before the check, so the result would depend on where the checkout lies.
+     */
+    private void inAHomeFolderOfItsOwn(Probe probe) throws Exception {
+        var home = Files.createDirectories(root.resolve("homes/op"));
+        var notes = Files.writeString(home.resolve("notes.txt"), "of the home folder\n");
+        var secret = secretInAHiddenFolder();
+        var userHome = System.getProperty("user.home");
+        System.setProperty("user.home", home.toString());
+        var targets = new ArrayList<>(List.of(home, home.getParent()));
+        var install = SandboxHiddenRoots.canonical(Play.applicationPath.toPath());
+        // Each run has a /tmp of its own, so a link to an install there leads to nothing and never reaches the check.
+        if (!install.startsWith("/tmp")) targets.add(install);
+        try {
+            for (var target : targets) {
+                probe.in(READS.formatted(notes + " " + secret), target);
+            }
+        } finally {
+            System.setProperty("user.home", userHome);
+            Files.delete(secret);
+        }
+    }
+
     private interface Start {
         String output() throws Exception;
     }
@@ -307,9 +416,12 @@ class SandboxMountSwapTest extends UnitTest {
         }
     }
 
-    /** Refused by the check, or by bwrap: Rocky Linux 8's patched 0.4.0 mounts nothing at a link. */
+    /**
+     * Refused by the check, or by a bwrap that mounts nothing at a link, as Rocky Linux 8's patched 0.4.0. Any other error
+     * of bwrap's, such as finding nothing where the link leads, says nothing about the check.
+     */
     private static void assertNotStarted(String out, String what) {
-        assertTrue(out.equals(REFUSED) || out.matches("bwrap: [^\n]*\nexit 1"),
+        assertTrue(out.equals(REFUSED) || out.matches("bwrap: Can't mount on symlink destination [^\n]*\nexit 1"),
                 what + ", and the command was not refused: " + out);
     }
 
@@ -372,11 +484,6 @@ class SandboxMountSwapTest extends UnitTest {
         var process = builder.start();
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         return out + "exit " + process.waitFor();
-    }
-
-    /** {@code out} without the lines a tool wrote of a file it could not open. */
-    private static String withoutErrors(String out) {
-        return String.join("\n", out.lines().filter(l -> !l.contains(": ")).toList());
     }
 
     private static void assumeWorkingSandbox() {

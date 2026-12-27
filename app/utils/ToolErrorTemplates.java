@@ -186,7 +186,7 @@ public final class ToolErrorTemplates {
     public static ErrorTemplate shellSandboxDisturbed(String command) {
         return new ErrorTemplate(SHELL_SANDBOX_DISTURBED,
                 ("`%s` did not run: while its sandbox started, another program moved or replaced a file or folder the"
-                        + " sandbox protects.").formatted(command),
+                        + " sandbox protects, or a file system was mounted.").formatted(command),
                 "Nothing is wrong with the command. A command that is still running, such as one started in the"
                         + " background, may be changing files there.",
                 "Send the same command again. If it keeps failing the same way, tell the operator.");

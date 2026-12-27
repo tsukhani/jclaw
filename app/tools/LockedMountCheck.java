@@ -11,6 +11,7 @@ import utils.SubprocessEnv;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -21,12 +22,12 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -51,22 +52,26 @@ public final class LockedMountCheck {
 
     /** What the operator, or the agent, reads where a command does not start. */
     public static final String REFUSAL = "JClaw did not start this command: while its sandbox started, another program"
-            + " moved or replaced a file or folder the sandbox protects. Try again.";
+            + " moved or replaced a file or folder the sandbox protects, or a file system was mounted. Try again.";
 
     /**
      * Reads a mountinfo ({@code proc_pid_mountinfo(5)}), and prints why and exits 1 where a mount is not what was asked
      * for. Its arguments are those {@link #ahead} gives it. {@code r} is read-only, {@code w} writable, {@code h} an empty
      * folder hiding what is there, on a device the host has nowhere, and {@code o} a {@code /dev} or {@code /proc} of the
-     * sandbox's own; the lock's are {@code R} and {@code W}, each of which must stand at its path; and {@code !} follows
-     * one that puts something else there than the host has. The last mount asked for at or above a path says what a mount
-     * there must be; one covered by another cannot be reached, and says nothing. One that should be read-only and is not
-     * passes where the command cannot reach it: bwrap leaves so a mount it cannot reach, such as another user's.
+     * sandbox's own; {@code !} follows one that puts something else there than the host has, and {@code ?} one bwrap leaves
+     * out where nothing stands at its path. The last mount asked for at or above a path says what a mount there must be;
+     * one covered by another cannot be reached, and says nothing. One that should be read-only and is not passes where the
+     * command cannot reach it: bwrap leaves so a mount it cannot reach, such as another user's.
      *
-     * <p>Every other mount must lead where the host's own path does. bwrap looks up a bind's source and its destination
-     * apart, so a name swapped in between puts a protected folder at another's path, and a second swap takes that path
-     * away again: no look at the path itself then tells, while the one line the kernel writes for the mount holds both. It
-     * adds {@code //deleted} to a file replaced since, as a harness replaces its settings. NFS and the cgroups do not say
-     * what a mount leads to (the kernel's source, not run), so there only the device counts.
+     * <p>Each mount asked for must stand at its path, uncovered but by one asked for later, and any other only where the
+     * host has a mount too. A bind that landed on a folder above an emptied one shows it again whole, where the host's path
+     * leads and as read-only as that bind was asked to be: only the empty folder it covers tells.
+     *
+     * <p>Every mount but an empty folder must lead where the host's own path does. bwrap looks up a bind's source and its
+     * destination apart, so a name swapped in between puts a protected folder at another's path, and a second swap takes
+     * that path away again: no look at the path itself then tells, while the one line the kernel writes for the mount holds
+     * both. It adds {@code //deleted} to a file replaced since, as a harness replaces its settings. NFS and the cgroups do
+     * not say what a mount leads to, so there only the device counts, and on NFS the inode of what a path is bound to.
      *
      * <p>The host's own {@code /proc} at that path leads where the host's does too, so there the device tells: a sandbox's
      * is on one the host has nowhere. bwrap puts below it parts of the same file system, and below {@code /dev} a terminal
@@ -111,6 +116,10 @@ public final class LockedMountCheck {
               for (p = at[m]; p != "/";) { p = above(p); if ((parent[m], p) in mounted) return 1 }
               return parent[m] != id[m] && parent[m] in byId ? covered(byId[parent[m]]) : 0
             }
+            function coveredLater(p, place) {
+              while (p != "/") { p = above(p); if (last[p] > place) return 1 }
+              return 0
+            }
             BEGIN {
               FS = "[ ]"; own = split(ARGV[5], seen, " "); n = split(ARGV[6], word, " "); tables = ARGV[7]
               for (i = 1; i <= tables; i++) {
@@ -120,7 +129,8 @@ public final class LockedMountCheck {
                 }
               }
               for (i = 1; i <= n; i++) {
-                p = path[i] = ARGV[7 + tables + i]; other = sub(/!$/, "", word[i]); place = word[i] + 0
+                p = path[i] = ARGV[7 + tables + i]
+                optional[i] = sub(/[?]$/, "", word[i]); other = sub(/!$/, "", word[i]); place = word[i] + 0
                 if (place > last[p]) { last[p] = place; kind[p] = substr(word[i], length(word[i])); elsewhere[p] = other }
               }
               ARGV[1] = ARGV[3]; ARGC = 2
@@ -135,7 +145,12 @@ public final class LockedMountCheck {
             }
             END {
               for (m = 1; m <= mounts; m++) if (!((id[m], at[m]) in mounted) && !covered(m)) { open[m] = 1; stands[at[m]] = m }
-              if (!("/" in stands)) refuse()
+              for (i = 1; i <= n; i++) {
+                if (path[i] in stands || coveredLater(path[i], word[i] + 0)) continue
+                if (!optional[i]) refuse()
+                absent = absent " " quoted(path[i])
+              }
+              if (absent && !system("for p in" absent "; do [ -e \\"$p\\" ] && exit 0; done; exit 1")) refuse()
               for (m = 1; m <= mounts; m++) {
                 if (!(m in open)) continue
                 place = 0; asked = ""; by = ""
@@ -145,14 +160,15 @@ public final class LockedMountCheck {
                 }
                 if (asked == "h") { if (by != at[m] || type[m] != "tmpfs" || (device[m] in ofHost)) refuse() }
                 else if (asked == "o") { if (!ofSandbox(m, by)) refuse() }
+                else if (!(at[m] in kind) && !(at[m] in hostDevice)) refuse()
                 else if (!leads(m) && !(elsewhere[by] && at[m] == by)) refuse()
-                if (tolower(asked) == "r" && !readOnly[m] && !system("[ -e " quoted(at[m]) " ]")) refuse()
+                if (asked == "r" && !readOnly[m] && !system("[ -e " quoted(at[m]) " ]")) refuse()
               }
-              for (i = 1; i <= n; i++) if (word[i] ~ /[RW]$/ && !(path[i] in stands)) refuse()
-              if (!own) exit 0
-              stat = ARGV[4] " -c %d:%i --"
-              for (i = 1; i <= own; i++) stat = stat " " quoted(path[i])
-              for (i = 1; i <= own; i++) if ((stat | getline found) < 1 || found != seen[i]) refuse()
+              for (i = 1; i <= own; i++) if (path[i] in stands) { stat = stat " " quoted(path[i]); was[++standing] = seen[i] }
+              if (!standing) exit 0
+              # exec knows a refusal by its first words, so nothing may print ahead of it.
+              stat = ARGV[4] " -c %d:%i --" stat " 2>/dev/null"
+              for (i = 1; i <= standing; i++) if ((stat | getline found) < 1 || found != was[i]) refuse()
             }
             """;
 
@@ -172,19 +188,19 @@ public final class LockedMountCheck {
             """.formatted(EXIT_STATUS);
 
     /**
-     * The {@code place}th mount bwrap is asked for, at {@code path}: whether it puts something {@code other} there than
-     * the host has, or only remounts what an earlier one did.
+     * The {@code place}th mount bwrap is asked for, at {@code path}, which leads to {@code real}: whether it puts something
+     * {@code other} there than the host has, whether it is {@code optional}, left out where there is nothing to bind, and
+     * whether it only remounts what an earlier one did.
      */
-    private record Asked(int place, String path, char kind, boolean other, boolean remount) {
+    private record Asked(int place, String path, Path real, char kind, boolean other, boolean optional, boolean remount) {
 
         /** Whether this mount puts something of another source where {@code earlier} put its own. */
         private boolean replaces(Asked earlier) {
             return place > earlier.place && path.equals(earlier.path) && other && !remount;
         }
 
-        private String word(boolean ofLock) {
-            if (kind == 'h' || kind == 'o') return place + String.valueOf(kind);
-            return place + String.valueOf(ofLock ? Character.toUpperCase(kind) : kind) + (other ? "!" : "");
+        private String word() {
+            return place + String.valueOf(kind) + (other && kind != 'h' && kind != 'o' ? "!" : "") + (optional ? "?" : "");
         }
     }
 
@@ -195,21 +211,27 @@ public final class LockedMountCheck {
      * @throws SandboxUnavailableException where this host has no program for the check to run
      */
     public static List<String> ahead(List<String> bwrapArgv, ProgramLock lock, List<String> runtimeMounts) {
-        var paths = pathsOf(lock);
-        var asked = asked(bwrapArgv, paths.keySet(), runtimeMounts);
-        var emptied = asked.stream().filter(m -> m.kind() == 'h').toList();
-        // A folder emptied after a mount in it leaves the command nothing there to reach, nor the check to find.
-        var ofLock = asked.stream().filter(m -> {
-            var path = paths.get(m.path());
-            return path != null && emptied.stream().noneMatch(e -> e.place() > m.place() && path.startsWith(e.path()));
-        }).collect(Collectors.toCollection(LinkedHashSet::new));
-        // A locked file can be a display cookie too, which the fence covers with /dev/null after the lock's own mount.
-        var own = ofLock.stream().filter(m -> !m.other() && asked.stream().noneMatch(later -> later.replaces(m)))
+        return ahead(bwrapArgv, lock, runtimeMounts, hostMounts());
+    }
+
+    /** {@link #ahead(List, ProgramLock, List)} on a host whose mounts are {@code mountinfo}; public so a test can pin it. */
+    public static List<String> ahead(List<String> bwrapArgv, ProgramLock lock, List<String> runtimeMounts, String mountinfo) {
+        return ahead(bwrapArgv, lock, runtimeMounts, reached(mountinfo));
+    }
+
+    private static List<String> ahead(List<String> bwrapArgv, ProgramLock lock, List<String> runtimeMounts, List<Mount> host) {
+        var ofLock = pathsOf(lock);
+        var asked = asked(bwrapArgv, ofLock, runtimeMounts);
+        // What the lock holds, and on NFS each path bound onto itself, unless a later mount covers it: a display's cookie the
+        // lock holds gets /dev/null, and a folder emptied after a mount in it leaves the command nothing there to reach.
+        var own = asked.stream().filter(m -> !m.other() && (ofLock.containsKey(m.path()) || onNfs(m.path(), host)))
+                .filter(m -> asked.stream().noneMatch(later -> later.replaces(m) || later.place() > m.place()
+                        && later.kind() == 'h' && m.real().startsWith(later.path())))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         var ownFirst = Stream.concat(own.stream(), asked.stream().filter(m -> !own.contains(m))).toList();
-        var ids = own.stream().map(m -> identity(Objects.requireNonNull(paths.get(m.path())))).collect(Collectors.joining(" "));
-        var words = ownFirst.stream().map(m -> m.word(ofLock.contains(m))).collect(Collectors.joining(" "));
-        var tables = tables(hostMounts());
+        var ids = own.stream().map(m -> identity(m, ofLock.containsKey(m.path()))).collect(Collectors.joining(" "));
+        var words = ownFirst.stream().map(Asked::word).collect(Collectors.joining(" "));
+        var tables = tables(host.stream().map(Mount::line).toList());
         var awk = new ArrayList<>(List.of(REFUSAL, "/proc/self/mountinfo", own.isEmpty() ? "" : program("stat"), ids, words,
                 String.valueOf(tables.size())));
         awk.addAll(tables);
@@ -255,10 +277,10 @@ public final class LockedMountCheck {
     }
 
     /** This process's own mounts; none where it cannot read them, and the check then starts nothing. */
-    private static List<String> hostMounts() {
+    private static List<Mount> hostMounts() {
         try {
             // A name in it may be of no charset: read as UTF-8, one such mount anywhere had every locked command refused.
-            return hostMounts(Files.readString(Path.of("/proc/self/mountinfo"), StandardCharsets.ISO_8859_1));
+            return reached(Files.readString(Path.of("/proc/self/mountinfo"), StandardCharsets.ISO_8859_1));
         } catch (IOException _) {
             return List.of();
         }
@@ -270,17 +292,32 @@ public final class LockedMountCheck {
      * above a name says where that name leads.
      */
     public static List<String> hostMounts(String mountinfo) {
+        return reached(mountinfo).stream().map(Mount::line).toList();
+    }
+
+    private static List<Mount> reached(String mountinfo) {
         // Not lines(): a name may hold a carriage return, which the table does not escape.
         var mounts = Stream.of(mountinfo.split("\n")).filter(l -> !l.isEmpty()).map(l -> l.split(" ", 6))
-                .map(f -> new Mount(f[0], f[1], f[2], f[3], f[4])).toList();
+                .map(f -> new Mount(f[0], f[1], f[2], f[3], f[4], f[5].contains(" - nfs"))).toList();
         var ids = mounts.stream().map(Mount::id).collect(Collectors.toSet());
         var top = mounts.stream().filter(m -> m.at().equals("/") && (!ids.contains(m.parent()) || m.ontoItself())).findFirst();
         if (top.isEmpty()) return List.of();
         var onto = mounts.stream().filter(m -> !m.ontoItself())
                 .collect(Collectors.toMap(m -> m.parent() + " " + m.at(), Function.identity(), (_, later) -> later));
-        return mounts.stream().filter(m -> leadsTo(m.at(), top.get(), onto) == m)
-                .map(m -> m.at() + " " + m.device() + " " + m.root()).toList();
+        return mounts.stream().filter(m -> leadsTo(m.at(), top.get(), onto) == m).toList();
     }
+
+    /** Whether {@code path} lies on NFS, by the mounts of the host's a path leads to. */
+    private static boolean onNfs(String path, List<Mount> host) {
+        if (host.stream().noneMatch(Mount::nfs)) return false;
+        var written = new String(path.getBytes(FILE_NAMES), StandardCharsets.ISO_8859_1).replace("\\", "\\134")
+                .replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012");
+        return host.stream().filter(m -> m.at().equals("/") || (written + "/").startsWith(m.at() + "/"))
+                .max(Comparator.comparingInt(m -> m.at().length())).filter(Mount::nfs).isPresent();
+    }
+
+    /** What Java writes a file's name to the system in, which is no UTF-8 where JClaw starts with no locale. */
+    private static final Charset FILE_NAMES = Charset.forName(System.getProperty("sun.jnu.encoding", "UTF-8"));
 
     /** Under the 128 KiB Linux allows one argument, with room for a line of two longest paths, each byte four characters. */
     private static final int TABLE_CHARS = 1 << 16;
@@ -309,7 +346,11 @@ public final class LockedMountCheck {
     }
 
     /** A line of a mountinfo, its paths as written there. */
-    private record Mount(String id, String parent, String device, String root, String at) {
+    private record Mount(String id, String parent, String device, String root, String at, boolean nfs) {
+        private String line() {
+            return at + " " + device + " " + root;
+        }
+
         private boolean ontoItself() {
             return id.equals(parent);
         }
@@ -336,7 +377,7 @@ public final class LockedMountCheck {
      * The mounts in {@code bwrapArgv}, each at its real path, by which the table names it, but for one of {@code locked},
      * the lock's paths: those are real already, and one a link leads away from by now must still be missed where it was.
      */
-    private static List<Asked> asked(List<String> bwrapArgv, Set<String> locked, List<String> runtimeMounts) {
+    private static List<Asked> asked(List<String> bwrapArgv, Map<String, Path> locked, List<String> runtimeMounts) {
         var out = new ArrayList<Asked>();
         for (int i = 1; i < bwrapArgv.size(); i++) {
             var flag = bwrapArgv.get(i);
@@ -351,11 +392,13 @@ public final class LockedMountCheck {
             var bind = flag.contains("bind");
             var path = bwrapArgv.get(bind ? i + 2 : i + 1);
             var ofItself = bind && path.equals(bwrapArgv.get(i + 1));
-            var real = locked.contains(path) ? path : SandboxHiddenRoots.canonical(path).toString();
+            var ofLock = locked.get(path);
+            var real = ofLock != null ? ofLock : SandboxHiddenRoots.canonical(path);
             // A link on the PATH bound over itself below an emptied runtime folder, as fnm's is, stands there by its name.
             // Any other bind was asked for at its real path, so a link there by now was swapped in.
-            var other = !ofItself || kind == 'r' && !path.equals(real) && runtimeMounts.contains(path);
-            out.add(new Asked(out.size() + 1, ofItself ? path : real, kind, other, flag.equals("--remount-ro")));
+            var other = !ofItself || kind == 'r' && !path.equals(real.toString()) && runtimeMounts.contains(path);
+            out.add(new Asked(out.size() + 1, ofItself ? path : real.toString(), real, kind, other, flag.endsWith("-try"),
+                    flag.equals("--remount-ro")));
         }
         return out;
     }
@@ -368,18 +411,24 @@ public final class LockedMountCheck {
     }
 
     /**
-     * What tells {@code path} from what another program puts there, or a word nothing answers to where it is gone, a link
-     * or reached through one. The lock's paths are canonical, so a link means a swap: the link's own inode, which
+     * What tells the path of {@code mount} from what another program puts there, or a word nothing answers to where it is
+     * gone, a link or reached through one. The path is canonical, so a link means a swap: the link's own inode, which
      * {@code stat} in the sandbox read again, had the check pass in 5 of 8000 starts with the folder it leads to bound
      * writable, and so did a parent swapped for one while its folder's inode is read (forced, not raced; dev image).
      */
-    private static String identity(Path path) {
+    private static String identity(Asked mount, boolean ofLock) {
+        var path = mount.real();
+        if (!path.toString().equals(mount.path())) return "gone";
         try {
             var found = Files.readAttributes(path, "unix:dev,ino,fileKey,isSymbolicLink", LinkOption.NOFOLLOW_LINKS);
             return !Boolean.TRUE.equals(found.get("isSymbolicLink"))
                     && Objects.equals(found.get("fileKey"), keyThroughNoLink(path))
                     ? asStatPrints((long) Objects.requireNonNull(found.get("dev")), (long) Objects.requireNonNull(found.get("ino")))
                     : "gone";
+        } catch (ProgramLockException e) {
+            if (ofLock) throw e;
+            throw new SandboxUnavailableException(("the sandbox cannot tell what is in a folder on the way to %s, on NFS: JClaw"
+                    + " may not list it. Make it readable to JClaw's user (chmod u+r)").formatted(path));
         } catch (IOException | UnsupportedOperationException _) {
             return "gone";
         }

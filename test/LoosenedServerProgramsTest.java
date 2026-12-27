@@ -3150,21 +3150,22 @@ class LoosenedServerProgramsTest extends UnitTest {
      * otherwise hide. A path in a built-in skill, read-only already, is left as it is.
      */
     @Test
-    void aCustomAgentsPinsFollowItsWorkspaceBoundBackAndItsSkillsFolderGoesFirst() {
-        var agent = Path.of("/srv/jclaw/workspace/a");
+    void aCustomAgentsPinsFollowItsWorkspaceBoundBackAndItsSkillsFolderGoesFirst() throws IOException {
+        var agent = root.resolve("workspace/a");
         var skills = agent.resolve("skills").toString();
-        var builtIn = HarnessSandbox.builtInSkillFolders(agent.toFile());
+        var builtIn = withBuiltInSkills(agent);
         var lock = new ProgramLock(List.of(present(agent.resolve("skills/mine/server.js")),
                 present(agent.resolve("skills/jclaw-api/tool.js"))),
-                List.of(Path.of("/srv/jclaw/workspace"), agent, agent.resolve("skills"), agent.resolve("skills/mine"),
+                List.of(agent.getParent(), agent, agent.resolve("skills"), agent.resolve("skills/mine"),
                         agent.resolve("skills/jclaw-api/x")), true);
 
-        var argv = HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn,
-                "/h/op", List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/workspace")), false, false, List.of(),
-                HarnessSandbox.LinuxPids.SHARED, lock), agent.toFile());
+        var argv = HarnessSandbox.customAgentLinuxArgv(List.of("true"), agent.toFile(), List.of(), "/h/op",
+                new HarnessSandbox.LinuxLimits(List.of(Path.of("/srv/jclaw/data"), agent.getParent()), false, false,
+                        List.of(), HarnessSandbox.LinuxPids.SHARED, lock));
 
-        var expected = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
-                "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/workspace",
+        var expected = new ArrayList<>(List.of("bwrap", "--unshare-user", "--ro-bind", "/", "/", "--dev", "/dev",
+                "--tmpfs", "/tmp", "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data",
+                "--tmpfs", agent.getParent().toString(),
                 "--bind", agent.toString(), agent.toString(),
                 "--bind-try", skills, skills,
                 "--bind", skills, skills,
@@ -3174,17 +3175,24 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals(expected, mounts(argv));
     }
 
+    /** The folders of the built-in skills in {@code agent}, made there. */
+    private static List<String> withBuiltInSkills(Path agent) throws IOException {
+        var folders = HarnessSandbox.builtInSkillFolders(agent.toFile());
+        for (var folder : folders) Files.createDirectories(Path.of(folder));
+        return folders;
+    }
+
     /**
      * A confined run's sealed folders are bound read-only right after its workspace's bind, the workspace itself among
      * them, each with the folders in it bound back writable; and a custom agent's {@code skills/}, sealed, is bound onto
      * itself ahead of the seal, which that bind would otherwise undo.
      */
     @Test
-    void aConfinedRunsSealedFoldersAreBoundReadOnlyAfterItsWorkspacesBind() {
-        var agent = Path.of("/srv/jclaw/workspace/a");
+    void aConfinedRunsSealedFoldersAreBoundReadOnlyAfterItsWorkspacesBind() throws IOException {
+        var agent = root.resolve("workspace/a");
         var skills = agent.resolve("skills");
-        var builtIn = HarnessSandbox.builtInSkillFolders(agent.toFile());
-        var hidden = List.of(Path.of("/srv/jclaw/data"), Path.of("/srv/jclaw/workspace"));
+        var builtIn = withBuiltInSkills(agent);
+        var hidden = List.of(Path.of("/srv/jclaw/data"), agent.getParent());
         var sealedSkills = new SealedFolder(skills, List.of(skills.resolve("mine")));
         var lock = new ProgramLock(List.of(new LockedPath(agent.resolve("run"), Shape.LINK), absent(skills.resolve("x"))),
                 List.of(agent.getParent(), agent, skills),
@@ -3192,7 +3200,7 @@ class LoosenedServerProgramsTest extends UnitTest {
 
         var a = agent.toString();
         var expected = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
-                "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", "/srv/jclaw/workspace",
+                "--proc", "/proc", "--tmpfs", "/h/op", "--tmpfs", "/srv/jclaw/data", "--tmpfs", agent.getParent().toString(),
                 "--bind", a, a,
                 "--ro-bind", a, a, "--bind", a + "/.exec", a + "/.exec", "--bind", a + "/skills", a + "/skills",
                 "--ro-bind", a + "/skills", a + "/skills", "--bind", a + "/skills/mine", a + "/skills/mine"));
@@ -3201,8 +3209,8 @@ class LoosenedServerProgramsTest extends UnitTest {
                 false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, lock)));
 
         var onlySkills = new ProgramLock(lock.locked(), lock.pinned(), List.of(sealedSkills), true);
-        var argv = HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(List.of("true"), agent.toFile(), builtIn,
-                "/h/op", hidden, false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, onlySkills), agent.toFile());
+        var argv = HarnessSandbox.customAgentLinuxArgv(List.of("true"), agent.toFile(), List.of(), "/h/op",
+                new HarnessSandbox.LinuxLimits(hidden, false, false, List.of(), HarnessSandbox.LinuxPids.SHARED, onlySkills));
         assertEquals(List.of("--bind", a, a, "--bind-try", a + "/skills", a + "/skills",
                         "--ro-bind", a + "/skills", a + "/skills", "--bind", a + "/skills/mine", a + "/skills/mine"),
                 argv.subList(argv.indexOf(a) - 1, argv.indexOf("--ro-bind-try")));

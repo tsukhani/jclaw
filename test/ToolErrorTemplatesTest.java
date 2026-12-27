@@ -152,7 +152,7 @@ class ToolErrorTemplatesTest extends UnitTest {
     void aCommandWhoseSandboxWasDisturbedSaysToSendItAgain() {
         assertEquals(new ErrorTemplate("shell_sandbox_disturbed",
                 "`ls` did not run: while its sandbox started, another program moved or replaced a file or folder the sandbox"
-                        + " protects.",
+                        + " protects, or a file system was mounted.",
                 "Nothing is wrong with the command. A command that is still running, such as one started in the background,"
                         + " may be changing files there.",
                 "Send the same command again. If it keeps failing the same way, tell the operator."),

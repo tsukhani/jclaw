@@ -1,6 +1,8 @@
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import play.test.UnitTest;
 import tools.HarnessSandbox;
 import tools.HarnessSandbox.LockedPath;
@@ -63,8 +65,8 @@ class LockedMountCheckTest extends UnitTest {
     // ===== what it is asked to find =====
 
     /**
-     * Each mount asked of bwrap in its order, by kind, the lock's in capitals: those bound onto themselves first, each
-     * with the device and inode that stand there. A folder the lock has bwrap make holds nothing to compare, and one
+     * Each mount asked of bwrap in its order, by kind: the lock's that are bound onto themselves first, each with the
+     * device and inode that stand there. A folder the lock has bwrap make holds nothing to compare, and one
      * already gone answers to no inode, so the command does not start.
      */
     @Test
@@ -88,7 +90,7 @@ class LockedMountCheckTest extends UnitTest {
         assertEquals(List.of("jclaw", "/usr/bin/awk", LockedMountCheck.MOUNTS, String.valueOf(ahead.size() - 4),
                 LockedMountCheck.REFUSAL, "/proc/self/mountinfo", "/usr/bin/stat"), ahead.subList(3, 10));
         assertEquals(String.join(" ", id(pinned), "gone", id(inside.getParent()), id(inside), id(program)), ids(ahead));
-        assertEquals("3W 4W 5R 6W 9R 1w 2h 7r 8o 10h 11R!", words(ahead));
+        assertEquals("3w 4w 5r 6w 9r 1w 2h 7r? 8o 10h 11r!", words(ahead));
         assertEquals(List.of(s(pinned), s(gone), s(inside.getParent()), s(inside), s(program), "/", "/run", "/srv", "/proc",
                 s(made), s(made)), paths(ahead));
     }
@@ -148,6 +150,87 @@ class LockedMountCheckTest extends UnitTest {
     }
 
     /**
+     * NFS does not say which of its folders a mount shows, so what each path on it is bound to goes by its inode too, as a
+     * lock's does. A path emptied later is not asked for, nor one of another file system, below it or beside it.
+     */
+    @Test
+    void aPathOnNfsBoundOntoItselfIsLookedForByItsInode() throws IOException {
+        // A JVM started with no locale makes no file of a name outside ASCII.
+        var name = "UTF-8".equals(System.getProperty("sun.jnu.encoding")) ? "nfs \u00e9\\x" : "nfs \\x";
+        var export = Files.createDirectories(root.resolve(name));
+        var ws = Files.createDirectories(export.resolve("ws"));
+        var emptied = Files.createDirectories(export.resolve("emptied"));
+        var local = Files.createDirectories(export.resolve("local/state"));
+        var beside = Files.createDirectories(root.resolve(name + "2"));
+        var gone = export.resolve("gone");
+        var swapped = Files.createSymbolicLink(export.resolve("swapped"), ws);
+        var at = asTheTableWrites(export);
+        var host = """
+                29 1 8:1 / / rw - ext4 /dev/sda1 rw
+                30 29 0:44 / EXPORT rw,relatime shared:7 - TYPE server:/x rw
+                31 30 8:1 /local EXPORT/local rw - ext4 /dev/sda1 rw
+                """.replace("EXPORT", at);
+        var mounts = new ArrayList<>(List.of("bwrap", "--ro-bind", "/", "/"));
+        for (var p : List.of(ws, emptied, local, beside)) mounts.addAll(List.of("--bind", s(p), s(p)));
+        mounts.addAll(List.of("--ro-bind-try", s(gone), s(gone), "--ro-bind", "/dev/null", s(ws.resolve("x")), "--tmpfs", s(emptied),
+                "--bind", s(swapped), s(swapped)));
+
+        for (var type : List.of("nfs", "nfs4")) {
+            var ahead = LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", type));
+            assertEquals(id(ws) + " gone gone", ids(ahead), type);
+            assertEquals("2w 6r? 9w 1r 3w 4w 5w 7r! 8h", words(ahead));
+        }
+        assertEquals("", ids(LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", "ext4"))));
+    }
+
+    /**
+     * On NFS a path of no lock's below a folder of the user's own that it may pass through and not list refuses the command
+     * and names the path; on another file system no inode is read, and nothing is refused.
+     */
+    @Test
+    void aPathOnNfsBelowAFolderThatCannotBeListedIsNamed() throws IOException {
+        var dark = root.resolve("dark");
+        var ws = Files.createDirectories(dark.resolve("ws"));
+        var mounts = List.of("bwrap", "--ro-bind", "/", "/", "--bind", s(ws), s(ws));
+        var host = "29 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 29 0:44 / " + asTheTableWrites(root) + " rw - TYPE server:/x rw\n";
+        Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("-wx------"));
+        try {
+            assumeFalse(Files.isReadable(dark), "a process that reads any folder, as root does, lists this one");
+            var refusal = assertThrows(SandboxUnavailableException.class,
+                    () -> LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", "nfs4")));
+            assertEquals("the sandbox cannot tell what is in a folder on the way to " + ws + ", on NFS: JClaw may not list it."
+                    + " Make it readable to JClaw's user (chmod u+r)", refusal.getMessage());
+            assertEquals("", ids(LockedMountCheck.ahead(mounts, ProgramLock.NONE, List.of(), host.replace("TYPE", "ext4"))));
+        } finally {
+            Files.setPosixFilePermissions(dark, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    /** {@code path} with its bytes as characters, and those a mount table escapes as octal digits. */
+    private static String asTheTableWrites(Path path) {
+        return new String(s(path).getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1).replace("\\", "\\134")
+                .replace(" ", "\\040");
+    }
+
+    /** On NFS a mount of a folder other than the one the path held is refused, and one left out for want of any is not. */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aPathOnNfsThatShowsAnotherFolderFails() throws Exception {
+        var ws = Files.createDirectories(root.resolve("ws"));
+        var gone = s(root.resolve("gone"));
+        var table = "90 40 8:1 / / ro - ext4 /dev/sda1 rw\n91 90 0:44 / " + s(ws) + " rw - nfs4 server:/x rw\n";
+        var host = List.of("/ 8:1 /", s(root) + " 0:44 /");
+        assertEquals(STARTED, verdict(table, "2w 3r? 1r", List.of(s(ws), gone, "/"), host, id(ws) + " gone"));
+        assertEquals(REFUSED, verdict(table, "2w 3r? 1r", List.of(s(ws), gone, "/"), host, id(root) + " gone"));
+        Files.createDirectory(root.resolve("gone"));
+        assertEquals(REFUSED, verdict(table + "92 90 0:44 / " + gone + " ro - nfs4 server:/x rw\n", "2w 3r? 1r",
+                List.of(s(ws), gone, "/"), host, id(ws) + " gone"), "one made since the arguments were built");
+        var asked = id(ws);
+        Files.delete(ws);
+        assertEquals(REFUSED, verdict(table, "2w 1r", List.of(s(ws), "/"), host, asked), "one moved away since the table was read");
+    }
+
+    /**
      * A path of the lock's is looked for by the name it was read at, even where a folder above it is a link by now: the
      * check would otherwise look for the stand-in where the link leads, and not miss the one at the lock's own path. Any
      * other path goes by its real one, where the table has it.
@@ -162,7 +245,7 @@ class LockedMountCheckTest extends UnitTest {
         var ahead = LockedMountCheck.ahead(List.of("bwrap", "--dev-bind", "/", "/", "--ro-bind", "/dev/null", s(locked),
                 "--ro-bind", "/dev/null", s(swapped.resolve("cookie"))), lock, List.of());
 
-        assertEquals("1w 2R! 3r!", words(ahead));
+        assertEquals("1w 2r! 3r!", words(ahead));
         assertEquals(List.of("/", s(locked), s(root.resolve("real/cookie"))), paths(ahead));
     }
 
@@ -180,8 +263,8 @@ class LockedMountCheckTest extends UnitTest {
                 "--bind", s(link), s(link), "--bind", s(pinned), s(pinned));
 
         var ahead = LockedMountCheck.ahead(mounts, lock, List.of("--ro-bind-try", s(link), s(link)));
-        assertEquals("4W 1r 2r! 3w", words(ahead));
-        assertEquals("4W 1r 2r 3w", words(LockedMountCheck.ahead(mounts, lock, List.of())));
+        assertEquals("4w 1r 2r!? 3w", words(ahead));
+        assertEquals("4w 1r 2r? 3w", words(LockedMountCheck.ahead(mounts, lock, List.of())));
         assertEquals(List.of(s(pinned), "/", s(link), s(link)), paths(ahead));
     }
 
@@ -194,7 +277,7 @@ class LockedMountCheckTest extends UnitTest {
         var lock = new ProgramLock(List.of(), List.of(Path.of("/run/user/7/x"), Path.of("/srv/a")), false);
         var ahead = LockedMountCheck.ahead(List.of("bwrap", "--dev-bind", "/", "/", "--bind", "/run/user/7/x",
                 "/run/user/7/x", "--bind", "/srv/a", "/srv/a", "--tmpfs", "/run/user"), lock, List.of());
-        assertEquals("3W 1w 2w 4h", words(ahead));
+        assertEquals("3w 1w 2w 4h", words(ahead));
         assertEquals("gone", ids(ahead), "the one folder looked for, which is not there");
     }
 
@@ -213,7 +296,7 @@ class LockedMountCheckTest extends UnitTest {
                 "--dev-bind-try", s(twice), s(twice), "--ro-bind", s(cookie), s(cookie),
                 "--ro-bind", "/dev/null", s(cookie)), lock, List.of());
 
-        assertEquals("2W 3W 1w 4R 5R!", words(ahead));
+        assertEquals("2w 3w? 1w 4r 5r!", words(ahead));
         assertEquals(id(twice) + " " + id(twice), ids(ahead));
         assertEquals(List.of(s(twice), s(twice), "/", s(cookie), s(cookie)), paths(ahead));
     }
@@ -290,7 +373,7 @@ class LockedMountCheckTest extends UnitTest {
     // ===== what a mount table says =====
 
     /** The fence's shape: JClaw's folder read-only, the workspaces in it writable, and a folder pinned there. */
-    private static final String WORDS = "1w 2r 3w 4W 5h";
+    private static final String WORDS = "1w 2r 3w 4w 5h";
     private static final List<String> PATHS = List.of("/", "/srv/jclaw", "/srv/jclaw/workspace",
             "/srv/jclaw/workspace/tools", "/srv/jclaw/data");
     private static final String FENCE = """
@@ -329,12 +412,13 @@ class LockedMountCheckTest extends UnitTest {
                 """;
         var inside = "95 91 8:1 APP/conf APP/conf rw,nosuid - ext4 /dev/sda1 rw\n";
         var escaped = app.replace(" ", "\\040");
+        var host = List.of("/ 8:1 /", escaped + "/conf 8:1 " + escaped + "/conf");
 
-        assertEquals(STARTED, verdict(table.replace("APP", escaped), "1w 2r", paths));
-        assertEquals(REFUSED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths));
-        assertEquals(REFUSED, verdict(table.replace("APP ro", "APP rw").replace("APP", escaped), "1w 2r", paths));
+        assertEquals(STARTED, verdict(table.replace("APP", escaped), "1w 2r", paths, host));
+        assertEquals(REFUSED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths, host));
+        assertEquals(REFUSED, verdict(table.replace("APP ro", "APP rw").replace("APP", escaped), "1w 2r", paths, host));
         Files.delete(root.resolve("it's an app/conf"));
-        assertEquals(STARTED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths), "nothing to reach there");
+        assertEquals(STARTED, verdict((table + inside).replace("APP", escaped), "1w 2r", paths, host), "nothing to reach there");
     }
 
     /** Anything over an empty folder that hides one of JClaw's, or in it, shows what a command may not read. */
@@ -346,6 +430,59 @@ class LockedMountCheckTest extends UnitTest {
                 verdict(FENCE + "95 94 8:1 /srv/jclaw/data/db /srv/jclaw/data/db ro,nosuid - ext4 /dev/sda1 rw\n", WORDS, PATHS));
         assertEquals(REFUSED, verdict(FENCE, WORDS, PATHS, List.of("/ 8:1 /", "/srv/jclaw/data 0:50 /")),
                 "nor is the host's own folder an empty one for being held in memory too");
+    }
+
+    /**
+     * A read-only bind of a folder above an emptied one, over itself, shows that one again: it leads where the host's path
+     * does and is read-only as it was asked to be, so only the empty folder it covers tells, on a host that has a mount of
+     * its own at that folder too.
+     */
+    @Test
+    void aReadOnlyBindOverAFolderThatHidesOneFails() throws Exception {
+        var paths = List.of("/", "/home/op", "/nonexistent-jf1491/skills/x");
+        var table = """
+                90 40 8:1 / / ro - ext4 /dev/sda1 rw
+                91 90 0:50 / /home/op rw - tmpfs tmpfs rw
+                """;
+        var over = "92 90 8:1 /home /home ro - ext4 /dev/sda1 rw\n";
+        assertEquals(STARTED, verdict(table, "1r 2h 3r?", paths));
+        assertEquals(REFUSED, verdict(table + over, "1r 2h 3r?", paths));
+        assertEquals(REFUSED, verdict(table + over, "1r 2h 3r?", paths, List.of("/ 8:1 /", "/home 8:1 /home")));
+    }
+
+    /** One neither asked for nor the host's own, though it leads where the host's path does: a bind that landed there. */
+    @Test
+    void aMountNobodyAskedForFails() throws Exception {
+        var landed = FENCE + "95 92 8:1 /srv/jclaw/workspace/other /srv/jclaw/workspace/other rw - ext4 /dev/sda1 rw\n";
+        assertEquals(REFUSED, verdict(landed, WORDS, PATHS));
+        assertEquals(STARTED, verdict(landed, WORDS, PATHS,
+                List.of("/ 8:1 /", "/srv/jclaw/workspace/other 8:1 /srv/jclaw/workspace/other")), "a mount of the host's own");
+    }
+
+    /** bwrap leaves an optional mount out where nothing stands at its path, so one missing where something does went elsewhere. */
+    @Test
+    void anOptionalMountMayBeMissingOnlyWhereNothingStandsAtItsPath() throws Exception {
+        var there = s(Files.createDirectories(root.resolve("it's $there")));
+        var missing = s(root.resolve("mis sing"));
+        var table = "90 40 8:1 / / rw - ext4 /dev/sda1 rw\n";
+
+        assertEquals(STARTED, verdict(table, "1w 2r? 3w?", List.of("/", missing, s(root.resolve("nor this")))));
+        assertEquals(REFUSED, verdict(table, "1w 2r", List.of("/", missing)), "one bwrap was to make in any case");
+        assertEquals(REFUSED, verdict(table, "1w 2r? 3r?", List.of("/", missing, there)));
+        assertEquals(REFUSED, verdict(table, "1w 2r? 3r?", List.of("/", there, missing)));
+    }
+
+    /** What a later mount asked for above it covers is out of the command's reach; what an earlier one lies above is not. */
+    @Test
+    void aMountOneAskedForLaterCoversNeedNotStand() throws Exception {
+        var table = "90 40 8:1 / / rw - ext4 /dev/sda1 rw\n91 90 0:50 / /run/user rw - tmpfs tmpfs rw\n";
+        assertEquals(STARTED, verdict(table, "1w 2w 3h", List.of("/", "/run/user/7/x", "/run/user")));
+        assertEquals(REFUSED, verdict(table, "1w 2h 3w", List.of("/", "/run/user", "/run/user/7/x")));
+    }
+
+    @Test
+    void aTableWithNothingAtTheRootFails() throws Exception {
+        assertEquals(REFUSED, verdict("", "1w", List.of("/")));
     }
 
     /**
@@ -373,9 +510,11 @@ class LockedMountCheckTest extends UnitTest {
         var host = List.of("/ 8:1 /", "/srv/jclaw 0:31 /@jclaw", "/home 0:44 /");
         var subvolume = FENCE.replace("8:1 /srv/jclaw", "0:31 /@jclaw");
         var table = subvolume + "96 90 0:44 / /home rw - nfs4 server:/export rw\n97 96 0:44 / /home/op/x rw - nfs4 server:/export rw\n";
-        assertEquals(STARTED, verdict(table, WORDS, PATHS, host));
-        assertEquals(REFUSED, verdict(table.replace("97 96 0:44", "97 96 8:1"), WORDS, PATHS, host));
-        assertEquals(REFUSED, verdict(table.replaceFirst("/@jclaw/workspace/tools", "/@other/workspace/tools"), WORDS, PATHS, host));
+        var words = WORDS + " 6w";
+        var paths = Stream.concat(PATHS.stream(), Stream.of("/home/op/x")).toList();
+        assertEquals(STARTED, verdict(table, words, paths, host));
+        assertEquals(REFUSED, verdict(table.replace("97 96 0:44", "97 96 8:1"), words, paths, host));
+        assertEquals(REFUSED, verdict(table.replaceFirst("/@jclaw/workspace/tools", "/@other/workspace/tools"), words, paths, host));
     }
 
     /** A file's stand-in, which JClaw puts at a path itself, and a device of the host's in the sandbox's own folder. */
@@ -389,8 +528,8 @@ class LockedMountCheckTest extends UnitTest {
                 93 90 0:5 /null /home/op/.npmrc ro - devtmpfs dev rw
                 """;
         var host = List.of("/ 8:1 /", "/dev 0:5 /");
-        assertEquals(STARTED, verdict(table, "1w 2o 3R!", paths, host));
-        assertEquals(REFUSED, verdict(table, "1w 2o 3R", paths, host));
+        assertEquals(STARTED, verdict(table, "1w 2o 3r!", paths, host));
+        assertEquals(REFUSED, verdict(table, "1w 2o 3r", paths, host));
     }
 
     private static final String OWN_WORDS = "1w 2o 3o";
@@ -538,7 +677,7 @@ class LockedMountCheckTest extends UnitTest {
     /** A mount may be bound writable inside a sealed folder and read-only again inside that, the last one asked for deciding. */
     @Test
     void theLastMountAskedForAtOrAboveAPathDecides() throws Exception {
-        var words = "1r 2w 3R 4W 5R";
+        var words = "1r 2w 3r 4w 5r";
         var paths = List.of("/", "/w", "/w/links", "/w/links/a", "/w/links/a/server");
         var table = """
                 90 40 8:1 / / ro,nosuid - ext4 /dev/sda1 rw
@@ -565,10 +704,15 @@ class LockedMountCheckTest extends UnitTest {
      * character of both a byte, in this host's own shell and awk.
      */
     private String verdict(String table, String words, List<String> paths, List<String> host) throws Exception {
+        return verdict(table, words, paths, host, "");
+    }
+
+    /** {@link #verdict(String, String, List, List)} where the first paths are to answer to the inodes {@code ids}. */
+    private String verdict(String table, String words, List<String> paths, List<String> host, String ids) throws Exception {
         var mountinfo = Files.writeString(root.resolve("mountinfo"), table, StandardCharsets.ISO_8859_1);
         var tables = LockedMountCheck.tables(host);
         var argv = new ArrayList<>(LockedMountCheck.ahead(List.of("bwrap"), ProgramLock.NONE, List.of()).subList(0, 6));
-        argv.addAll(List.of("", LockedMountCheck.REFUSAL, s(mountinfo), "", "", words, String.valueOf(tables.size())));
+        argv.addAll(List.of("", LockedMountCheck.REFUSAL, s(mountinfo), "/usr/bin/stat", ids, words, String.valueOf(tables.size())));
         argv.addAll(tables);
         argv.addAll(paths);
         argv.set(6, String.valueOf(argv.size() - 4));
@@ -662,9 +806,8 @@ class LockedMountCheckTest extends UnitTest {
         var closed = Files.createDirectories(kept.resolve("closed"));
         var mount = Files.createDirectories(closed.resolve("mount"));
         var pinned = Files.createDirectories(root.resolve("ws/pinned"));
-        var asked = mounts("--ro-bind", kept, pinned);
-        var bound = new ArrayList<>(asked);
-        bound.addAll(List.of("--bind", s(mount), s(mount)));
+        var asked = with(mounts("--ro-bind", kept, pinned), List.of("--ro-bind", s(mount), s(mount)));
+        var bound = with(mounts("--ro-bind", kept, pinned), List.of("--bind", s(mount), s(mount)));
 
         assertEquals(REFUSED, start(bound, asked, pinned));
 

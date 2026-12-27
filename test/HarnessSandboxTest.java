@@ -205,6 +205,7 @@ class HarnessSandboxTest extends UnitTest {
         Assumptions.assumeTrue(a.available() && a.mechanism().equals("bwrap"),
                 "no working bwrap here: " + a);
         ShellSandboxDefaults.reset();
+        for (var builtIn : HarnessSandbox.builtInSkillFolders(session.toFile())) Files.createDirectories(Path.of(builtIn));
         try {
             var argv = List.of("/bin/sh", "-c", "true");
             var root = session.toFile();
@@ -517,23 +518,61 @@ class HarnessSandboxTest extends UnitTest {
      * skills/ bound onto itself just before them, so the run can neither write them nor move skills/ aside.
      */
     @Test
-    void linuxCustomAgentArgvBindsTheBuiltInSkillsReadOnlyAfterItsWorkspace() {
-        var writeRoot = new File("/app/workspace/agent-x");
-        var hidden = HarnessSandbox.customAgentHiddenRoots(List.of(Path.of("/app/data")), Path.of("/app/workspace"),
-                Path.of("/app/skills"));
-        var builtIns = HarnessSandbox.builtInSkillFolders(writeRoot);
-        assertEquals(List.of("/app/workspace/agent-x/skills/skill-creator", "/app/workspace/agent-x/skills/jclaw-api",
-                "/app/workspace/agent-x/skills/task-creator"), builtIns);
-        assertEquals(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-pid", "--new-session",
-                        "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/root",
-                        "--tmpfs", "/app/data", "--tmpfs", "/app/workspace", "--tmpfs", "/app/skills",
-                        "--bind", "/app/workspace/agent-x", "/app/workspace/agent-x",
-                        "--bind-try", "/app/workspace/agent-x/skills", "/app/workspace/agent-x/skills",
-                        "--ro-bind-try", builtIns.get(0), builtIns.get(0), "--ro-bind-try", builtIns.get(1), builtIns.get(1),
-                        "--ro-bind-try", builtIns.get(2), builtIns.get(2), "/bin/sh", "-c", "true"),
-                MountCheckFixture.withoutCheck(HarnessSandbox.pinSkillsFolder(HarnessSandbox.linuxArgv(
-                        List.of("/bin/sh", "-c", "true"), writeRoot, builtIns, "/root", hidden, false, true, List.of(),
-                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC), writeRoot)));
+    void linuxCustomAgentArgvBindsTheBuiltInSkillsReadOnlyAfterItsWorkspace() throws Exception {
+        var skills = SandboxHiddenRoots.canonical(session).resolve("skills");
+        for (var name : BuiltInSkills.NAMES) Files.createDirectories(skills.resolve(name));
+
+        assertEquals(List.of(skills + "/skill-creator", skills + "/jclaw-api", skills + "/task-creator"),
+                HarnessSandbox.builtInSkillFolders(session.toFile()));
+        assertEquals(customAgentArgvWith("--bind-try", skills.toString(), skills.toString(),
+                "--ro-bind-try", skills + "/skill-creator", skills + "/skill-creator",
+                "--ro-bind-try", skills + "/jclaw-api", skills + "/jclaw-api",
+                "--ro-bind-try", skills + "/task-creator", skills + "/task-creator"), customAgentArgv());
+    }
+
+    /** A built-in skill that is no folder of the workspace, or leads out of it, gets no bind; without any, nor has skills/. */
+    @Test
+    void linuxCustomAgentArgvBindsOnlyTheBuiltInSkillsThatAreFoldersOfItsWorkspace() throws Exception {
+        assertEquals(customAgentArgvWith(), customAgentArgv(), "no skills/");
+
+        var skills = Files.createDirectories(SandboxHiddenRoots.canonical(session).resolve("skills"));
+        var above = skills.getParent().getParent();
+        Files.createSymbolicLink(skills.resolve("skill-creator"), skills.relativize(above));
+        Files.createSymbolicLink(skills.resolve("jclaw-api"), Path.of("not-there"));
+        Files.writeString(skills.resolve("task-creator"), "a file");
+        assertEquals(customAgentArgvWith(), customAgentArgv(), "links and a file");
+
+        Files.delete(skills.resolve("task-creator"));
+        Files.createDirectory(skills.resolve("task-creator"));
+        assertEquals(customAgentArgvWith("--bind-try", skills.toString(), skills.toString(),
+                "--ro-bind-try", skills + "/task-creator", skills + "/task-creator"), customAgentArgv(), "one real folder");
+
+        Files.delete(skills.resolve("jclaw-api"));
+        Files.createSymbolicLink(skills.resolve("jclaw-api"), Path.of(".."));
+        var moved = Files.move(skills, skills.resolveSibling("moved")).resolve("task-creator").toString();
+        Files.createSymbolicLink(skills, Path.of("moved"));
+        assertEquals(customAgentArgvWith("--ro-bind-try", moved, moved), customAgentArgv(),
+                "skills/ a link in the workspace, and a built-in's name one to the workspace itself");
+    }
+
+    private List<String> customAgentArgv() {
+        var hidden = HarnessSandbox.customAgentHiddenRoots(List.of(Path.of("/app/data")),
+                SandboxHiddenRoots.canonical(session).getParent(), Path.of("/app/skills"));
+        return MountCheckFixture.withoutCheck(HarnessSandbox.customAgentLinuxArgv(List.of("/bin/sh", "-c", "true"),
+                session.toFile(), List.of(), "/root", new HarnessSandbox.LinuxLimits(hidden, false, true, List.of(),
+                        HarnessSandbox.LinuxPids.OWN_UNDER_OUTER_PROC, HarnessSandbox.ProgramLock.NONE)));
+    }
+
+    /** That argv with {@code binds} after the workspace's. */
+    private List<String> customAgentArgvWith(String... binds) {
+        var workspace = SandboxHiddenRoots.canonical(session);
+        var out = new ArrayList<>(List.of("bwrap", "--unshare-user", "--cap-drop", "ALL", "--unshare-pid", "--new-session",
+                "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/root",
+                "--tmpfs", "/app/data", "--tmpfs", workspace.getParent().toString(), "--tmpfs", "/app/skills",
+                "--bind", workspace.toString(), workspace.toString()));
+        out.addAll(List.of(binds));
+        out.addAll(List.of("/bin/sh", "-c", "true"));
+        return out;
     }
 
     /** JF-392: a custom agent's wrap denies every built-in skill folder after it reopens its own workspace. */

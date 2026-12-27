@@ -64,6 +64,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -527,6 +528,10 @@ public final class HarnessSandbox {
         OWN_UNDER_OUTER_PROC
     }
 
+    /** What a custom agent's Linux run is kept from: the folders it sees empty, the network, and what a lock holds. */
+    public record LinuxLimits(List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime, LinuxPids pids,
+                              ProgramLock programs) {}
+
     /** JCLAW-709: how broadly the OS sandbox applies, from {@link #ACP_SANDBOX_KEY}. */
     public enum Scope {
         /** Never confine (shipped default). */
@@ -726,15 +731,13 @@ public final class HarnessSandbox {
         var hidden = customAgentHiddenRoots();
         var root = followedWorkspace(writeRoot);
         if (ready.mechanism().equals(BWRAP)) {
-            var readOnly = new ArrayList<>(extraReads);
-            readOnly.addAll(builtInSkillFolders(root.real()));
-            var allowances = Allowances.of(readOnly, home).withTrustFolder();
+            var allowances = Allowances.of(extraReads, home).withBuiltInSkills(root.real()).withTrustFolder();
             var present = linuxHiddenRoots(ownSecretFolders(), hidden);
             makeMissingPinnedFolders(confinedLinuxLock(programs, root, allowances, present));
             var inside = withStartVariablesInside(argv, environment, SubprocessEnv.filteredHostEnv());
-            return new ConfinedShell(inOwnUserNamespace(pinSkillsFolder(linuxArgv(inside.argv(), root,
-                    allowances, present, deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT,
-                    linuxOwnRuntimeHere(pathEnv), confinedRunPids(), programs), root.real())), inside.environment());
+            return new ConfinedShell(customAgentLinuxArgv(inside.argv(), root, allowances,
+                    new LinuxLimits(present, deniesNetwork(SHELL_SANDBOX_KEY), RUNS_AS_ROOT, linuxOwnRuntimeHere(pathEnv),
+                            confinedRunPids(), programs)), inside.environment());
         }
         if (home.isBlank()) throw new SandboxUnavailableException("the home folder (user.home) is not set");
         var temp = customAgentTempDir(writeRoot);
@@ -2047,18 +2050,19 @@ public final class HarnessSandbox {
         var reads = allowances.with(fence.readOnly());
         var emptied = new ArrayList<>(fence.hidden());
         emptied.addAll(fence.ownCopies());
-        var out = new ArrayList<>(inOwnUserNamespace(linuxArgv(argv, Allowance.writeRoot(fence.checkout().toFile()),
-                reads, emptied, false, asRoot, ownRuntime, pids, ProgramLock.NONE)));
+        return inOwnUserNamespace(linuxArgv(argv, Allowance.writeRoot(fence.checkout().toFile()), reads, emptied, false,
+                asRoot, ownRuntime, pids, ProgramLock.NONE, mounts -> pinFoldersAboveUnchanged(mounts, fence)));
+    }
+
+    /** {@code bwrapArgv} with each folder above an entry of {@code fence} bound onto itself right after the checkout's bind. */
+    private static List<String> pinFoldersAboveUnchanged(List<String> bwrapArgv, JclawEditFence fence) {
         var checkout = fence.checkout().toString();
-        for (int i = 0; i + 2 < out.size(); i++) {
-            if ("--bind".equals(out.get(i)) && checkout.equals(out.get(i + 1)) && checkout.equals(out.get(i + 2))) {
-                var holders = new ArrayList<String>();
-                for (var dir : fence.aboveUnchanged()) holders.addAll(List.of("--bind-try", dir.toString(), dir.toString()));
-                out.addAll(i + 3, holders);
-                break;
-            }
-        }
-        return List.copyOf(out);
+        var after = Collections.indexOfSubList(bwrapArgv, List.of("--bind", checkout, checkout));
+        if (after < 0) return bwrapArgv;
+        var out = new ArrayList<>(bwrapArgv);
+        out.addAll(after + 3, fence.aboveUnchanged().stream().map(Path::toString)
+                .flatMap(dir -> Stream.of("--bind-try", dir, dir)).toList());
+        return out;
     }
 
     /**
@@ -3861,8 +3865,8 @@ public final class HarnessSandbox {
 
     /**
      * A custom agent's copies of the built-in skills ({@link BuiltInSkills}) under {@code writeRoot}, which its run may
-     * read but not change (JF-392), canonical as Seatbelt and bwrap match them. On Linux each is a read-only bind after
-     * the write root's.
+     * read but not change (JF-392), canonical as Seatbelt and bwrap match them. On Linux each that is there is a read-only
+     * bind after the write root's.
      */
     public static List<String> builtInSkillFolders(File writeRoot) {
         return builtInSkillFolders(SandboxHiddenRoots.canonical(writeRoot.toPath()));
@@ -3875,29 +3879,42 @@ public final class HarnessSandbox {
     }
 
     /**
-     * {@code bwrapArgv} with the write root's {@code skills/} bound onto itself just before the built-in skills'
-     * read-only binds, or before a folder a program lock pins in it ({@link #confinedLinuxLock}) where that comes first,
-     * since a bind of {@code skills/} after it would hide it. The kernel renames or removes no mount point, so the run
-     * cannot move {@code skills/} aside: that carried the read-only binds along and left the built-in names free for a
-     * folder of the run's own the next time (measured in the container image).
+     * A custom agent's bwrap argv, public so a test can pin it on any host: {@link #linuxArgv} around its workspace, in a
+     * user namespace of its own, with {@code extraReads} and each built-in skill that is there bound read-only
+     * ({@link Allowances#withBuiltInSkills}) and {@code skills/} bound onto itself ahead of them.
      */
-    public static List<String> pinSkillsFolder(List<String> bwrapArgv, File writeRoot) {
-        return pinSkillsFolder(bwrapArgv, SandboxHiddenRoots.canonical(writeRoot.toPath()));
+    public static List<String> customAgentLinuxArgv(List<String> argv, File writeRoot, List<String> extraReads, String home,
+                                                    LinuxLimits limits) {
+        var root = Allowance.writeRoot(writeRoot);
+        return customAgentLinuxArgv(argv, root, Allowances.of(extraReads, home).withBuiltInSkills(root.real()), limits);
     }
 
-    /** {@link #pinSkillsFolder(List, File)} in a write root already resolved: this bind is writable. */
+    private static List<String> customAgentLinuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances,
+                                                     LinuxLimits limits) {
+        return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, limits.hidden(), limits.denyNetwork(),
+                limits.asRoot(), limits.ownRuntime(), limits.pids(), limits.programs(),
+                mounts -> pinSkillsFolder(mounts, writeRoot.real())));
+    }
+
+    /**
+     * {@code bwrapArgv} with the write root's {@code skills/} bound onto itself, writable, just before the first built-in
+     * skill's read-only bind, or before a folder a program lock pins in it ({@link #confinedLinuxLock}) where that comes
+     * first, since a bind of {@code skills/} after it would hide it. The kernel renames or removes no mount point, so the
+     * run cannot move {@code skills/} aside: that carried the read-only binds along and left the built-in names free for a
+     * folder of the run's own the next time (measured in the container image). With nothing bound in it, it is not pinned.
+     */
     private static List<String> pinSkillsFolder(List<String> bwrapArgv, Path root) {
         var skills = root.resolve("skills").toString();
-        var first = builtInSkillFolders(root).getFirst();
+        var builtIns = builtInSkillFolders(root);
         for (int i = 0; i + 1 < bwrapArgv.size(); i++) {
             var flag = bwrapArgv.get(i);
             var path = bwrapArgv.get(i + 1);
-            if (("--ro-bind-try".equals(flag) && first.equals(path))
+            if (("--ro-bind-try".equals(flag) && builtIns.contains(path))
                     || (("--bind".equals(flag) || "--ro-bind".equals(flag))
                             && (path.equals(skills) || path.startsWith(skills + "/")))) {
                 var out = new ArrayList<>(bwrapArgv);
                 out.addAll(i, List.of("--bind-try", skills, skills));
-                return List.copyOf(out);
+                return out;
             }
         }
         return bwrapArgv;
@@ -4024,7 +4041,7 @@ public final class HarnessSandbox {
         var hidden = linuxHiddenRoots(ownSecretFolders(), SandboxHiddenRoots.confined());
         makeMissingPinnedFolders(confinedLinuxLock(programs, writeRoot, allowances, hidden));
         return inOwnUserNamespace(linuxArgv(argv, writeRoot, allowances, hidden, deniesNetwork(configKey),
-                RUNS_AS_ROOT, ownRuntime, pids, programs));
+                RUNS_AS_ROOT, ownRuntime, pids, programs, UnaryOperator.identity()));
     }
 
     /**
@@ -4133,13 +4150,14 @@ public final class HarnessSandbox {
                                          List<Path> hidden, boolean denyNetwork, boolean asRoot, List<String> ownRuntime,
                                          LinuxPids pids, ProgramLock programs) {
         return linuxArgv(argv, Allowance.writeRoot(writeRoot), Allowances.of(allowances, home), hidden, denyNetwork, asRoot,
-                ownRuntime, pids, programs);
+                ownRuntime, pids, programs, UnaryOperator.identity());
     }
 
+    /** {@code pins} puts the caller's own binds among the mounts: here, so that {@link LockedMountCheck} knows of them. */
     @SuppressWarnings("java:S107") // one sandbox's whole shape, each part resolved by the caller
     private static List<String> linuxArgv(List<String> argv, Allowance writeRoot, Allowances allowances, List<Path> hidden,
                                           boolean denyNetwork, boolean asRoot, List<String> ownRuntime, LinuxPids pids,
-                                          ProgramLock programs) {
+                                          ProgramLock programs, UnaryOperator<List<String>> pins) {
         var home = allowances.home();
         var lock = confinedLinuxLock(programs, writeRoot, allowances, hidden);
         refuseUnusableSeals(lock);
@@ -4171,9 +4189,10 @@ public final class HarnessSandbox {
         out.addAll(reopened);
         for (var l : lock.locked()) out.addAll(lockedMount(l));
         out.addAll(homeSecretMasks(opened, home));
-        if (pids != LinuxPids.SHARED || lock.binds()) out.addAll(LockedMountCheck.ahead(out, lock, ownRuntime));
-        out.addAll(argv);
-        return List.copyOf(out);
+        var whole = new ArrayList<>(pins.apply(out));
+        if (pids != LinuxPids.SHARED || lock.binds()) whole.addAll(LockedMountCheck.ahead(whole, lock, ownRuntime));
+        whole.addAll(argv);
+        return List.copyOf(whole);
     }
 
     /**
@@ -4343,6 +4362,17 @@ public final class HarnessSandbox {
         Allowances with(List<Path> more) {
             return new Allowances(Stream.concat(all.stream(), more.stream().map(p -> Allowance.of(p.toString(), home)))
                     .toList(), home);
+        }
+
+        /**
+         * With each built-in skill that is a folder in the workspace {@code root}, also behind a link of the agent's own. One
+         * that leads out of the workspace is left out: bwrap would bind what the sandbox hides, or a folder that holds it.
+         */
+        Allowances withBuiltInSkills(Path root) {
+            var there = builtInSkillFolders(root).stream().map(folder -> Allowance.of(folder, home))
+                    .filter(a -> !a.real().equals(root) && a.real().startsWith(root)
+                            && Files.isDirectory(a.real(), LinkOption.NOFOLLOW_LINKS));
+            return new Allowances(Stream.concat(all.stream(), there).toList(), home);
         }
 
         /**

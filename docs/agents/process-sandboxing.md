@@ -104,8 +104,9 @@ whether this system has a sandbox, and on Linux whether bwrap starts), and only 
 `wrap` judges the first two again at the launch, so a new reason to refuse a run for its folder goes in both. What only the
 launch refuses, a run left unconfined whose fence cannot start included, loses the folders that were made for it, unless
 they hold something by then (`CodingRunFolders.Folder.removeMade`). A run that `LockedMountCheck` stops (below) has been
-launched by then: it fails with status 126 and keeps its folder (read from the code). `CodingRunFolderLinkTest` runs each
-case confined, with a stand-in for JClaw's folder.
+launched by then: it fails and keeps its folder. In `batch` and `json` mode its error says why; over native ACP it may say
+only that the harness ended, since the SDK can stop reading a harness's errors once it has. `CodingRunFolderLinkTest` runs
+each case confined, with a stand-in for JClaw's folder and, for the check, one that ends as the check does.
 
 **JClaw makes and removes that folder through the folder above it, held open, never by its path.** JClaw is not sandboxed,
 another process may put a link on the way between any two calls, and even `toRealPath` looks up one name after another. So
@@ -205,17 +206,18 @@ A custom agent's copies of the built-in skills (`utils.BuiltInSkills`: `skill-cr
 `task-creator`) are read-only to its shell, as the file tool keeps them (JF-392). On macOS
 `customAgentMacosProfile` denies writes and hard links on each folder after the workspace reopen, and the unlink
 of `skills/` and of the workspace itself: Seatbelt matches by path, so a rename would carry a folder out from
-under its rule. On Linux each folder is a read-only bind after the workspace's, with `skills/` bound onto itself
-just before them (`HarnessSandbox.pinSkillsFolder`). The kernel renames no mount point, and without that bind
-`mv skills` carried the read-only binds along and left the names free for a folder of the run's own on its next
-run (measured in a throwaway container of the published image). Measured on macOS
+under its rule. On Linux each that is a folder of the workspace is a read-only bind after the workspace's, with `skills/`
+bound onto itself just before them (`HarnessSandbox.pinSkillsFolder`); one behind a link of the agent's own is bound where
+it lies in the workspace, and never outside it (`Allowances.withBuiltInSkills`). The kernel renames no mount point, and
+without the bind of `skills/`, `mv skills` carried the read-only binds along and left the names free for a folder of the
+run's own on its next run (measured in a throwaway container of the published image). Measured on macOS
 (`HarnessSandboxTest.macACustomAgentCannotChangeItsBuiltInSkillByAnyRouteTried`) and in that container: a write,
 a removal, a new file, moving the folder or `skills/`, and a hard link are refused, and on macOS a case variant,
 a symbolic link and moving the whole workspace too, while reading the skill and writing skills of its own still
-work. Where an agent has no `skills/` folder at all, the Linux binds find nothing to bind and its shell can make a
-folder by a built-in's name; it then holds no built-in copy, and the file tool still refuses the name. A Linux command
-starts only where its binds, that of `skills/` too, lead where JClaw's own paths do (`LockedMountCheck`, below;
-JF-1491).
+work. Where an agent has no folder by a built-in's name, Linux binds nothing there, nor `skills/` where it has none of
+them, and its shell can make one; it then holds no built-in copy, and the file tool still refuses the name. A Linux
+command starts only where each of its binds, that of `skills/` too, stands at its path and leads where JClaw's own path
+does (`LockedMountCheck`, below; JF-1491).
 
 **The Main Agent's shell is fenced from JClaw's own files (JF-325).** While `shell.sandbox` does not
 confine it, `main`'s `exec` and its copies run through `HarnessSandbox.wrapMainFence` (`Confinement.FENCE`):
@@ -1111,19 +1113,23 @@ what it seals itself. bwrap also looks each path up by name after JClaw read wha
 swap a folder for a link in between. So `LockedMountCheck` goes ahead of the command, inside the sandbox: of every
 command confined to a folder, whether a custom agent's, a key-confined one, a coding run or a script (JF-1491), and
 behind the fence where it binds a folder above a cookie or what a lock holds. It reads `/proc/self/mountinfo` and starts
-nothing, exiting 126, unless each of the lock's mounts stands at its path with the inode the lock saw, every mount that
-is to be read-only is, and every mount but a stand-in leads where the same path does on the host, by the device and the
-folder of it that JClaw's own table names. The last needs one line of the table, so no swap can fall inside it: with
-only the first two, a loop that swapped a third folder in too had 4 of 12,000
+nothing, exiting 126, unless each mount bwrap was asked for stands at its path, the lock's with the inode the lock saw, no
+other stands but where the host has one too, every mount that is to be read-only is, and every mount but a stand-in leads
+where the same path does on the host, by the device and the folder of it that JClaw's own table names. A mount need not
+stand where a later one covers it, nor one bwrap leaves out (`-try`) where nothing is at its path. Where a mount leads
+takes one line of the table, so no swap can fall inside it: with only the lock's inodes and what is read-only compared, a
+loop that swapped a third folder in too had 4 of 12,000
 starts read or write what the sandbox protects, through a mount left at that folder's name. On NFS the table names no
-folder, so there only the device is compared. An empty folder that hides one must be a tmpfs on a device the host has
+folder (seen on NFSv4.2 in a container), so there each path bound onto itself must also have the inode it had when the
+arguments were built: a settings file a harness replaces in between has that start refused, and so does a folder on the
+way that JClaw may not list. An empty folder that hides one must be a tmpfs on a device the host has
 nowhere, since the host's own folder may be a tmpfs too, and so must a `/dev` and a `/proc` of the sandbox's own, since
 the host's have the same types; below `/dev` only bwrap's own few device files lead to the host's. A `/proc` has a
 device of its own in a PID namespace of its own, which every confined run has or does not start: those of one namespace
 shared a device before Linux 5.8 (from the kernel's history, not run on one). A file replaced since it was bound, as a
 harness replaces its settings, still leads to its own name, which the kernel then ends in `//deleted`. A file system
-mounted on the host during a start has that one command refused. Only a `PATH` folder bound back below an emptied
-runtime
+mounted on the host during a start has that one command refused, which the refusal says too. Only a `PATH` folder bound
+back below an emptied runtime
 folder may be a link that shows another folder. JClaw reads its table as bytes and hands it over as a few ASCII
 arguments (`tables`): one argument a mount, read as text, had one mount with a name in no UTF-8, or any
 non-ASCII one under a JClaw started with no locale, refuse every command, and 9,000 mounts pass the 9000 arguments bwrap
@@ -1135,7 +1141,7 @@ so such a folder that JClaw may not list, one of the user's own without its read
 check finds a mount by the path it was asked for at, so `linuxArgv` empties the home folder at its real path: with
 `/home` a relative link, bwrap mounted it there and each confined command with a lock was refused. `exec` tells the check's
 refusals by their first words and answers `shell_sandbox_disturbed`, which says to send the command again, rather than
-what a shell means by 126. JClaw takes `awk`, and `stat` for a lock's inodes, from `/usr/bin` or `/bin`, else from the
+what a shell means by 126. JClaw takes `awk`, and `stat` for the inodes, from `/usr/bin` or `/bin`, else from the
 first folder on its own `PATH` where its user could replace neither; without one it starts no confined command
 (`shell_sandbox_unavailable`). The check's program has an environment of its own
 (`env -i`): a file of gawk's variables an earlier command had filled, named by the command's `GAWK_PERSIST_FILE`, had it
@@ -1146,10 +1152,12 @@ passes it). Racing a loop that swaps the folder, a link and a third folder, half
 starts fenced and half confined, 28 of 792 read a hidden file and 37 wrote a read-only one without it; with it none of
 24,000 did either, nor of 16,000 with the folder and the link alone, nor of 4,800 as root (dev image, bubblewrap 0.11.1),
 nor of 2,400 each on 0.9.0, 0.12.0 and Rocky Linux 8's 0.4.0, which all lost the race without it. Nor did any of 8,000
-confined starts, half of them without a lock, write one with the check as it is since JF-1491 (dev image). A race has to count
-reads as well as writes, and to swap in a third folder: the first one here did neither and passed. It adds 3 to 4 ms at
-the median to a start and 5 while a server is loosened, most of it the three programs it runs (dev image beside other
-test runs, 300 to 400 starts each interleaved with a control; a control against itself differed by under 0.1 ms).
+confined starts, half of them without a lock, write one with the check as it is since JF-1491, nor any of 8,000 more read
+a hidden one (dev image). A race has to count
+reads as well as writes, and to swap in a third folder: the first one here did neither and passed. It adds 2 to 4 ms at
+the median to a start and 3 to 6 while a server is loosened, most of it the three programs it runs (dev image, the higher
+ones beside other test runs, 300 to 500 starts each interleaved with a control; a control against itself differed by under
+0.1 ms).
 Whatever adds a mount after it is built may add only one the check does not
 need to know of: a writable one under a writable folder. A second bwrap inside the first would need no check, since the
 kernel keeps the first one's mounts read-only, but the AppArmor profile Ubuntu 26.04 installs for bwrap denies every
@@ -1348,7 +1356,8 @@ could neither move that folder nor make it, which on Linux the wrap had made.
 `LoosenedServerProgramsTest` pins the paths found, the fence's filter, the profiles and the argvs;
 `LockedMountCheckTest` what the check makes of a mount table, on any host; `SandboxMountSwapTest` which commands start
 behind the check and, on Linux, that a real one does not start once a folder its sandbox binds leads elsewhere, with a
-lock and without, nor one behind the fence once the folder above a cookie does (JF-1491); and
+lock and without, nor one behind the fence once the folder above a cookie does, and that a link at a built-in skill's name
+opens nothing (JF-1491); and
 `LoosenedServerProgramLockTest` probes real
 runs on the host, each of which failed before JF-731, for a confined run before JF-791, or for an owned folder at mode
 0555 or a folder swapped for a link before JF-829.

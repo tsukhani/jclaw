@@ -20,6 +20,7 @@ import services.EventLogger;
 import services.Tx;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
+import tools.LockedMountCheck;
 import tools.SubagentSpawnTool;
 import utils.TestJvm;
 
@@ -481,6 +482,48 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertTrue(Files.isDirectory(kept), "a refused run removed a folder it had not made");
         JPA.em().clear();
         assertEquals(kept.toString(), ((SubagentRun) SubagentRun.findById(run.get("run_id").getAsLong())).workdir);
+    }
+
+    /**
+     * What the check ahead of a confined Linux command leaves where it does not start the harness (JF-1491), by a stand-in
+     * that ends as the check does: the run fails, on each way to start one, and its folder stays, since it was launched.
+     */
+    @Test
+    void aRunStoppedOnceItsSandboxStartedFailsAndKeepsItsFolder() throws Exception {
+        assumeASandbox();
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        // Outside the home folder, which a confined run on Linux does not see.
+        var reason = Files.createTempFile(Path.of("/var/tmp"), "jf1491-", ".txt");
+        try {
+            Files.writeString(reason, LockedMountCheck.REFUSAL + "\n");
+            var stopped = "/bin/sh -c cat${IFS}" + reason + ">&2;exit${IFS}" + LockedMountCheck.EXIT_STATUS;
+            ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, stopped);
+            var why = "ACP harness exited 126: " + LockedMountCheck.REFUSAL;
+            assertEquals(why, stoppedKeepingItsFolder("json"));
+            ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "batch");
+            assertEquals(why, stoppedKeepingItsFolder("batch"));
+
+            System.setProperty("user.home", home.toString());
+            ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "claude");
+            AcpCapabilityCatalog.setLaunchCommandForTest("claude", stopped);
+            var ended = stoppedKeepingItsFolder("acp");
+            // The SDK may stop reading what a harness prints as errors once that harness has ended, so it need not say why.
+            assertTrue(ended.startsWith("ACP harness failed: "), ended);
+        } finally {
+            Files.delete(reason);
+        }
+    }
+
+    /** The error of a run in {@code folder} that failed and left it there. */
+    private String stoppedKeepingItsFolder(String folder) throws Exception {
+        var run = spawn("jf1491-" + UUID.randomUUID(), inFolder(folder));
+
+        assertEquals("FAILED", run.get("status").getAsString(), run.toString());
+        assertTrue(Files.isDirectory(base.resolve(folder)), "its folder went");
+        JPA.em().clear();
+        assertEquals(base.resolve(folder).toString(),
+                ((SubagentRun) SubagentRun.findById(run.get("run_id").getAsLong())).workdir);
+        return run.get("error").getAsString();
     }
 
     /** The default: {@code subagent.acp.sandbox} is off, and no link is judged. */
