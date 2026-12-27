@@ -354,7 +354,7 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
     }
 
     private static final Pattern PLACE = Pattern.compile("\\((?:subpath|literal) \"([^\"]+)\"\\)");
-    private static final Pattern HIDES = Pattern.compile("\\(deny [^(]*file(?:-read|\\*).*");
+    private static final Pattern HIDES = Pattern.compile("\\(deny [^(]*file(?:-read|\\*)");
 
     private static Stream<String> places(String rules) {
         return PLACE.matcher(rules).results().map(place -> place.group(1));
@@ -364,7 +364,7 @@ class SandboxFolderCloneTest extends TransactionalUnitTest {
     @Test
     void theCloneRuleNamesTheFoldersAboveEveryPlaceItsOwnProfileHides() {
         for (var profile : Stream.concat(profilesHidingHomeSecrets().stream(), Stream.of(mainFenceProfile())).toList()) {
-            var above = profile.lines().filter(line -> HIDES.matcher(line).matches()).flatMap(SandboxFolderCloneTest::places)
+            var above = profile.lines().filter(line -> HIDES.matcher(line).lookingAt()).flatMap(SandboxFolderCloneTest::places)
                     .flatMap(place -> Stream.iterate(Path.of(place).getParent(), p -> p.getParent() != null, Path::getParent))
                     .map(Path::toString).collect(Collectors.toCollection(TreeSet::new));
 

@@ -778,6 +778,14 @@ class WebFetchToolTest extends UnitTest {
         assertTrue(record.getAsJsonArray("links").toString().contains("https://example.com/x"), result);
     }
 
+    /** A scan of the run of blanks from each one took seconds for these cells. */
+    @Test
+    void aRowOfEmptyCellsIsReadOnceForPlainText() {
+        var html = "<html><body><table><tr><td>Left</td>" + "<td></td>".repeat(20_000) + "<td>right</td></tr></table></body></html>";
+        var page = new WebExtraction.FetchResult(html.getBytes(StandardCharsets.UTF_8), "text/html; charset=utf-8", "http://example.test/");
+        assertEquals("Left right", WebExtraction.toPlain(page, "").replaceAll(" +", " "));
+    }
+
     @Test
     void textFormatKeepsTheWordsAndDropsTheMarkup() {
         queue.enqueue(okHtml(product()));

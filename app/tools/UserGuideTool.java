@@ -41,7 +41,7 @@ public class UserGuideTool implements ToolRegistry.Tool {
     private static final int MAX_SECTIONS = 3;
     private static final int MAX_SECTION_CHARS = 1800;
 
-    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*$");
+    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s(.++)\\s*+$");
     private static final Pattern WORD = Pattern.compile("[a-z0-9]+");
 
     /** Non-discriminating tokens dropped before scoring. "jclaw" is included

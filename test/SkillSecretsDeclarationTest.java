@@ -28,6 +28,17 @@ class SkillSecretsDeclarationTest extends UnitTest {
         assertEquals(List.of("api.example.com", "b.example.com:8443"), declared.getFirst().exampleHosts());
     }
 
+    /** The time a run of blanks took grew with its cube: 3.6 s for 2,000 of them. */
+    @Test
+    void aLongRunOfBlanksInsideALineOrAfterAFenceIsReadOnce() {
+        var blanks = " ".repeat(5_000);
+        var declared = SkillSecrets.declaredIn("```" + blanks + "secrets\nAPI_KEY=a.example.com," + blanks
+                + "b.example.com" + blanks + "# the" + blanks + "key\n```\n");
+        assertEquals(1, declared.size());
+        assertEquals(List.of("a.example.com", "b.example.com"), declared.getFirst().exampleHosts());
+        assertEquals("the" + blanks + "key", declared.getFirst().description());
+    }
+
     /** JF-375: a skill may suggest the path its secret is bound to, as an example the operator still has to enter. */
     @Test
     void anExampleMaySuggestThePathASecretIsBoundTo() {

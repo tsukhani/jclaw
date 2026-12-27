@@ -11,7 +11,8 @@ public final class MemorySubject {
     private MemorySubject() {}
 
     // "[Ada Lovelace (id 42)]: hello", the attribution channels prefix onto a group message (JCLAW-367).
-    private static final Pattern ATTRIBUTION = Pattern.compile("\\A\\[(.+?) \\(id [^)\\]]*\\)\\]:");
+    // Bounded, so a long line of "(id " is not rescanned from each one; NAME_SHAPED refuses a longer name anyway.
+    private static final Pattern ATTRIBUTION = Pattern.compile("\\A\\[(.{1,200}?) \\(id [^)\\]]*\\)\\]:");
     // A guest chooses their display name and the extractor answers ownerName freely; both reach USER.md or the
     // instructions, so only a name-shaped value is used.
     private static final Pattern NAME_SHAPED = Pattern.compile("[\\p{L}\\p{M}\\p{N}][\\p{L}\\p{M}\\p{N} .'’-]{0,63}");

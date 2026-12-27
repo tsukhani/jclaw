@@ -5,6 +5,7 @@ import play.mvc.Http.Response;
 import play.test.FunctionalTest;
 
 import java.util.Arrays;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -178,7 +179,7 @@ class ApplicationControllerTest extends FunctionalTest {
         // The value must look like a version string (e.g. "0.12.7"). The
         // conf/application.conf value is the source of truth; we don't
         // pin to a literal here because the file is bumped every release.
-        assertTrue(body.matches(".*\"applicationVersion\"\\s*:\\s*\"[0-9]+\\.[0-9]+\\.[0-9]+.*\".*"),
+        assertTrue(Pattern.compile("\"applicationVersion\"\\s*:\\s*\"[0-9]+\\.[0-9]+\\.[0-9][^\"]*\"").matcher(body).find(),
                 "applicationVersion must be a semver-shaped string: " + body);
     }
 }

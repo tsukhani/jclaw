@@ -124,7 +124,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
 
     private static final Pattern KEY_SHAPE = Pattern.compile("[a-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_-]+)+");
     private static final Pattern CONSTANT =
-            Pattern.compile("\\b(?:static\\s+final|final\\s+static)\\s+String\\s+(\\w+)\\s*=\\s*([^;]+);");
+            Pattern.compile("\\b(?:static\\s+final|final\\s+static)\\s+String\\s+(\\w+)\\s*=\\s*+([^;]++);");
     private static final Pattern CONSTANT_REF = Pattern.compile("(?:([A-Z]\\w*)\\.)?([A-Z][A-Z0-9_]+)");
     private static final Pattern CONFIG_CONSTANT_NAME = Pattern.compile("\\w*_KEY|\\w*_PREFIX|CFG_\\w+|KEY_\\w+");
     private static final Pattern CONFIG_CALL = Pattern.compile("\\bConfigService\\.(get|getInt|getLong|getBoolean"
@@ -331,7 +331,7 @@ class ConfigKeyCatalogConformanceTest extends UnitTest {
         boolean names(String line) {
             if (!line.contains("*")) return namedKeys.containsKey(line);
             for (var piece : line.split("\\*")) {
-                var fixed = piece.replaceAll("^\\.+|\\.+$", "");
+                var fixed = piece.replaceAll("^\\.|\\.$", "");
                 if (!fixed.isEmpty() && everyLiteral.stream().noneMatch(l -> l.contains(fixed))) return false;
             }
             return true;

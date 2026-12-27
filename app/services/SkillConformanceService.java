@@ -429,7 +429,7 @@ public final class SkillConformanceService {
         var kebab = s.strip().toLowerCase()
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-++", "")
-                .replaceAll("-++$", "");   // strip trailing hyphens (single anchored possessive pattern — no group, no alternation, no backtracking)
+                .replaceAll("-$", "");   // the first replace leaves no two hyphens in a row
         return kebab.isBlank() ? null : kebab;
     }
 

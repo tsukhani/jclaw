@@ -17,8 +17,8 @@ import java.util.stream.Collectors;
  */
 class NginxExampleConformanceTest extends UnitTest {
 
-    private static final Pattern LOCATION = Pattern.compile("(?ms)^\\s*location\\s+([^{]+?)\\s*\\{(.*?)\\}");
-    private static final Pattern PROXY_PASS = Pattern.compile("\\bproxy_pass\\s+([^;]+);");
+    private static final Pattern LOCATION = Pattern.compile("(?m)^\\s*+location\\s++([^{]*[^{\\s])\\s*+\\{([^}]*+)\\}");
+    private static final Pattern PROXY_PASS = Pattern.compile("\\bproxy_pass\\s++([^;]++);");
     private static final Pattern UPGRADE_MAP = Pattern.compile(
             "(?ms)^map \\$http_upgrade \\$connection_upgrade \\{\\n(.*?)^\\}");
     private static final Pattern PORT = Pattern.compile("(?m)^http\\.port=(\\d+)$");

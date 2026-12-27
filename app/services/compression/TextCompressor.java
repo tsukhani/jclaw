@@ -131,8 +131,8 @@ public final class TextCompressor implements ContentCompressor {
     private static String normalizeWhitespace(String text) {
         return text
                 .replace('\t', ' ')
-                .replaceAll("(?m)[ ]++$", "")   // trailing spaces per line (possessive: no ReDoS backtracking)
-                .replaceAll("[ ]{2,}", " ")    // runs of spaces
+                .replaceAll(" {2,}", " ")      // runs of spaces, first, so a line ends in one at most
+                .replaceAll("(?m) $", "")      // trailing space per line
                 .replaceAll("\\n{3,}", "\n\n"); // 3+ newlines -> a single blank line
     }
 }

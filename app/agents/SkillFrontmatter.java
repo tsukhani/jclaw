@@ -47,7 +47,9 @@ public final class SkillFrontmatter {
             Map.entry("tools", TOOLS), Map.entry("commands", COMMANDS), Map.entry("mcp_servers", MCP_SERVERS));
     private static final Set<String> LIST_KEYS = Set.of(TOOLS, COMMANDS, MCP_SERVERS);
 
-    private static final Pattern FENCED = Pattern.compile("^---\\s*\\n(.*?)\\n---", Pattern.DOTALL);
+    // Atomic, so blank lines after the opening fence are scanned once; the lookahead hands the last one back
+    // to a closing fence right below it, the only case that needs it.
+    static final Pattern FENCED = Pattern.compile("^---(?>\\s*\\n(?!---(?!.*\\n---)))(.*?)\\n---", Pattern.DOTALL);
     private static final Pattern WORD = Pattern.compile("[A-Za-z0-9._+-]++");
     private static final Pattern WORD_SEPARATOR = Pattern.compile("[\\s,]++");
     private static final Pattern PLAIN_SCALAR = Pattern.compile("[A-Za-z_][A-Za-z0-9 _./()@+,=-]*+");

@@ -206,7 +206,7 @@ public record ScrapeProxy(Kind kind, String host, int port,
     /** Only an IP literal is judged at save time; a hostname is screened when it is resolved. */
     private static boolean isBlockedLiteral(String host) {
         var bare = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-        if (!bare.matches("[0-9.]+|[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*")) return false;
+        if (!bare.matches("[0-9.]+|[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*")) return false;
         try {
             return SsrfGuard.isBlockedForProvider(InetAddress.getByName(bare));
         } catch (UnknownHostException _) {

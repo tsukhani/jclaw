@@ -292,7 +292,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
                         "Streaming: calling %s / %s (3 messages, 2 tools, 0 skills)".formatted(provider, MODEL),
                         "Streaming complete (5 chars) [120 prompt, 4 completion, 124 total tokens, N s]"),
                 events.stream().filter(e -> "llm".equals(e.category()))
-                        .map(e -> e.message().replaceAll("\\d+\\.\\ds]$", "N s]")).toList());
+                        .map(e -> e.message().replaceAll("\\b\\d+\\.\\ds]$", "N s]")).toList());
     }
 
     @Test

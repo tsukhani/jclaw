@@ -25,7 +25,7 @@ class SidecarDefaultPortsConformanceTest extends UnitTest {
 
     private static final Pattern DAEMON = Pattern.compile("new LocalSidecarDaemon\\(");
     private static final Pattern DAEMON_CONFIG = Pattern.compile(
-            "new LocalSidecarDaemon\\.Config\\(\\s*\"(sidecar/[^\"]+)\"\\s*,\\s*\"[^\"]+\"\\s*,\\s*[^,]+,\\s*(\\d+)");
+            "new LocalSidecarDaemon\\.Config\\(\\s*\"(sidecar/[^\"]+)\"\\s*,\\s*\"[^\"]+\"\\s*,\\s*+[^,]++,\\s*(\\d+)");
 
     // Seven managers exist today; a regex that silently stopped matching must not pass by finding none.
     static final int KNOWN_MANAGERS = 7;

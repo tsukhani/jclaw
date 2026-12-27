@@ -64,7 +64,7 @@ public final class McpElicitations {
     /** How much of a server's message an audit line or the agent's copy of a question quotes. */
     private static final int MESSAGE_CHARS = 500;
     private static final Set<String> FORMATS = Set.of("email", "uri", "date", "date-time");
-    private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
+    private static final Pattern EMAIL = Pattern.compile("[^\\s@]++@[^\\s@][^\\s@.]*+\\.[^\\s@]++");
     private static final String TYPE = "type";
     private static final String FIELD = "Field ";
     private static final String URL_MODE = "url mode, which JClaw does not support";

@@ -20,11 +20,11 @@ final class SkillMdPaths {
 
     private SkillMdPaths() {}
 
-    private static final Pattern FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,}).*");
+    private static final Pattern FENCE = Pattern.compile(" {0,3}(`{3,}+|~{3,}+).*");
     private static final Pattern INLINE_CODE = Pattern.compile("(`++)(.+?)\\1");
     private static final Pattern LINK_TARGET = Pattern.compile("]\\(([^)\\s]++)");
     /** Anthropic's skills give {@code license: Complete terms in LICENSE.txt}. */
-    private static final Pattern LICENSE_LINE = Pattern.compile("(?m)^license:[ \t]*+(\\S.*?)[ \t]*+$");
+    private static final Pattern LICENSE_LINE = Pattern.compile("(?m)^license:[ \t]*+(\\S.*(?<![ \t]))");
     private static final Pattern FRONT_MATTER = Pattern.compile("\\A---\\r?\\n(.*?)\\r?\\n---(?:\\r?\\n|\\z)", Pattern.DOTALL);
     private static final String STARTS = " \t\n`'\"([=:,<";
     private static final String ENDS = " \t\n`'\")],;:#?!>";

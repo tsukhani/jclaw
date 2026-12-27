@@ -4776,6 +4776,22 @@ class SkillVaultConverterTest extends UnitTest {
         }
     }
 
+    /** A scan of the run from each of its blanks took 3.5 s for 20,000 of them in a values file. */
+    @Test
+    void aLongRunOfBlanksInAValueOrALicenseLineIsReadOnce() throws Exception {
+        var blanks = " ".repeat(50_000);
+        var dir = skill("SKILL.md", "---\nname: probe\ndescription: d\nlicense: Complete" + blanks
+                        + "terms in LICENSE.txt\n---\n# Probe\n",
+                "LICENSE.txt", "Apache License, Version 2.0\n",
+                "credentials/slack.env", "CHANNEL=general" + blanks + "chat\n");
+
+        var converted = SkillVaultConverter.convert(dir);
+
+        assertEquals(List.of(new Declared("CHANNEL", SETTING, "credentials/slack.env (CHANNEL)")), converted.conversion().declared());
+        assertTrue(written(converted).get("SKILL.md").startsWith("---\nname: probe\ndescription: d\nlicense: Complete" + blanks
+                + "terms in references/LICENSE.md\n---\n# Probe\n"));
+    }
+
     /** A front matter license line names the license file, so it follows the file as a link does. */
     @Test
     void theFrontMatterLicenseLineFollowsTheLicenseFile() throws Exception {

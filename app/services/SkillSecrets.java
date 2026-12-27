@@ -296,7 +296,7 @@ public final class SkillSecrets {
      */
     public static final String DECLARATION_BLOCK = "secrets";
     private static final String SKILL_FILE = "SKILL.md";
-    private static final Pattern FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,})[ \\t]*([^\\s`]*).*");
+    private static final Pattern FENCE = Pattern.compile(" {0,3}(`{3,}+|~{3,}+)[ \\t]*+([^\\s`]*+).*");
     private static final Pattern OPTIONAL = Pattern.compile("(?i)optional\\b.*", Pattern.DOTALL);
     private static final int MAX_SKILL_BYTES = 262_144;
     private static final int MAX_DECLARED = 32;
@@ -308,12 +308,15 @@ public final class SkillSecrets {
     private static final Pattern CREDENTIAL_PART = Pattern.compile(
             "[A-Z0-9]*KEY|PASS[A-Z0-9]*|PWD|TOKEN[A-Z0-9]*|SECRET[A-Z0-9]*|CREDENTIALS?|COOKIES?|AUTH[A-Z0-9]*|SESSION[A-Z0-9]*|PIN");
 
+    private static final String DECLARED_NAME =
+            "\\s*(?:(setting|renewed|jar)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=\\s*+";
+    private static final String EXAMPLE_AND_DESCRIPTION =
+            "((?:[^#]*[^#\\s])?+)\\s*+(?:#\\s*+((?:.*[^\\s\\v])?+))?\\s*";
     /**
      * {@code [setting|renewed|jar] [export] NAME=example   # description}: groups 1 the keyword, 2 the name, 3 the
      * example, 4 the description.
      */
-    private static final Pattern DECLARATION = Pattern.compile(
-            "\\s*(?:(setting|renewed|jar)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=\\s*([^#]*?)\\s*(?:#\\s*(.*?))?\\s*");
+    private static final Pattern DECLARATION = Pattern.compile(DECLARED_NAME + EXAMPLE_AND_DESCRIPTION);
     private static final String RENEWED = "renewed";
     private static final String JAR = "jar";
     /** One lock per jar, so the proxy's writes of one jar's cookies run one at a time without holding a connection. */

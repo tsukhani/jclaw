@@ -38,7 +38,7 @@ class SpaBuildInputsConformanceTest extends UnitTest {
     }
 
     /** A static import whose specifier climbs out of its own directory. */
-    private static final Pattern ESCAPING_IMPORT = Pattern.compile("from\\s+'((?:\\.\\./)+[^']+)'");
+    private static final Pattern ESCAPING_IMPORT = Pattern.compile("from\\s+'(\\.\\./[^']+)'");
 
     private static final Set<String> NOT_BUNDLE_INPUT =
             Set.of("node_modules", ".nuxt", ".output", ".vite", "dist", "test");

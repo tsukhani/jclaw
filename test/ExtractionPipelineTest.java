@@ -944,7 +944,7 @@ class ExtractionPipelineTest extends UnitTest {
         }
         assertTrue(negations.stream().noneMatch(q -> relationKey(q).contains("family_of")), "family_of is never denied");
         var negation = stage(run, ExtractionPipeline.NEGATION).getFirst();
-        assertTrue(negation.subject().matches(".+ -[a-z_]+-> .+"), negation.subject());
+        assertTrue(Pattern.compile(". -[a-z_]+-> .").matcher(negation.subject()).find(), negation.subject());
     }
 
     @Test

@@ -60,6 +60,12 @@ class TextCompressorTest extends UnitTest {
         assertTrue(result.content().length() <= text.length(), "compressor must never inflate");
     }
 
+    /** A scan of the run from each of its spaces took 1.1 s for 20,000 of them. */
+    @Test
+    void aLongRunOfSpacesInsideALineBecomesOne() {
+        assertEquals("left right\nend", compressor.compress("left" + " ".repeat(100_000) + "right  \nend \t").content());
+    }
+
     @Test
     void blankInputIsUnchanged() {
         var result = compressor.compress("   \n  ");

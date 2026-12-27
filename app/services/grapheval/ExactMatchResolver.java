@@ -28,7 +28,7 @@ public final class ExactMatchResolver {
     private static final Pattern PUNCTUATION = Pattern.compile("\\p{P}+");
     private static final Pattern LEADING_EDGE = Pattern.compile("^[\\p{P}\\s]+");
     private static final Pattern TRAILING_EDGE = Pattern.compile("[\\p{P}\\s]+$");
-    private static final Pattern URL_PREFIX = Pattern.compile("^([A-Za-z][A-Za-z0-9+.\\-]*://)([^/?#]*)(.*)$");
+    private static final Pattern URL_PREFIX = Pattern.compile("^([A-Za-z][A-Za-z0-9+.\\-]*://)([^/?#]*+)(.*)$");
 
     private ExactMatchResolver() {}
 

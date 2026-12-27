@@ -1149,7 +1149,7 @@ public final class ConversationService {
     }
 
     /** A fence line as CommonMark reads one: up to three spaces, then three or more backticks or tildes. */
-    private static final Pattern CODE_FENCE = Pattern.compile(" {0,3}(`{3,}|~{3,})(.*)");
+    private static final Pattern CODE_FENCE = Pattern.compile(" {0,3}(`{3,}+|~{3,}+)(.*)");
 
     /**
      * {@code text} with the code fence it leaves open closed, so the note after a reply stopped mid-fence renders, and

@@ -44,7 +44,7 @@ final class SkillValueFiles {
     private static final Set<String> GENERIC_STEMS = Set.of("CONFIG", "CREDENTIALS", "SECRETS");
     /** A colon separates only before a space or the line's end, so a URL or a user:password pair is no assignment. */
     private static final Pattern ASSIGNMENT = Pattern.compile(
-            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+(=|:(?=\\s|$))\\s*+(.*?)\\s*+");
+            "\\s*+(?:export\\s++)?([A-Za-z_][\\w.-]{0,127}+)\\s*+(=|:(?=\\s|$))\\s*+((?:.*[^\\s\\v])?+)\\s*+");
     /** Prose and markup: outside credentials/ such a file keeps its text, each key in it replaced by its name. */
     private static final Set<String> DOCUMENT_EXTENSIONS = Set.of(".md", ".markdown", ".mdx", ".rst", ".adoc", ".html",
             ".htm", ".tex", ".org");

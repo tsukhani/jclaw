@@ -490,8 +490,9 @@ public final class WebExtraction {
             }
         }, root);
         return sb.toString()
-                .replaceAll("[ \t]+\n", "\n")
                 .replaceAll("\n[ \t]+", "\n")
+                // From the character before the blanks, so a run of them inside a line is scanned once.
+                .replaceAll("([^ \t\n])[ \t]+\n", "$1\n")
                 .replaceAll("\n{3,}", "\n\n")
                 .strip();
     }

@@ -1605,6 +1605,13 @@ class ConversationQueueTest extends TransactionalUnitTest {
         assertEquals("Use `` ``` `` inline\n\n" + NOTE, markerFor("fence-inline", "Use `` ``` `` inline"));
     }
 
+    /** Trying each shorter fence in turn took 2.5 s for 20,000 backticks. */
+    @Test
+    void aLineOfBackticksNoFencePatternMatchesIsReadOnce() {
+        var line = "`".repeat(50_000) + "\rx";
+        assertEquals(line + "\n\n" + NOTE, markerFor("fence-run", line));
+    }
+
     @Test
     void aFenceClosesOnlyOnItsOwnCharacterAtLeastAsLong() {
         assertEquals("````md\n```\n~~~\n````\n\n" + NOTE, markerFor("fence-long", "````md\n```\n~~~"));

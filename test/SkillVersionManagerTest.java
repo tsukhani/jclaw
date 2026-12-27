@@ -111,6 +111,19 @@ class SkillVersionManagerTest extends UnitTest {
         assertNull(result.body());
     }
 
+    /** A scan of the whole text from each blank line took 3 s for 20,000 of them. */
+    @Test
+    void aLongRunOfBlankLinesAfterTheOpeningFenceIsReadOnce() {
+        var content = "---" + "\n".repeat(50_000) + "# Body";
+        assertEquals(new SkillVersionManager.FrontmatterSplit(null, content), SkillVersionManager.splitFrontmatter(content));
+    }
+
+    @Test
+    void aBlankLineBetweenTheFencesIsAnEmptyFrontmatter() {
+        assertEquals(new SkillVersionManager.FrontmatterSplit("---\n\n---\n", "# Body"),
+                SkillVersionManager.splitFrontmatter("---\n\n---\n# Body"));
+    }
+
     // --- contentDiffersIgnoringVersion ---
 
     @Test

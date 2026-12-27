@@ -31,8 +31,7 @@ public final class SkillVersionManager {
      *  the write path does, rather than carrying a second copy of the literal. */
     public static final String INITIAL_VERSION = "1.0.0";
 
-    private static final Pattern FRONTMATTER_PATTERN = Pattern.compile(
-            "^---\\s*\\n(.*?)\\n---", Pattern.DOTALL);
+    private static final Pattern FRONTMATTER_PATTERN = SkillFrontmatter.FENCED;
     private static final Pattern VERSION_LINE = Pattern.compile("(?m)^version:.*$");
 
     // --- Semver comparison ---

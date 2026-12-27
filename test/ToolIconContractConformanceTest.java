@@ -28,7 +28,7 @@ class ToolIconContractConformanceTest extends UnitTest {
 
     /** Matches both the block form and the {@code @Override public ... } one-liner. */
     private static final Pattern ICON_RETURN =
-            Pattern.compile("String\\s+icon\\(\\)\\s*\\{\\s*return\\s+([^;]+);");
+            Pattern.compile("String\\s+icon\\(\\)\\s*\\{\\s*return\\s++([^;]++);");
 
     private static final Pattern STRING_LITERAL = Pattern.compile("\"([^\"]*)\"");
 

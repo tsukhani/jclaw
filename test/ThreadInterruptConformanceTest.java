@@ -21,7 +21,9 @@ import java.util.regex.Pattern;
 class ThreadInterruptConformanceTest extends UnitTest {
 
     private static final Path STORE = Path.of(Play.applicationPath.getAbsolutePath(), "archunit_store", "thread-interrupt-sites");
-    private static final Pattern SITE = Pattern.compile("([^\\s;=(){}!,]+(?:\\([^()]*\\))?)\\.(interrupt\\(\\)|cancel\\(true\\))");
+    /** A site starts after a separator or right after the site before it. */
+    private static final Pattern SITE = Pattern.compile(
+            "(?:\\G|[\\s;=(){}!,])([^\\s;=(){}!,]+(?:\\([^()]*\\))?)\\.(interrupt\\(\\)|cancel\\(true\\))");
 
     @Test
     void everyInterruptOfAnotherThreadAndEveryForcedCancelIsListedWithWhyItTouchesNoDatabase() throws IOException {

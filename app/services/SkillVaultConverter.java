@@ -977,8 +977,10 @@ public final class SkillVaultConverter {
             return text.substring(at).isBlank();
         }
 
-        private static final Pattern DECLARATION_LINE = Pattern.compile(
-                "(\\s*(?:(?:setting|renewed)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=)([^#]*?)(\\s*#.*)?");
+        private static final String DECLARED_NAME =
+                "(\\s*(?:(?:setting|renewed)\\s+)?(?:export\\s+)?([A-Za-z_]\\w*)\\s*=)";
+        private static final String EXAMPLE_AND_DESCRIPTION = "([^#]*+(?!#)|(?:[^#]*[^#\\s])?+)(\\s*#.*)?";
+        private static final Pattern DECLARATION_LINE = Pattern.compile(DECLARED_NAME + EXAMPLE_AND_DESCRIPTION);
 
         /**
          * SKILL.md with each key its declaration block holds cut out, since every agent reads the block: a line's
