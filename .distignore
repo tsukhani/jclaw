@@ -35,6 +35,7 @@ docker-entrypoint.sh
 docker/
 Jenkinsfile
 Jenkinsfile.renovate
+Jenkinsfile.vulnerabilities
 .distignore
 .dockerignore
 .gitignore

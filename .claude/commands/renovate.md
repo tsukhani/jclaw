@@ -16,7 +16,7 @@ This works on `main` directly — the user wants the bumps *merged with main*, s
 - *(empty)* → every `renovate/*` branch on origin that isn't already merged.
 - `frontend` → only branches that touch `frontend/**`.
 - `backend` → only branches that touch gradle/Java build files.
-- `caps` → run **Phase 0 only**: audit the version caps and the vendored specs, and stop. No branches are merged.
+- `caps` → run **Phase 0 only**: audit the version caps, the vendored specs and the vulnerability scan, and stop. No branches are merged.
 - a substring (e.g. `okhttp`, `nuxt`) → only `renovate/*` branches whose name matches.
 
 Reject anything else with a clear message; do not guess. If no matching renovate branches exist, say so and stop — there's nothing to do.
@@ -25,7 +25,7 @@ Reject anything else with a clear message; do not guess. If no matching renovate
 
 **Phase 0 — Audit what Renovate cannot see (always, unless `$ARGUMENTS` names a substring)**
 
-Two kinds of dependency are invisible to Renovate: a version cap, which suppresses the update it would otherwise propose (0a–0e), and a specification jclaw has vendored because there is no artifact to depend on (0f–0g). Both drift silently.
+Three kinds of dependency are invisible to Renovate: a version cap, which suppresses the update it would otherwise propose (0a–0e), a specification jclaw has vendored because there is no artifact to depend on (0f–0g), and a vulnerable library another dependency brings in, which no file here declares (0h). All drift silently.
 
 A version cap suppresses the PR *entirely*, so a cap whose cause has expired is invisible: there is no branch to notice, and the config keeps describing a world that has moved on. Renovate will never tell you. This phase is the only thing that will.
 
@@ -54,6 +54,13 @@ A version cap suppresses the PR *entirely*, so a cap whose cause has expired is 
    - **Compare** every `GenAiAttributes` key by name and type, and every `GenAiMetrics` constant by name and unit (a collector aggregates by both).
 
 0g. **Report drift; don't apply it.** For each difference, say whether it is a rename (same meaning under a new key — read the upstream `brief` to confirm), a removal, or a type or unit change. A wire-name change breaks any dashboard or query keyed on the old name, so the user decides. When they choose to align, change `GenAiAttributes`/`GenAiMetrics` and `GenAiWireNamesTest` together — the pin test fails until both move — and update the pinned commit in `GenAiAttributes`' Javadoc to the one you checked. Rename only the emitted OTel key, never by blind search-and-replace: a provider's response field can share the old spelling. Anthropic's `cache_creation_input_tokens`, which `LlmProvider` reads, is not the OTel attribute and must not change.
+
+0h. **Read the last `JClaw Vulnerabilities` build** (`Jenkinsfile.vulnerabilities`, JF-1622) with the Jenkins MCP's `getBuildLog`. A successful build found nothing; an unstable one lists each package with its version and the `Minimal Fix Version`; a failed one did not read every lockfile, so report that, never "no findings". The build scanned `origin/main`, so drop a finding whose version local `main` has already moved. For each one left:
+   - **Find what brings it in:** `./gradlew dependencyInsight --configuration runtimeClasspath --dependency <group:artifact>`, or `cd frontend && pnpm why <package>`. One that no `runtimeClasspath` resolves, or that only a `devDependencies` entry or Nuxt's own build tools bring in, never ships: say so beside it.
+   - **A dependency we declare** needs only its bump: merge its `renovate/*` branch below, or raise it by hand where Renovate opened none.
+   - **An indirect one with a fix inside the range its parent accepts** gets a minimum version: a line in the `constraints` block of `build.gradle.kts`, with the CVE and the parent in its comment, then the lock rewrite of step 7; or `pnpm update <package>` in `frontend/`. Delete a `constraints` line once the parent asks for that version or a later one.
+   - **A fix that crosses a major version, or no fix yet:** report it and name the parent to wait for. Forcing a major on a library that never asked for it can break it at run time.
+   Show the list with the change each would take, and make the ones the user picks, before Phase 1 so the suites below test them.
 
 With `$ARGUMENTS` = `caps`, stop here. Otherwise continue to Phase 1; a stale cap and a pending branch are independent, and the run handles both.
 

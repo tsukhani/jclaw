@@ -282,5 +282,12 @@
       matchStrings: ["\"(?<depName>gcr\\.io/distroless/[\\w-]+):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""],
       datasourceTemplate: "docker",
     },
+    // The weekly vulnerability scan's scanner, pinned by tag and digest (JF-1622).
+    {
+      customType: "regex",
+      managerFilePatterns: ["^Jenkinsfile\\.vulnerabilities$"],
+      matchStrings: ["'(?<depName>ghcr\\.io/google/osv-scanner):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})'"],
+      datasourceTemplate: "docker",
+    },
   ],
 }

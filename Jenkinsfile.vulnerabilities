@@ -1,0 +1,63 @@
+// Weekly scan of the Java and npm lockfiles for known vulnerabilities, indirect dependencies
+// included (JF-1622). It is a Jenkins job of its own, "JClaw Vulnerabilities", so a finding never
+// touches a landing, a candidate or a release: it marks this job's build unstable and no more.
+//
+// The job is a Pipeline from SCM like "JClaw Renovate" (Jenkinsfile.renovate), with the Script Path
+// Jenkinsfile.vulnerabilities and no credential but the checkout's. Jenkins learns the cron below
+// from a first build started by hand.
+//
+// The sidecars' Python packages are not covered: each install resolves its own uv.lock, which is
+// gitignored, so a checkout holds none.
+
+pipeline {
+    agent any
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 15, unit: 'MINUTES')
+    }
+
+    triggers {
+        // Ahead of Renovate's Monday 06:00, so /renovate reads both from the same morning.
+        cron('H 5 * * 1')
+    }
+
+    environment {
+        OSV_SCANNER = 'ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612'
+    }
+
+    stages {
+        stage('Scan') {
+            steps {
+                script {
+                    // Exit 1 is a finding. Any other failure is a scan that did not read everything:
+                    // 127 for a lockfile missing or unparsable, even beside one with findings, and
+                    // 128 for no package at all (v2.8.1, measured).
+                    int code = sh(returnStatus: true, script: '''
+                        set +ex
+                        docker run --rm -v "$WORKSPACE:/src:ro" "$OSV_SCANNER" scan source \
+                            -L /src/gradle.lockfile -L /src/frontend/pnpm-lock.yaml \
+                            --format vertical > vulnerabilities.txt 2>&1
+                        code=$?
+                        cat vulnerabilities.txt
+                        exit $code
+                    ''')
+                    if (code == 1) {
+                        unstable('Known vulnerabilities found: the report above lists each with the version that fixes it')
+                    } else if (code != 0) {
+                        error("The scan did not finish (exit ${code}), so this build says nothing about the dependencies")
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts artifacts: 'vulnerabilities.txt', allowEmptyArchive: true
+        }
+        cleanup {
+            cleanWs()
+        }
+    }
+}
