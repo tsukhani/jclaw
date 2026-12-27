@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
 import static controllers.AgentAccess.Level.OWN_ONLY;
@@ -203,7 +204,7 @@ public class ApiScrapeJobsController extends Controller {
         try {
             request = ScrapeJobRequest.forOperator(body);
         } catch (IllegalArgumentException e) {
-            var message = String.valueOf(e.getMessage());
+            var message = Objects.toString(e.getMessage());
             ApiResponses.error(400, ApiResponses.INVALID_REQUEST, message, FIELD, message.split("[ :]", 2)[0]);
             throw ApiResponses.unreachable();
         }

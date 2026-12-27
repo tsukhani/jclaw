@@ -18,6 +18,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The operator's routing policy (JCLAW-1222), read from the Config DB: an ordered model list per
@@ -180,8 +181,8 @@ public record RouterPolicy(Map<TaskClass, List<Candidate>> classes, double downs
         if (key.equals(PREFER_PREPAID)) {
             // Boolean.parseBoolean maps anything unrecognized to false, which would silently turn the
             // credit protection off on a typo.
-            return "true".equalsIgnoreCase(String.valueOf(value).trim())
-                    || "false".equalsIgnoreCase(String.valueOf(value).trim())
+            return "true".equalsIgnoreCase(Objects.toString(value).trim())
+                    || "false".equalsIgnoreCase(Objects.toString(value).trim())
                     ? null : PREFER_PREPAID + " must be true or false.";
         }
         if (key.equals(SPECULATE)) {

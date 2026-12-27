@@ -83,7 +83,7 @@ public final class SlackSocketModeRunner {
 
                 @Override
                 public boolean isRefusal(Throwable failure) {
-                    var code = REFUSAL_CODE.matcher(String.valueOf(failure.getMessage()));
+                    var code = REFUSAL_CODE.matcher(Objects.toString(failure.getMessage()));
                     return code.find() && REFUSALS.contains(code.group(1));
                 }
 

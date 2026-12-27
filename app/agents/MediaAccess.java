@@ -60,7 +60,7 @@ public record MediaAccess(MediaSwitches switches, boolean picturesNative, boolea
         var access = of(agent);
         var model = ownModel(agent, access.switches());
         var offered = tools == null ? Set.<String>of()
-                : tools.stream().map(t -> t.function().name()).collect(Collectors.toSet());
+                : tools.stream().map(t -> t.function().name()).collect(Collectors.toUnmodifiableSet());
         return access.withFilesOpenable((model == null || model.toolCallingSupported())
                 && FILE_TOOLS.stream().anyMatch(offered::contains));
     }

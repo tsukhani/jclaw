@@ -34,7 +34,6 @@ public final class TtsText {
         // symbols intact.
         s = s.replaceAll("[\\x{FE00}-\\x{FE0F}\\x{200D}\\x{20E3}]", "");
         s = s.replaceAll("\\p{So}", "");
-        s = s.replaceAll("\\s+", " ").strip();
-        return s;
+        return s.replaceAll("\\s+", " ").strip();
     }
 }

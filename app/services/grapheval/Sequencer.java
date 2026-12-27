@@ -445,7 +445,7 @@ public final class Sequencer {
             // Observed where the walk reads n and k: its threshold, else its first evaluable step.
             var observed = at != null ? counts.getOrDefault(at, List.of()) : steps.stream()
                     .filter(s -> RecordBounds.n(s.counts()) >= MIN_CLASS_N)
-                    .max((a, b) -> Double.compare(a.t(), b.t())).map(ClassCounts::counts).orElse(List.of());
+                    .max((a, b) -> Double.compare(a.t(), b.t())).map(ClassCounts::counts).orElseGet(List::of);
             requirements.add(requirement(name, CONFIDENCE_TAIL, observed, goldMemories(observed), null));
         }
         return new ClassesWalked(out, requirements);

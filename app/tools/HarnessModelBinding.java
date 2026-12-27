@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Translates a {@link HarnessModel} override into what each coding harness accepts at launch.
@@ -139,7 +140,7 @@ public final class HarnessModelBinding {
         args.add(FLAG_CONFIG);
         args.add("model_provider=" + CODEX_PROVIDER_ID);
         args.add(FLAG_CONFIG);
-        args.add(prefix + "name=" + toml(String.valueOf(model.providerName())));
+        args.add(prefix + "name=" + toml(Objects.toString(model.providerName())));
         args.add(FLAG_CONFIG);
         args.add(prefix + "base_url=" + toml(stripTrailingSlashes(model.resolvedBaseUrl())));
         args.add(FLAG_CONFIG);

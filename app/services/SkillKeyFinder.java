@@ -455,7 +455,7 @@ final class SkillKeyFinder {
                 valuesFrom = start + lead;
                 var onLine = SkillValueFiles.hostVariables(line.strip());
                 // By where each value starts, so a line setting thousands is not searched once per value.
-                variables = onLine == null ? null : onLine.stream().collect(Collectors.toMap(
+                variables = onLine == null ? null : onLine.stream().collect(Collectors.toUnmodifiableMap(
                         SkillValueFiles.HostVariable::start, v -> v, (first, later) -> first));
             }
             var at = !span.exact() || variables == null ? null : variables.get(span.start() - valuesFrom);

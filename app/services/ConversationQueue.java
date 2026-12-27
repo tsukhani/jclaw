@@ -689,7 +689,7 @@ public class ConversationQueue {
                 var storeFailure = addWaiting(state, conversationId, message);
                 state.pending.addFirst(state.pending.removeLast());
                 // A stop's notice or owed marker holds it with no turn behind it: the message runs next with nothing stopped.
-                @Nullable Long stopped = state.ownerCancel != null ? Long.valueOf(state.ownerTurn) : null;
+                @Nullable Long stopped = state.ownerCancel != null ? state.ownerTurn : null;
                 return new Acquisition(NOT_ACQUIRED, storeFailure, Handed.NONE,
                         new Interrupt(state, takeLine(state), stopped, ownTurn));
             }
@@ -2073,7 +2073,7 @@ public class ConversationQueue {
      */
     public static List<Restored> restoreLine(List<PendingInbound> rows) {
         return rows.stream()
-                .sorted(Comparator.comparing((PendingInbound r) -> r.queueOrder == null ? Integer.MAX_VALUE : r.queueOrder)
+                .sorted(Comparator.comparingInt((PendingInbound r) -> r.queueOrder == null ? Integer.MAX_VALUE : r.queueOrder)
                         .thenComparing(r -> r.id))
                 .map(r -> new Restored(restore(r), r.paused, r.createdAt))
                 .toList();

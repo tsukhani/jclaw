@@ -186,7 +186,7 @@ public class ApiConversationQueueController extends Controller {
         try {
             change = ConversationQueue.move(id, item, move.to(), move.order());
         } catch (IllegalArgumentException e) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, String.valueOf(e.getMessage()));
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, Objects.toString(e.getMessage()));
             throw ApiResponses.unreachable();
         }
         if (change == ConversationQueue.ItemChange.GONE) gone();
@@ -392,7 +392,7 @@ public class ApiConversationQueueController extends Controller {
         try {
             moved = SideConversations.move(id, side, move.to(), move.order());
         } catch (IllegalArgumentException e) {
-            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, String.valueOf(e.getMessage()));
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, Objects.toString(e.getMessage()));
             throw ApiResponses.unreachable();
         }
         if (!moved) sideGone();

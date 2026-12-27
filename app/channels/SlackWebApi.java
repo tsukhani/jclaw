@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -456,7 +457,7 @@ public final class SlackWebApi {
      * {@code users:read}.
      */
     public static UserNameLookup userNameResult(UsersInfoResponse resp) {
-        if (!resp.isOk()) return new UserNameLookup(null, String.valueOf(resp.getError()));
+        if (!resp.isOk()) return new UserNameLookup(null, Objects.toString(resp.getError()));
         var user = resp.getUser();
         if (user == null) return new UserNameLookup(null, null);
         var profile = user.getProfile();

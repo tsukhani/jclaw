@@ -112,7 +112,7 @@ public final class ToolCallLoopRunner {
      */
     private static Set<String> offeredToolNames(@Nullable List<ToolDef> tools) {
         if (tools == null) return Set.of();
-        return tools.stream().map(t -> t.function().name()).collect(Collectors.toSet());
+        return tools.stream().map(t -> t.function().name()).collect(Collectors.toUnmodifiableSet());
     }
 
     /**

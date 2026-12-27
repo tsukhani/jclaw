@@ -454,7 +454,7 @@ public class JpaMemoryStore implements MemoryStore {
         if (pk == null) return List.of();
         List<Memory> rows = Tx.run(() -> Memory.findVisible(scope,
                 "agent.id = ?1 AND id IN (?2) AND supersededAt IS NULL", pk, ids).fetch());
-        var alive = rows.stream().map(m -> m.id).collect(Collectors.toSet());
+        var alive = rows.stream().map(m -> m.id).collect(Collectors.toUnmodifiableSet());
         return ids.stream().filter(alive::contains).toList();
     }
 

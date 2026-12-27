@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -204,7 +205,7 @@ public final class GraphCases {
         try {
             return new SecondLabels(load(path, schema), null);
         } catch (IllegalArgumentException e) {
-            return new SecondLabels(List.of(), Agreement.Result.predatesV3(String.valueOf(e.getMessage())).reason());
+            return new SecondLabels(List.of(), Agreement.Result.predatesV3(Objects.toString(e.getMessage())).reason());
         }
     }
 

@@ -19,7 +19,6 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executors;
 
@@ -165,7 +164,7 @@ public class DbSchedulerBootstrapJob extends ServingStartJob {
         DbSchedulerShutdownLogFilter.install();
         var jclawTask = TaskExecutionHandler.buildTask();
 
-        SchedulerBuilder builder = Scheduler.create(datasource, List.of(jclawTask))
+        SchedulerBuilder builder = Scheduler.create(datasource, jclawTask)
                 .pollingInterval(Duration.ofSeconds(2))
                 // Bound Scheduler.stop()'s internal wait BELOW ShutdownJob's
                 // 15s parallel-shutdown cap. Without this, stop() waits

@@ -211,7 +211,7 @@ public final class V2Scoring {
             // Runs that agree share a bound, and a recall bound is a 10,000-resample bootstrap.
             var labeled = counts.stream().map(Sequencer.GateCounts::labeled).distinct()
                     .min((a, b) -> Double.compare(bounds.recallLower(a, tail), bounds.recallLower(b, tail)))
-                    .orElse(List.of());
+                    .orElseGet(List::of);
             gates.put(g, new Sequencer.GateCounts(highest(counts.stream().map(Sequencer.GateCounts::writing).toList(),
                     bounds, Sequencer.BASE_GATE_TAIL), labeled));
         }
@@ -227,7 +227,7 @@ public final class V2Scoring {
 
     private static List<MemoryCounts> highest(List<List<MemoryCounts>> lists, GateBounds bounds, double tail) {
         return lists.stream().max((a, b) -> Double.compare(bounds.upper(a, tail), bounds.upper(b, tail)))
-                .orElse(List.of());
+                .orElseGet(List::of);
     }
 
     private static Tallies tallies(List<GraphEvalScorer.Configured> runs) {

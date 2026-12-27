@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -216,7 +217,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
         try {
             output = ScrapeOutput.parse(args, true, legacyFormat(args));
         } catch (IllegalArgumentException e) {
-            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(String.valueOf(e.getMessage())));
+            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(Objects.toString(e.getMessage())));
         }
 
         try {
@@ -231,15 +232,15 @@ public class WebFetchTool implements ToolRegistry.Tool {
             return ToolRegistry.ToolResult.text(e.getMessage());
         } catch (SecurityException e) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webBlocked(String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.webBlocked(Objects.toString(e.getMessage())));
         } catch (UnknownHostException e) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webHostUnresolved(url, String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.webHostUnresolved(url, Objects.toString(e.getMessage())));
         } catch (SocketTimeoutException _) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.webTimedOut(url, TIMEOUT_SECONDS));
         } catch (SSLException e) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webTlsFailed(url, String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.webTlsFailed(url, Objects.toString(e.getMessage())));
         } catch (Exception e) {
             return escalateOrReport(url, output, agent, e);
         }
@@ -265,7 +266,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
                                                      Exception e) {
         if (e.getCause() instanceof SSLException sslEx) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webTlsFailed(url, String.valueOf(sslEx.getMessage())));
+                    ToolErrorTemplates.webTlsFailed(url, Objects.toString(sslEx.getMessage())));
         }
         // A refusal is the case escalation exists for — an HTTP 403 arrives here as
         // an IOException, and giving up on it is exactly what left the higher rungs
@@ -292,7 +293,7 @@ public class WebFetchTool implements ToolRegistry.Tool {
         var cause = e.getCause();
         boolean unreachable = e instanceof ConnectException || e instanceof NoRouteToHostException
                 || cause instanceof ConnectException || cause instanceof NoRouteToHostException;
-        var detail = String.valueOf(e.getMessage());
+        var detail = Objects.toString(e.getMessage());
         if (unreachable) return ToolErrorTemplates.webHostUnreachable(url, detail);
         return switch (reason) {
             case GEO_BLOCK -> ToolErrorTemplates.webEgressBanned(url, detail, true);

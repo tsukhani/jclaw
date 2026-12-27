@@ -533,7 +533,7 @@ public final class SubscriptionUsage {
             }
         } catch (IOException | RuntimeException e) {
             // An exception message is not ours to vouch for: keep the key out of the log whatever it says.
-            var message = String.valueOf(e.getMessage());
+            var message = Objects.toString(e.getMessage());
             var apiKey = config.apiKey();
             warnOnce(key, e.getClass().getSimpleName() + ": "
                     + (apiKey.isEmpty() ? message : message.replace(apiKey, "****")));

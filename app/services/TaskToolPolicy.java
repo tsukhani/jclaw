@@ -275,7 +275,7 @@ public final class TaskToolPolicy {
                                          @Nullable String taskName, String agentName) {
         if (allowed == null || defs == null) return defs;
 
-        var available = defs.stream().map(d -> d.function().name()).collect(Collectors.toSet());
+        var available = defs.stream().map(d -> d.function().name()).collect(Collectors.toUnmodifiableSet());
         var kept = defs.stream().filter(d -> allows(allowed, d.function().name())).toList();
         var withheld = available.stream().filter(n -> !allows(allowed, n)).sorted().toList();
         var unmatched = allowed.stream()

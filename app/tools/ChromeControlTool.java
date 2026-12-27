@@ -19,6 +19,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
@@ -273,7 +274,7 @@ public class ChromeControlTool implements ToolRegistry.Tool {
         var args = parse(argsJson);
         if (args == null) return ERROR + "the arguments were not valid JSON.";
         try {
-            var action = String.valueOf(string(args, ARG_ACTION));
+            var action = Objects.toString(string(args, ARG_ACTION));
             var result = switch (action) {
                 case ACTION_TABS -> ChromeBridge.call(ACTION_TABS, new JsonObject()).toString();
                 case ACTION_NAVIGATE -> navigate(agent, args);

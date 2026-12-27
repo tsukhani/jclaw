@@ -775,7 +775,7 @@ public final class SideConversations {
         List<Conversation> sides = Conversation.find("sideOfId = ?1 ORDER BY id DESC", parentId).fetch();
         var out = new ArrayList<>(sides);
         out.sort(Comparator.comparing((Conversation c) -> c.sideOrder, Comparator.nullsFirst(Comparator.naturalOrder()))
-                .thenComparing(c -> -c.id));
+                .thenComparingLong(c -> -c.id));
         return out;
     }
 

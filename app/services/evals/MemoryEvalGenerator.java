@@ -402,7 +402,7 @@ public final class MemoryEvalGenerator {
             var groups = distinctFacts(cluster);
             if (groups.size() < clustering.minFacts() || groups.size() > clustering.maxFacts()) continue;
 
-            var last = cluster.stream().map(Row::createdAt).max(Instant::compareTo).orElse(seed.createdAt());
+            var last = cluster.stream().map(Row::createdAt).max(Instant::compareTo).orElseGet(seed::createdAt);
             String question;
             try {
                 question = writer.write(List.of(
@@ -501,7 +501,7 @@ public final class MemoryEvalGenerator {
         return aTokens.stream()
                 .filter(bTokens::contains)
                 .filter(t -> docFreq.getOrDefault(t, 0) <= RARE_TOKEN_MAX_DOCS)
-                .min(Comparator.comparingInt(t -> docFreq.getOrDefault(t, 0)))
+                .min(Comparator.comparing(t -> docFreq.getOrDefault(t, 0)))
                 .orElse(null);
     }
 
@@ -587,7 +587,7 @@ public final class MemoryEvalGenerator {
 
     /** Embedding neighbors of the seed, restricted to the corpus rows already in hand. */
     private static List<Row> semanticCluster(Agent agent, Row seed, List<Row> all, double minCosine) {
-        var byId = all.stream().collect(Collectors.toMap(Row::id, r -> r, (a, _) -> a));
+        var byId = all.stream().collect(Collectors.toUnmodifiableMap(Row::id, r -> r, (a, _) -> a));
         // Seed embedded as a document, matching what the index holds (JCLAW-529). Bare text
         // against statement+key vectors compares a format difference rather than a
         // similarity, which shrinks every cluster and quietly weakens the coverage suites

@@ -130,7 +130,8 @@ public final class BackgroundProcesses {
             var holders = holdersOf(outputFiles(workspaceOf(agent)));
             whole &= holders.whole();
             var held = holders.held();
-            var listening = withListening ? listening(held.stream().map(h -> h.process().pid()).collect(Collectors.toSet()))
+            var listening = withListening
+                    ? listening(held.stream().map(h -> h.process().pid()).collect(Collectors.toUnmodifiableSet()))
                     : Map.<Long, List<String>>of();
             for (var h : held) {
                 var info = h.process().info();

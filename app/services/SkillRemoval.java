@@ -137,7 +137,7 @@ public final class SkillRemoval {
             if (declared.containsKey(name)) usedBy.add(other.getKey());
         }
         var movesTo = usedBy.stream().filter(enabled::contains).findFirst()
-                .orElse(usedBy.isEmpty() ? null : usedBy.getFirst());
+                .orElseGet(() -> usedBy.isEmpty() ? null : usedBy.getFirst());
         return new Value(kind, name, movesTo, List.copyOf(usedBy));
     }
 

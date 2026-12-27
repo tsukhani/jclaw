@@ -299,11 +299,11 @@ public final class LockedMountCheck {
         // Not lines(): a name may hold a carriage return, which the table does not escape.
         var mounts = Stream.of(mountinfo.split("\n")).filter(l -> !l.isEmpty()).map(l -> l.split(" ", 6))
                 .map(f -> new Mount(f[0], f[1], f[2], f[3], f[4], f[5].contains(" - nfs"))).toList();
-        var ids = mounts.stream().map(Mount::id).collect(Collectors.toSet());
+        var ids = mounts.stream().map(Mount::id).collect(Collectors.toUnmodifiableSet());
         var top = mounts.stream().filter(m -> m.at().equals("/") && (!ids.contains(m.parent()) || m.ontoItself())).findFirst();
         if (top.isEmpty()) return List.of();
         var onto = mounts.stream().filter(m -> !m.ontoItself())
-                .collect(Collectors.toMap(m -> m.parent() + " " + m.at(), Function.identity(), (_, later) -> later));
+                .collect(Collectors.toUnmodifiableMap(m -> m.parent() + " " + m.at(), Function.identity(), (_, later) -> later));
         return mounts.stream().filter(m -> leadsTo(m.at(), top.get(), onto) == m).toList();
     }
 
@@ -407,7 +407,8 @@ public final class LockedMountCheck {
     private static Map<String, Path> pathsOf(ProgramLock lock) {
         return Stream.of(lock.pinned().stream(), lock.locked().stream().map(LockedPath::path),
                         lock.sealed().stream().map(SealedFolder::subfolders).flatMap(List::stream))
-                .flatMap(Function.identity()).distinct().collect(Collectors.toMap(Path::toString, Function.identity()));
+                .flatMap(Function.identity()).distinct()
+                .collect(Collectors.toUnmodifiableMap(Path::toString, Function.identity()));
     }
 
     /**

@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Where a scrape job keeps its pages in its agent's workspace, and the file that combines them
@@ -84,7 +85,7 @@ public final class ScrapeJobFiles {
                 if (format == ScrapeOutput.Format.JSON) {
                     out.write(content != null ? content.strip()
                             : GsonHolder.GSON.toJson(ScrapeOutput.failedRecord(page.url, page.servedBy,
-                                    String.valueOf(page.reason))));
+                                    Objects.toString(page.reason))));
                     out.write('\n');
                 } else {
                     out.write(WebScrapeTool.sectionHeading(format, page.url, page.servedBy));

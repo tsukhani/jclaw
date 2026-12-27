@@ -95,7 +95,7 @@ public final class SlackMarkdownFormatter {
 
         @Override protected void emitLink(Link link) { appendLink(link.getUrl().toString(), link); }
 
-        @Override protected void emitAutoLink(AutoLink al) { out.append('<').append(al.getUrl().toString()).append('>'); }
+        @Override protected void emitAutoLink(AutoLink al) { out.append('<').append(al.getUrl()).append('>'); }
 
         @Override protected void emitText(Text t) { out.append(escape(t.getChars().toString())); }
 

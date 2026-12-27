@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -136,7 +137,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
                 if (listener.isClosed()) return;
                 // A transient failure (the process out of descriptors) must not end the screen: a
                 // running browser whose proxy stopped accepting is the one state to never reach.
-                log.screenFailed("cannot accept a connection", String.valueOf(e.getMessage()));
+                log.screenFailed("cannot accept a connection", Objects.toString(e.getMessage()));
                 if (!pause()) return;
             }
         }
@@ -221,7 +222,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
                     .map(address -> new InetSocketAddress(address, proxy.port()))
                     .toList();
         } catch (UnknownHostException e) {
-            log.screenFailed(subject, String.valueOf(e.getMessage()));
+            log.screenFailed(subject, Objects.toString(e.getMessage()));
             return null;
         }
         var socket = dial(proxyAddresses, subject);
@@ -237,7 +238,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
             }
             log.screenFailed(subject, refusal);
         } catch (IOException e) {
-            log.screenFailed(subject, String.valueOf(e.getMessage()));
+            log.screenFailed(subject, Objects.toString(e.getMessage()));
         }
         closeQuietly(socket);
         return null;
@@ -339,7 +340,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
                 closeQuietly(socket);
             }
         }
-        log.screenFailed(subject, last == null ? "no address to try" : String.valueOf(last.getMessage()));
+        log.screenFailed(subject, last == null ? "no address to try" : Objects.toString(last.getMessage()));
         return null;
     }
 

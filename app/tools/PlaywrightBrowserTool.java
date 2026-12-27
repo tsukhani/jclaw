@@ -715,7 +715,7 @@ public class PlaywrightBrowserTool implements ToolRegistry.Tool {
         DRIVER_LAUNCH_LOCK.lock();
         try {
             PlaywrightDriverDir.pin();
-            var before = ProcessHandle.current().children().map(ProcessHandle::pid).collect(Collectors.toSet());
+            var before = ProcessHandle.current().children().map(ProcessHandle::pid).collect(Collectors.toUnmodifiableSet());
             var env = new HashMap<String, String>();
             env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
             var node = BrowserSetup.driver().node();

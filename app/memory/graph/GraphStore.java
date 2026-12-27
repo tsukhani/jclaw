@@ -225,7 +225,7 @@ public final class GraphStore {
             if (existing != null && existing.retracted()) throw new RunRetractedException(agentId, entry.runId());
             var before = readLocked(agentId);
             var next = List.copyOf(change.apply(new ArrayList<>(before)));
-            var beforeIds = before.stream().map(OntologyRecord::id).collect(Collectors.toSet());
+            var beforeIds = before.stream().map(OntologyRecord::id).collect(Collectors.toUnmodifiableSet());
             for (var r : next) {
                 if (r instanceof Evidence e && !beforeIds.contains(e.id()) && !entry.runId().equals(e.runId())) {
                     throw new IllegalArgumentException("evidence " + e.id() + " carries run " + e.runId()
@@ -288,7 +288,7 @@ public final class GraphStore {
         }
         var withdrawn = GraphWithdrawal.withdrawEvidence(records, evidenceIds);
         var wereEvidence = records.stream().filter(Evidence.class::isInstance).map(OntologyRecord::id)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toUnmodifiableSet());
         var evidence = (int) withdrawn.removedIds().stream().filter(wereEvidence::contains).count();
         int other = withdrawn.removedIds().size() - evidence;
         targets.values().forEach(e -> ledger.put(e.runId(), e.withRetracted(true)));
@@ -319,7 +319,7 @@ public final class GraphStore {
 
     /** Withdraw {@code memory:<id>} for each id, cascading; returns the removed record ids. */
     public Set<String> withdraw(long agentId, Set<Long> memoryIds) throws IOException {
-        var sources = memoryIds.stream().map(GraphStore::memorySource).collect(Collectors.toSet());
+        var sources = memoryIds.stream().map(GraphStore::memorySource).collect(Collectors.toUnmodifiableSet());
         return withdrawSources(agentId, _ -> sources);
     }
 

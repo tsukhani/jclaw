@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static java.util.stream.Collectors.joining;
 
@@ -329,14 +330,14 @@ public class SkillPromotionService {
         } catch (IOException | UncheckedIOException e) {
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to read skill files: " + e.getMessage());
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
-                    KEY_SKILL_NAME, String.valueOf(skillName),
+                    KEY_SKILL_NAME, Objects.toString(skillName),
                     KEY_ERROR, "Could not read the skill's files: " + e.getMessage()));
             return Published.refused(Refusal.CONVERSION);
         } catch (RuntimeException e) {
             // A parser's message can quote the value it failed on, so only the failure's type is logged.
             EventLogger.error(EVENT_CATEGORY_SKILLS, "Failed to convert skill files: " + e.getClass().getSimpleName());
             NotificationBus.publishDetached(NOTIFICATION_PROMOTE_FAILED, Map.of(
-                    KEY_SKILL_NAME, String.valueOf(skillName),
+                    KEY_SKILL_NAME, Objects.toString(skillName),
                     KEY_ERROR, "Could not convert the skill's files to the vault format."));
             return Published.refused(Refusal.CONVERSION);
         }

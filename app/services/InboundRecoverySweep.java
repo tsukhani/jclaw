@@ -389,7 +389,8 @@ public final class InboundRecoverySweep {
     private static int requeueStored(Instant cutoff) {
         Map<Long, RestoredLine> byConversation = Tx.run(() -> {
             Map<Long, List<PendingInbound>> rows = PendingInbound.createdBefore(cutoff).stream()
-                    .collect(Collectors.groupingBy(row -> row.conversation.id, LinkedHashMap::new, Collectors.toList()));
+                    .collect(Collectors.groupingBy(row -> row.conversation.id, LinkedHashMap::new,
+                            Collectors.toUnmodifiableList()));
             var lines = new LinkedHashMap<Long, RestoredLine>();
             rows.forEach((conversationId, its) -> lines.put(conversationId,
                     new RestoredLine(its.getFirst().conversation.channelType, ConversationQueue.restoreLine(its))));

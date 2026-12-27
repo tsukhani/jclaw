@@ -186,7 +186,7 @@ public class TelegramStreamingRecoveryJob extends Job<Void> {
     public static Map<Long, String> tokensByAgentId(List<TelegramBinding> bindings) {
         return bindings.stream()
                 .filter(b -> b.botToken != null)
-                .collect(Collectors.toMap(b -> b.agent.id, b -> b.botToken, (first, _) -> first));
+                .collect(Collectors.toUnmodifiableMap(b -> b.agent.id, b -> b.botToken, (first, _) -> first));
     }
 
     /** Returns whether the placeholder now carries the note. */

@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -116,7 +117,7 @@ public class BflImageGenerationClient implements ImageGenerationService {
     }
 
     private RequestShape shapeFor(String model) {
-        return shapes.apply(model).orElse(model.startsWith("flux-3-") ? FLUX3_FALLBACK : PIXELS_FALLBACK);
+        return shapes.apply(model).orElseGet(() -> model.startsWith("flux-3-") ? FLUX3_FALLBACK : PIXELS_FALLBACK);
     }
 
     /** Sends only fields the model lists, so a field one model needs never reaches one that rejects it. */
@@ -197,7 +198,7 @@ public class BflImageGenerationClient implements ImageGenerationService {
                 if (sample == null) throw new ImageGenerationException("bfl result Ready but no sample URL");
                 yield sample;
             }
-            case FAILED -> throw new ImageGenerationException(String.valueOf(poll.error()));
+            case FAILED -> throw new ImageGenerationException(Objects.toString(poll.error()));
             case PENDING -> null;
         };
     }

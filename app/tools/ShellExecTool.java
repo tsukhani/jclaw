@@ -364,7 +364,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
             workdir = resolveWorkdir(args, workspace, agentAllowGlobal, agent.name);
         } catch (IllegalArgumentException e) {
             return ToolErrorTemplates.render(
-                    ToolErrorTemplates.shellWorkdirRefused(String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.shellWorkdirRefused(Objects.toString(e.getMessage())));
         }
 
         var defaultTimeout = ConfigService.getInt("shell.defaultTimeoutSeconds", 120);
@@ -688,7 +688,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
 
         } catch (IOException e) {
             return ToolErrorTemplates.render(
-                    ToolErrorTemplates.shellSpawnFailed(command, String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.shellSpawnFailed(command, Objects.toString(e.getMessage())));
         } catch (HarnessSandbox.SandboxUnavailableException e) {
             return sandboxRefusal(command, confinement, e);
         } catch (InterruptedException _) {
@@ -762,7 +762,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
      */
     private static String sandboxRefusal(String command, Confinement confinement,
                                              HarnessSandbox.SandboxUnavailableException e) {
-        var reason = String.valueOf(e.getMessage());
+        var reason = Objects.toString(e.getMessage());
         return ToolErrorTemplates.render(switch (e) {
             case HarnessSandbox.LinkedWorkspaceException _ -> ToolErrorTemplates.shellWorkspaceLinked(command, reason);
             case HarnessSandbox.WorkspaceReplacedException _ -> ToolErrorTemplates.shellWorkspaceReplaced(command, reason);

@@ -101,7 +101,7 @@ public final class MessageSearch {
                 .setParameter("ids", ids)
                 .setParameter("agentId", agentId)
                 .getResultList().stream()
-                .sorted(Comparator.comparingInt(m -> rank.getOrDefault(m.id, Integer.MAX_VALUE)))
+                .sorted(Comparator.comparing(m -> rank.getOrDefault(m.id, Integer.MAX_VALUE)))
                 .limit(limit)
                 .toList();
     }

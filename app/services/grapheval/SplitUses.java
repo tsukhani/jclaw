@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Objects;
 
 /**
  * The use-once ledger (JCLAW-1368): {@code <root>/split-uses.jsonl}, append-only, one {@code {split, model, digest,
@@ -44,7 +45,7 @@ public final class SplitUses {
             }
             if (split.equals(string(o, "split")) && model.equals(string(o, "model"))
                     && digest.equals(string(o, "digest"))) {
-                latest = new Latest(String.valueOf(string(o, "state")), line.strip());
+                latest = new Latest(Objects.toString(string(o, "state")), line.strip());
             }
         }
         return latest;

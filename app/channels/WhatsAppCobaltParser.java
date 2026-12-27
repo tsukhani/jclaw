@@ -218,7 +218,7 @@ public final class WhatsAppCobaltParser {
             String messageId, Message content) {
         String mime = mediaMime(content);
         String filename = content instanceof DocumentMessage dm
-                ? dm.fileName().orElse(dm.title().orElse(null)) : null;
+                ? dm.fileName().orElseGet(() -> dm.title().orElse(null)) : null;
         boolean voiceNote = content instanceof AudioMessage am && am.voiceMessage();
         return List.of(new WhatsAppInboundMessage.PendingMedia(
                 messageId, mime, 0L, filename, voiceNote));

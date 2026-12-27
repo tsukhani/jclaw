@@ -1057,7 +1057,7 @@ public class SystemPromptAssembler {
         // GH-15: a routine and the addenda linked to it are injected together, past the limit.
         var selected = MemoryClusters.expand(agentId, ranked, excludeIds, scope);
 
-        var selectedIds = selected.stream().map(MemoryStore.MemoryEntry::id).collect(Collectors.toSet());
+        var selectedIds = selected.stream().map(MemoryStore.MemoryEntry::id).collect(Collectors.toUnmodifiableSet());
         var candidates = new ArrayList<RecallCandidate>(hits.size());
         for (var e : hits) {
             if (excludeIds.contains(e.id())) continue;   // already shown as a core memory

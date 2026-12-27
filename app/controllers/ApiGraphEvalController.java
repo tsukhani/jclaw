@@ -43,6 +43,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -165,7 +166,7 @@ public class ApiGraphEvalController extends Controller {
             try {
                 CertificationRun.admit(request);
             } catch (IllegalArgumentException e) {
-                throw invalid(String.valueOf(e.getMessage()));
+                throw invalid(Objects.toString(e.getMessage()));
             }
             stream(progress -> CertificationRun.certify(request, progress), set.equals("heldout"));
             return;
@@ -207,7 +208,7 @@ public class ApiGraphEvalController extends Controller {
                 try {
                     configuration = Configuration.parse(raw.getAsJsonObject(), schema);
                 } catch (IllegalArgumentException e) {
-                    throw invalid(String.valueOf(e.getMessage()));
+                    throw invalid(Objects.toString(e.getMessage()));
                 }
             }
             stream(progress -> SequenceHarness.run(sequences, schema, models, runs, concurrency, configuration,
@@ -328,7 +329,7 @@ public class ApiGraphEvalController extends Controller {
         try {
             return CertificationSplit.load(root(), name);
         } catch (IOException | IllegalArgumentException e) {
-            throw invalid(String.valueOf(e.getMessage()));
+            throw invalid(Objects.toString(e.getMessage()));
         }
     }
 
@@ -366,7 +367,7 @@ public class ApiGraphEvalController extends Controller {
         try {
             split = CertificationSplit.freeze(root(), name, inputs.source(), seed, share, ids, start, order, schema);
         } catch (IOException | IllegalArgumentException e) {
-            throw invalid(String.valueOf(e.getMessage()));
+            throw invalid(Objects.toString(e.getMessage()));
         }
         var out = split.toJson();
         out.addProperty("path", HeldOut.DIR + "/" + CertificationSplit.DIR + "/" + name + ".json");
@@ -396,7 +397,7 @@ public class ApiGraphEvalController extends Controller {
                     checkShare, inputs.secondLabels(), inputs.secondLabelsReason(),
                     inputs.verdicts());
         } catch (IllegalArgumentException e) {
-            throw invalid(String.valueOf(e.getMessage()));
+            throw invalid(Objects.toString(e.getMessage()));
         }
         renderJSON(GSON.toJson(report));
     }
@@ -439,7 +440,7 @@ public class ApiGraphEvalController extends Controller {
 
     private static String withCause(RuntimeException e) {
         var cause = e.getCause();
-        if (cause == null) return String.valueOf(e.getMessage());
+        if (cause == null) return Objects.toString(e.getMessage());
         return e.getMessage() + ": " + cause.getMessage();
     }
 

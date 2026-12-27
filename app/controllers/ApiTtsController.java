@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static controllers.AgentAccess.Level.OPEN;
@@ -234,7 +235,7 @@ public class ApiTtsController extends Controller {
                 if (!cancelled.get()) sse.send(Map.of("type", "complete", "count", chunks.size()));
             } catch (RuntimeException e) {  // TtsException + anything unexpected — report to the client
                 EventLogger.warn("tts", "streaming read-aloud failed: " + e.getMessage());
-                if (!cancelled.get()) sse.send(Map.of("type", "error", "message", String.valueOf(e.getMessage())));
+                if (!cancelled.get()) sse.send(Map.of("type", "error", "message", Objects.toString(e.getMessage())));
             } finally {
                 sse.close();
             }

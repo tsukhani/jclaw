@@ -529,7 +529,7 @@ public final class LoosenedServerPrograms {
     /** The project files the start looks for that the lock keeps, there or not. */
     private static List<Path> watched(Collector collector, ProgramLock lock) {
         // One in a folder the lock binds read-only is no longer in it: no fenced process could make it there.
-        var kept = lock.locked().stream().map(LockedPath::path).collect(Collectors.toSet());
+        var kept = lock.locked().stream().map(LockedPath::path).collect(Collectors.toUnmodifiableSet());
         return collector.projectFiles.stream().filter(kept::contains).toList();
     }
 
@@ -792,7 +792,7 @@ public final class LoosenedServerPrograms {
         var uvRuns = runs.stream().flatMap(run -> Stream.ofNullable(uvPython(run)).map(python -> new UvRun(python, run.script())))
                 .toList();
         return uvRuns.stream().filter(uv -> uv.python().path() == null).findFirst()
-                .orElse(uvRuns.isEmpty() ? null : uvRuns.getFirst());
+                .orElseGet(() -> uvRuns.isEmpty() ? null : uvRuns.getFirst());
     }
 
     /**
@@ -894,7 +894,7 @@ public final class LoosenedServerPrograms {
      */
     private static @Nullable String runner(Run run, Map<String, String> runners) {
         return namesLedTo(run).flatMap(name -> Stream.ofNullable(runners.get(name))).findFirst()
-                .orElse(runners.get(baseName(run.program())));
+                .orElseGet(() -> runners.get(baseName(run.program())));
     }
 
     /** The one of {@code names} that names {@code run}'s program, or the file it leads to on any of its PATHs; or null. */
@@ -2009,7 +2009,7 @@ public final class LoosenedServerPrograms {
         /** The file {@code run}'s program leads to where that is env, or its name where it is found nowhere; else null. */
         private static @Nullable String envFile(Run run) {
             if (nameOnAny(run, ENV_NAMES) == null) return null;
-            return filesLedTo(run).map(Path::toString).findFirst().orElse(run.program());
+            return filesLedTo(run).map(Path::toString).findFirst().orElseGet(run::program);
         }
 
         /** The {@code #!} line at the start of {@code file}, which {@code run} starts: null where it is no script. */

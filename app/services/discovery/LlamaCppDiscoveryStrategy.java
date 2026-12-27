@@ -61,7 +61,7 @@ public final class LlamaCppDiscoveryStrategy implements DiscoveryStrategy {
         }
         return entries.stream().filter(LlamaCppDiscoveryStrategy::answersWithoutLoading)
                 .map(LlamaCppDiscoveryStrategy::idOf).distinct()
-                .collect(Collectors.toMap(id -> id, id -> props.newBuilder()
+                .collect(Collectors.toUnmodifiableMap(id -> id, id -> props.newBuilder()
                         .addQueryParameter("model", id)
                         // The router may have unloaded it since it listed it, and by default would load it again.
                         .addQueryParameter("autoload", "false")

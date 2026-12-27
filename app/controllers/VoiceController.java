@@ -48,6 +48,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
@@ -313,8 +314,7 @@ public class VoiceController extends WebSocketController {
             // mid-sentence pause isn't cut off. Falls back to fixed baseSilenceMs when
             // there's no transcript (audio-native models) or when disabled via config.
             var latestPartial = new AtomicReference<String>();
-            boolean semanticHold = !"false".equalsIgnoreCase(
-                    String.valueOf(ConfigService.get(VoiceSettings.SEMANTIC_HOLD)));
+            boolean semanticHold = !"false".equalsIgnoreCase(ConfigService.get(VoiceSettings.SEMANTIC_HOLD));
             TurnEndpointer.Confirmer confirmer = semanticHold
                     ? new TextTurnConfirmer(latestPartial::get)
                     : TurnEndpointer.ALWAYS_COMPLETE;
@@ -353,7 +353,7 @@ public class VoiceController extends WebSocketController {
             discardSessionConversation(superseded == null ? null : superseded.binding);
             boolean modelHearsAudio = modelHearsAudioAtInit(binding);
             if (!modelHearsAudio) prewarmAsr(asr);
-            boolean partialsOn = !"false".equalsIgnoreCase(String.valueOf(ConfigService.get(VoiceSettings.PARTIALS_ENABLED)))
+            boolean partialsOn = !"false".equalsIgnoreCase(ConfigService.get(VoiceSettings.PARTIALS_ENABLED))
                     && !modelHearsAudio;
             var interimBusy = new AtomicBoolean(false);
             VoiceSession.Partial partialSink = !partialsOn ? null : wav -> {
@@ -627,7 +627,7 @@ public class VoiceController extends WebSocketController {
             Logger.warn("voice: turn %d failed: %s", turnId, e.getMessage());
             if (!cancel.get()) {
                 sink.send(Map.of("type", TYPE_ERROR, "turn", turnId, KEY_MESSAGE,
-                        String.valueOf(e.getMessage())));
+                        Objects.toString(e.getMessage())));
             }
         }
     }

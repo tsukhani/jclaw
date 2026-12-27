@@ -553,7 +553,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         // Read on the turn's thread: the sender trust is thread-local.
         var reach = Tx.run(() -> forgetReach(agent));
         var matches = sameFact(agentId, query, reach.scope()).stream().filter(reach::admits).toList();
-        var matchedIds = matches.stream().map(m -> m.id).collect(Collectors.toSet());
+        var matchedIds = matches.stream().map(m -> m.id).collect(Collectors.toUnmodifiableSet());
         var related = relatedByMeaning(agentId, query, matchedIds, reach.scope()).stream()
                 .filter(reach::admits).toList();
 

@@ -182,7 +182,7 @@ public final class RestartNarrator {
     public Progress current() {
         var read = readProgress(options.statusFile(), options.nowMillis().getAsLong() / 1000);
         if (read.isPresent()) lastRead = read;
-        return lastRead.orElse(new Progress("running", "", List.of(), 0));
+        return lastRead.orElseGet(() -> new Progress("running", "", List.of(), 0));
     }
 
     private void handle(HttpExchange exchange) throws IOException {

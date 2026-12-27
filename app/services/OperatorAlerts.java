@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -748,7 +749,7 @@ public final class OperatorAlerts {
                     ? DeliveryDispatcher.dispatchSpec(via, spec, alert.text())
                     : DeliveryDispatcher.dispatchOwnText(via, spec, alert.text()));
         } catch (RuntimeException e) {
-            result = DeliveryDispatcher.DispatchResult.failedDelivery(String.valueOf(e.getMessage()));
+            result = DeliveryDispatcher.DispatchResult.failedDelivery(Objects.toString(e.getMessage()));
         }
         if (!result.ok()) {
             EventLogger.warn(CATEGORY, "Operator alert not delivered to %s: %s".formatted(spec, result.reason()));

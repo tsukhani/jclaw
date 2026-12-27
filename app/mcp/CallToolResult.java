@@ -208,7 +208,7 @@ public record CallToolResult(String content, boolean isError, JsonObject raw, St
             case "text" -> sb.append(stringOr(p, "text", ""));
             case FIELD_RESOURCE -> appendResource(sb, p);
             case "audio" -> sb.append(new AudioPart(stringOr(p, "mimeType", "unknown"), stringOr(p, "data", "")));
-            default -> sb.append(p.toString());
+            default -> sb.append(p);
         }
     }
 

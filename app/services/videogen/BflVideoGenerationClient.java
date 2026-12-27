@@ -7,6 +7,7 @@ import services.ConfigService;
 import utils.HttpFactories;
 import utils.Strings;
 
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -82,7 +83,7 @@ public class BflVideoGenerationClient implements VideoGenerationService {
                 var sample = poll.sampleUrl();
                 yield sample == null ? PollResult.failed("bfl result Ready but no sample URL") : PollResult.succeeded(sample);
             }
-            case FAILED -> PollResult.failed(String.valueOf(poll.error()));
+            case FAILED -> PollResult.failed(Objects.toString(poll.error()));
             // BFL's progress field has no documented scale, so cloud stays at null like Replicate.
             case PENDING -> PollResult.running(null);
         };

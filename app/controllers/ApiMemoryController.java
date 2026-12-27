@@ -852,7 +852,7 @@ public class ApiMemoryController extends Controller {
     /** Map of agent id (as string) to current name, for resolving the display label. */
     private static Map<String, String> agentNamesById() {
         return Agent.<Agent>findAll().stream()
-                .collect(Collectors.toMap(a -> String.valueOf(a.id), a -> a.name));
+                .collect(Collectors.toUnmodifiableMap(a -> String.valueOf(a.id), a -> a.name));
     }
 
     /** Resolve an agent name to its immutable id, or null when unknown. */

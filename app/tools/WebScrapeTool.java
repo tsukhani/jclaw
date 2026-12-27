@@ -281,7 +281,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             seed = URI.create(args.get(ARG_URL).getAsString().strip());
         } catch (RuntimeException e) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webBadUrl(String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.webBadUrl(Objects.toString(e.getMessage())));
         }
 
         int maxPages = Math.clamp(
@@ -302,7 +302,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
             SsrfGuard.assertSafeScheme(seed);
         } catch (SecurityException e) {
             return ToolRegistry.ToolResult.error(
-                    ToolErrorTemplates.webBlocked(String.valueOf(e.getMessage())));
+                    ToolErrorTemplates.webBlocked(Objects.toString(e.getMessage())));
         }
         var language = args.has(ARG_LANGUAGE) && !args.get(ARG_LANGUAGE).isJsonNull()
                 ? args.get(ARG_LANGUAGE).getAsString().strip()
@@ -311,7 +311,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         try {
             output = ScrapeOutput.parse(args, false, ScrapeOutput.Format.MARKDOWN);
         } catch (IllegalArgumentException e) {
-            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(String.valueOf(e.getMessage())));
+            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(Objects.toString(e.getMessage())));
         }
         if (args.has(ARG_BACKGROUND) && !args.get(ARG_BACKGROUND).isJsonNull()
                 && args.get(ARG_BACKGROUND).getAsBoolean()) {
@@ -333,7 +333,7 @@ public class WebScrapeTool implements ToolRegistry.Tool {
         try {
             request = ScrapeJobRequest.forAgent(args);
         } catch (IllegalArgumentException e) {
-            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(String.valueOf(e.getMessage())));
+            return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(Objects.toString(e.getMessage())));
         }
         if (agent == null) {
             return ToolRegistry.ToolResult.error(ToolErrorTemplates.webBadArgument(

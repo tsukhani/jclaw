@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -352,7 +353,7 @@ public final class OllamaDecision {
         try {
             SsrfGuard.assertProviderUrlSafe(base);
         } catch (SecurityException e) {
-            return new Tags(List.of(), String.valueOf(e.getMessage()));
+            return new Tags(List.of(), Objects.toString(e.getMessage()));
         }
         Request request;
         try {

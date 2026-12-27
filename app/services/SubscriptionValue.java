@@ -255,7 +255,7 @@ public final class SubscriptionValue {
             configs.put(config.name(), config);
         }
         if (plans.isEmpty()) return List.of();
-        var names = plans.stream().map(Plan::provider).collect(Collectors.toSet());
+        var names = plans.stream().map(Plan::provider).collect(Collectors.toUnmodifiableSet());
         var table = OllamaCloudRates.stored();
         Function<String, OllamaCloudRates.@Nullable Table> ratesFor =
                 name -> OllamaCloudRates.PROVIDER.equals(name) ? table : null;
