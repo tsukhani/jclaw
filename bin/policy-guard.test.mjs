@@ -831,6 +831,50 @@ test("an unforced move or copy onto a ticket's branch, and a forced one onto any
   }
 });
 
+test("a forced git branch whose target is a brace, a glob, @{-N} or xargs' {} counts it as a ticket's", () => {
+  for (const command of ["git branch -D story/JF-{1,2}", "git branch -D {story,bug}/JF-7", "git branch -D @{-1}",
+    "git branch --list 'bug/*' | xargs -I{} sh -c 'git branch -D {}'", "git branch -D 'story/*'",
+    "git branch -f @{-1} main", "git branch -M old {story,bug}/JF-7"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), refused("branchForce"), command);
+  }
+  for (const command of ["git branch -D sonar-fixes", "git branch -D quality-sweep", "git branch -d story/JF-{1,2}",
+    "git branch -d @{-1}", "git branch --list 'bug/*' | xargs -I{} sh -c 'git branch -d {}'",
+    "git branch -f sonar-fixes @{-1}"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
+const RESETS_TICKET = ["git worktree add -B story/JF-1 .claude/worktrees/story/JF-1 HEAD",
+  "git worktree add -B epic/JF-171/task/JF-1581 .claude/worktrees/epic/JF-171/task/JF-1581 HEAD",
+  "git worktree add -Bbug/JF-7 ../wt", "git worktree add -f -B bug/JF-7 ../wt", "git worktree add -fB bug/JF-7 ../wt",
+  'git worktree add -B "$BRANCH" "$WT" HEAD', "git -C /repo worktree add -B bug/JF-7 ../wt main",
+  "git checkout -B bug/JF-7", "git checkout -B bug/JF-7 main", "git checkout -Bbug/JF-7", "git checkout -qB bug/JF-7 main",
+  "git checkout -B @{-1}", "cd /repo && git checkout -B task/JF-1580 origin/main", "git switch -C bug/JF-7",
+  "git switch -C bug/JF-7 main", "git switch -Cbug/JF-7", "git switch --force-create bug/JF-7 main",
+  "git switch --force-c story/JF-1", "git switch --force-create=bug/JF-7", "git -C /repo switch -C bug/JF-7",
+  "git switch -C {story,bug}/JF-7", "echo bug/JF-7 | xargs git checkout -B"];
+
+test("git checkout -B, git switch -C and git worktree add -B of a ticket's branch are refused anywhere, as git branch -f is", () => {
+  for (const state of [SHARED, OWN_WORKTREE]) {
+    for (const command of RESETS_TICKET) deepStrictEqual(commandVerdict(command, ctx(state)), refused("branchForce"), command);
+  }
+  strictEqual(REASONS.branchForce.includes("git checkout -B, git switch -C and git worktree add -B"), true);
+  strictEqual(REASONS.branchForce.includes("git worktree add <path> <branch>"), true);
+});
+
+test("creating a ticket's branch with -b or -c, checking one out, and resetting a branch no ticket owns are allowed", () => {
+  for (const command of ["git worktree add -b story/JF-1 .claude/worktrees/story/JF-1 HEAD",
+    "git worktree add -b epic/JF-171/task/JF-1581 .claude/worktrees/epic/JF-171/task/JF-1581 HEAD",
+    "git worktree add .claude/worktrees/bug/JF-7 bug/JF-7", "git worktree add -B sonar-fixes ../jclaw-sonar HEAD",
+    "git worktree add --detach ../scratch HEAD", "git worktree list", "git worktree remove .claude/worktrees/bug/JF-7",
+    "git checkout -b bug/JF-7", "git checkout -b bug/JF-7 main", "git checkout bug/JF-7", "git checkout -B sonar-fixes",
+    "git checkout -bB-notes", "git checkout -- story/JF-1", "git switch -c bug/JF-7", "git switch -c bug/JF-7 main",
+    "git switch bug/JF-7", "git switch -C quality-sweep main", "git switch --force bug/JF-7",
+    "git switch --create bug/JF-7"]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
 test("the live hook refuses git branch -D of a ticket's branch and lets -d through", () => {
   const run = (command) => spawnSync("node", [GUARD, "hook"],
     { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" }).stdout;
@@ -838,7 +882,8 @@ test("the live hook refuses git branch -D of a ticket's branch and lets -d throu
     REASONS.branchForce);
   strictEqual(run("git branch -d epic/JF-1/story/JF-2"), "");
   for (const command of ["git branch --list 'story/*' | xargs git branch -D", "git branch -f story/JF-1 main",
-    "git branch -M old bug/JF-7"]) {
+    "git branch -M old bug/JF-7", "git branch -D story/JF-{1,2}", "git worktree add -B story/JF-1 ../wt HEAD",
+    "git checkout -B bug/JF-7 main", "git switch -C bug/JF-7"]) {
     strictEqual(JSON.parse(run(command)).hookSpecificOutput.permissionDecisionReason, REASONS.branchForce, command);
   }
   const crashed = spawnSync("node", [GUARD, "hook"], { input: "{not json git branch -D bug/JF-7", encoding: "utf8" });

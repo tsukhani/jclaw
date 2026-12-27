@@ -38,7 +38,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|\bmerge\b(?!-)|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_(?:transition|update)_issue|\bbranch\b`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|\bmerge\b(?!-)|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_(?:transition|update)_issue|\b(?:branch|checkout|switch|worktree)\b`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -87,11 +87,13 @@ export const REASONS = {
     + "tools, jira_transition_issue or jira_update_issue's transition or a status in its fields, a JF ticket moves "
     + "only to To Do, In Progress or Review.",
   branchForce: "git branch -D, or -d with --force, deletes a ticket's branch whether or not main holds its commits, "
-    + "and git branch -f, -M or -C onto a ticket's branch overwrites it, so its commits are lost when another session "
-    + "has moved main (AGENTS.md Policy). A name a variable, a substitution or xargs supplies counts as a ticket's. "
-    + "Land the branch with ./jclaw.sh land <branch>, then delete it with git branch -d, which refuses a branch whose "
-    + "commits main does not hold; rename or copy one with -m or -c, which refuse an existing destination. If -d "
-    + "refuses, the work is not on main: land it, or ask the operator, who can delete it in their own terminal.",
+    + "and git branch -f, -M or -C, git checkout -B, git switch -C and git worktree add -B onto a ticket's branch reset "
+    + "it, so its commits are lost when another session has moved main (AGENTS.md Policy). A name a variable, a "
+    + "substitution, xargs, a brace or glob, or @{-N} supplies counts as a ticket's. Land the branch with ./jclaw.sh "
+    + "land <branch>, then delete it with git branch -d, which refuses a branch whose commits main does not hold. "
+    + "Rename or copy one with -m or -c, and create one with -b or -c, which refuse an existing name; to put a "
+    + "worktree on an existing branch, git worktree add <path> <branch>. If -d refuses, the work is not on main: land "
+    + "it, or ask the operator, who can delete it in their own terminal.",
 };
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
@@ -602,10 +604,14 @@ function mergesTicket(rest) {
 const BRANCH_LONG = [["--delete", "--d", "d"], ["--move", "--mo", "m"], ["--copy", "--cop", "c"], ["--force", "--forc", "f"]];
 const BRANCH_SHORT = { D: "df", M: "mf", C: "cf", d: "d", m: "m", c: "c", f: "f" };
 
+// A name the shell, xargs or git resolves when it runs: a brace or glob, xargs' {} placeholder, @{-1}.
+const UNRESOLVED_NAME = /[{}*?[]|@\{/;
+const mayBeTicket = (name) => TICKET_BRANCH.test(name) || EXPANSION.test(name) || UNRESOLVED_NAME.test(name);
+
 /**
  * Whether a forced git branch deletes or overwrites a ticket's branch: the names a delete takes, the branch -f sets
- * (its first name, not the start point), or the destination of a move or copy (its last). A name the shell or xargs
- * supplies is not known until it runs, so it counts as a ticket's.
+ * (its first name, not the start point), or the destination of a move or copy (its last). A name not known until the
+ * command runs counts as a ticket's.
  */
 function forcesTicketBranch(rest, viaXargs) {
   const flags = new Set();
@@ -622,7 +628,32 @@ function forcesTicketBranch(rest, viaXargs) {
   if (viaXargs) return true;
   const moves = flags.has("m") || flags.has("c");
   const targets = flags.has("d") ? names : moves ? names.slice(-1) : names.slice(0, 1);
-  return targets.some((n) => TICKET_BRANCH.test(n) || EXPANSION.test(n));
+  return targets.some(mayBeTicket);
+}
+
+// The option that resets an existing branch to its start point, as git branch -f does, and the short options taking a
+// value, which ends a cluster such as -fB. git switch also takes --force-create down to --force-.
+const RESETS = { checkout: ["B", "bB"], switch: ["C", "cC"], worktree: ["B", "bB"] };
+
+/** The branch a checkout -B, switch -C or worktree add -B resets, undefined when its value is missing, else null. */
+function resetBranch(sub, rest) {
+  if (!Object.hasOwn(RESETS, sub) || (sub === "worktree" && rest[0] !== "add")) return null;
+  const [letter, valued] = RESETS[sub];
+  const args = sub === "worktree" ? rest.slice(1) : rest;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") break;
+    const eq = a.indexOf("=");
+    if (sub === "switch" && abbreviates(eq < 0 ? a : a.slice(0, eq), "--force-create", "--force-")) {
+      return eq < 0 ? args[i + 1] : a.slice(eq + 1);
+    }
+    if (!/^-[A-Za-z]/.test(a)) continue;
+    const k = [...a.slice(1)].findIndex((f) => valued.includes(f)) + 1;
+    if (k === 0) continue;
+    if (a[k] === letter) return a.slice(k + 1) || args[i + 1];
+    if (k === a.length - 1) i++;
+  }
+  return null;
 }
 
 function gitRule(cmd, ctx, line) {
@@ -640,6 +671,8 @@ function gitRule(cmd, ctx, line) {
   const unresolved = !ctx.dirKnown || EXPANSION.test(dir ?? "");
   if (sub === "merge" && mergesTicket(rest) && (unresolved || ctx.state(where).sharedCheckout)) return deny("landing");
   if (sub === "branch" && forcesTicketBranch(rest, cmd.viaXargs)) return deny("branchForce");
+  const reset = resetBranch(sub, rest);
+  if (reset !== null && (cmd.viaXargs || mayBeTicket(reset ?? ""))) return deny("branchForce");
   return null;
 }
 
