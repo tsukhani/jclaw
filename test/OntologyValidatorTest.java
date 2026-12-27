@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class OntologyValidatorTest extends UnitTest {
 
@@ -561,10 +562,10 @@ class OntologyValidatorTest extends UnitTest {
     @Test
     void theConcurrentUpdateShapeIsClean() {
         var records = cleanSet();
-        for (int i = 1; i <= 3; i++) {
+        IntStream.rangeClosed(1, 3).forEach(i -> {
             records.add(new Evidence(meta("xa" + i), "memory:" + i, null));
             records.add(new Evidence(meta("xb" + i), "memory:" + i, null));
-        }
+        });
         assertEquals(List.of(), validate(records));
     }
 

@@ -9,7 +9,7 @@ import services.ConversationService;
 import services.TaskExecutor;
 
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.stream.IntStream;
 
 /**
  * Per-task run-history cap ({@link TaskExecutor#MAX_RUNS_PER_TASK}): a
@@ -29,11 +29,9 @@ class TaskRunHistoryCapTest extends TransactionalUnitTest {
     void keepsOnlyTheMostRecentRunsPerTask() {
         var task = persistTask("cap-task");
         var base = Instant.parse("2026-01-01T00:00:00Z");
-        var ids = new ArrayList<Long>();
         // N + 2 fires, oldest (i=0) .. newest by startedAt.
-        for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK + 2; i++) {
-            ids.add(persistRun(task, base.plusSeconds(i)));
-        }
+        var ids = IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK + 2)
+                .mapToObj(i -> persistRun(task, base.plusSeconds(i))).toList();
 
         TaskExecutor.pruneRunHistory(task.id);
 
@@ -50,10 +48,8 @@ class TaskRunHistoryCapTest extends TransactionalUnitTest {
     void aPrunedRunTakesTheSubagentRunItStartedAndAKeptRunKeepsIts() {
         var task = persistTask("cap-with-subagents");
         var base = Instant.parse("2026-01-01T00:00:00Z");
-        var runIds = new ArrayList<Long>();
-        for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK + 1; i++) {
-            runIds.add(persistRun(task, base.plusSeconds(i)));
-        }
+        var runIds = IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK + 1)
+                .mapToObj(i -> persistRun(task, base.plusSeconds(i))).toList();
         var ofThePruned = persistSubagentRun(task, runIds.getFirst(), "cap-child-old");
         var ofAKept = persistSubagentRun(task, runIds.getLast(), "cap-child-new");
 
@@ -69,9 +65,7 @@ class TaskRunHistoryCapTest extends TransactionalUnitTest {
     void leavesRunsUntouchedWhenAtOrUnderTheCap() {
         var task = persistTask("under-cap");
         var base = Instant.parse("2026-01-01T00:00:00Z");
-        for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK; i++) {
-            persistRun(task, base.plusSeconds(i));
-        }
+        IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK).forEach(i -> persistRun(task, base.plusSeconds(i)));
 
         TaskExecutor.pruneRunHistory(task.id);
 
@@ -85,8 +79,8 @@ class TaskRunHistoryCapTest extends TransactionalUnitTest {
         var a = persistTask("task-a");
         var b = persistTask("task-b");
         var base = Instant.parse("2026-01-01T00:00:00Z");
-        for (int i = 0; i < TaskExecutor.MAX_RUNS_PER_TASK + 3; i++) persistRun(a, base.plusSeconds(i));
-        for (int i = 0; i < 4; i++) persistRun(b, base.plusSeconds(i));
+        IntStream.range(0, TaskExecutor.MAX_RUNS_PER_TASK + 3).forEach(i -> persistRun(a, base.plusSeconds(i)));
+        IntStream.range(0, 4).forEach(i -> persistRun(b, base.plusSeconds(i)));
 
         TaskExecutor.pruneRunHistory(a.id);
 

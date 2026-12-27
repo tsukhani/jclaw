@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class ShellExecToolTest extends TransactionalUnitTest {
 
@@ -545,11 +546,9 @@ class ShellExecToolTest extends TransactionalUnitTest {
         long until = System.nanoTime() + busy.toNanos();
         int carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism",
                 Runtime.getRuntime().availableProcessors());
-        for (int i = 0; i < 2 * carriers; i++) {
-            Thread.ofVirtual().start(() -> {
-                while (System.nanoTime() < until) Thread.onSpinWait();
-            });
-        }
+        IntStream.range(0, 2 * carriers).forEach(_ -> Thread.ofVirtual().start(() -> {
+            while (System.nanoTime() < until) Thread.onSpinWait();
+        }));
     }
 
     @Test

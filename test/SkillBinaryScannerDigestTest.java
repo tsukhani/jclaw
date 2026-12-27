@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-825: the SHA-256 fed to scanners is now streamed through an 8 KB buffer
@@ -25,7 +26,7 @@ class SkillBinaryScannerDigestTest extends UnitTest {
         try {
             // 20 KB of deterministic bytes → forces several 8 KB read iterations.
             var bytes = new byte[20 * 1024];
-            for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) (i % 251);
+            IntStream.range(0, bytes.length).forEach(i -> bytes[i] = (byte) (i % 251));
             Files.write(skillDir.resolve("payload.bin"), bytes);
 
             var expected = HexFormat.of().formatHex(

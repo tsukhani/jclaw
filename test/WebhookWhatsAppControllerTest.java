@@ -26,6 +26,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Coverage for the per-binding-routed Cloud-API webhook
@@ -477,11 +478,11 @@ class WebhookWhatsAppControllerTest extends FunctionalTest {
         try {
             seedBinding(APP_SECRET);
             var body = textPayload();
-            for (int i = 0; i < 3; i++) {
+            IntStream.range(0, 3).forEach(i -> {
                 var r = postWithSig(body, null);
                 assertEquals(401, r.status.intValue(),
                         "request " + (i + 1) + " is under the limit, so the missing signature yields 401");
-            }
+            });
             var flooded = postWithSig(body, null);
             assertEquals(429, flooded.status.intValue(),
                     "exceeding the rate-limit window returns 429 before parse / DB");

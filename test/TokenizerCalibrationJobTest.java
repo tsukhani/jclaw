@@ -5,9 +5,9 @@ import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 import services.ConfigService;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for the pure logic inside TokenizerCalibrationJob —
@@ -94,8 +94,7 @@ class TokenizerCalibrationJobTest extends UnitTest {
 
     @Test
     void p95PicksConservativeRatioFromSortedSamples() {
-        var ratios = new ArrayList<Double>();
-        for (int i = 1; i <= 100; i++) ratios.add(0.01 * i); // 0.01..1.0
+        var ratios = IntStream.rangeClosed(1, 100).mapToObj(i -> 0.01 * i).toList(); // 0.01..1.0
         // P95 of 100 sorted values: index = ceil(95)-1 = 94 → value 0.95
         assertEquals(0.95, TokenizerCalibrationJob.p95(ratios), 1e-9);
     }

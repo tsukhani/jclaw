@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for {@link TelegramStreamingSink}. We exercise the pure-logic
@@ -447,11 +448,11 @@ class TelegramStreamingSinkTest extends UnitTest {
         var sink = new TelegramStreamingSink("tok", "chat", null);
         // 250 → 500 → 750 → 1000 → 1000 (capped).
         long[] expected = { 500, 750, 1000, 1000 };
-        for (int i = 0; i < 4; i++) {
+        IntStream.range(0, 4).forEach(i -> {
             sink.recordFlushFailure(buildTelegram429(1));
             assertEquals(expected[i], TelegramStreamingSinkTestHooks.currentThrottleMs(sink),
                     "step " + (i + 1) + " after 429");
-        }
+        });
     }
 
     @Test
@@ -610,9 +611,8 @@ class TelegramStreamingSinkTest extends UnitTest {
         sink.startTypingHeartbeat();
         assertTrue(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink));
 
-        for (int i = 0; i < TelegramStreamingSink.TYPING_AUTH_FAILURE_LIMIT; i++) {
-            sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED);
-        }
+        IntStream.range(0, TelegramStreamingSink.TYPING_AUTH_FAILURE_LIMIT)
+                .forEach(_ -> sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED));
         assertFalse(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink),
                 "consecutive 401s must stop the heartbeat for the turn");
     }
@@ -626,13 +626,11 @@ class TelegramStreamingSinkTest extends UnitTest {
         sink.startTypingHeartbeat();
 
         int belowLimit = TelegramStreamingSink.TYPING_AUTH_FAILURE_LIMIT - 1;
-        for (int i = 0; i < belowLimit; i++) {
-            sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED);
-        }
+        IntStream.range(0, belowLimit)
+                .forEach(_ -> sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED));
         sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.SENT); // resets the run
-        for (int i = 0; i < belowLimit; i++) {
-            sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED);
-        }
+        IntStream.range(0, belowLimit)
+                .forEach(_ -> sink.recordTypingOutcome(TelegramChannel.TypingActionOutcome.UNAUTHORIZED));
         assertTrue(TelegramStreamingSinkTestHooks.typingHeartbeatActive(sink),
                 "a SENT reset between 401 bursts must keep the breaker below its limit");
     }
@@ -907,20 +905,20 @@ class TelegramStreamingSinkTest extends UnitTest {
         var pool = Executors.newFixedThreadPool(threads);
         try {
             var done = new ArrayList<Future<?>>();
-            for (int t = 0; t < threads; t++) {
+            IntStream.range(0, threads).forEach(t -> {
                 boolean shutdowner = t % 2 == 0;
                 done.add(pool.submit(() -> {
                     start.await();
-                    for (int i = 0; i < 2_000; i++) {
+                    IntStream.range(0, 2_000).forEach(_ -> {
                         if (shutdowner) {
                             TelegramStreamingSink.shutdown();
                         } else if (TelegramStreamingSinkTestHooks.scheduler() == null) {
                             nulls.incrementAndGet();
                         }
-                    }
+                    });
                     return null;
                 }));
-            }
+            });
             start.countDown();
             for (var f : done) f.get(60, TimeUnit.SECONDS);
         } finally {

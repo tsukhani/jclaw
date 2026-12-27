@@ -5,6 +5,7 @@ import play.test.UnitTest;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * A stdio MCP server's readers block on its pipes, and a pipe read cannot unmount a virtual thread: on the live
@@ -17,11 +18,9 @@ class McpStdioReaderThreadsTest extends UnitTest {
      * lists platform threads only, so a virtual reader is absent here.
      */
     private static Map<String, String> platformThreadsEndingWith(String suffix) {
-        var found = new TreeMap<String, String>();
-        for (var t : Thread.getAllStackTraces().keySet()) {
-            if (t.getName().endsWith(suffix)) found.put(t.getName(), t.isDaemon() ? "daemon" : "user");
-        }
-        return found;
+        return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().endsWith(suffix))
+                .collect(Collectors.toMap(Thread::getName, t -> t.isDaemon() ? "daemon" : "user", (_, last) -> last,
+                        TreeMap::new));
     }
 
     @Test

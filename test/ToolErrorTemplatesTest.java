@@ -9,6 +9,7 @@ import utils.ToolErrorTemplates;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Set;
 
 /**
@@ -86,12 +87,8 @@ class ToolErrorTemplatesTest extends UnitTest {
     }
 
     private static Object[] sampleArgs(Method m) {
-        var types = m.getParameterTypes();
-        var args = new Object[types.length];
-        for (int i = 0; i < types.length; i++) {
-            args[i] = types[i] == int.class ? 1 : types[i] == boolean.class ? Boolean.TRUE : "sample";
-        }
-        return args;
+        return Arrays.stream(m.getParameterTypes())
+                .<Object>map(type -> type == int.class ? 1 : type == boolean.class ? Boolean.TRUE : "sample").toArray();
     }
 
     // ── shell (AC: command, exit status, what to check) ───────────────────────

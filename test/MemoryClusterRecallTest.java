@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * GH-15: recall injects a selected memory together with the live rows linked to it, so a routine
@@ -154,12 +155,12 @@ class MemoryClusterRecallTest extends TransactionalUnitTest {
         var all = new ArrayList<Long>();
         var r = store(agent, "The user's evening routine starts with locking the doors", 0.5);
         all.add(r);
-        for (int k = 1; k <= addenda; k++) {
+        IntStream.rangeClosed(1, addenda).forEach(k -> {
             var marker = k == addenda ? " zebrafinch" : "";
             var d = store(agent, "The user added evening step " + k + marker, 0.5);
             link(d, r);
             all.add(d);
-        }
+        });
         return all;
     }
 

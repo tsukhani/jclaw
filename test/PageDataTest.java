@@ -6,6 +6,7 @@ import utils.WebExtraction;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /** Structured extraction (JCLAW-1271): CSS-selector fields and the metadata a page states about itself. */
 class PageDataTest extends UnitTest {
@@ -85,7 +86,8 @@ class PageDataTest extends UnitTest {
     @Test
     void matchesPastTheCapAreDroppedAndReported() {
         var many = new StringBuilder("<html><body>");
-        for (int i = 0; i < PageData.MAX_MATCHES_PER_FIELD + 50; i++) many.append("<i>").append(i).append("</i>");
+        IntStream.range(0, PageData.MAX_MATCHES_PER_FIELD + 50)
+                .forEach(i -> many.append("<i>").append(i).append("</i>"));
         var extracted = PageData.extract(html(many + "</body></html>"), fields("n", "i"));
 
         assertEquals(PageData.MAX_MATCHES_PER_FIELD, extracted.json().getAsJsonArray("n").size());

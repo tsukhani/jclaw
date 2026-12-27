@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-529's suite generator. Every case here runs offline: the model call is the
@@ -101,7 +102,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
     void sampleSizeCapsTheNumberOfCasesByStridingRatherThanTakingThePrefix() {
         // Deterministic stride, not a random draw and not the first N: a suite that sampled
         // different memories each build could not be compared with the run before it.
-        for (int i = 0; i < 10; i++) seed("Distinct fact number %d about topic %d".formatted(i, i));
+        IntStream.range(0, 10).forEach(i -> seed("Distinct fact number %d about topic %d".formatted(i, i)));
         var suite = MemoryEvalGenerator.generate(agent, "s1", 3, writerReturning("q?", new ArrayList<>()));
 
         assertTrue(suite.cases().size() <= 3, "asked for 3, got " + suite.cases().size());
@@ -111,7 +112,7 @@ class MemoryEvalGeneratorTest extends TransactionalUnitTest {
 
     @Test
     void sameCorpusGeneratesTheSameSuiteTwice() {
-        for (int i = 0; i < 6; i++) seed("Distinct fact number %d about topic %d".formatted(i, i));
+        IntStream.range(0, 6).forEach(i -> seed("Distinct fact number %d about topic %d".formatted(i, i)));
         var a = MemoryEvalGenerator.generate(agent, "s1", 3, writerReturning("q?", new ArrayList<>()));
         var b = MemoryEvalGenerator.generate(agent, "s1", 3, writerReturning("q?", new ArrayList<>()));
 

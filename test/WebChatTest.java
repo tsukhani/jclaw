@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.stream.IntStream;
 
 class WebChatTest extends TransactionalUnitTest {
 
@@ -60,9 +61,7 @@ class WebChatTest extends TransactionalUnitTest {
     @Test
     void loadRecentMessagesReturnsAChatUnderTheDefaultCapWholeInOrder() {
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
-        for (int i = 0; i < 60; i++) {
-            ConversationService.appendUserMessage(convo, "Message %d".formatted(i));
-        }
+        IntStream.range(0, 60).forEach(i -> ConversationService.appendUserMessage(convo, "Message %d".formatted(i)));
         var messages = ConversationService.loadRecentMessages(convo);
         // The default cap is 1,000 rows (JF-156); ConversationServiceTest pins the cap itself.
         assertEquals(60, messages.size());

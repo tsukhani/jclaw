@@ -38,10 +38,10 @@ class MultiImageVideoAdapterTest extends UnitTest {
         assertTrue(text.contains("00:00:05") && text.contains("00:01:05") && text.contains("00:02:05"),
                 "lists each frame timestamp: " + text);
 
-        for (int i = 1; i < parts.size(); i++) {
-            assertEquals("image_url", parts.get(i).get("type"));
+        for (var part : parts.subList(1, parts.size())) {
+            assertEquals("image_url", part.get("type"));
             @SuppressWarnings("unchecked")
-            var img = (Map<String, Object>) parts.get(i).get("image_url");
+            var img = (Map<String, Object>) part.get("image_url");
             assertTrue(((String) img.get("url")).startsWith("data:image/jpeg;base64,"));
         }
     }

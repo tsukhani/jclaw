@@ -26,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * The WireGuard card's settings, the one-public-address rule on {@code ConfigService}'s write and delete, the probe's
@@ -187,8 +188,8 @@ class WireGuardAccessTest extends UnitTest {
 
     @Test
     void sixteenNoncesMayBePendingAndASeventeenthWaitsForOneToGo() {
-        var minted = new ArrayList<String>();
-        for (int i = 0; i < WireGuardAccess.MAX_PENDING_NONCES; i++) minted.add(WireGuardAccess.mintNonce());
+        var minted = IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).mapToObj(_ -> WireGuardAccess.mintNonce())
+                .toList();
 
         assertEquals(16, minted.stream().distinct().filter(n -> n != null).count());
         assertNull(WireGuardAccess.mintNonce());
@@ -198,7 +199,7 @@ class WireGuardAccessTest extends UnitTest {
 
     @Test
     void lapsedNoncesMakeRoomForNewOnes() {
-        for (int i = 0; i < WireGuardAccess.MAX_PENDING_NONCES; i++) at(T0, WireGuardAccess::mintNonce);
+        IntStream.range(0, WireGuardAccess.MAX_PENDING_NONCES).forEach(_ -> at(T0, WireGuardAccess::mintNonce));
 
         assertNull(at(T0.plusSeconds(29), WireGuardAccess::mintNonce));
         assertNotNull(at(T0.plusSeconds(30), WireGuardAccess::mintNonce));

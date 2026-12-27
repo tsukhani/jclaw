@@ -99,10 +99,10 @@ class VoiceSessionTest extends UnitTest {
     private static byte[] pcm(List<Integer> windows) {
         var out = new ByteArrayOutputStream();
         for (int value : windows) {
-            for (int i = 0; i < VoiceVad.WINDOW; i++) {
+            IntStream.range(0, VoiceVad.WINDOW).forEach(_ -> {
                 out.write(value & 0xFF);
                 out.write((value >> 8) & 0xFF);
-            }
+            });
         }
         return out.toByteArray();
     }

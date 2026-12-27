@@ -4,6 +4,7 @@ import utils.MultiStringMatcher;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 
 /** JF-361: the one-pass matcher the credential mask replaces values with. */
@@ -90,7 +91,8 @@ class MultiStringMatcherTest extends UnitTest {
     @Test
     void manyStringsOverALargeTextStayFast() {
         var strings = new LinkedHashMap<String, String>();
-        for (int i = 0; i < 2_000; i++) strings.put("credential-%05d-%08x".formatted(i, i * 2654435761L), "K" + i);
+        IntStream.range(0, 2_000)
+                .forEach(i -> strings.put("credential-%05d-%08x".formatted(i, i * 2654435761L), "K" + i));
         var text = new StringBuilder();
         int planted = 0;
         while (text.length() < 1_000_000) {

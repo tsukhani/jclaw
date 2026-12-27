@@ -70,6 +70,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * JF-213: {@code /btw} answers a side question in one call that offers no tools, on the conversation's model and over
@@ -1209,8 +1210,7 @@ class SideQuestionTest extends UnitTest {
         assertEquals(1, requests.size());
         var sent = requests.getFirst().getAsJsonArray("messages");
         assertEquals(nextTurnPrompt + TWO_LEFT_OUT, wire(sent).getFirst());
-        var rest = new ArrayList<JsonObject>();
-        for (int i = 1; i < sent.size(); i++) rest.add(sent.get(i).getAsJsonObject());
+        var rest = IntStream.range(1, sent.size()).mapToObj(i -> sent.get(i).getAsJsonObject()).toList();
         assertEquals(List.of(described(upload), message("assistant", "Noted."),
                 message("user", SideQuestion.QUESTION_PREFIX + ASK)), rest);
     }
@@ -1649,8 +1649,7 @@ class SideQuestionTest extends UnitTest {
         assertEquals(1, requests.size());
         var sent = requests.getFirst().getAsJsonArray("messages");
         assertEquals(wire(List.of(prompt)).getFirst() + TWO_LEFT_OUT, wire(sent).getFirst());
-        var rest = new ArrayList<JsonObject>();
-        for (int i = 1; i < sent.size(); i++) rest.add(sent.get(i).getAsJsonObject());
+        var rest = IntStream.range(1, sent.size()).mapToObj(i -> sent.get(i).getAsJsonObject()).toList();
         assertEquals(List.of(userParts(PHOTO_QUESTION + captionBlock(caption, photo)), message("assistant", "Noted."),
                 message("user", SideQuestion.QUESTION_PREFIX + ASK)), rest);
     }
@@ -1784,10 +1783,10 @@ class SideQuestionTest extends UnitTest {
             agent.save();
             var conversation = ConversationService.create(agent, channelType,
                     channelType + "-peer-" + UUID.randomUUID().toString().substring(0, 8));
-            for (int i = 0; i < rows.length; i++) {
+            IntStream.range(0, rows.length).forEach(i -> {
                 if (i % 2 == 0) ConversationService.appendUserMessage(conversation, rows[i]);
                 else ConversationService.appendAssistantMessage(conversation, rows[i], null);
-            }
+            });
             return conversation;
         });
         conversations.add(convo.id);
@@ -2128,9 +2127,7 @@ class SideQuestionTest extends UnitTest {
     /** {@code messages} after the system prompt, which is checked to be the one the conversation's next turn sends. */
     private static List<JsonObject> afterTheSystemPrompt(JsonArray messages, Conversation convo) {
         assertEquals(wire(nextTurnMessages(convo)).getFirst(), wire(messages).getFirst());
-        var rest = new ArrayList<JsonObject>();
-        for (int i = 1; i < messages.size(); i++) rest.add(messages.get(i).getAsJsonObject());
-        return rest;
+        return IntStream.range(1, messages.size()).mapToObj(i -> messages.get(i).getAsJsonObject()).toList();
     }
 
     /** A message as the provider puts one with text content on the wire. */

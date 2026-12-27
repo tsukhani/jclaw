@@ -20,7 +20,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * JF-686: the seccomp program the Main Agent's fence loads on Linux, run here by a classic BPF evaluator on every
@@ -75,7 +78,7 @@ class MainFenceSignalFilterTest extends UnitTest {
     private static String verdict(byte[] program, int arch, int nr, long... args) {
         var data = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
         data.putInt(0, nr).putInt(4, arch);
-        for (int i = 0; i < args.length; i++) data.putLong(16 + 8 * i, args[i]);
+        IntStream.range(0, args.length).forEach(i -> data.putLong(16 + 8 * i, args[i]));
         var code = ByteBuffer.wrap(program).order(ByteOrder.LITTLE_ENDIAN);
         int accumulator = 0;
         for (int pc = 0; pc < program.length / 8; pc++) {
@@ -295,10 +298,8 @@ class MainFenceSignalFilterTest extends UnitTest {
     /** Each name bash's {@code -p} ignored, set inside where the model gives one, so no shell outside reads it. */
     @Test
     void everyShellStartVariableIsSetInside() {
-        var env = new LinkedHashMap<String, String>();
-        for (var name : List.of("BASHOPTS", "BASH_ENV", "CDPATH", "ENV", "GLOBIGNORE", "PS4", "SHELLOPTS", "BASH_FUNC_f%%")) {
-            env.put(name, "v");
-        }
+        var env = Stream.of("BASHOPTS", "BASH_ENV", "CDPATH", "ENV", "GLOBIGNORE", "PS4", "SHELLOPTS", "BASH_FUNC_f%%")
+                .collect(Collectors.toMap(Function.identity(), _ -> "v", (_, last) -> last, LinkedHashMap::new));
         env.put("BASH_FUNC", "not a function");
         env.put("PS1", "not read by sh -c");
 

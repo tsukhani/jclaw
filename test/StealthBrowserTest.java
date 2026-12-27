@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * Rung 3 — the stealth rendering sidecar (JCLAW-1088).
@@ -320,20 +321,18 @@ class StealthBrowserTest extends UnitTest {
         var everyoneIn = new CountDownLatch(callers);
         var release = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(callers)) {
-            for (int i = 0; i < callers; i++) {
-                pool.submit(() -> RenderedFetcher.inRenderSlot(() -> {
-                    peak.accumulateAndGet(inside.incrementAndGet(), Math::max);
-                    slotsFull.countDown();
-                    everyoneIn.countDown();
-                    try {
-                        release.await(30, TimeUnit.SECONDS);
-                    } catch (InterruptedException _) {
-                        Thread.currentThread().interrupt();
-                    }
-                    inside.decrementAndGet();
-                    return null;
-                }));
-            }
+            IntStream.range(0, callers).forEach(_ -> pool.submit(() -> RenderedFetcher.inRenderSlot(() -> {
+                peak.accumulateAndGet(inside.incrementAndGet(), Math::max);
+                slotsFull.countDown();
+                everyoneIn.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException _) {
+                    Thread.currentThread().interrupt();
+                }
+                inside.decrementAndGet();
+                return null;
+            })));
             try {
                 assertTrue(slotsFull.await(10, TimeUnit.SECONDS), "the slots never filled");
                 assertFalse(everyoneIn.await(500, TimeUnit.MILLISECONDS),

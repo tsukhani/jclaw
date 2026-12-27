@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -106,7 +107,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
     void aSummaryNoFrameCouldBeCaptionedForIsNotStoredSoTheNextTurnBuildsItAgain() throws Exception {
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required to sample frames");
         startCaptionServer();
-        for (int i = 0; i < 4; i++) server.enqueue(noText());
+        IntStream.range(0, 4).forEach(_ -> server.enqueue(noText()));
         var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);
 
@@ -116,7 +117,8 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
                 "[00:00:25] (frame caption unavailable)", "[00:00:35] (frame caption unavailable)"), timeline(first));
         assertNull(((MessageAttachment) MessageAttachment.findById(att.id)).videoSummary);
 
-        for (int i = 0; i < 5; i++) server.enqueue(captioned("a frame caption")); // four frames, then the overview
+        // Four frames, then the overview.
+        IntStream.range(0, 5).forEach(_ -> server.enqueue(captioned("a frame caption")));
         var second = (String) TextSummaryVideoAdapter.contentParts(att, agent).getFirst().get("text");
 
         assertEquals(List.of("[00:00:05] a frame caption", "[00:00:15] a frame caption",
@@ -129,7 +131,7 @@ class TextSummaryVideoAdapterTest extends TransactionalUnitTest {
         assumeTrue(FfmpegProbe.isAvailable(), "ffmpeg required to sample frames");
         startCaptionServer();
         server.enqueue(captioned("a red ball"));
-        for (int i = 0; i < 3; i++) server.enqueue(noText());
+        IntStream.range(0, 3).forEach(_ -> server.enqueue(noText()));
         server.enqueue(captioned("A red ball is shown."));
         var agent = newAgent("video-summary-compat", "gpt-4o-mini");
         var att = persistVideoAttachmentWithFile(agent, 40);

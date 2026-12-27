@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * JF-1060: main's memories and USER.md are the operator's, so a guest's turn of main is sent neither: no core
@@ -521,11 +522,8 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
 
     /** The file tools {@code system}'s Tool Catalog names, one row each. */
     private static Set<String> catalogFileTools(String system) {
-        var named = new TreeSet<String>();
-        for (var tool : FILE_TOOLS) {
-            if (system.contains("| `" + tool + "` |")) named.add(tool);
-        }
-        return named;
+        return FILE_TOOLS.stream().filter(tool -> system.contains("| `" + tool + "` |"))
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     /** This test's skills that {@code system} lists, in order. */
@@ -549,10 +547,8 @@ class MainGuestTurnPromptTest extends TransactionalUnitTest {
         assertFalse(requests.isEmpty(), "the turn called the model");
         var request = requests.getLast();
         var system = request.systemPrompt();
-        var recalled = new TreeSet<String>();
-        for (var line : bullets(request.lastMessage(), SystemPromptAssembler.RECALL_HEADING)) {
-            recalled.add(line.replaceFirst("^\\[[a-z]+] ", ""));
-        }
+        var recalled = bullets(request.lastMessage(), SystemPromptAssembler.RECALL_HEADING).stream()
+                .map(line -> line.replaceFirst("^\\[[a-z]+] ", "")).collect(Collectors.toCollection(TreeSet::new));
         return new Sent(personaOf(system), bullets(system, SystemPromptAssembler.CORE_MEMORY_HEADING), recalled);
     }
 

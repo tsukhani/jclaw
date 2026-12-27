@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1222: the optional classifier model. What it is asked, what it may answer, and what happens
@@ -163,9 +164,8 @@ class RouterClassifierTest extends UnitTest {
     @Test
     void threeRefusedClassificationsInARowRaiseTheAlertAndTheNextAnswerClearsIt() {
         var retired = "{\"error\":\"tiny was retired\"}";
-        for (var i = 0; i < 2; i++) {
-            HttpFactories.runWith(canned(410, retired), () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier()));
-        }
+        IntStream.range(0, 2).forEach(_ -> HttpFactories.runWith(canned(410, retired),
+                () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier())));
         assertNull(ClassifierHealth.alertFor(provider + "/tiny"), "two failures are no alert yet");
 
         var third = HttpFactories.callWith(canned(410, retired),
@@ -182,18 +182,15 @@ class RouterClassifierTest extends UnitTest {
 
     @Test
     void anAnswerThatNamesNoClassCountsAsAFailedClassification() {
-        for (var i = 0; i < 3; i++) {
-            HttpFactories.runWith(canned(200, completion("banana")),
-                    () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier()));
-        }
+        IntStream.range(0, 3).forEach(_ -> HttpFactories.runWith(canned(200, completion("banana")),
+                () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier())));
         assertEquals("answered with no class (banana)", ClassifierHealth.alertFor(provider + "/tiny").lastError());
     }
 
     @Test
     void aFollowUpThatSkipsTheClassifierLeavesItsCountAlone() {
-        for (var i = 0; i < 2; i++) {
-            HttpFactories.runWith(canned(410, "{}"), () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier()));
-        }
+        IntStream.range(0, 2).forEach(_ -> HttpFactories.runWith(canned(410, "{}"),
+                () -> RouterClassifier.classify(PROMPT, null, 0, withClassifier())));
         HttpFactories.runWith(canned(410, "{}"), () -> RouterClassifier.classify("thanks", TaskClass.CHAT, 0, withClassifier()));
         assertEquals(2, requests.size(), "the acknowledgment never reached the classifier");
         assertNull(ClassifierHealth.alertFor(provider + "/tiny"));

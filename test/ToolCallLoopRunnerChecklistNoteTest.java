@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-565: a turn whose latest checklist call left an item open gets a note asking for an update with the model
@@ -172,19 +173,18 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
 
     private void assertNoteOnlyAfterTheEighthRound() {
         assertEquals(10, bodies.size(), "the list's round, eight more, then the answer");
-        for (int i = 1; i <= 8; i++) {
-            assertEquals(i == 1 ? "tool<-c1" : "tool<-w" + (i - 1), last(bodies.get(i)), "call " + i + " carries no note");
-        }
+        IntStream.rangeClosed(1, 8).forEach(i -> assertEquals(i == 1 ? "tool<-c1" : "tool<-w" + (i - 1),
+                last(bodies.get(i)), "call " + i + " carries no note"));
         assertEquals(NOTE, last(bodies.get(9)));
         assertEquals("tool<-w8", sent(bodies.get(9)).get(sent(bodies.get(9)).size() - 2));
     }
 
     private static List<String> storedTurn() {
         var out = new ArrayList<>(List.of("user:" + QUESTION, "assistant->c1", "tool<-c1"));
-        for (int i = 1; i <= 8; i++) {
+        IntStream.rangeClosed(1, 8).forEach(i -> {
             out.add("assistant->w" + i);
             out.add("tool<-w" + i);
-        }
+        });
         out.add("assistant:" + ANSWER);
         return out;
     }
@@ -207,13 +207,13 @@ class ToolCallLoopRunnerChecklistNoteTest extends TransactionalUnitTest {
     private static String[] eightRoundsAfter(String list) {
         var replies = new ArrayList<String>();
         replies.add(toolCall("c1", "checklist", list));
-        for (int i = 1; i <= 8; i++) {
+        IntStream.rangeClosed(1, 8).forEach(i -> {
             var args = new JsonObject();
             args.addProperty("action", "writeFile");
             args.addProperty("path", FILE);
             args.addProperty("content", "Step " + i + "\n");
             replies.add(toolCall("w" + i, "filesystem", args.toString()));
-        }
+        });
         var message = new JsonObject();
         message.addProperty("role", "assistant");
         message.addProperty("content", ANSWER);

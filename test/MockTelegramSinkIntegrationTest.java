@@ -19,6 +19,7 @@ import utils.LlmErrorTemplates;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.stream.IntStream;
 
 /**
  * Wire-format integration tests for TelegramStreamingSink using the embedded
@@ -134,17 +135,15 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
 
         int n = 10;
         var sinks = new TelegramStreamingSink[n];
-        for (int i = 0; i < n; i++) {
+        IntStream.range(0, n).forEach(i -> {
             // Each sink gets its own conversationId so they don't share
             // ConversationQueue locks. chatType=null selects EDIT_IN_PLACE.
             sinks[i] = new TelegramStreamingSink(BOT_TOKEN, CHAT_ID, agent,
                     (long) (100 + i), null);
-        }
+        });
 
         long start = System.currentTimeMillis();
-        for (int i = 0; i < n; i++) {
-            sinks[i].update("payload " + i);
-        }
+        IntStream.range(0, n).forEach(i -> sinks[i].update("payload " + i));
 
         AwaitFixture.await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertEquals(n,
                 server.countRequests("sendMessage"), "each sink should fire exactly one sendMessage placeholder"));
@@ -176,12 +175,12 @@ class MockTelegramSinkIntegrationTest extends TransactionalUnitTest {
         // → 1000 (capped). We pokePending before each call so there's
         // something to flush.
         long[] expected = { 500, 750, 1000, 1000 };
-        for (int i = 0; i < 4; i++) {
+        IntStream.range(0, 4).forEach(i -> {
             pokePending(sink, "payload " + i);
             TelegramStreamingSinkTestHooks.flush(sink);
             assertEquals(expected[i], TelegramStreamingSinkTestHooks.currentThrottleMs(sink),
                     "after 429 #" + (i + 1) + " the ratchet should be at " + expected[i] + "ms");
-        }
+        });
     }
 
     // ==================== Gap 6: planner-dedupe sendPhoto count ====================

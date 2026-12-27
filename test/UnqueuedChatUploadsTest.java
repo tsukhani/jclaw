@@ -45,6 +45,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -1345,11 +1346,8 @@ class UnqueuedChatUploadsTest extends FunctionalTest {
 
     /** Each {@code data:} frame of a chat stream's body, parsed. */
     private static List<JsonElement> frames(String body) {
-        var frames = new ArrayList<JsonElement>();
-        for (var event : body.split("\n\n")) {
-            if (!event.isBlank()) frames.add(JsonParser.parseString(event.substring("data: ".length())));
-        }
-        return frames;
+        return Arrays.stream(body.split("\n\n")).filter(event -> !event.isBlank())
+                .map(event -> JsonParser.parseString(event.substring("data: ".length()))).toList();
     }
 
     private static void awaitQuietly(CountDownLatch latch) {

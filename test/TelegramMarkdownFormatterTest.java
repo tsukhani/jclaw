@@ -3,6 +3,8 @@ import channels.TelegramMarkdownFormatter.TableMode;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
 
+import java.util.stream.IntStream;
+
 /**
  * Coverage for the JCLAW-91 markdown → Telegram-safe HTML converter. Tests are
  * organized by construct (bold, italic, link, table, etc.) plus a chunker
@@ -209,9 +211,7 @@ class TelegramMarkdownFormatterTest extends UnitTest {
         // per row — 200 rows put each of them on screen 200 times and grew the reply
         // 2.6x, splitting one Telegram message into three.
         var md = new StringBuilder("| Response | Tool |\n| --- | --- |\n");
-        for (int i = 0; i < 200; i++) {
-            md.append("| ok").append(i).append(" | shell |\n");
-        }
+        IntStream.range(0, 200).forEach(i -> md.append("| ok").append(i).append(" | shell |\n"));
         var html = TelegramMarkdownFormatter.toHtml(md.toString());
 
         assertEquals(1, countOccurrences(html, "Response"),

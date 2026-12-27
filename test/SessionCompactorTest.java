@@ -68,6 +68,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -198,7 +199,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
     void anAssistantRowAfterAnotherWithNoToolResultBetweenIsNeverACut() {
         var rows = new ArrayList<Message>();
         rows.add(row(MessageRole.USER, ROW_TOKENS));
-        for (int i = 1; i < 63; i++) rows.add(row(MessageRole.ASSISTANT, ROW_TOKENS));
+        IntStream.range(1, 63).forEach(_ -> rows.add(row(MessageRole.ASSISTANT, ROW_TOKENS)));
         assertEquals(-1, SessionCompactor.keptTailStart(rows, 10L * ROW_TOKENS, 10L * ROW_TOKENS));
     }
 
@@ -536,13 +537,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> reply(asSummary("FIRST")));
         assertTrue(first.compacted(), "reason=" + first.skipReason());
         commitAndReopen();
-        for (int r = 31; r < 61; r++) {
+        IntStream.range(31, 61).forEach(r -> {
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.ASSISTANT,
                     "step " + r, GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
                             new FunctionCall("datetime", "{}"))), null, null);
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.TOOL,
                     "result " + r, null, "call-" + r, null);
-        }
+        });
         commitAndReopen();
         var turn = turnMessages(conv.id);
         assertEquals(SessionCompactor.LEADING_USER_NOTE, turn.get(1).content());
@@ -635,8 +636,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var rows = rowsOf(conv.id);
         // Every user slot rewritten, so whichever user row the boundary lands on, the slot after it is a user
         // message whose text is not that row's: the role check passes and only the text check can refuse.
-        var shifted = new ArrayList<ChatMessage>();
-        for (var m : turnMessages(conv.id)) shifted.add("user".equals(m.role()) ? ChatMessage.user("other text") : m);
+        var shifted = turnMessages(conv.id).stream()
+                .map(m -> "user".equals(m.role()) ? ChatMessage.user("other text") : m).toList();
         var calls = new ArrayList<List<ChatMessage>>();
         var toolLists = new ArrayList<List<ToolDef>>();
 
@@ -1042,7 +1043,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     @Test
     void theCallCapBoundsTheTries() {
-        for (int max = 1; max <= 5; max++) {
+        IntStream.rangeClosed(1, 5).forEach(max -> {
             var conv = ConversationService.create(agent, "web", "cap-" + max);
             seedExchanges(conv, 7);
             commitAndReopen();
@@ -1062,7 +1063,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertEquals(SessionCompactor.CompactionResult.skipped(tries == 1
                     ? "The summary failed (an error). The older messages are kept as they are."
                     : gaveUp(tries, "an error")), result, "cap " + max);
-        }
+        });
     }
 
     @Test
@@ -1526,7 +1527,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 "the summary ends before the notice the woken turn answers");
         commitAndReopen();
         var expected = new ArrayList<>(List.of("user: " + NOTICE));
-        for (int r = 0; r < 12; r++) expected.addAll(List.of("assistant: step wake-" + r, "tool: result wake-" + r));
+        IntStream.range(0, 12)
+                .forEach(r -> expected.addAll(List.of("assistant: step wake-" + r, "tool: result wake-" + r)));
         expected.add("assistant: the digest is filed");
         assertEquals(expected, shown(turnMessages(conv.id)), "the woken turn's rows open on its notice");
     }
@@ -1586,7 +1588,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
 
         var expected = new ArrayList<>(List.of("user: " + NOTICE));
-        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        IntStream.range(16, 25)
+                .forEach(i -> expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content"));
         assertEquals(expected, shown(turnMessages(conv.id)), "the next turn reads the notice where the kept rows start");
 
         var sinceFloor = allRows(conv.id).stream().filter(r -> !r.createdAt().isBefore(floor)).toList();
@@ -1604,8 +1607,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         commitAndReopen();
         assertEquals(sinceFloor.get(3).createdAt(), Conversation.<Conversation>findById(conv.id).compactionSince,
                 "the floor moves past the notice");
-        var after = new ArrayList<String>();
-        for (int i = 18; i < 25; i++) after.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        var after = IntStream.range(18, 25)
+                .mapToObj(i -> (i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content").toList();
         assertEquals(after, shown(turnMessages(conv.id)), "a turn reads the notice in the summary only");
     }
 
@@ -1655,7 +1658,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(20, result.turnsCompacted());
         commitAndReopen();
         var expected = new ArrayList<String>();
-        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        IntStream.range(16, 25)
+                .forEach(i -> expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content"));
         expected.add("user: " + NOTICE);
         assertEquals(expected, shown(turnMessages(conv.id)), "its turn reads the notice last, after every row");
     }
@@ -1743,7 +1747,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 "the summary takes every row before the kept tail but the notice");
         commitAndReopen();
         var expected = new ArrayList<String>();
-        for (int i = 16; i < 25; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
+        IntStream.range(16, 25)
+                .forEach(i -> expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content"));
         expected.add("user: " + NOTICE);
         assertEquals(expected, shown(turnMessages(conv.id)), "the woken turn reads the notice once, after every row");
     }
@@ -1972,8 +1977,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
                     "{\"compaction\":{\"phase\":\"progress\",\"done\":10,\"total\":10}}"), frames);
             commitAndReopen();
             var expected = new ArrayList<String>();
-            for (int i = 0; i < 4; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content");
-            for (int i = 0; i < 6; i++) expected.add((i % 2 == 0 ? "user" : "assistant") + ": After " + i + " content");
+            IntStream.range(0, 4)
+                    .forEach(i -> expected.add((i % 2 == 0 ? "user" : "assistant") + ": Later " + i + " content"));
+            IntStream.range(0, 6)
+                    .forEach(i -> expected.add((i % 2 == 0 ? "user" : "assistant") + ": After " + i + " content"));
             assertEquals(expected, shown(turnMessages(conv.id)));
         } finally {
             BackgroundCompletion.release(conv.id, notice.get().id);
@@ -2181,11 +2188,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
         assertEquals(10, stopped.get().rowsLeft(), "the 20 rows left, less the 10 a compaction keeps");
         assertEquals(max, calls.size());
         var expectedPrompt = new StringBuilder("SYS\n\n" + SessionCompactor.PRIOR_SUMMARY_HEADER);
-        for (int k = 0; k < max; k++) {
+        IntStream.range(0, max).forEach(k -> {
             assertTranscript(rows.subList(10 * k, 10 * k + 10), calls.get(k));
             expectedPrompt.append("\n\n").append(label(rows.get(10 * k).createdAt(), rows.get(10 * k + 9).createdAt()))
                     .append("\n\n").append(asSummary("SUMMARY " + (k + 1)));
-        }
+        });
         assertEquals(List.of("Compaction for conversation %d stopped after %d summary calls; the next turn continues it"
                 .formatted(conv.id, max)), events.stream().filter(e -> "compaction".equals(e.category()))
                 .map(EventLogger.Captured::message).toList());
@@ -2235,7 +2242,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var inputs = new ArrayList<String>();
         var counts = new ArrayList<Integer>();
         var names = List.of(asSummary("SEGMENT ONE"), asSummary("SEGMENT TWO"), asSummary("SEGMENT THREE"));
-        for (int b = 0; b < names.size(); b++) {
+        IntStream.range(0, names.size()).forEach(b -> {
             var name = names.get(b);
             seedMinutes(Conversation.findById(conv.id), BASE.plusSeconds(b * 3_600L), 25, "Batch " + b);
             commitAndReopen();
@@ -2246,7 +2253,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             assertTrue(result.compacted(), "reason=" + result.skipReason());
             counts.add(result.turnsCompacted());
             commitAndReopen();
-        }
+        });
 
         var rows = allRows(conv.id);
         var expected = new StringBuilder("SYS\n\n" + SessionCompactor.PRIOR_SUMMARY_HEADER);
@@ -2269,12 +2276,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
         // pass the budget, and the oldest three, merged into at most 8,192 tokens, are the fewest whose merge fits.
         ConfigService.set(SessionCompactor.SUMMARY_BUDGET_KEY, "20000");
         var conv = ConversationService.create(agent, "web", "user1");
-        var texts = new ArrayList<String>();
-        for (int k = 0; k < 5; k++) {
+        var texts = IntStream.range(0, 5).mapToObj(k -> {
             var head = k == 0 ? "LeaveFlow: pushed commit 76781a2 to the repo." : "Segment " + (k + 1) + ".";
             // One heading makes each a summary (JF-427); without all five sections the merge rewrites them whole.
-            texts.add(("### Decisions\n" + head + " " + "x".repeat(20_000)).substring(0, 20_000));
-        }
+            return ("### Decisions\n" + head + " " + "x".repeat(20_000)).substring(0, 20_000);
+        }).toList();
         var segmentInputs = new ArrayList<List<ChatMessage>>();
         var mergeInputs = new ArrayList<List<ChatMessage>>();
         SessionCompactor.Summarizer summarizer = msgs -> {
@@ -2286,7 +2292,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return texts.get(segmentInputs.size() - 1);
         };
         var counts = new ArrayList<Integer>();
-        for (int b = 0; b < 5; b++) {
+        IntStream.range(0, 5).forEach(b -> {
             seedMinutes(Conversation.findById(conv.id), BASE.plusSeconds(b * 3_600L), 25, "Batch " + b);
             commitAndReopen();
             var result = SessionCompactor.compact(conv.id, "openrouter/test-model", summarizer);
@@ -2294,7 +2300,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             counts.add(result.turnsCompacted());
             commitAndReopen();
             if (b == 3) assertEquals(List.of(), mergeInputs, "four segments sit exactly at the budget");
-        }
+        });
 
         var rows = allRows(conv.id);
         var labels = new ArrayList<String>();
@@ -2362,7 +2368,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 6; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 6).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(2, merges.size());
         for (var merge : merges) assertEquals(CONDENSED_HEADINGS, headings(merge.getFirst().content()));
@@ -2429,7 +2435,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(1, merges.size());
         assertEquals(1, checks.size());
@@ -2453,7 +2459,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(mergeOf(2), storedSegments(conv.id).getLast().summary);
     }
@@ -2472,9 +2478,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(1, merges.get());
         assertEquals(List.of(("Merging 3 summaries of conversation %d returned a reply without Open questions and "
@@ -2498,9 +2502,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(1, merges.get());
         assertEquals(List.of("Merging 3 summaries of conversation %d failed: merge provider down".formatted(conv.id)),
@@ -2527,9 +2529,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(2, merges.get(), "the merge, then its rewrite");
         assertEquals(List.of("Merging 3 summaries of conversation %d failed: rewrite provider down".formatted(conv.id)),
@@ -2555,7 +2555,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 if (user.startsWith("[Summary]")) return user.substring(11, user.indexOf("\n\n[The user's messages"));
                 return sectioned(written.getAndIncrement());
             };
-            for (int b = 0; b < 2; b++) compactBatch(conv, b, summarizer);
+            IntStream.range(0, 2).forEach(b -> compactBatch(conv, b, summarizer));
             seedMinutes(Conversation.findById(conv.id), BASE.plusSeconds(2 * 3_600L), 25, "Batch 2");
             commitAndReopen();
             var mergeChecks = new AtomicInteger();
@@ -2604,9 +2604,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                         None."""
                 : sectioned(written.getAndIncrement());
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(mergeOf(2), storedSegments(conv.id).getLast().summary);
         assertEquals(List.of(("Merging 3 summaries of conversation %d left out what the reply was not asked for: 1 line "
@@ -2641,9 +2639,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 6; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 6).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(2, merges.size());
         for (var merge : merges) {
@@ -2690,15 +2686,15 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(1, merges.size(), "past the share, not the ceiling: no rewrite");
         var merge = merges.getFirst();
         assertEquals(List.of("Decisions", "Open questions and errors", "Next steps", "Replaced items"),
                 headings(merge.getFirst().content()));
         var segments = storedSegments(conv.id);
-        var rendered = new ArrayList<String>();
-        for (var s : segments.subList(0, 3)) rendered.add(label(s.coversFrom, s.coversTo) + "\n\n" + s.summary);
+        var rendered = segments.subList(0, 3).stream().map(s -> label(s.coversFrom, s.coversTo) + "\n\n" + s.summary)
+                .toList();
         assertEquals(ChatMessage.user(String.join("\n\n", rendered) + "\n\n[The carried identifiers and facts, "
                 + "numbered]\n\n### Identifiers and facts\n[1] " + FACT + "\n[2] The repo is jclaw.\n[3] Fact 1\n[4] Fact 2"),
                 merge.get(1));
@@ -2728,7 +2724,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(1, checks.size());
         assertEquals(List.of("Restored items"), headings(checks.getFirst().getFirst().content()));
@@ -2750,9 +2746,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
         var summarizer = dropsChecked(CONDENSED, "Here is the corrected merge.\n\n" + CONDENSED
                 + "\n\n### Restored items\n- 1");
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(List.of(("Checking the merge of conversation %d's summaries left out what the reply was not asked "
                 + "for: 1 line before its first heading").formatted(conv.id),
@@ -2773,9 +2767,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 + "\n\n[The identifiers and facts dropped as replaced]\n\n[1] " + FACT + " — replaced by [2] The repo is "
                 + "jclaw.\n[2] The repo is jclaw. — replaced by [4] Fact 2");
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(List.of(("Checking the merge of conversation %d's summaries left out what the reply was not asked "
                 + "for: the [The merge's sections] label it echoed, a Replaced items section of 2 lines and the [The "
@@ -2802,9 +2794,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        var events = EventLogger.captureForTest(() -> {
-            for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
         assertEquals(mergeOf(2).replace("- Merged next step", """
                 - Merged next step
@@ -2838,9 +2828,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             var conv = ConversationService.create(agent, "web", "unread-" + n++);
             var summarizer = dropsChecked(condensed, reply.getKey());
 
-            var events = EventLogger.captureForTest(() -> {
-                for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-            });
+            var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
             assertEquals(List.of("Checking the merge of conversation %d's summaries returned %s; it is stored unchecked"
                             .formatted(conv.id, reply.getValue()),
@@ -2867,9 +2855,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             var conv = ConversationService.create(agent, "web", "half-" + reply.length());
             var summarizer = dropsChecked(condensed, padding + reply + "\n\n### Replaced items\n" + "r".repeat(200));
 
-            var events = EventLogger.captureForTest(() -> {
-                for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
-            });
+            var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer)));
 
             var stored = storedSegments(conv.id).getLast().summary;
             var mergeLeftOut = ("Merging 3 summaries of conversation %d left out what the reply was not asked for: a "
@@ -2949,7 +2935,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(2, merges.size(), "the merge, then its rewrite");
         assertEquals(SECTIONS, headings(merges.get(1).getFirst().content()));
@@ -2979,7 +2965,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(1, merges.get());
         assertEquals(mergeOf(2), storedSegments(conv.id).getLast().summary);
@@ -3000,7 +2986,7 @@ class SessionCompactorTest extends TransactionalUnitTest {
             return sectioned(written.getAndIncrement());
         };
 
-        for (int b = 0; b < 3; b++) compactBatch(conv, b, summarizer);
+        IntStream.range(0, 3).forEach(b -> compactBatch(conv, b, summarizer));
 
         assertEquals(1, merges.size());
         assertEquals(CONDENSED_HEADINGS, headings(merges.getFirst().getFirst().content()));
@@ -3036,10 +3022,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
     private static String mergeOf(int last) {
         var goals = new ArrayList<String>();
         var facts = new ArrayList<>(List.of("- " + FACT, "- The repo is jclaw."));
-        for (int k = 0; k <= last; k++) {
+        IntStream.rangeClosed(0, last).forEach(k -> {
             goals.add("- Goal " + k);
             if (k > 0) facts.add("- Fact " + k);
-        }
+        });
         return "### Goals and constraints\n" + String.join("\n", goals) + "\n\n### Decisions\n- Merged decisions"
                 + "\n\n### Identifiers and facts\n" + String.join("\n", facts)
                 + "\n\n### Open questions and errors\nNone.\n\n### Next steps\n- Merged next step";
@@ -3074,10 +3060,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         ConversationService.appendMessage(conv, MessageRole.TOOL, over, null, "call_3", null);
         ConversationService.appendMessage(conv, MessageRole.ASSISTANT, reply, null, null, null);
         var tail = List.of("next", "ok", "more", "fine", "last", "done");
-        for (int i = 0; i < tail.size(); i++) {
-            ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, tail.get(i),
-                    null, null, null);
-        }
+        IntStream.range(0, tail.size()).forEach(i -> ConversationService.appendMessage(conv,
+                i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, tail.get(i), null, null, null));
         commitAndReopen();
         var input = new AtomicReference<String>();
 
@@ -3107,10 +3091,8 @@ class SessionCompactorTest extends TransactionalUnitTest {
         ConversationService.appendMessage(conv, MessageRole.ASSISTANT, null, toolCall("call_1", "{}"), null, null);
         ConversationService.appendMessage(conv, MessageRole.TOOL, "r".repeat(5_000), null, "call_1", null);
         var tail = List.of("ok", "next", "fine", "last", "done");
-        for (int i = 0; i < tail.size(); i++) {
-            ConversationService.appendMessage(conv, i % 2 == 0 ? MessageRole.ASSISTANT : MessageRole.USER, tail.get(i),
-                    null, null, null);
-        }
+        IntStream.range(0, tail.size()).forEach(i -> ConversationService.appendMessage(conv,
+                i % 2 == 0 ? MessageRole.ASSISTANT : MessageRole.USER, tail.get(i), null, null, null));
         commitAndReopen();
         var input = new AtomicReference<String>();
 
@@ -3781,13 +3763,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
                 new TurnRequest(turnMessages(conv.id), TOOLS), (_, _) -> reply(asSummary("FIRST")));
         assertTrue(first.compacted(), "reason=" + first.skipReason());
         commitAndReopen();
-        for (int r = 31; r < 61; r++) {
+        IntStream.range(31, 61).forEach(r -> {
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.ASSISTANT,
                     "step " + r, GsonHolder.GSON.toJson(new ToolCall("call-" + r, "function",
                             new FunctionCall("datetime", "{}"))), null, null);
             ConversationService.appendMessage(Conversation.<Conversation>findById(conv.id), MessageRole.TOOL,
                     "result " + r, null, "call-" + r, null);
-        }
+        });
         commitAndReopen();
         ConfigService.set(SessionCompactor.CHECK_SUMMARY_KEY, "true");
         var requests = new ArrayList<List<ChatMessage>>();
@@ -3885,19 +3867,13 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     /** Every stored summary of the conversation, merged or not, in the order they were written. */
     private static List<String> storedSummaries(Long conversationId) {
-        var out = new ArrayList<String>();
-        for (Object o : SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId).fetch()) {
-            out.add(((SessionCompaction) o).summary);
-        }
-        return out;
+        return SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId).<SessionCompaction>fetch()
+                .stream().map(c -> c.summary).toList();
     }
 
     private static List<SessionCompaction> storedSegments(Long conversationId) {
-        var out = new ArrayList<SessionCompaction>();
-        for (Object o : SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId).fetch()) {
-            out.add((SessionCompaction) o);
-        }
-        return out;
+        return SessionCompaction.find("conversation.id = ?1 ORDER BY id", conversationId).fetch().stream()
+                .map(SessionCompaction.class::cast).toList();
     }
 
     private static void runSegmentUpgrade() throws Exception {
@@ -3930,13 +3906,11 @@ class SessionCompactorTest extends TransactionalUnitTest {
             @Override public Instant instant() { return Instant.ofEpochMilli(tick.addAndGet(60_000)); }
         };
         var out = new ArrayList<MessageSnapshot>();
-        AppClock.runWith(ticking, () -> {
-            for (int i = 0; i < count; i++) {
-                var role = i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT;
-                var m = ConversationService.appendMessage(conv, role, sized(role, label + " " + i), null, null, null);
-                out.add(new MessageSnapshot(m.role, m.content, m.toolCalls, m.toolResults, m.createdAt));
-            }
-        });
+        AppClock.runWith(ticking, () -> IntStream.range(0, count).forEach(i -> {
+            var role = i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT;
+            var m = ConversationService.appendMessage(conv, role, sized(role, label + " " + i), null, null, null);
+            out.add(new MessageSnapshot(m.role, m.content, m.toolCalls, m.toolResults, m.createdAt));
+        }));
         return out;
     }
 
@@ -4033,9 +4007,9 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     /** {@code count} alternating user and assistant rows of {@link #ROW_TOKENS}, the first a user row. */
     private static List<Message> alternating(int count) {
-        var out = new ArrayList<Message>(count);
-        for (int i = 0; i < count; i++) out.add(row(i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, ROW_TOKENS));
-        return out;
+        return IntStream.range(0, count)
+                .mapToObj(i -> row(i % 2 == 0 ? MessageRole.USER : MessageRole.ASSISTANT, ROW_TOKENS))
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
     private static Message row(MessageRole role, int tokens) {
@@ -4086,10 +4060,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
         prompt.role = MessageRole.USER.value;
         prompt.content = "do the long task";
         out.add(padded(prompt, ROW_CHARS));
-        for (int r = 0; r < rounds; r++) {
+        IntStream.range(0, rounds).forEach(r -> {
             out.add(call("call-" + r));
             out.add(result("call-" + r));
-        }
+        });
         return out;
     }
 
@@ -4210,10 +4184,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
 
     /** {@code count} alternating rows of {@link #ROW_TOKENS}, the first a user row, so a cut lands on a user row. */
     private static void seedMessages(Conversation conv, int count, String label) {
-        for (int i = 0; i < count; i++) {
+        IntStream.range(0, count).forEach(i -> {
             var role = (i % 2 == 0) ? MessageRole.USER : MessageRole.ASSISTANT;
             ConversationService.appendMessage(conv, role, sized(role, label + " " + i + " content"), null, null, null);
-        }
+        });
     }
 
     /**
@@ -4259,10 +4233,10 @@ class SessionCompactorTest extends TransactionalUnitTest {
      */
     private Conversation compactedOn(List<String> userTexts) {
         var conv = ConversationService.create(agent, "web", "verbatim-" + System.nanoTime());
-        for (int i = 0; i < userTexts.size(); i++) {
+        IntStream.range(0, userTexts.size()).forEach(i -> {
             seedAt(conv, BASE.plusSeconds(120L * i), MessageRole.USER, userTexts.get(i));
             seedAt(conv, BASE.plusSeconds(120L * i + 60), MessageRole.ASSISTANT, "Noted.");
-        }
+        });
         seedAt(conv, FLOOR, MessageRole.USER, "After the floor.");
         Conversation managed = Conversation.findById(conv.id);
         managed.compactionSince = FLOOR;

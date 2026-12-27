@@ -16,6 +16,7 @@ import tools.TaskTool;
 import utils.AppClock;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -264,20 +265,14 @@ class MainGuestTaskToolTest extends TransactionalUnitTest {
 
     private List<Task.Status> statuses(String name) {
         JPA.em().clear();
-        var statuses = new ArrayList<Task.Status>();
-        for (var task : Task.find("name = ?1 AND agent = ?2 order by id", name, main).fetch()) {
-            statuses.add(((Task) task).status);
-        }
-        return statuses;
+        return Task.find("name = ?1 AND agent = ?2 order by id", name, main).<Task>fetch().stream()
+                .map(task -> task.status).toList();
     }
 
     /** The task names a list reply shows, in its order. */
     private static List<String> names(String listing) {
-        var names = new ArrayList<String>();
-        for (var line : listing.split("\n")) {
-            if (line.startsWith("- ")) names.add(line.substring(2, line.indexOf(" (")));
-        }
-        return names;
+        return Arrays.stream(listing.split("\n")).filter(line -> line.startsWith("- "))
+                .map(line -> line.substring(2, line.indexOf(" ("))).toList();
     }
 
     /** {@code listing} keeping its heading and only the lines of {@code names}. */

@@ -4,6 +4,7 @@ import services.voice.PcmWindower;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * PCM16 → float window reframing (JCLAW-799): windows must fall out at exactly
@@ -14,10 +15,10 @@ class PcmWindowerTest extends UnitTest {
 
     private static byte[] le16(int... samples) {
         var b = new byte[samples.length * 2];
-        for (int i = 0; i < samples.length; i++) {
+        IntStream.range(0, samples.length).forEach(i -> {
             b[i * 2] = (byte) (samples[i] & 0xFF);
             b[i * 2 + 1] = (byte) ((samples[i] >> 8) & 0xFF);
-        }
+        });
         return b;
     }
 

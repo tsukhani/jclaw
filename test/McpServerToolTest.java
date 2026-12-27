@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-312: server-level handle coverage for {@link McpServerTool}.
@@ -315,12 +317,12 @@ class McpServerToolTest extends UnitTest {
 
     private static McpToolDef def(String name, String description, int schemaProperties) {
         var props = new JsonObject();
-        for (int i = 0; i < schemaProperties; i++) {
+        IntStream.range(0, schemaProperties).forEach(i -> {
             var p = new JsonObject();
             p.addProperty("type", "string");
             p.addProperty("description", "Property " + i + " of " + name + ", described at some length.");
             props.add("field_" + i, p);
-        }
+        });
         var schema = new JsonObject();
         schema.addProperty("type", "object");
         schema.add("properties", props);
@@ -328,11 +330,8 @@ class McpServerToolTest extends UnitTest {
     }
 
     private static List<McpToolDef> largeServer() {
-        var defs = new ArrayList<McpToolDef>();
-        for (int i = 0; i < 40; i++) {
-            defs.add(def("action_" + i, "Does thing " + i + " to a file.\n\nArgs:\n    a long docstring follows", 6));
-        }
-        return defs;
+        return IntStream.range(0, 40).mapToObj(i -> def("action_" + i,
+                "Does thing " + i + " to a file.\n\nArgs:\n    a long docstring follows", 6)).toList();
     }
 
     @Test
@@ -424,8 +423,8 @@ class McpServerToolTest extends UnitTest {
 
     @Test
     void aServerWithMoreResourcesOrTemplatesThanListedSaysHowToReadTheRest() {
-        var templates = new ArrayList<McpResources.Template>();
-        for (int i = 0; i < 50; i++) templates.add(new McpResources.Template("x://t" + i + "/{id}", null, null));
+        var templates = IntStream.range(0, 50)
+                .mapToObj(i -> new McpResources.Template("x://t" + i + "/{id}", null, null)).toList();
         var payload = JsonParser.parseString(McpServerTool.catalog("serpapi", List.of(def("search", "Searches.", 0)),
                 new McpResources.Listing(List.of(), templates, true)).text()).getAsJsonObject();
         assertEquals("The server has more resources or resource templates than are listed here. A template filled in,"
@@ -530,10 +529,8 @@ class McpServerToolTest extends UnitTest {
 
     @Test
     void resourcesNeverTurnASmallActionListIntoAnIndexNorALargeOneWhole() {
-        var many = new ArrayList<McpResources.Resource>();
-        for (int i = 0; i < 50; i++) {
-            many.add(new McpResources.Resource("x://resource/" + i, "resource " + i, "A resource described at length.", null));
-        }
+        var many = IntStream.range(0, 50).mapToObj(i -> new McpResources.Resource("x://resource/" + i, "resource " + i,
+                "A resource described at length.", null)).toList();
         var listing = new McpResources.Listing(many, List.of(), false);
         var small = JsonParser.parseString(
                 McpServerTool.catalog("tiny", List.of(def("ping", "Pings.", 1)), listing).text()).getAsJsonObject();
@@ -594,11 +591,11 @@ class McpServerToolTest extends UnitTest {
     void thousandsOfBlobContentsStayWithinTheCap() {
         var contents = new ArrayList<McpResources.Content>();
         var whole = new StringBuilder();
-        for (int i = 0; i < 5_000; i++) {
+        IntStream.range(0, 5_000).forEach(i -> {
             contents.add(new McpResources.Content("x://%04d".formatted(i), "image/png", null, 8));
             if (i > 0) whole.append('\n');
             whole.append("--- x://%04d (image/png) ---\n[binary image/png, 8 bytes]".formatted(i));
-        }
+        });
         assertEquals(284_999, whole.length());
         assertEquals(whole.substring(0, 64_000) + "\n[resource truncated: showed the first 64,000 of 284,999 characters]",
                 McpServerTool.renderRead(contents));
@@ -688,12 +685,9 @@ class McpServerToolTest extends UnitTest {
     @Test
     void aReadIsLeftWholeByCompressionOnALaterRoundWhileAnActionsOutputIsNot() {
         ToolRegistry.publish(List.of(new McpServerTool("serpapi")));
-        var json = new StringBuilder("[");
-        for (int i = 0; i < 500; i++) {
-            if (i > 0) json.append(',');
-            json.append("{\"name\":\"param_").append(i).append("\",\"description\":\"An engine parameter, described.\"}");
-        }
-        var big = json.append(']').toString();
+        var big = IntStream.range(0, 500)
+                .mapToObj(i -> "{\"name\":\"param_" + i + "\",\"description\":\"An engine parameter, described.\"}")
+                .collect(Collectors.joining(",", "[", "]"));
         var read = ChatMessage.toolResult("c1", "mcp_serpapi", big);
         var action = ChatMessage.toolResult("c2", "mcp_serpapi", big);
         var messages = List.of(

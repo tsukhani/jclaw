@@ -5,6 +5,7 @@ import utils.UrlPaths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * JF-374: a request path normalized as a server routes it, so a capture rule naming one path is not slipped past by
@@ -82,11 +83,8 @@ class UrlPathsTest extends UnitTest {
     }
 
     private static List<String> missing(List<String> spellings) {
-        var wrong = new ArrayList<String>();
-        for (var spelling : spellings) {
-            if (!matches(spelling, SIGN_IN)) wrong.add(spelling + " -> " + UrlPaths.readings(spelling));
-        }
-        return wrong;
+        return spellings.stream().filter(spelling -> !matches(spelling, SIGN_IN))
+                .map(spelling -> spelling + " -> " + UrlPaths.readings(spelling)).toList();
     }
 
     @Test
@@ -132,11 +130,8 @@ class UrlPathsTest extends UnitTest {
                 "/v1/sessions%255Ccurrent",
                 "/v1/x/%252e%252e/sessions/current",
                 "/v1/x/%252E%252E/sessions/current")));
-        var notAmbiguous = new ArrayList<String>();
-        for (var path : List.of("/v1/sessions%252Fcurrent", "/v1/sessions%255Ccurrent", "/v1/a/%252e%252e/b",
-                "/v1/files/a%252Fb")) {
-            if (!UrlPaths.readings(path).ambiguous()) notAmbiguous.add(path);
-        }
+        var notAmbiguous = Stream.of("/v1/sessions%252Fcurrent", "/v1/sessions%255Ccurrent", "/v1/a/%252e%252e/b",
+                "/v1/files/a%252Fb").filter(path -> !UrlPaths.readings(path).ambiguous()).toList();
         assertEquals(List.of(), notAmbiguous);
         assertFalse(matches("/v1/files/a%252Fb", SIGN_IN), "an ambiguous path elsewhere is no sign-in");
         assertFalse(UrlPaths.readings("/v1/files/100%2541").ambiguous(), "a doubly escaped letter changes no route");
@@ -156,11 +151,9 @@ class UrlPathsTest extends UnitTest {
                 "/v1/sessions/current.a",
                 "/v1/sessions/current.v2abc",
                 "/v1/sessions%2Fcurrent.json")));
-        var matched = new ArrayList<String>();
-        for (var path : List.of("/v1/sessions.json/current", "/v1/sessions/current.jsonld1", "/v1/sessions/current.",
-                "/v1/sessions/current.js-on", "/v1/sessions/current/.json", "/v1/sessions/current.json.txt")) {
-            if (matches(path, SIGN_IN)) matched.add(path);
-        }
+        var matched = Stream.of("/v1/sessions.json/current", "/v1/sessions/current.jsonld1", "/v1/sessions/current.",
+                "/v1/sessions/current.js-on", "/v1/sessions/current/.json", "/v1/sessions/current.json.txt")
+                .filter(path -> matches(path, SIGN_IN)).toList();
         assertEquals(List.of(), matched, "only one suffix of one to five letters or digits, on the last segment, goes");
     }
 

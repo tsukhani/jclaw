@@ -42,6 +42,8 @@ import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /** JCLAW-1367: the sequence harness over the committed chains, with canned deciders only — no model call. */
@@ -121,11 +123,10 @@ class SequenceHarnessTest extends UnitTest {
         for (var chain : set.chains()) {
             for (var memory : chain.memories()) {
                 var labels = memory.labels();
-                var choices = new HashMap<String, String>();
+                var choices = labels.entities().stream().filter(e -> e.mention() != null)
+                        .collect(Collectors.toMap(GraphCases.Entity::mention, GraphCases.Entity::type, (_, last) -> last,
+                                HashMap::new));
                 var confidence = new HashMap<String, Double>();
-                for (var e : labels.entities()) {
-                    if (e.mention() != null) choices.put(e.mention(), e.type());
-                }
                 for (var r : labels.relations()) {
                     var from = labels.entity(r.from());
                     var to = labels.entity(r.to());
@@ -157,11 +158,8 @@ class SequenceHarnessTest extends UnitTest {
     }
 
     private static List<List<CaseRun>> askAll(Sequences set, Decider decider) {
-        var out = new ArrayList<List<CaseRun>>();
-        for (int c = 0; c < set.chains().size(); c++) {
-            out.add(SequenceHarness.ask(SCHEMA, set.ownerName(), set.chains().get(c), c, "tev1", decider, ZONE));
-        }
-        return out;
+        return IntStream.range(0, set.chains().size()).mapToObj(c -> SequenceHarness.ask(SCHEMA, set.ownerName(),
+                set.chains().get(c), c, "tev1", decider, ZONE)).toList();
     }
 
     private static SequenceHarness.Report run(Sequences set, Decider decider, int runs, Configuration configuration) {
@@ -236,7 +234,7 @@ class SequenceHarnessTest extends UnitTest {
     private static void validatorIsClean(Sequences set) {
         var runs = askAll(set, gold(set, new CopyOnWriteArrayList<>()));
         var configuration = Configuration.defaultFor(SCHEMA);
-        for (int c = 0; c < set.chains().size(); c++) {
+        IntStream.range(0, set.chains().size()).forEach(c -> {
             var chain = set.chains().get(c);
             for (var variant : Variant.values()) {
                 var threshold = variant == Variant.GOLD_CLAIMS_GOLD_LINEAGE ? null : 0.5;
@@ -246,26 +244,25 @@ class SequenceHarnessTest extends UnitTest {
                 boolean asserts = !chain.tags().contains(GraphCases.GUEST_ABOUT_OWNER);
                 assertEquals(asserts, sets.getLast().stream().anyMatch(OntologyRecord.Relation.class::isInstance),
                         () -> chain.id() + " " + variant + ": a relation is written exactly when the chain asserts one");
-                for (int i = 0; i < sets.size(); i++) {
-                    var records = sets.get(i);
+                IntStream.range(0, sets.size()).forEach(memory -> {
+                    var records = sets.get(memory);
                     var violations = OntologyValidator.validate(SCHEMA, records);
-                    int memory = i;
                     assertEquals(List.of(), violations,
                             () -> chain.id() + " " + variant + " after memory " + memory + ": " + records);
-                }
+                });
             }
-        }
+        });
     }
 
     @Test
     void aMemoryIsStampedAtNoonPlusItsIndexAndRetiresItsPredecessorsThere() {
         var set = fixture();
         var chain = set.chains().getFirst();
-        for (int i = 0; i < chain.memories().size(); i++) {
+        IntStream.range(0, chain.memories().size()).forEach(i -> {
             var expected = chain.memories().get(i).labels().capturedAt().atTime(LocalTime.NOON).atZone(ZONE)
                     .toInstant().plusSeconds(60L * i);
             assertEquals(expected, SequenceHarness.stamp(chain, i, ZONE));
-        }
+        });
         assertEquals(1000L, SequenceHarness.syntheticId(0, 0));
         assertEquals(2001L, SequenceHarness.syntheticId(1, 1));
         var sets = SequenceHarness.replay(SCHEMA, chain, 0, List.of(), Variant.GOLD_CLAIMS_GOLD_LINEAGE,
@@ -288,13 +285,13 @@ class SequenceHarnessTest extends UnitTest {
         run(set, gold(set, new CopyOnWriteArrayList<>()), 1, Configuration.defaultFor(SCHEMA));
         var texts = new ArrayList<String>();
         var sources = new ArrayList<String>();
-        for (int c = 0; c < set.chains().size(); c++) {
+        IntStream.range(0, set.chains().size()).forEach(c -> {
             var memories = set.chains().get(c).memories();
-            for (int i = 0; i < memories.size(); i++) {
+            IntStream.range(0, memories.size()).forEach(i -> {
                 texts.add(memories.get(i).labels().text());
                 sources.add(GraphStore.memorySource(SequenceHarness.syntheticId(c, i)));
-            }
-        }
+            });
+        });
         for (var text : texts) {
             assertEquals(0L, Tx.run(() -> Memory.count("text like ?1", text)).longValue(), text);
         }
@@ -336,7 +333,7 @@ class SequenceHarnessTest extends UnitTest {
         var r0 = report.models().getFirst().runs().getFirst();
         var runs = askAll(set, gold(set, new CopyOnWriteArrayList<>()));
         var answers = new ArrayList<SequenceScorer.Answered>();
-        for (int c = 0; c < set.chains().size(); c++) {
+        IntStream.range(0, set.chains().size()).forEach(c -> {
             var chain = set.chains().get(c);
             var last = SequenceHarness.replay(SCHEMA, chain, c, runs.get(c), Variant.END_TO_END, configuration,
                     r0.lineage().threshold(), ZONE).getLast();
@@ -344,7 +341,7 @@ class SequenceHarnessTest extends UnitTest {
                 var a = SequenceHarness.probe(SCHEMA, chain, p, last, ZONE);
                 answers.add(new SequenceScorer.Answered(p.truth(), p.assumed(), a.truth(), a.assumed()));
             }
-        }
+        });
         assertEquals(SequenceScorer.timeline(answers), r0.endToEnd());
 
         // Too few links to evaluate, so the walk is disabled and every superseded claim is a retraction.
@@ -456,14 +453,14 @@ class SequenceHarnessTest extends UnitTest {
         var runs = askAll(set, gold(set, new CopyOnWriteArrayList<>()));
         var off = Configuration.parse(JsonParser.parseString("{\"terms\": 0.3}").getAsJsonObject(),
                 SCHEMA);
-        for (int c = 0; c < set.chains().size(); c++) {
+        IntStream.range(0, set.chains().size()).forEach(c -> {
             var chain = set.chains().get(c);
             var sets = SequenceHarness.replay(SCHEMA, chain, c, runs.get(c), Variant.END_TO_END, off, 0.5, ZONE);
             for (var records : sets) {
                 assertTrue(records.stream().noneMatch(OntologyRecord.Relation.class::isInstance),
                         () -> chain.id() + ": " + records);
             }
-        }
+        });
     }
 
     @Test

@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -223,9 +224,8 @@ class MainFenceLandlockTest extends TransactionalUnitTest {
     @Test
     void aKernelWithNeitherScopeStartsCommandsAsBeforeAndWarnsOnce() {
         var steps = new ArrayList<MainFenceLandlock.Step>();
-        var events = EventLogger.captureForTest(() -> {
-            for (int i = 0; i < 3; i++) steps.add(MainFenceLandlockFixture.withoutScopes(() -> MainFenceLandlock.step(SANDBOX)));
-        });
+        var events = EventLogger.captureForTest(() -> IntStream.range(0, 3).forEach(_ -> steps.add(
+                MainFenceLandlockFixture.withoutScopes(() -> MainFenceLandlock.step(SANDBOX)))));
 
         assertTrue(steps.size() == 3 && steps.stream().allMatch(s -> s == null), "a step was made: " + steps);
         assertEquals(List.of("WARN Sandbox: this kernel lacks LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET and LANDLOCK_SCOPE_SIGNAL:"

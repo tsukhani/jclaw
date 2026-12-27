@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ObjIntConsumer;
+import java.util.stream.IntStream;
 
 /**
  * JF-900 over HTTP: the state route, what a search says beside its results while the index is short, and the deletes by
@@ -344,7 +345,7 @@ class SearchIndexRebuildApiTest extends FunctionalTest {
         return Tx.run(() -> {
             var agent = AgentService.create("rebuild-api-" + System.nanoTime(), "openrouter", "gpt-4.1");
             var conv = ConversationService.create(agent, "web", "u-" + System.nanoTime());
-            for (int i = 0; i < messages; i++) appendMessage(conv, token);
+            IntStream.range(0, messages).forEach(_ -> appendMessage(conv, token));
             return conv.id;
         });
     }

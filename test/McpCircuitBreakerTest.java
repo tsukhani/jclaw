@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1168: the per-server tool-call breaker in {@link McpConnectionManager}.
@@ -129,11 +130,10 @@ class McpCircuitBreakerTest extends UnitTest {
         assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.state());
         var before = breaker.stats();
 
-        for (int i = 0; i < 2; i++) {
-            assertThrows(McpException.class, () -> McpConnectionManager.listingCall(breaker, "hung", () -> {
-                throw new McpException("resources/list failed");
-            }));
-        }
+        IntStream.range(0, 2).forEach(_ -> assertThrows(McpException.class,
+                () -> McpConnectionManager.listingCall(breaker, "hung", () -> {
+                    throw new McpException("resources/list failed");
+                })));
         assertEquals(CircuitBreaker.State.HALF_OPEN, breaker.state());
         assertEquals(before, breaker.stats(), "a listing records nothing");
 
@@ -183,9 +183,8 @@ class McpCircuitBreakerTest extends UnitTest {
         var breaker = freshBreaker(new FakeNanos());
         driveFailures(breaker, 2, () -> { throw new McpException("hung"); });
         // Four, not one: three failures in four calls would open it on the 50% failure rate alone.
-        for (int i = 0; i < 4; i++) {
-            assertThrows(McpException.ResourceNotFound.class, () -> McpConnectionManager.guardedCall(breaker, "srv", notFound()));
-        }
+        IntStream.range(0, 4).forEach(_ -> assertThrows(McpException.ResourceNotFound.class,
+                () -> McpConnectionManager.guardedCall(breaker, "srv", notFound())));
         driveFailures(breaker, 1, () -> { throw new McpException("hung"); });
         assertEquals(new CircuitBreaker.Stats(CircuitBreaker.State.CLOSED, 7, 3, 0, null), breaker.stats(),
                 "each not-found is a sample, and none is a failure, so no streak of three formed");
@@ -434,8 +433,7 @@ class McpCircuitBreakerTest extends UnitTest {
     }
 
     private static void driveFailures(CircuitBreaker breaker, int times, McpConnectionManager.McpCall<?> failing) {
-        for (int i = 0; i < times; i++) {
-            assertThrows(Exception.class, () -> McpConnectionManager.guardedCall(breaker, "hung", failing));
-        }
+        IntStream.range(0, times).forEach(_ -> assertThrows(Exception.class,
+                () -> McpConnectionManager.guardedCall(breaker, "hung", failing)));
     }
 }

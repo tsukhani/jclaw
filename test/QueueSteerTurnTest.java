@@ -41,6 +41,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 /**
  * JF-205: a request the operator steers into a running turn joins it after the tool round under way, as the last user
@@ -595,9 +596,7 @@ class QueueSteerTurnTest extends UnitTest {
     private static List<String> rows(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 
@@ -605,9 +604,7 @@ class QueueSteerTurnTest extends UnitTest {
     private static List<String> kinds(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var kinds = new ArrayList<String>();
-            for (var m : messages) kinds.add(m.messageKind == null ? "null" : m.messageKind + " " + m.metadata);
-            return kinds;
+            return messages.stream().map(m -> m.messageKind == null ? "null" : m.messageKind + " " + m.metadata).toList();
         });
     }
 
@@ -653,11 +650,10 @@ class QueueSteerTurnTest extends UnitTest {
 
     /** A completion calling {@link #FETCH} four times, with ids of its own round. */
     private static String fetches(int round) {
-        var calls = new ArrayList<String>();
-        for (int k = 1; k <= 4; k++) {
-            calls.add("{\"id\":\"call_r%d_%d\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":\"{}\"}}"
-                    .formatted(round, k, FETCH));
-        }
+        var calls = IntStream.rangeClosed(1, 4)
+                .mapToObj(k -> "{\"id\":\"call_r%d_%d\",\"type\":\"function\",\"function\":{\"name\":\"%s\",\"arguments\":\"{}\"}}"
+                        .formatted(round, k, FETCH))
+                .toList();
         return """
                 {"choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[%s]},
                 "finish_reason":"tool_calls"}],

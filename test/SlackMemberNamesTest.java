@@ -17,6 +17,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JF-1246: a Slack member's name for the Queue panel comes from {@code users.info}, held per binding, team and member
@@ -98,18 +100,18 @@ class SlackMemberNamesTest extends UnitTest {
         assertEquals(2048, SlackMemberNames.MAX_MEMBERS);
         try (var _ = SlackUserInfoFixture.answering((_, userId) -> SlackUserInfoFixture.named("Member " + userId))) {
             var members = new ArrayList<String>();
-            for (var i = 0; i < SlackMemberNames.MAX_MEMBERS; i++) {
+            IntStream.range(0, SlackMemberNames.MAX_MEMBERS).forEach(i -> {
                 var member = "U8" + i;
                 members.add(member);
                 at(ASKED, () -> SlackMemberNames.lookUp(binding, TEAM, TOKEN, member));
-            }
+            });
             assertEquals(members.stream().map(m -> "Member " + m).toList(), heldNames(binding, members));
 
             heldAt(ASKED, binding, members.getFirst());
             at(ASKED, () -> SlackMemberNames.lookUp(binding, TEAM, TOKEN, "U9999"));
 
-            var expected = new ArrayList<@Nullable String>();
-            for (var member : members) expected.add(member.equals(members.get(1)) ? null : "Member " + member);
+            var expected = members.stream().map(member -> member.equals(members.get(1)) ? null : "Member " + member)
+                    .collect(Collectors.toCollection(ArrayList<@Nullable String>::new));
             expected.add("Member U9999");
             var all = new ArrayList<>(members);
             all.add("U9999");
@@ -183,9 +185,7 @@ class SlackMemberNamesTest extends UnitTest {
     }
 
     private static List<@Nullable String> heldNames(long binding, List<String> members) {
-        var names = new ArrayList<@Nullable String>();
-        for (var member : members) names.add(nameHeld(binding, TEAM, member));
-        return names;
+        return members.stream().map(member -> nameHeld(binding, TEAM, member)).toList();
     }
 
     private static SlackMemberNames.@Nullable Held heldAt(Instant now, long binding, String member) {

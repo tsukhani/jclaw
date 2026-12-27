@@ -8,6 +8,8 @@ import services.AgentService;
 import services.ConversationService;
 import utils.JpqlFilter;
 
+import java.util.stream.IntStream;
+
 /**
  * JCLAW-722: contract tests for the shared paginated-query helper. Uses
  * {@link Conversation} (no Lucene persist hook) so seeding is deterministic.
@@ -30,9 +32,7 @@ class PagedJpqlQueryTest extends TransactionalUnitTest {
     @Test
     void totalCountsAllWhilePageIsBounded() {
         var a = agent("paged-a");
-        for (int i = 0; i < 5; i++) {
-            ConversationService.create(a, "web", "peer-" + i);
-        }
+        IntStream.range(0, 5).forEach(i -> ConversationService.create(a, "web", "peer-" + i));
 
         var page = PagedJpqlQuery.of(Conversation.class, "Conversation c", "c")
                 .orderBy("ORDER BY c.id ASC")
@@ -46,9 +46,7 @@ class PagedJpqlQueryTest extends TransactionalUnitTest {
     @Test
     void offsetAdvancesThePage() {
         var a = agent("paged-offset");
-        for (int i = 0; i < 4; i++) {
-            ConversationService.create(a, "web", "peer-" + i);
-        }
+        IntStream.range(0, 4).forEach(i -> ConversationService.create(a, "web", "peer-" + i));
 
         var first = PagedJpqlQuery.of(Conversation.class, "Conversation c", "c")
                 .orderBy("ORDER BY c.id ASC").page(0, 2).execute();

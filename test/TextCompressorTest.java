@@ -23,11 +23,7 @@ class TextCompressorTest extends UnitTest {
 
     @Test
     void achievesThirtyPercentOnVerboseLog() {
-        var sb = new StringBuilder();
-        for (int i = 0; i < 40; i++) {
-            sb.append("INFO heartbeat ok, all systems nominal, no action required\n");
-        }
-        var log = sb.toString();
+        var log = "INFO heartbeat ok, all systems nominal, no action required\n".repeat(40);
         var result = compressor.compress(log);
         assertTrue(result.changed());
         double ratio = 1.0 - (double) result.content().length() / log.length();

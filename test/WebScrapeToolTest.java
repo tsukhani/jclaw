@@ -44,6 +44,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -639,11 +640,11 @@ class WebScrapeToolTest extends TransactionalUnitTest {
     /** A seed linking six pages, each linking one more: thirteen pages over two levels, one of them held. */
     private RouteInterceptor.Hold twoLevelSite() {
         var hrefs = new String[6];
-        for (int i = 1; i <= 6; i++) {
+        IntStream.rangeClosed(1, 6).forEach(i -> {
             hrefs[i - 1] = "/p" + i;
             routes.put("https://site.test/p" + i, page("P" + i, "/q" + i));
             routes.put("https://site.test/q" + i, page("Q" + i));
-        }
+        });
         routes.put("https://site.test/", page("Home", hrefs));
         return routes.hold("https://site.test/p3");
     }

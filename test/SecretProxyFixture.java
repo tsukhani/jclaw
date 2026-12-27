@@ -63,12 +63,9 @@ public final class SecretProxyFixture implements AutoCloseable {
     public record Received(String host, String method, String target, Map<String, List<String>> headers, byte[] body) {
         public String header(String name) {
             // The JDK server reads header bytes as Latin-1; the proxy writes UTF-8.
-            for (var e : headers.entrySet()) {
-                if (e.getKey().equalsIgnoreCase(name)) {
-                    return new String(e.getValue().getFirst().getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
-                }
-            }
-            return null;
+            return headers.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(name)).findFirst()
+                    .map(e -> new String(e.getValue().getFirst().getBytes(StandardCharsets.ISO_8859_1),
+                            StandardCharsets.UTF_8)).orElse(null);
         }
 
         public String bodyText() {

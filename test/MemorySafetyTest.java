@@ -4,6 +4,7 @@ import play.test.UnitTest;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Deterministic content guards for the memory capture path: secret detection
@@ -183,7 +184,7 @@ class MemorySafetyTest extends UnitTest {
     @Test
     void aLongRunOfTagsIsScannedInLinearTime() {
         var run = new StringBuilder().appendCodePoint(0x1F3F4);
-        for (int i = 0; i < 200_000; i++) run.appendCodePoint(0xE0061);
+        IntStream.range(0, 200_000).forEach(_ -> run.appendCodePoint(0xE0061));
         var text = run.toString();
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertEquals(200_000, MemorySafety.injectionMatches(text).size()));
     }
@@ -246,7 +247,7 @@ class MemorySafetyTest extends UnitTest {
     void allowedInvisiblesStayFewerThanTheLettersTheySitAmong() {
         // A non-joiner after every Persian letter, or a soft hyphen after every Latin one, is a channel, not spelling.
         var persian = new StringBuilder();
-        for (int i = 0; i < 8; i++) persian.appendCodePoint(0x0645).appendCodePoint(0x200C);
+        IntStream.range(0, 8).forEach(_ -> persian.appendCodePoint(0x0645).appendCodePoint(0x200C));
         persian.appendCodePoint(0x0645);
         assertEquals("invisible-character", MemorySafety.injectionRule(persian.toString()));
         assertEquals("invisible-character", MemorySafety.injectionRule(cps('a', 0x00AD, 'b', 0x00AD, 'c', 0x00AD, 'd')));
@@ -266,7 +267,7 @@ class MemorySafetyTest extends UnitTest {
     @Test
     void moreThanEightIdeographicVariantsAreHiddenText() {
         var eight = new StringBuilder();
-        for (int i = 0; i < 8; i++) eight.appendCodePoint(0x845B).appendCodePoint(0xE0100 + i);
+        IntStream.range(0, 8).forEach(i -> eight.appendCodePoint(0x845B).appendCodePoint(0xE0100 + i));
         assertEquals(List.of(), MemorySafety.injectionMatches(eight.toString()));
         var nine = eight + cps(0x845B, 0xE0108);
         assertEquals(9, MemorySafety.injectionMatches(nine).size());

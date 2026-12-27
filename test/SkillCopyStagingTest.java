@@ -29,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * JF-406: an agent's new copy of a skill is built where no agent's sandbox can write, then renamed into its
@@ -181,12 +182,11 @@ class SkillCopyStagingTest extends TransactionalUnitTest {
         EventLogger.captureMatchingForTest(event -> {
             if (agent.name.equals(event.agentId()) && event.message().startsWith("Carried ")) {
                 try {
-                    var seen = new ArrayList<String>();
-                    for (var entry : entriesOf(skillsOf(agent))) seen.add("skills/" + entry);
+                    var seen = entriesOf(skillsOf(agent)).stream().map(entry -> "skills/" + entry)
+                            .collect(Collectors.toCollection(ArrayList::new));
                     for (var folder : stagedFor("gamma")) {
-                        for (var file : treeOf(WorkspaceFiles.skillStagingRoot().resolve(folder))) {
-                            seen.add("staging/" + file);
-                        }
+                        seen.addAll(treeOf(WorkspaceFiles.skillStagingRoot().resolve(folder)).stream()
+                                .map(file -> "staging/" + file).toList());
                     }
                     duringTheCopy.set(seen);
                 } catch (IOException e) {

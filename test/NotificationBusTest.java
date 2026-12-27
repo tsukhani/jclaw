@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * Tests for the in-memory pub/sub NotificationBus.
@@ -204,7 +205,7 @@ class NotificationBusTest extends UnitTest {
             received.add(msg.substring(msg.indexOf("\"n\":") + 4, msg.indexOf('}')));
         });
 
-        for (int n = 1; n <= 5; n++) NotificationBus.publishDetached(type, Map.of("n", n));
+        IntStream.rangeClosed(1, 5).forEach(n -> NotificationBus.publishDetached(type, Map.of("n", n)));
         NotificationBus.awaitDetachedForTest();
 
         assertNull(overtaken.get());
@@ -462,17 +463,15 @@ class NotificationBusTest extends UnitTest {
      */
     private long publishPastTheTimeout(int count, String event,
                                        CountDownLatch entered) {
-        for (int i = 0; i < count; i++) {
-            subscribe(event, _ -> {
-                if (entered != null) entered.countDown();
-                try {
-                    slowRelease.await();
-                } catch (InterruptedException _) {
-                    // Future.cancel(true) interrupts us — expected.
-                    Thread.currentThread().interrupt();
-                }
-            });
-        }
+        IntStream.range(0, count).forEach(_ -> subscribe(event, _ -> {
+            if (entered != null) entered.countDown();
+            try {
+                slowRelease.await();
+            } catch (InterruptedException _) {
+                // Future.cancel(true) interrupts us — expected.
+                Thread.currentThread().interrupt();
+            }
+        }));
         var start = System.currentTimeMillis();
         NotificationBus.publishDetached(event, Map.of("k", "v"));
         NotificationBus.awaitDetachedForTest();

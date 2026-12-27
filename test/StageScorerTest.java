@@ -19,8 +19,11 @@ import services.grapheval.StageScorer.Scored;
 import services.grapheval.StageScorer.StageRun;
 
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** JCLAW-1356, JCLAW-1357, JCLAW-1358: each gold-fed stage scored on its own answers. Pure, so no fixtures. */
 class StageScorerTest extends UnitTest {
@@ -176,8 +179,8 @@ class StageScorerTest extends UnitTest {
     @Test
     void coverageIsPinnedPerSourceBeforeAndAfter() {
         var c = StageScorer.coverage(List.of(A, B, KIN), "Avery Lin");
-        var expected = new EnumMap<Source, Ratio>(Source.class);
-        for (var s : Source.values()) if (s != Source.OPERATOR) expected.put(s, Ratio.of(0, 8));
+        var expected = Arrays.stream(Source.values()).filter(s -> s != Source.OPERATOR).collect(Collectors.toMap(
+                Function.identity(), _ -> Ratio.of(0, 8), (_, last) -> last, () -> new EnumMap<>(Source.class)));
         expected.put(Source.KNOWN, Ratio.of(1, 8));
         expected.put(Source.CAPITALIZED, Ratio.of(6, 8));
         expected.put(Source.KIN, Ratio.of(1, 8));

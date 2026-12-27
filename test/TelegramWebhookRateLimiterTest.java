@@ -5,6 +5,7 @@ import play.test.UnitTest;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for {@link TelegramWebhookRateLimiter} (M1 webhook ingress
@@ -22,18 +23,14 @@ class TelegramWebhookRateLimiterTest extends UnitTest {
     @Test
     void allowsRequestsUpToTheLimit() {
         long binding = 1L;
-        for (int i = 1; i <= 5; i++) {
-            assertTrue(TelegramWebhookRateLimiter.allow(binding, 5, 60),
-                    "request " + i + " of 5 must be allowed within the window");
-        }
+        IntStream.rangeClosed(1, 5).forEach(i -> assertTrue(TelegramWebhookRateLimiter.allow(binding, 5, 60),
+                "request " + i + " of 5 must be allowed within the window"));
     }
 
     @Test
     void blocksOnceTheLimitIsExceededWithinTheWindow() {
         long binding = 2L;
-        for (int i = 0; i < 3; i++) {
-            assertTrue(TelegramWebhookRateLimiter.allow(binding, 3, 60));
-        }
+        IntStream.range(0, 3).forEach(_ -> assertTrue(TelegramWebhookRateLimiter.allow(binding, 3, 60)));
         assertFalse(TelegramWebhookRateLimiter.allow(binding, 3, 60),
                 "the 4th request in a max=3 window must be rejected");
         assertFalse(TelegramWebhookRateLimiter.allow(binding, 3, 60),

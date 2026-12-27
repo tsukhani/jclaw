@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1232: the media bearers address the assembled message list by position, and both
@@ -255,10 +256,8 @@ class MediaBearerRebaseTest extends TransactionalUnitTest {
                 "a non-vision model must receive no image_url part — the caption rewrite missed the image turn: "
                         + chatBody);
         var messages = messagesOf(chatBody);
-        var captioned = new ArrayList<Integer>();
-        for (int i = 0; i < messages.size(); i++) {
-            if (messages.get(i).contains("[Image description: " + CAPTION)) captioned.add(i);
-        }
+        var captioned = IntStream.range(0, messages.size())
+                .filter(i -> messages.get(i).contains("[Image description: " + CAPTION)).boxed().toList();
         assertEquals(1, captioned.size(),
                 "exactly one message must carry the caption block, got " + captioned + " in " + messages);
         int slot = captioned.getFirst();

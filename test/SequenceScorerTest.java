@@ -11,21 +11,19 @@ import services.grapheval.SequenceScorer;
 import services.grapheval.SequenceScorer.Answered;
 import services.grapheval.SequenceScorer.Judged;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** JCLAW-1367: the sequence scorer on synthetic counts. */
 class SequenceScorerTest extends UnitTest {
 
     /** {@code n} lineage decisions written at every grid threshold, the first {@code k} choosing other than gold. */
     private static List<Judged> judged(int n, int k) {
-        var out = new ArrayList<Judged>();
-        for (int i = 0; i < n; i++) {
+        return IntStream.range(0, n).mapToObj(i -> {
             var choice = i < k ? ExtractionPipeline.CORRECTION : ExtractionPipeline.UPDATE;
-            out.add(new Judged(new Decision(ExtractionPipeline.LINEAGE, "m" + i + " <- p" + i, "m" + i, "p" + i,
-                    choice, 0.99, false, null), "update"));
-        }
-        return out;
+            return new Judged(new Decision(ExtractionPipeline.LINEAGE, "m" + i + " <- p" + i, "m" + i, "p" + i,
+                    choice, 0.99, false, null), "update");
+        }).toList();
     }
 
     private static ClassWalk walk(int n, int k) {

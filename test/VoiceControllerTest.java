@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * Voice-mode WebSocket coverage. Two concerns, both testable without a socket —
@@ -133,8 +134,7 @@ class VoiceControllerTest extends TransactionalUnitTest {
         // back a raw list, so a typed stream compiles and then fails at runtime.
         // Cast each element explicitly instead.
         List<?> rows = Conversation.find("agent = ?1 and channelType = ?2", agent, "voice").fetch();
-        var peers = new HashSet<String>();
-        for (Object row : rows) peers.add(((Conversation) row).peerId);
+        var peers = rows.stream().map(row -> ((Conversation) row).peerId).collect(Collectors.toCollection(HashSet::new));
 
         assertEquals(2, peers.size(), "each session's conversation needs a distinct peer id");
     }

@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 
 /**
@@ -213,9 +214,7 @@ class WebFetchToolTest extends UnitTest {
     @Test
     void tooManyRedirectsReturnsError() {
         // Enqueue 7 consecutive redirects so the MAX_REDIRECTS (5) cap trips.
-        for (int i = 0; i < 7; i++) {
-            queue.enqueue(redirect("http://example.test/hop" + (i + 1)));
-        }
+        IntStream.range(0, 7).forEach(i -> queue.enqueue(redirect("http://example.test/hop" + (i + 1))));
         var tool = new WebFetchTool();
         var result = tool.execute("{\"url\":\"http://example.test/\"}", null);
         assertTrue(result.contains("Too many redirects"),
@@ -377,10 +376,10 @@ class WebFetchToolTest extends UnitTest {
     void unclosedTablesNestedDeepConvertInsteadOfSpinning() {
         // Each unclosed <table> opens inside the last; flexmark's cell regex doubled its work per level.
         var html = new StringBuilder("<html><head><title>Directory</title></head><body>");
-        for (int i = 0; i < 26; i++) html.append("<table><tr><td>LEVEL").append(i).append(" listing<td>more");
+        IntStream.range(0, 26).forEach(i -> html.append("<table><tr><td>LEVEL").append(i).append(" listing<td>more"));
         var text = assertTimeoutPreemptively(Duration.ofSeconds(10),
                 () -> extractText(html.append("</body></html>").toString(), "http://example.test/"));
-        for (int i = 0; i < 26; i++) assertTrue(text.contains("LEVEL" + i), "level " + i + " kept: " + text);
+        IntStream.range(0, 26).forEach(i -> assertTrue(text.contains("LEVEL" + i), "level " + i + " kept: " + text));
     }
 
     @Test
@@ -414,7 +413,7 @@ class WebFetchToolTest extends UnitTest {
         // Inject a body big enough that extractText hits the > MAX_TEXT_LENGTH
         // truncation branch.
         var sb = new StringBuilder("<html><body>");
-        for (int i = 0; i < 50000; i++) sb.append("<p>line ").append(i).append("</p>");
+        IntStream.range(0, 50000).forEach(i -> sb.append("<p>line ").append(i).append("</p>"));
         sb.append("</body></html>");
         var text = extractText(sb.toString(), "http://example.test/");
         assertTrue(text.contains("[Truncated:"),
@@ -483,12 +482,10 @@ class WebFetchToolTest extends UnitTest {
                 + "and other resources.</p><div><a href=\"/modernization\">Get the latest updates</a></div></div></div>");
         for (var block : List.of("featured", "glance")) {
             page.append("<div id=\"block-").append(block).append("\"><ul>");
-            for (int i = 0; i < 5; i++) {
-                page.append("<li><a href=\"/").append(block).append('/').append(i).append("\"><div><h3>Story ")
-                        .append(i).append("</h3></div><div><p>CARDTEXT ").append(block).append(' ').append(i)
-                        .append(": researchers found that a part of the brain changes with age, and the finding "
-                                + "may guide new treatments.</p></div></a></li>");
-            }
+            IntStream.range(0, 5).forEach(i -> page.append("<li><a href=\"/").append(block).append('/').append(i)
+                    .append("\"><div><h3>Story ").append(i).append("</h3></div><div><p>CARDTEXT ").append(block)
+                    .append(' ').append(i).append(": researchers found that a part of the brain changes with age, and the "
+                            + "finding may guide new treatments.</p></div></a></li>"));
             page.append("</ul></div>");
         }
         return page.append("<footer>FOOTERBOILER</footer></body></html>").toString();
@@ -509,14 +506,13 @@ class WebFetchToolTest extends UnitTest {
         // indeed.com's shape: a dialog open over a page marked aria-hidden, wrapper and sections alike, which
         // the strip removed whole. Readability picks the dialog's prose, so only the fallback recovers the page.
         var cards = new StringBuilder();
-        for (int section = 0; section < 4; section++) {
+        IntStream.range(0, 4).forEach(section -> {
             cards.append("<div aria-hidden=\"true\"><ul>");
-            for (int i = section * 10; i < section * 10 + 10; i++) {
-                cards.append("<li><a href=\"/job/").append(i).append("\"><h3>HIDDENPAGE job ").append(i)
-                        .append("</h3><span>Analyst role in Kuala Lumpur, posted today by an employer</span></a></li>");
-            }
+            IntStream.range(section * 10, section * 10 + 10).forEach(i -> cards.append("<li><a href=\"/job/").append(i)
+                    .append("\"><h3>HIDDENPAGE job ").append(i)
+                    .append("</h3><span>Analyst role in Kuala Lumpur, posted today by an employer</span></a></li>"));
             cards.append("</ul></div>");
-        }
+        });
         var consent = "<p>We use cookies and similar technologies to run this site, to understand how it is used, "
                 + "and, with your permission, to personalise what you see. You can accept all of them, reject the "
                 + "optional ones, or choose which purposes to allow, and you can change your mind at any time from "
@@ -538,10 +534,8 @@ class WebFetchToolTest extends UnitTest {
                 + "reader came for; it keeps the prose and drops the rest.</p>";
         var html = new StringBuilder("<html><head><title>Article</title></head><body><article><h1>Heading</h1>");
         html.append(paragraph.repeat(8)).append("</article>");
-        for (int i = 0; i < 6; i++) {
-            html.append("<div class=\"related\"><a href=\"/r/").append(i).append("\">RELATEDTEASER story ")
-                    .append(i).append("</a></div>");
-        }
+        IntStream.range(0, 6).forEach(i -> html.append("<div class=\"related\"><a href=\"/r/").append(i)
+                .append("\">RELATEDTEASER story ").append(i).append("</a></div>"));
         var text = WebExtraction.extractText(html.append("</body></html>").toString(), "https://news.test/a");
 
         assertTrue(text.contains("ARTICLEBODY"), text);
@@ -705,10 +699,8 @@ class WebFetchToolTest extends UnitTest {
         var agent = agentKey();
         long minute = Duration.ofMinutes(1).toMillis();
 
-        for (int i = 1; i <= 3; i++) {
-            assertTrue(WebFetchTool.claimEscalation(agent, 3, WINDOW_START + i),
-                    "escalation " + i + " is within budget");
-        }
+        IntStream.rangeClosed(1, 3).forEach(i -> assertTrue(WebFetchTool.claimEscalation(agent, 3, WINDOW_START + i),
+                "escalation " + i + " is within budget"));
         assertFalse(WebFetchTool.claimEscalation(agent, 3, WINDOW_START + minute - 1),
                 "the fourth in one minute must be refused, not merely logged");
         assertTrue(WebFetchTool.claimEscalation(agent, 3, WINDOW_START + minute),
@@ -721,9 +713,7 @@ class WebFetchToolTest extends UnitTest {
         // every other conversation escalating for the rest of the minute, which is a
         // wider blast radius than the loop it is defending against.
         var greedy = agentKey();
-        for (int i = 1; i <= 2; i++) {
-            assertTrue(WebFetchTool.claimEscalation(greedy, 2, WINDOW_START + i));
-        }
+        IntStream.rangeClosed(1, 2).forEach(i -> assertTrue(WebFetchTool.claimEscalation(greedy, 2, WINDOW_START + i)));
         assertFalse(WebFetchTool.claimEscalation(greedy, 2, WINDOW_START + 3),
                 "the greedy agent is out of budget");
         assertTrue(WebFetchTool.claimEscalation(agentKey(), 2, WINDOW_START + 3),

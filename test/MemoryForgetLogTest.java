@@ -7,6 +7,7 @@ import play.test.UnitTest;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-971: the forget window is per forgotten fact, not per agent.
@@ -77,10 +78,10 @@ class MemoryForgetLogTest extends UnitTest {
         // expireAfterWrite, not expireAfterAccess: capture probes this every turn, so
         // refreshing on read would keep an entry alive for as long as the agent stays busy.
         MemoryForgetLog.noteForgotten(AGENT, FIRST);
-        for (int i = 0; i < 9; i++) {
+        IntStream.range(0, 9).forEach(_ -> {
             advance(Duration.ofMinutes(1));
             assertTrue(MemoryForgetLog.recentlyForgotten(AGENT, FIRST), "still inside the window");
-        }
+        });
         advance(Duration.ofMinutes(2));
         assertFalse(MemoryForgetLog.recentlyForgotten(AGENT, FIRST),
                 "repeated reads must not have pushed the expiry out");

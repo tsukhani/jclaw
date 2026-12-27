@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Album chunking and text pass-through over every input in a small domain; TelegramOutboundPlannerTest
@@ -37,7 +38,8 @@ class TelegramOutboundPlannerPropertyTest extends TransactionalUnitTest {
     void seedWorkspace() {
         Fixtures.deleteDatabase();
         AgentService.create(AGENT_NAME, "openrouter", "gpt-4.1");
-        for (int i = 0; i < MAX_PHOTOS; i++) AgentService.writeWorkspaceFile(AGENT_NAME, photoName(i), "fake-png-bytes");
+        IntStream.range(0, MAX_PHOTOS)
+                .forEach(i -> AgentService.writeWorkspaceFile(AGENT_NAME, photoName(i), "fake-png-bytes"));
     }
 
     @AfterAll
@@ -48,25 +50,23 @@ class TelegramOutboundPlannerPropertyTest extends TransactionalUnitTest {
     // 24 runs of about a millisecond: plan() re-resolves every link against the workspace.
     @Test
     void everyPhotoSurvivesInOrderAndNoAlbumExceedsTheCap() {
-        for (int photos = 1; photos <= MAX_PHOTOS; photos++) deliversEveryPhotoInOrder(photos);
+        IntStream.rangeClosed(1, MAX_PHOTOS).forEach(TelegramOutboundPlannerPropertyTest::deliversEveryPhotoInOrder);
     }
 
     // 40 runs, the same cost each.
     @Test
     void textOnlyMarkdownIsReturnedVerbatim() {
-        for (int words = 1; words <= MAX_WORDS; words++) {
+        IntStream.rangeClosed(1, MAX_WORDS).forEach(words -> {
             var markdown = String.join(" ", Collections.nCopies(words, "prose"));
-            int count = words;
             assertEquals(List.of(new TextSegment(markdown)), TelegramOutboundPlanner.plan(markdown, AGENT_NAME),
-                    () -> "markdown with no workspace links must pass through untouched (" + count + " words)");
-        }
+                    () -> "markdown with no workspace links must pass through untouched (" + words + " words)");
+        });
     }
 
     private static void deliversEveryPhotoInOrder(int photos) {
         var markdown = new StringBuilder("Here they are:");
-        for (int i = 0; i < photos; i++) {
-            markdown.append(" [").append(photoName(i)).append("](<").append(photoName(i)).append(">)");
-        }
+        IntStream.range(0, photos)
+                .forEach(i -> markdown.append(" [").append(photoName(i)).append("](<").append(photoName(i)).append(">)"));
         var delivered = new ArrayList<String>();
         for (var segment : TelegramOutboundPlanner.plan(markdown.toString(), AGENT_NAME)) {
             switch (segment) {
@@ -84,8 +84,7 @@ class TelegramOutboundPlannerPropertyTest extends TransactionalUnitTest {
                 case TextSegment _ -> { }
             }
         }
-        var expected = new ArrayList<String>(photos);
-        for (int i = 0; i < photos; i++) expected.add(photoName(i));
+        var expected = IntStream.range(0, photos).mapToObj(TelegramOutboundPlannerPropertyTest::photoName).toList();
         assertEquals(expected, delivered,
                 () -> "planner reordered or dropped photos for a run of " + photos + "; delivered " + delivered);
     }

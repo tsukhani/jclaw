@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -277,7 +278,8 @@ class PersonaFileApprovalsTest extends TransactionalUnitTest {
     @Test
     void aFilesHistoryKeepsItsTwentyNewestVersions() {
         var agent = newAgent("approvals-history");
-        for (int i = 0; i < 25; i++) PersonaFileApprovals.approve(agent, "AGENT.md", "Version " + i, Source.OPERATOR);
+        IntStream.range(0, 25)
+                .forEach(i -> PersonaFileApprovals.approve(agent, "AGENT.md", "Version " + i, Source.OPERATOR));
 
         var history = Tx.run(() -> PersonaFileVersion.history(agent.id, "AGENT.md"));
 

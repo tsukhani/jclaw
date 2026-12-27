@@ -28,7 +28,6 @@ import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -248,14 +247,8 @@ class OperatorWebTargetFireTest extends FunctionalTest {
 
     /** What web delivery appended to the conversation, oldest first. */
     private static List<String> deliveredInto(Long conversationId) {
-        return Tx.run(() -> {
-            var contents = new ArrayList<String>();
-            for (var row : Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id ASC",
-                    conversationId, "subagent_send").fetch()) {
-                contents.add(((Message) row).content);
-            }
-            return contents;
-        });
+        return Tx.run(() -> Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id ASC",
+                conversationId, "subagent_send").<Message>fetch().stream().map(m -> m.content).toList());
     }
 
     private static JsonObject body(Http.Response response) {

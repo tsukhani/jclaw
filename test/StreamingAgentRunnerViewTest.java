@@ -17,7 +17,6 @@ import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -198,8 +197,6 @@ class StreamingAgentRunnerViewTest extends TransactionalUnitTest {
     private static List<String> roles(Long conversationId) {
         JPA.em().clear();
         List<Message> rows = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-        var roles = new ArrayList<String>(rows.size());
-        for (var m : rows) roles.add(m.role);
-        return roles;
+        return rows.stream().map(m -> m.role).toList();
     }
 }

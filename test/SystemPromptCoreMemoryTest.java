@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-40: core-memory auto-load into the cacheable prefix, plus the recall
@@ -108,9 +109,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
     @Test
     void maxCountCapsTheCoreBlock() {
         var agent = newAgent("spa-core-4");
-        for (int i = 0; i < 50; i++) {
-            store(agent,"COREFILL%02d ".formatted(i) + "x".repeat(80), "core", 0.9);
-        }
+        IntStream.range(0, 50).forEach(i -> store(agent,"COREFILL%02d ".formatted(i) + "x".repeat(80), "core", 0.9));
         var prompt = SystemPromptAssembler.assemble(agent, null, null, "web").systemPrompt();
         assertEquals(20, countOccurrences(prompt, "COREFILL"),
                 "memory.coreload.maxCount is the block's only bound — exactly 20 of the 50 load");
@@ -293,13 +292,14 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
         var agent = newAgent("spa-guest-fill");
         var a = ConversationService.create(agent, "whatsapp", "60111");
         var b = ConversationService.create(agent, "whatsapp", "60222");
-        for (int i = 0; i < 7; i++) guestMemory(agent, a, "widget order %d from the first customer".formatted(i), "fact");
+        IntStream.range(0, 7)
+                .forEach(i -> guestMemory(agent, a, "widget order %d from the first customer".formatted(i), "fact"));
         var visible = new HashSet<String>();
-        for (int i = 0; i < 3; i++) {
+        IntStream.range(0, 3).forEach(i -> {
             var text = "widget order %d the shop knows".formatted(i);
             store(agent, text, "fact", 0.6);
             visible.add(text);
-        }
+        });
 
         var selected = SystemPromptAssembler.recall(String.valueOf(agent.id), "widget order", Set.of(),
                 null, 3, MemoryScope.of(b)).selected();

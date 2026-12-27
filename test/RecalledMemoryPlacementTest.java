@@ -27,7 +27,6 @@ import utils.CircuitBreakers;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -35,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JF-152: a turn's recalled memories reach the model in the trailing message after the user's turn, never in the
@@ -194,10 +194,10 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
             var conversation = ConversationService.findById(conversationId);
             // Distinct words, so the history's token count crosses the budget rather than its character count.
             var filler = "alpha bravo charlie delta echo foxtrot golf hotel india juliet ".repeat(25);
-            for (int i = 0; i < 11; i++) {
+            IntStream.range(0, 11).forEach(i -> {
                 ConversationService.appendUserMessage(conversation, "u" + i + " " + filler);
                 ConversationService.appendAssistantMessage(conversation, "a" + i + " " + filler, null);
-            }
+            });
         });
         commit();
 
@@ -309,12 +309,8 @@ class RecalledMemoryPlacementTest extends TransactionalUnitTest {
 
     /** Each message between the system message and the trailing one: its role and its first word. */
     private static List<String> historyOf(JsonArray messages) {
-        var out = new ArrayList<String>();
-        for (int i = 1; i < messages.size() - 1; i++) {
-            var m = messages.get(i).getAsJsonObject();
-            out.add(m.get("role").getAsString() + " " + m.get("content").getAsString().split(" ", 2)[0]);
-        }
-        return out;
+        return IntStream.range(1, messages.size() - 1).mapToObj(i -> messages.get(i).getAsJsonObject())
+                .map(m -> m.get("role").getAsString() + " " + m.get("content").getAsString().split(" ", 2)[0]).toList();
     }
 
     private static int intConst(String name) throws Exception {

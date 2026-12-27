@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1222 end to end: a conversation on {@code router/auto} streams through the model the router
@@ -853,9 +854,7 @@ class ModelRouterTurnTest extends TransactionalUnitTest {
         var clock = messages.get(messages.size() - 1).getAsJsonObject();
         assertEquals("user", clock.get("role").getAsString(), body);
         assertTrue(CurrentTimeInjector.isClockBlock(clock.get("content").getAsString()), body);
-        var between = new ArrayList<JsonObject>();
-        for (var i = 1; i < messages.size() - 1; i++) between.add(messages.get(i).getAsJsonObject());
-        return between;
+        return IntStream.range(1, messages.size() - 1).mapToObj(i -> messages.get(i).getAsJsonObject()).toList();
     }
 
     /** A message as the provider puts one with text content on the wire. */

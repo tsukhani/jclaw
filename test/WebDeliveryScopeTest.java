@@ -630,13 +630,7 @@ class WebDeliveryScopeTest extends TransactionalUnitTest {
 
     /** What web delivery appended to {@code conversation}, oldest first. */
     private static List<String> delivered(Conversation conversation) {
-        return Tx.run(() -> {
-            var contents = new ArrayList<String>();
-            for (var row : Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id ASC",
-                    conversation.id, "subagent_send").fetch()) {
-                contents.add(((Message) row).content);
-            }
-            return contents;
-        });
+        return Tx.run(() -> Message.find("conversation.id = ?1 AND messageKind = ?2 ORDER BY id ASC",
+                conversation.id, "subagent_send").<Message>fetch().stream().map(m -> m.content).toList());
     }
 }

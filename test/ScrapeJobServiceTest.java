@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 
 /**
  * Background scrape jobs (JCLAW-1272), driven through {@link ScrapeJobService} with a crawler each
@@ -171,11 +172,11 @@ class ScrapeJobServiceTest extends UnitTest {
         int limit = Tx.run(WebScrapeSettings::jobMaxConcurrent);
         var blockers = new ArrayList<Blocker>();
         var ids = new ArrayList<Long>();
-        for (int i = 0; i < limit + 2; i++) {
+        IntStream.range(0, limit + 2).forEach(i -> {
             var blocker = new Blocker();
             blockers.add(blocker);
             ids.add(submit(agent, null, "https://jobs.test/order/%d/".formatted(i), blocker, NO_TURN));
-        }
+        });
         for (int i = 0; i < limit; i++) {
             assertTrue(blockers.get(i).started.await(WAIT.toSeconds(), TimeUnit.SECONDS), "job " + i + " starts");
         }
@@ -222,11 +223,11 @@ class ScrapeJobServiceTest extends UnitTest {
         int limit = Tx.run(WebScrapeSettings::jobMaxConcurrent);
         var blockers = new ArrayList<Blocker>();
         var blockerIds = new ArrayList<Long>();
-        for (int i = 0; i < limit; i++) {
+        IntStream.range(0, limit).forEach(_ -> {
             var blocker = new Blocker();
             blockers.add(blocker);
             blockerIds.add(submit(agent, null, blocker, NO_TURN));
-        }
+        });
         for (var blocker : blockers) {
             assertTrue(blocker.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
         }
@@ -292,11 +293,11 @@ class ScrapeJobServiceTest extends UnitTest {
         int limit = Tx.run(WebScrapeSettings::jobMaxConcurrent);
         var blockers = new ArrayList<Blocker>();
         var blockerIds = new ArrayList<Long>();
-        for (int i = 0; i < limit; i++) {
+        IntStream.range(0, limit).forEach(_ -> {
             var blocker = new Blocker();
             blockers.add(blocker);
             blockerIds.add(submit(agent, null, blocker, NO_TURN));
-        }
+        });
         for (var blocker : blockers) {
             assertTrue(blocker.started.await(WAIT.toSeconds(), TimeUnit.SECONDS));
         }

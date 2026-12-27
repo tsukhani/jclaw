@@ -352,7 +352,7 @@ class ToolImageTurnTest extends UnitTest {
     @Test
     void anMcpAudioPartReachesTheModelTheToolRowAndTheLogAsItsTypeAndSizeWithNoData() {
         var clip = new byte[3_000];
-        for (var i = 0; i < clip.length; i++) clip[i] = (byte) (i * 31);
+        IntStream.range(0, clip.length).forEach(i -> clip[i] = (byte) (i * 31));
         var data = Base64.getEncoder().encodeToString(clip);
         mcpResult = "{\"content\":[{\"type\":\"text\",\"text\":\"Here it is\"},{\"type\":\"audio\","
                 + "\"mimeType\":\"audio/wav\",\"data\":\"" + data + "\"}]}";
@@ -833,7 +833,7 @@ class ToolImageTurnTest extends UnitTest {
         for (var i = 0; i < messages.size(); i++) {
             if ("tool".equals(messages.get(i).getAsJsonObject().get("role").getAsString())) last = i;
         }
-        for (var i = 0; i <= last; i++) kept.add(messages.get(i));
+        IntStream.rangeClosed(0, last).forEach(i -> kept.add(messages.get(i)));
         return kept;
     }
 
@@ -2120,7 +2120,7 @@ class ToolImageTurnTest extends UnitTest {
         assertEquals("user", clock.get("role").getAsString(), body);
         assertTrue(CurrentTimeInjector.isClockBlock(clock.get("content").getAsString()), body);
         var between = new JsonArray();
-        for (var i = 1; i < messages.size() - 1; i++) between.add(messages.get(i));
+        IntStream.range(1, messages.size() - 1).forEach(i -> between.add(messages.get(i)));
         return between;
     }
 
@@ -2472,9 +2472,8 @@ class ToolImageTurnTest extends UnitTest {
             rows.add(() -> ConversationService.appendAssistantMessage(c, null, callJson("c2")));
             rows.add(() -> ConversationService.appendToolResult(c, "c2", "ok"));
             rows.add(() -> ConversationService.appendAssistantMessage(c, "A blue square on red.", null, "{\"prompt\":12}"));
-            for (int i = 0; i < rows.size(); i++) {
-                AppClock.runWith(Clock.fixed(at.plusSeconds(i + 1L), ZoneOffset.UTC), rows.get(i));
-            }
+            IntStream.range(0, rows.size())
+                    .forEach(i -> AppClock.runWith(Clock.fixed(at.plusSeconds(i + 1L), ZoneOffset.UTC), rows.get(i)));
         });
 
         var prior = Tx.run(() -> TurnRouting.readPriorTurn(convo.id, null));
@@ -2948,9 +2947,7 @@ class ToolImageTurnTest extends UnitTest {
     private static List<String> rows(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 

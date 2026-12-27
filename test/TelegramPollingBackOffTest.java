@@ -5,6 +5,7 @@ import org.telegram.telegrambots.longpolling.interfaces.BackOff;
 import play.test.UnitTest;
 
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 class TelegramPollingBackOffTest extends UnitTest {
 
@@ -19,10 +20,10 @@ class TelegramPollingBackOffTest extends UnitTest {
         BackOff backOff = ((Supplier<BackOff>) field.get(app)).get();
 
         // From the 13th retry the SDK's interval is 60 s, jittered to as much as 90 s.
-        for (int retry = 1; retry <= 100; retry++) {
+        IntStream.rangeClosed(1, 100).forEach(retry -> {
             long wait = backOff.nextBackOffMillis();
             assertTrue(wait <= A_MINUTE, "retry " + retry + " waits " + wait + " ms");
-        }
+        });
     }
 
     @Test

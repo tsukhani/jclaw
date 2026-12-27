@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** The start's pass over the workspaces: each one is checked once, however many subagents share it (JF-1550). */
 class WorkspaceOwnerNameJobTest extends TransactionalUnitTest {
@@ -73,9 +74,8 @@ class WorkspaceOwnerNameJobTest extends TransactionalUnitTest {
     }
 
     private static void subagents(Agent root, int from, int to) {
-        for (int i = from; i < to; i++) {
-            AgentService.create(root.name + "-sub-" + i, "openrouter", "gpt-4.1", null, null, false, root);
-        }
+        IntStream.range(from, to).forEach(i -> AgentService.create(root.name + "-sub-" + i, "openrouter", "gpt-4.1",
+                null, null, false, root));
     }
 
     private static List<String> folderNames(Path workspaces) throws Exception {

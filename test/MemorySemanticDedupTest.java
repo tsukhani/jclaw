@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 
 /**
@@ -210,7 +211,7 @@ class MemorySemanticDedupTest extends TransactionalUnitTest {
         // may return, before it searches.
         JpaMemoryStore.setEmbedderForTest(text -> {
             if (text.startsWith(restated) && late.isEmpty()) {
-                for (int i = 0; i < 5; i++) late.add("The owner noted paddling gear item " + i);
+                IntStream.range(0, 5).forEach(i -> late.add("The owner noted paddling gear item " + i));
                 for (var row : late) store.store(mainId, row, "fact", 0.6);
             }
             return text.equals(guestsRow) ? new float[] {0.95f, 0.3122f, 0f, 0f} : new float[] {1f, 0f, 0f, 0f};

@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -901,7 +902,7 @@ class McpServerStateWriteTest extends FunctionalTest {
             public boolean onLoad(Object entity, Object entityId, Object[] state, String[] names, Type[] types) {
                 if (entity instanceof McpServer && Long.valueOf(id).equals(entityId)) {
                     var row = new HashMap<String, Object>();
-                    for (int i = 0; i < names.length; i++) row.put(names[i], state[i]);
+                    IntStream.range(0, names.length).forEach(i -> row.put(names[i], state[i]));
                     loaded.complete(row);
                     awaitUninterruptibly(resume);
                 }

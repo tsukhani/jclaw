@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /** JCLAW-1202: old large tool results become stubs that resolve through ccr_retrieve. */
 class ToolResultPrunerTest extends TransactionalUnitTest {
@@ -146,12 +148,9 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     }
 
     private static String bigJsonArray() {
-        var sb = new StringBuilder("[");
-        for (int i = 0; i < 500; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(i).append(",\"title\":\"A long descriptive title, number ").append(i).append("\"}");
-        }
-        return sb.append(']').toString();
+        return IntStream.range(0, 500)
+                .mapToObj(i -> "{\"id\":" + i + ",\"title\":\"A long descriptive title, number " + i + "\"}")
+                .collect(Collectors.joining(",", "[", "]"));
     }
 
     @Test
@@ -207,7 +206,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void theCurrentTurnAndTheNewestMessagesAreNeverStubbed() {
         var messages = new ArrayList<ChatMessage>();
         messages.add(ChatMessage.user("one ask, many rounds"));
-        for (int i = 0; i < 10; i++) messages.add(tool("c" + i, "web_search", BIG));
+        IntStream.range(0, 10).forEach(i -> messages.add(tool("c" + i, "web_search", BIG)));
         assertSame(messages, ToolResultPruner.prune(messages, 4_000, 2, 1, NO_CAP, null, null, true),
                 "everything after the last user message belongs to the turn in flight");
 
@@ -391,9 +390,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
             var sent = ToolResultPruner.prune(List.copyOf(history), agent, null, true);
             if (turn == 7) {
                 // Six rounds a turn keeps the sixth turn's ask inside the newest 12 messages until turn 7.
-                var firstFiveTurns = new ArrayList<String>();
-                for (int t = 1; t <= 5; t++) for (int r = 0; r < 6; r++) firstFiveTurns.add("t" + t + "c" + r);
-                assertEquals(firstFiveTurns, stubbedCallIds(sent));
+                assertEquals(resultsOf(1, 5, 6), stubbedCallIds(sent));
             } else if (previous != null) {
                 assertEquals(previous, sent.subList(0, previous.size()), "turn " + turn + " changed what turn "
                         + (turn - 1) + " sent");
@@ -408,9 +405,8 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void withAStepOfFiveTheSixthTurnStubsTheFirstFiveTurnsAtOnceAndTurnsTwoToFiveStubNothing() {
         var sent = sentPerTurn(6, 1, 5);
 
-        for (int turn = 1; turn <= 5; turn++) {
-            assertEquals(List.of(), stubbedCallIds(sent.get(turn - 1).first()), "turn " + turn);
-        }
+        IntStream.rangeClosed(1, 5)
+                .forEach(turn -> assertEquals(List.of(), stubbedCallIds(sent.get(turn - 1).first()), "turn " + turn));
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0"), stubbedCallIds(sent.get(5).first()));
     }
 
@@ -418,13 +414,13 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     void betweenStepsEachTurnStartsWithWhatThePreviousTurnLastSentAndTheNextStepStubsTheNextFive() {
         var sent = sentPerTurn(11, 1, 5);
 
-        for (int turn = 7; turn <= 10; turn++) {
+        IntStream.rangeClosed(7, 10).forEach(turn -> {
             // The provider cached the previous turn's last call, which ends at its last result.
             var cached = sent.get(turn - 2).lastRound();
             var now = sent.get(turn - 1).first();
             assertEquals(cached, now.subList(0, cached.size()), "turn " + turn);
             assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0"), stubbedCallIds(now), "turn " + turn);
-        }
+        });
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0", "t6c0", "t7c0", "t8c0", "t9c0", "t10c0"),
                 stubbedCallIds(sent.get(10).first()));
     }
@@ -450,12 +446,12 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         expected.addAll(resultsOf(5, 7, 3));
         expected.addAll(List.of("t8c0", "t8c1"));
 
-        for (int round = 0; round <= 3; round++) {
+        IntStream.rangeClosed(0, 3).forEach(round -> {
             var perCall = ToolResultPruner.prune(window, 4_000, 12, 1, 45, null, null, true);
             if (round == 0) assertEquals(expected, stubbedCallIds(perCall));
             assertEquals(perCall, ToolResultPruner.prune(window, 4_000, 12, 5, 45, null, null, true), "round " + round);
             addRounds(window, "r" + round, 1);
-        }
+        });
     }
 
     @Test
@@ -489,16 +485,16 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     @Test
     void theTurnsRoundsAndClockMoveTheBoundaryOnlyWithAStepOfOne() {
         var history = new ArrayList<ChatMessage>(List.of(ChatMessage.system("sys")));
-        for (int turn = 1; turn <= 11; turn++) {
+        IntStream.rangeClosed(1, 11).forEach(turn -> {
             history.add(ChatMessage.user("ask " + turn));
             addRounds(history, "t" + turn, 1);
             history.add(ChatMessage.assistant("answer " + turn));
-        }
+        });
         history.add(ChatMessage.user("ask 12"));
         var turn12 = new ArrayList<>(CurrentTimeInjector.inject(history));
         var firstFive = List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0");
 
-        for (int round = 0; round <= 8; round++) {
+        IntStream.rangeClosed(0, 8).forEach(round -> {
             // By round 3 the per-call boundary has passed the eleventh ask, the next step.
             assertEquals(firstFive, stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 5, NO_CAP, null, null, true)),
                     "round " + round);
@@ -507,7 +503,7 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
                         stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null, true)));
             }
             addRounds(turn12, "r" + round, 1);
-        }
+        });
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0", "t6c0", "t7c0", "t8c0", "t9c0", "t10c0", "t11c0"),
                 stubbedCallIds(ToolResultPruner.prune(turn12, 4_000, 12, 1, NO_CAP, null, null, true)),
                 "with a step of one the rounds carry the boundary up to the turn's ask");
@@ -547,9 +543,8 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         ninthTurn.add(ChatMessage.user("ask 9"));
         var sent = ToolResultPruner.prune(ninthTurn, 4_000, 12, 5, NO_CAP, null, null, true);
         assertEquals(List.of("t1c0", "t2c0", "t3c0", "t4c0", "t5c0"), stubbedCallIds(sent));
-        for (int i = ninthTurn.size() - 12; i < ninthTurn.size(); i++) {
-            assertSame(ninthTurn.get(i), sent.get(i), "message " + i + " is among the newest 12");
-        }
+        IntStream.range(ninthTurn.size() - 12, ninthTurn.size())
+                .forEach(i -> assertSame(ninthTurn.get(i), sent.get(i), "message " + i + " is among the newest 12"));
     }
 
     /** What a turn sends on its first call and on its last round, after its one result came back. */
@@ -559,33 +554,32 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
     private static List<TurnSends> sentPerTurn(int turns, int protectRecent, int everyTurns) {
         var history = new ArrayList<ChatMessage>(List.of(ChatMessage.system("sys")));
         var sent = new ArrayList<TurnSends>();
-        for (int turn = 1; turn <= turns; turn++) {
+        IntStream.rangeClosed(1, turns).forEach(turn -> {
             history.add(ChatMessage.user("ask " + turn));
             var first = ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null, true);
             addRounds(history, "t" + turn, 1);
             sent.add(new TurnSends(first,
                     ToolResultPruner.prune(List.copyOf(history), 4_000, protectRecent, everyTurns, NO_CAP, null, null, true)));
             history.add(ChatMessage.assistant("answer " + turn));
-        }
+        });
         return sent;
     }
 
     /** {@code turns} finished turns, each an ask, {@code rounds} calls with large results, and an answer. */
     private static ArrayList<ChatMessage> historyOfTurns(int turns, int rounds) {
         var history = new ArrayList<ChatMessage>(List.of(ChatMessage.system("sys")));
-        for (int turn = 1; turn <= turns; turn++) {
+        IntStream.rangeClosed(1, turns).forEach(turn -> {
             history.add(ChatMessage.user("ask " + turn));
             addRounds(history, "t" + turn, rounds);
             history.add(ChatMessage.assistant("answer " + turn));
-        }
+        });
         return history;
     }
 
     /** The call ids {@link #addRounds} gives turns {@code firstTurn} to {@code lastTurn}, in order. */
     private static List<String> resultsOf(int firstTurn, int lastTurn, int rounds) {
-        var ids = new ArrayList<String>();
-        for (int t = firstTurn; t <= lastTurn; t++) for (int r = 0; r < rounds; r++) ids.add("t" + t + "c" + r);
-        return ids;
+        return IntStream.rangeClosed(firstTurn, lastTurn).boxed()
+                .flatMap(t -> IntStream.range(0, rounds).mapToObj(r -> "t" + t + "c" + r)).toList();
     }
 
     private static List<String> stubbedCallIds(List<ChatMessage> sent) {
@@ -597,10 +591,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
 
     /** {@code rounds} tool rounds, each a call and its large result. */
     private static void addRounds(List<ChatMessage> history, String prefix, int rounds) {
-        for (int r = 0; r < rounds; r++) {
+        IntStream.range(0, rounds).forEach(r -> {
             history.add(call(prefix + "c" + r, "web_fetch", "{}"));
             history.add(tool(prefix + "c" + r, "web_fetch", BIG + prefix + r));
-        }
+        });
     }
 
     @Test
@@ -654,11 +648,11 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         assertSame(turn, ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null, true));
 
         var rounds = new ArrayList<>(CurrentTimeInjector.inject(turn));
-        for (int round = 0; round < 3; round++) {
+        IntStream.range(0, 3).forEach(round -> {
             assertSame(rounds, ToolResultPruner.previewEarlierUserMessages(rounds, FLOOR_CHARS, null, null, true),
                     "round " + round);
             addRounds(rounds, "r" + round, 1);
-        }
+        });
     }
 
     @Test
@@ -680,9 +674,9 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         var sent = ToolResultPruner.previewEarlierUserMessages(turn, FLOOR_CHARS, null, null, true);
 
         assertEquals(previewOf(paste), sent.get(1).content());
-        for (int i = 0; i < turn.size(); i++) {
+        IntStream.range(0, turn.size()).forEach(i -> {
             if (i != 1) assertSame(turn.get(i), sent.get(i), "message " + i);
-        }
+        });
         assertSame(sent, ToolResultPruner.previewEarlierUserMessages(sent, FLOOR_CHARS, null, null, true),
                 "a later round meets the preview and sends it as it is");
     }
@@ -801,10 +795,10 @@ class ToolResultPrunerTest extends TransactionalUnitTest {
         addRounds(messages, "t1", 1);
         messages.add(ChatMessage.assistant("answered"));
         // Twelve short messages put the tool result outside the newest twelve, which pruning protects.
-        for (int turn = 2; turn <= 7; turn++) {
+        IntStream.rangeClosed(2, 7).forEach(turn -> {
             messages.add(ChatMessage.user("ask " + turn));
             messages.add(ChatMessage.assistant("answer " + turn));
-        }
+        });
         messages.add(ChatMessage.user("next"));
         assertEquals(List.of("t1c0"), stubbedCallIds(ToolResultPruner.prune(messages, agent, null, true)), "control");
 

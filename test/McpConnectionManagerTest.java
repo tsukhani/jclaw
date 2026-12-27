@@ -225,10 +225,11 @@ class McpConnectionManagerTest extends UnitTest {
     void moreClosersThanThreadsAllFinish() {
         var finished = new CopyOnWriteArrayList<String>();
         var closers = new LinkedHashMap<String, Runnable>();
-        for (int i = 1; i <= 9; i++) {  // one more than the pool's eight threads
+        // One more than the pool's eight threads.
+        IntStream.rangeClosed(1, 9).forEach(i -> {
             var name = "server" + i;
             closers.put(name, () -> { pause(50); finished.add(name); });
-        }
+        });
 
         var events = EventLogger.captureForTest(() -> McpConnectionManager.closeAll(closers));
 
@@ -256,7 +257,7 @@ class McpConnectionManagerTest extends UnitTest {
         args.addProperty("text", "hi");
 
         var sent = alertsNaming(name, () -> {
-            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+            IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
             McpConnectionManager.shutdown();
             assertEquals(subject, outageRecord(breaker), "a shutdown ends no outage");
             OperatorAlerts.restartForTest();
@@ -287,7 +288,7 @@ class McpConnectionManagerTest extends UnitTest {
 
         try {
             var sent = alertsNaming(name, () -> {
-                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
                 CircuitBreakers.remove(breaker);
                 OperatorAlerts.restartForTest();
                 assertEquals(subject, outageRecord(breaker), "control: the outage outlived the restart");
@@ -439,7 +440,7 @@ class McpConnectionManagerTest extends UnitTest {
 
         try {
             var sent = alertsNaming(name, () -> {
-                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
                 CircuitBreakers.remove(breaker);
                 OperatorAlerts.restartForTest();
                 OperatorAlerts.failRecordWritesForTest(true);
@@ -482,7 +483,7 @@ class McpConnectionManagerTest extends UnitTest {
 
         try {
             alertsNaming(name, () -> {
-                for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+                IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
                 CircuitBreakers.remove(breaker);
                 OperatorAlerts.restartForTest();
                 PersistenceException unreadable;
@@ -519,7 +520,7 @@ class McpConnectionManagerTest extends UnitTest {
         awaitState(name, McpServer.Status.CONNECTED, 10);
 
         var sent = alertsNaming(name, () -> {
-            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+            IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
             McpConnectionManager.connect(server);
             assertNull(outageRecord(breaker), "an edit reconnects the server, which ends its outage");
             awaitState(name, McpServer.Status.CONNECTED, 10);
@@ -791,7 +792,7 @@ class McpConnectionManagerTest extends UnitTest {
         awaitState(name, McpServer.Status.CONNECTED, 10);
         Files.delete(held.release());
         afterConnect.run();
-        for (int i = 0; i < 3; i++) McpConnectionManager.breaker(name).recordFailure();
+        IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(name).recordFailure());
         kill(held.started().getFirst());
         awaitStarted(held, 2);
     }

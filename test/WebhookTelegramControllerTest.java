@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 /**
  * Happy-path and edge coverage for
@@ -290,11 +291,11 @@ class WebhookTelegramControllerTest extends FunctionalTest {
         try {
             var bindingId = seedBinding(true);
             // First `max` (3) requests: wrong secret → 401 (rate limit not yet hit).
-            for (int i = 0; i < 3; i++) {
+            IntStream.range(0, 3).forEach(i -> {
                 var r = postWithSecretHeader(bindingId, "wrong-header", "{}");
                 assertEquals(401, r.status.intValue(),
                         "request " + (i + 1) + " is under the limit, so the wrong secret yields 401");
-            }
+            });
             // The 4th exceeds the window → 429, even though the secret is still wrong.
             var flooded = postWithSecretHeader(bindingId, "wrong-header", "{}");
             assertEquals(429, flooded.status.intValue(),

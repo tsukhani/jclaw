@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import play.test.Fixtures;
 
+import java.util.stream.IntStream;
+
 class MemoryStoreTest extends TransactionalUnitTest {
 
     @BeforeEach
@@ -110,9 +112,8 @@ class MemoryStoreTest extends TransactionalUnitTest {
     @Test
     void searchRespectsLimit() {
         var store = MemoryStoreFactory.get();
-        for (int i = 0; i < 10; i++) {
-            store.store(agentId("agent-1"), "Memory item %d about testing".formatted(i), "fact");
-        }
+        IntStream.range(0, 10)
+                .forEach(i -> store.store(agentId("agent-1"), "Memory item %d about testing".formatted(i), "fact"));
 
         var results = store.search(agentId("agent-1"), "testing", 3);
         assertEquals(3, results.size());
@@ -201,9 +202,7 @@ class MemoryStoreTest extends TransactionalUnitTest {
     void paginatedListRespectsLimitAndOffset() {
         // Covers the (agentId, limit, offset) overload — ordered by updatedAt DESC.
         var store = MemoryStoreFactory.get();
-        for (int i = 0; i < 5; i++) {
-            store.store(agentId("agent-page"), "row %d".formatted(i), "fact");
-        }
+        IntStream.range(0, 5).forEach(i -> store.store(agentId("agent-page"), "row %d".formatted(i), "fact"));
 
         var firstTwo = store.list(agentId("agent-page"), 2, 0);
         assertEquals(2, firstTwo.size());

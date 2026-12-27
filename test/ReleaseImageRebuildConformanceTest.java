@@ -6,8 +6,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * A published image carries the newest Zulu and OS packages of its build day only if the build re-runs the
@@ -95,7 +97,7 @@ class ReleaseImageRebuildConformanceTest extends UnitTest {
             var text = i == first ? lines[i].strip().substring("docker buildx build".length()) : lines[i].strip();
             boolean continues = text.endsWith("\\\\");
             if (continues) text = text.substring(0, text.length() - 2).strip();
-            for (var word : text.strip().split("\\s+")) if (!word.isEmpty()) words.add(word);
+            words.addAll(Arrays.stream(text.strip().split("\\s+")).filter(word -> !word.isEmpty()).toList());
             if (!continues) break;
         }
         return words;
@@ -104,11 +106,11 @@ class ReleaseImageRebuildConformanceTest extends UnitTest {
     /** Every value {@code flag} takes, as {@code --flag value} or {@code --flag=value}. */
     private static List<String> values(List<String> options, String flag) {
         var found = new ArrayList<String>();
-        for (int i = 0; i < options.size(); i++) {
+        IntStream.range(0, options.size()).forEach(i -> {
             var option = options.get(i);
             if (option.equals(flag) && i + 1 < options.size()) found.add(options.get(i + 1));
             else if (option.startsWith(flag + "=")) found.add(option.substring(flag.length() + 1));
-        }
+        });
         return found;
     }
 

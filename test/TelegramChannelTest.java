@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for {@link TelegramChannel} outbound paths (photo upload
@@ -1990,9 +1991,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             var ch = TelegramChannel.forToken(token);
             int cap = TelegramChannel.SENT_IDS_PER_CHAT_CAP;
             // Record ids 1..cap, then one more (cap+1) to force a single eviction.
-            for (int id = 1; id <= cap + 1; id++) {
-                ch.recordSentForTest("chatA", id);
-            }
+            IntStream.rangeClosed(1, cap + 1).forEach(id -> ch.recordSentForTest("chatA", id));
             assertFalse(ch.wasSentByBot("chatA", 1),
                     "the oldest id must be evicted once past the per-chat cap");
             assertTrue(ch.wasSentByBot("chatA", 2),
@@ -2013,9 +2012,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
             TelegramChannel.installForTest(token, mock.telegramUrl());
             var ch = TelegramChannel.forToken(token);
             int cap = TelegramChannel.SENT_CHATS_CAP;
-            for (int c = 0; c < cap; c++) {
-                ch.recordSentForTest("chat" + c, 7);
-            }
+            IntStream.range(0, cap).forEach(c -> ch.recordSentForTest("chat" + c, 7));
             // Touch chat0 (read) so it's no longer the coldest, then add one more
             // chat to force an eviction — chat1 (now coldest) should go.
             assertTrue(ch.wasSentByBot("chat0", 7));

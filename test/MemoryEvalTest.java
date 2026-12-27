@@ -5,7 +5,7 @@ import services.evals.MemoryEvalPaths;
 import services.evals.MemoryEvalScorer;
 import services.evals.MemoryEvalSuite;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -25,9 +25,7 @@ class MemoryEvalTest extends UnitTest {
 
     /** A single-fact case: one gold group holding every memory that states that fact. */
     private static MemoryEvalCase c(String id, long... gold) {
-        var g = new ArrayList<Long>();
-        for (var x : gold) g.add(x);
-        return new MemoryEvalCase(id, "question for " + id, List.of(g));
+        return new MemoryEvalCase(id, "question for " + id, List.of(Arrays.stream(gold).boxed().toList()));
     }
 
     /** A coverage case: one group per distinct fact the question needs. */

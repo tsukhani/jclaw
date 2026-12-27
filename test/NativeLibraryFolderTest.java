@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Netty (TLS, HTTP/3, JF-1474) and brotli4j (JF-1475) extract the native libraries JClaw's JVM loads into
@@ -42,12 +43,10 @@ class NativeLibraryFolderTest extends UnitTest {
     void everyJvmMemoryKeyNamesTheFolderForEachFlag() {
         var conf = IO.readUtf8Properties(
                 VirtualFile.open(Play.applicationPath).child("conf/application.conf").inputstream());
+        var keys = conf.stringPropertyNames().stream().filter(key -> PROFILE_KEY.matcher(key).matches())
+                .collect(Collectors.toCollection(TreeSet::new));
         // The base key counts even when absent: a profile without its own key launches with it.
-        var keys = new TreeSet<String>();
         keys.add("jvm.memory");
-        for (var key : conf.stringPropertyNames()) {
-            if (PROFILE_KEY.matcher(key).matches()) keys.add(key);
-        }
 
         var expected = new TreeMap<String, String>();
         var last = new TreeMap<String, String>();

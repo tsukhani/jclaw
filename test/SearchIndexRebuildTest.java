@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.ObjIntConsumer;
+import java.util.stream.IntStream;
 
 import static services.search.LuceneIndexer.Scope.CONVERSATION_MESSAGE;
 import static services.search.LuceneIndexer.Scope.MEMORY;
@@ -762,14 +763,14 @@ class SearchIndexRebuildTest extends UnitTest {
         return Tx.run(() -> {
             var conv = ConversationService.create(agent("rebuild"), "web", "u-" + System.nanoTime());
             var ids = new ArrayList<Long>();
-            for (int i = 0; i < n; i++) {
+            IntStream.range(0, n).forEach(i -> {
                 var m = new Message();
                 m.conversation = conv;
                 m.role = MessageRole.USER.value;
                 m.content = token + " row" + i;
                 m.save();
                 ids.add(m.id);
-            }
+            });
             return ids;
         });
     }

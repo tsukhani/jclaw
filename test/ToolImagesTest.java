@@ -57,6 +57,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import java.util.zip.CRC32;
 
 /** How the images a turn's tools return reach the model's requests (JF-828). */
@@ -983,8 +984,7 @@ class ToolImagesTest extends UnitTest {
 
     @Test
     void aCallShowsFourImagesAndNamesTheFifthByItsFile() throws Exception {
-        var five = new ArrayList<ToolImage>();
-        for (var i = 1; i <= 5; i++) five.add(new ToolImage("p" + i + ".png", JPEG, 2, 2, 2, 2));
+        var five = IntStream.rangeClosed(1, 5).mapToObj(i -> new ToolImage("p" + i + ".png", JPEG, 2, 2, 2, 2)).toList();
         var images = new ToolImages();
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
                 ToolRegistry.ToolResult.text("five").withModelImages(five)});
@@ -1002,8 +1002,7 @@ class ToolImagesTest extends UnitTest {
 
     @Test
     void aCallOfExactlyFourImagesShowsThemAllWithNoNote() throws Exception {
-        var four = new ArrayList<ToolImage>();
-        for (var i = 1; i <= 4; i++) four.add(new ToolImage("p" + i + ".png", JPEG, 2, 2, 2, 2));
+        var four = IntStream.rangeClosed(1, 4).mapToObj(i -> new ToolImage("p" + i + ".png", JPEG, 2, 2, 2, 2)).toList();
         var images = new ToolImages();
         addRound(images, List.of(call("c1")), new ToolRegistry.ToolResult[] {
                 ToolRegistry.ToolResult.text("four").withModelImages(four)});
@@ -1041,8 +1040,7 @@ class ToolImagesTest extends UnitTest {
     @Test
     void theBoundCountsEachImageBearingResultNotEachRound() throws Exception {
         var images = new ToolImages();
-        var shots = new ArrayList<ToolImage>();
-        for (var i = 1; i <= 4; i++) shots.add(new ToolImage("s" + i + ".png", JPEG, 2, 2, 2, 2));
+        var shots = IntStream.rangeClosed(1, 4).mapToObj(i -> new ToolImage("s" + i + ".png", JPEG, 2, 2, 2, 2)).toList();
         addRound(images, List.of(call("c1"), call("c2")), new ToolRegistry.ToolResult[] {
                 result(shots.getFirst()), result(shots.get(1))});
         addRound(images, List.of(call("c3"), call("c4")), new ToolRegistry.ToolResult[] {

@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -372,8 +373,9 @@ class OwnAttachListenerTest extends UnitTest {
                 .redirectError(scratch.resolve("own.err").toFile()).start();
         started.add(process);
         assertTrue(process.waitFor(Duration.ofSeconds(60)), "the throwaway JVM did not end");
-        var lines = new ArrayList<String>();
-        for (var line : Files.readAllLines(out)) lines.add(line.replace(String.valueOf(process.pid()), "<pid>"));
+        var lines = Files.readAllLines(out).stream()
+                .map(line -> line.replace(String.valueOf(process.pid()), "<pid>"))
+                .collect(Collectors.toCollection(ArrayList::new));
         lines.add("exit " + process.exitValue());
         return lines;
     }

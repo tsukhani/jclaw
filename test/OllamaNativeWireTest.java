@@ -336,7 +336,7 @@ class OllamaNativeWireTest extends TransactionalUnitTest {
         assertEquals("stop", last.choices().getFirst().finishReason());
         assertEquals(28, last.usage().cachedTokens());
         assertEquals(71295000d, last.usage().providerMetrics().values().get("eval_duration"));
-        for (int i = 0; i < 3; i++) assertNull(chunks.get(i).usage(), "usage rides on the final line alone");
+        for (var chunk : chunks.subList(0, 3)) assertNull(chunk.usage(), "usage rides on the final line alone");
     }
 
     @Test

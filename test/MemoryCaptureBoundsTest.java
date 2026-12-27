@@ -15,6 +15,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-964, JCLAW-1015 and JCLAW-965: what bounds one turn's capture.
@@ -94,14 +96,10 @@ class MemoryCaptureBoundsTest extends TransactionalUnitTest {
 
     /** Extractor output with {@code n} distinct candidates. */
     private static String candidates(int n) {
-        var sb = new StringBuilder("{\"memories\":[");
-        for (int i = 0; i < n; i++) {
-            if (i > 0) sb.append(',');
-            sb.append("{\"text\":\"Distinct operator fact number ").append(i)
-              .append(" about subject ").append(i)
-              .append("\",\"category\":\"fact\",\"importance\":0.6}");
-        }
-        return sb.append("]}").toString();
+        return IntStream.range(0, n)
+                .mapToObj(i -> "{\"text\":\"Distinct operator fact number " + i + " about subject " + i
+                        + "\",\"category\":\"fact\",\"importance\":0.6}")
+                .collect(Collectors.joining(",", "{\"memories\":[", "]}"));
     }
 
     @Test

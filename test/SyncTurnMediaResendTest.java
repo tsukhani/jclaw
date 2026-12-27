@@ -706,9 +706,7 @@ class SyncTurnMediaResendTest extends UnitTest {
     private static List<String> rowsAfterTheSeededExchange(Long conversationId) {
         var all = Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
         return all.subList(2, all.size());
     }

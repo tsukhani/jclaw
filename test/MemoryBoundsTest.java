@@ -7,9 +7,12 @@ import services.grapheval.MemoryBounds;
 import services.grapheval.Sequencer;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /** JCLAW-1369: the memory-clustered bound behind the {@code GateBounds} seam. */
 class MemoryBoundsTest extends UnitTest {
@@ -20,10 +23,8 @@ class MemoryBoundsTest extends UnitTest {
 
     /** {@code n} writing memories, each one clean record, with {@code extra} entries replacing the first ones. */
     private static List<MemoryCounts> memories(int n, MemoryCounts... extra) {
-        var out = new ArrayList<MemoryCounts>();
-        for (var e : extra) out.add(e);
-        for (int i = extra.length; i < n; i++) out.add(new MemoryCounts("m" + i, 1, 0, 0, 0, 0));
-        return out;
+        return Stream.concat(Arrays.stream(extra),
+                IntStream.range(extra.length, n).mapToObj(i -> new MemoryCounts("m" + i, 1, 0, 0, 0, 0))).toList();
     }
 
     @Test
@@ -102,10 +103,10 @@ class MemoryBoundsTest extends UnitTest {
         int[] wrong = {0, 1, 2, 3, 5};
         int[] corrected = {130, 176, 215, 251, 317};
         int[] uncorrected = {59, 93, 124, 153, 208};
-        for (int i = 0; i < wrong.length; i++) {
+        IntStream.range(0, wrong.length).forEach(i -> {
             boundary(wrong[i], corrected[i], Sequencer.BASE_GATE_TAIL);
             boundary(wrong[i], uncorrected[i], TAIL);
-        }
+        });
     }
 
     private static void boundary(int wrong, int needed, double tail) {
@@ -115,9 +116,7 @@ class MemoryBoundsTest extends UnitTest {
     }
 
     private static List<MemoryCounts> withWrong(int n, int wrong) {
-        var out = new ArrayList<MemoryCounts>();
-        for (int i = 0; i < n; i++) out.add(new MemoryCounts("m" + i, 2, i < wrong ? 2 : 0, 0, 0, 0));
-        return out;
+        return IntStream.range(0, n).mapToObj(i -> new MemoryCounts("m" + i, 2, i < wrong ? 2 : 0, 0, 0, 0)).toList();
     }
 
     @Test
@@ -128,12 +127,10 @@ class MemoryBoundsTest extends UnitTest {
 
     private static List<MemoryCounts> labeled(int seed, int count) {
         var random = new Random(seed);
-        var out = new ArrayList<MemoryCounts>();
-        for (int i = 0; i < count; i++) {
+        return IntStream.range(0, count).mapToObj(i -> {
             int gold = 1 + random.nextInt(5);
-            out.add(new MemoryCounts("m" + i, 0, 0, 0, gold, random.nextInt(gold + 1)));
-        }
-        return out;
+            return new MemoryCounts("m" + i, 0, 0, 0, gold, random.nextInt(gold + 1));
+        }).toList();
     }
 
     private static double point(List<MemoryCounts> labeled) {
@@ -156,8 +153,7 @@ class MemoryBoundsTest extends UnitTest {
 
     @Test
     void recallIsTheEstimateWhenEveryMemoryIsRightAndZeroWithNothingLabeled() {
-        var all = new ArrayList<MemoryCounts>();
-        for (int i = 0; i < 40; i++) all.add(new MemoryCounts("m" + i, 0, 0, 0, 3, 3));
+        var all = IntStream.range(0, 40).mapToObj(i -> new MemoryCounts("m" + i, 0, 0, 0, 3, 3)).toList();
         assertEquals(1.0, BOUNDS.recallLower(all, TAIL));
         assertEquals(0.0, BOUNDS.recallLower(List.of(), TAIL));
         assertEquals(0.0, BOUNDS.recallLower(List.of(new MemoryCounts("m", 2, 0, 0, 0, 0)), TAIL));

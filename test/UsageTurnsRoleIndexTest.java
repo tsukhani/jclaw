@@ -18,10 +18,12 @@ import utils.AppClock;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Chat Cost's usage reads find the replies through a {@code (role, created_at)} index, so H2 decodes only replies, not
@@ -90,12 +92,12 @@ class UsageTurnsRoleIndexTest extends UnitTest {
     }
 
     private static void seedChat(Conversation conversation, String label) {
-        for (int i = 0; i < EXCHANGES; i++) {
+        IntStream.range(0, EXCHANGES).forEach(i -> {
             ConversationService.appendUserMessage(conversation, "request " + i);
             ConversationService.appendAssistantMessage(conversation, null, toolCall(i));
             ConversationService.appendToolResult(conversation, "call_" + i, BIG_TOOL_RESULT);
             ConversationService.appendAssistantMessage(conversation, "reply " + i, null, usage(label, i));
-        }
+        });
     }
 
     private static void seedTaskRun(Agent agent, String label) {
@@ -143,9 +145,8 @@ class UsageTurnsRoleIndexTest extends UnitTest {
     }
 
     private static List<String> expectedTags(String... labels) {
-        var tags = new ArrayList<String>();
-        for (var label : labels) for (int i = 0; i < EXCHANGES; i++) tags.add(label + "-" + i);
-        return tags.stream().sorted().toList();
+        return Arrays.stream(labels).flatMap(label -> IntStream.range(0, EXCHANGES).mapToObj(i -> label + "-" + i))
+                .sorted().toList();
     }
 
     private static List<String> tags(List<UsageTurns.Row> rows) {

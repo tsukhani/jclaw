@@ -3,6 +3,7 @@ import org.junit.jupiter.api.Test;
 import services.AgentService;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Unit coverage for the JCLAW-93 outbound planner. Focus: the link-detection
@@ -593,10 +594,10 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     void elevenPhotosChunkIntoTwoGroups() {
         var agent = AgentService.create("planner-album-11", "openrouter", "gpt-4.1");
         var md = new StringBuilder();
-        for (int i = 0; i < 11; i++) {
+        IntStream.range(0, 11).forEach(i -> {
             AgentService.writeWorkspaceFile(agent.name, "p" + i + ".png", "x");
             md.append("[p").append(i).append(".png](<p").append(i).append(".png>) ");
-        }
+        });
         var segments = TelegramOutboundPlanner.plan(md.toString(), agent.name);
 
         var groups = segments.stream()

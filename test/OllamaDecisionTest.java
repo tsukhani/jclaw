@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-1336: an Ollama System One model as the router's classifier. The JEV request goes to the
@@ -325,10 +326,10 @@ class OllamaDecisionTest extends UnitTest {
     @Test
     void timeoutsWhileTheModelIsStillLoadingAreNotCountedAgainstTheBreaker() throws Exception {
         var notYet = serverWith(List.of("snowflake-arctic-embed:latest"), listingThenHanging(TAGS));
-        for (var i = 0; i < 3; i++) {
+        IntStream.range(0, 3).forEach(_ -> {
             var verdict = withOllama(notYet, () -> JevRouterClassifier.classifyWithOllama(PROMPT, BASE, "tev1", 0.9, 1));
             assertTrue(verdict.reason().contains("did not answer within 1 s"), verdict.reason());
-        }
+        });
         assertEquals(3, requestsTo("/api/ps"), "asked after each timeout");
         assertEquals(0, OllamaDecision.breaker().stats().failures(), "loading is not failing");
         assertEquals(CircuitBreaker.State.CLOSED, OllamaDecision.breaker().state(), "three cold timeouts keep the classifier on");
@@ -491,7 +492,7 @@ class OllamaDecisionTest extends UnitTest {
 
     @Test
     void anOpenBreakerSendsNothingAndNamesTheModel() {
-        for (var i = 0; i < 3; i++) withOllama(unreachable(), () -> classify("tev1"));
+        IntStream.range(0, 3).forEach(_ -> withOllama(unreachable(), () -> classify("tev1")));
         assertEquals(CircuitBreaker.State.OPEN, OllamaDecision.breaker().state());
         assertEquals(CircuitBreaker.State.CLOSED, JevApi.breaker().state(), "JEV is untouched");
 

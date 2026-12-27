@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * The reconnect of a macOS WireGuard app tunnel whose server moved (JF-1071), through stand-ins for {@code scutil} and
@@ -185,7 +186,7 @@ class WireGuardReconnectTest extends UnitTest {
 
     @Test
     void anAnsweringAddressRunsNoScutil() {
-        for (int i = 0; i < 3; i++) afterCheck(answered());
+        IntStream.range(0, 3).forEach(_ -> afterCheck(answered()));
 
         assertEquals(List.of(), ran);
     }
@@ -256,7 +257,7 @@ class WireGuardReconnectTest extends UnitTest {
         });
 
         var events = new ArrayList<String>();
-        for (int i = 0; i < 3; i++) events.addAll(afterCheck(failed()));
+        IntStream.range(0, 3).forEach(_ -> events.addAll(afterCheck(failed())));
 
         assertEquals(List.of("list", "list"), ran);
         assertEquals(List.of(), events);
@@ -830,9 +831,7 @@ class WireGuardReconnectTest extends UnitTest {
         assertNull(ConfigService.setWithSideEffects(WireGuardAccess.CFG_ENABLED, "true"));
         var answering = client(chain -> reply(chain, chain.request().url().queryParameter("nonce")));
 
-        HttpFactories.runWith(answering, () -> {
-            for (int i = 0; i < 3; i++) WireGuardAccess.recheck();
-        });
+        HttpFactories.runWith(answering, () -> IntStream.range(0, 3).forEach(_ -> WireGuardAccess.recheck()));
 
         assertEquals(List.of(), ran);
     }
@@ -842,7 +841,7 @@ class WireGuardReconnectTest extends UnitTest {
         WireGuardReconnect.resetForTest();
 
         var events = new ArrayList<String>();
-        for (int i = 0; i < 3; i++) events.addAll(afterCheck(failed()));
+        IntStream.range(0, 3).forEach(_ -> events.addAll(afterCheck(failed())));
 
         assertEquals(List.of(), events);
     }

@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 /**
  * JF-1075: the boot recount sets each conversation's stored message count to its rows and leaves a right one alone, a
@@ -406,7 +407,8 @@ class MessageCountRecountTest extends FunctionalTest {
         return Tx.run(() -> {
             var conversation = ConversationService.create(Agent.findById(agentId), "web",
                     "admin-" + UUID.randomUUID());
-            for (int i = 1; i <= rows; i++) ConversationService.appendUserMessage(conversation, "Request " + i);
+            IntStream.rangeClosed(1, rows)
+                    .forEach(i -> ConversationService.appendUserMessage(conversation, "Request " + i));
             return conversation.id;
         });
     }

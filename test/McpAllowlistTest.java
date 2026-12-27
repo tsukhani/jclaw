@@ -18,10 +18,11 @@ import services.Tx;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * Direct unit coverage of {@link McpAllowlist}: row writes/deletes against
@@ -520,7 +521,8 @@ class McpAllowlistTest extends UnitTest {
         var withOne = grantStatementsOf(() -> assertEquals(1, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER)))));
         Tx.run(() -> {
             Agent parent = Agent.findById(parentId);
-            for (int i = 0; i < 12; i++) grant(newSubagent("parent-sub-" + i, parent), "mcp:" + SERVER, "search");
+            IntStream.range(0, 12)
+                    .forEach(i -> grant(newSubagent("parent-sub-" + i, parent), "mcp:" + SERVER, "search"));
         });
 
         var withMany = grantStatementsOf(() -> assertEquals(12, Tx.run(() -> McpAllowlist.sweepStaleGrants(Set.of(SERVER)))));
@@ -642,11 +644,8 @@ class McpAllowlistTest extends UnitTest {
     }
 
     private static Set<Long> rowIds(String skillName) {
-        var ids = new HashSet<Long>();
-        for (Object row : AgentSkillAllowedTool.find("skillName = ?1", skillName).fetch()) {
-            ids.add(((AgentSkillAllowedTool) row).id);
-        }
-        return ids;
+        return AgentSkillAllowedTool.find("skillName = ?1", skillName).<AgentSkillAllowedTool>fetch().stream()
+                .map(row -> row.id).collect(Collectors.toUnmodifiableSet());
     }
 
     private static boolean allowed(Long agentId, String server, String tool) {

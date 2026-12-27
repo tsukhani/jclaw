@@ -336,11 +336,9 @@ class SkillSecretsDeclarationTest extends UnitTest {
                 renewed D_KEY=api.example.com from POST /v1/sessions json session using API_PASSWORD at json password
                 ```
                 """;
-        var described = new ArrayList<String>();
-        for (var d : SkillSecrets.declaredIn(skillMd)) {
-            described.add(d.name() + " " + (d.suggested() == null ? "unreadable: " + d.unreadableSuggestion()
-                    : d.suggested().describe()));
-        }
+        var described = SkillSecrets.declaredIn(skillMd).stream()
+                .map(d -> d.name() + " " + (d.suggested() == null ? "unreadable: " + d.unreadableSuggestion()
+                        : d.suggested().describe())).toList();
         assertEquals(List.of(
                 "A_KEY POST /v1/sessions json session using API_PASSWORD in json password",
                 "B_KEY POST /v1/sessions json session using API_PASSWORD in json password",

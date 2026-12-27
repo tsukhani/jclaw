@@ -963,20 +963,15 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
 
     /** {@code request} with its one user message replaced by {@code question}. */
     private static List<ChatMessage> withQuestion(List<ChatMessage> request, ChatMessage question) {
-        var expected = new ArrayList<>(request);
-        for (int i = 0; i < expected.size(); i++) {
-            if (MessageRole.USER.value.equals(expected.get(i).role())) expected.set(i, question);
-        }
-        return expected;
+        return request.stream().map(m -> MessageRole.USER.value.equals(m.role()) ? question : m).toList();
     }
 
     private static int pixelParts(List<ChatMessage> request, String type) {
         var count = 0;
         for (var message : request) {
             if (!(message.content() instanceof List<?> parts)) continue;
-            for (var part : parts) {
-                if (part instanceof Map<?, ?> map && type.equals(map.get("type"))) count++;
-            }
+            count += (int) parts.stream()
+                    .filter(part -> part instanceof Map<?, ?> map && type.equals(map.get("type"))).count();
         }
         return count;
     }

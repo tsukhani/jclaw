@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Unit coverage for {@link WhatsAppMediaDownloader}'s Cloud-API branch (JCLAW-446).
@@ -395,10 +396,7 @@ class WhatsAppMediaDownloaderTest extends TransactionalUnitTest {
         var binding = cloudBinding("tok");
         // 10 parts (over the 8-file cap) that all lack a media id: each is skipped
         // before any Graph call, and the result is empty rather than a throw.
-        var parts = new ArrayList<WhatsAppInboundMessage.PendingMedia>();
-        for (int i = 0; i < 10; i++) {
-            parts.add(media(i % 2 == 0 ? "" : null, "image/jpeg", null));
-        }
+        var parts = IntStream.range(0, 10).mapToObj(i -> media(i % 2 == 0 ? "" : null, "image/jpeg", null)).toList();
         assertEquals(new WhatsAppMediaDownloader.Downloads(List.of(), 10, 0),
                 WhatsAppMediaDownloader.downloadAll(binding, msgWithMedia(parts), "wa-dl-blank"),
                 "every part is missed, the two past the cap included");

@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * Unit tests for {@link services.PricingRefreshService}. The service's paths: catalog ID matching,
@@ -550,10 +551,8 @@ class PricingRefreshServiceTest extends UnitTest {
         seedProviderModels("openrouter", stored);
         var lists = Map.of("openrouter", Set.of("minimax/minimax-m4"));
 
-        for (int night = 0; night < 4; night++) {
-            assertEquals(new PricingRefreshService.Retired(List.of(), List.of()),
-                    retireAt(T0.plus(Duration.ofDays(night)), lists));
-        }
+        IntStream.range(0, 4).forEach(night -> assertEquals(new PricingRefreshService.Retired(List.of(), List.of()),
+                retireAt(T0.plus(Duration.ofDays(night)), lists)));
 
         assertEquals(stored, storedRow("provider.openrouter.models"));
     }

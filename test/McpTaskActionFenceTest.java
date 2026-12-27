@@ -30,9 +30,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * JF-373: a run's tool list that names single actions of an MCP server holds the server's handle to those
@@ -379,18 +380,15 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
     }
 
     private static Set<String> slashEntries(Set<String> disabled) {
-        var out = new HashSet<String>();
-        for (var name : disabled) if (name.startsWith(HANDLE + "/")) out.add(name);
-        return out;
+        return disabled.stream().filter(name -> name.startsWith(HANDLE + "/")).collect(Collectors.toUnmodifiableSet());
     }
 
     /** The Actions cell of this server's row in the prompt's MCP catalog. */
     private static String catalogCount(Set<String> disabled) {
         var catalog = Tx.run(() -> McpServerCatalog.formatCatalogForPrompt(disabled));
-        for (var row : catalog.split("\n")) {
-            if (row.startsWith("| `" + HANDLE + "` |")) return row.split("\\|")[2].trim();
-        }
-        throw new AssertionError("no row for " + HANDLE + " in:\n" + catalog);
+        return Arrays.stream(catalog.split("\n")).filter(row -> row.startsWith("| `" + HANDLE + "` |")).findFirst()
+                .map(row -> row.split("\\|")[2].trim())
+                .orElseThrow(() -> new AssertionError("no row for " + HANDLE + " in:\n" + catalog));
     }
 
     private static String serverHistory() throws Exception {

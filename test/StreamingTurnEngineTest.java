@@ -281,10 +281,8 @@ class StreamingTurnEngineTest extends UnitTest {
         var convo = seedConversation("web");
         ConversationQueue.tryAcquireOwnership(convo.id,
                 new ConversationQueue.QueuedMessage("Ahead", "web", convo.peerId, convo.agent), new AtomicBoolean());
-        for (int i = 1; i <= ConversationQueue.MAX_QUEUE_SIZE; i++) {
-            ConversationQueue.tryAcquire(convo.id, new ConversationQueue.QueuedMessage("Msg " + i, "web", convo.peerId,
-                    convo.agent));
-        }
+        IntStream.rangeClosed(1, ConversationQueue.MAX_QUEUE_SIZE).forEach(i -> ConversationQueue.tryAcquire(convo.id,
+                new ConversationQueue.QueuedMessage("Msg " + i, "web", convo.peerId, convo.agent)));
         var tab = new Tab();
 
         var outcome = runOnCallerThread(convo, "One more", acquire(), tab, true);
@@ -2698,18 +2696,14 @@ class StreamingTurnEngineTest extends UnitTest {
     private static List<String> rows(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var rendered = new ArrayList<String>();
-            for (var m : messages) rendered.add(m.role + ": " + (m.content == null ? "" : m.content));
-            return rendered;
+            return messages.stream().map(m -> m.role + ": " + (m.content == null ? "" : m.content)).toList();
         });
     }
 
     private static List<Long> subagentRunIds(Long conversationId) {
         return Tx.run(() -> {
             List<Message> messages = Message.find("conversation.id = ?1 ORDER BY id", conversationId).fetch();
-            var ids = new ArrayList<Long>();
-            for (var m : messages) ids.add(m.subagentRunId);
-            return ids;
+            return messages.stream().map(m -> m.subagentRunId).toList();
         });
     }
 

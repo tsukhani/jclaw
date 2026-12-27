@@ -67,6 +67,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 class PlaywrightToolTest extends TransactionalUnitTest {
 
@@ -1008,8 +1009,8 @@ class PlaywrightToolTest extends TransactionalUnitTest {
     void theScreenLogBoundsItsNoteAndEachKindsEventLogLines() {
         var lines = new ArrayList<String>();
         var log = sinkLog(lines);
-        for (int i = 1; i <= 30; i++) log.refused("http://10.0.0." + i + "/", true);
-        for (int i = 1; i <= 30; i++) log.tabClosed("https://tab" + i + ".example/");
+        IntStream.rangeClosed(1, 30).forEach(i -> log.refused("http://10.0.0." + i + "/", true));
+        IntStream.rangeClosed(1, 30).forEach(i -> log.tabClosed("https://tab" + i + ".example/"));
 
         assertEquals("Note: the page opened new tabs at https://tab1.example/, https://tab2.example/, "
                 + "https://tab3.example/, https://tab4.example/, https://tab5.example/, and 25 more, which the "

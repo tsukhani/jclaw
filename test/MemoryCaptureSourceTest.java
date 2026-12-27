@@ -298,14 +298,8 @@ class MemoryCaptureSourceTest extends UnitTest {
     }
 
     private static List<Message> userRows(Long conversationId) {
-        return Tx.run(() -> {
-            var rows = new ArrayList<Message>();
-            for (Object o : Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id", conversationId,
-                    MessageRole.USER.value).fetch()) {
-                rows.add((Message) o);
-            }
-            return rows;
-        });
+        return Tx.run(() -> Message.find("conversation.id = ?1 AND role = ?2 ORDER BY id", conversationId,
+                MessageRole.USER.value).fetch().stream().map(Message.class::cast).toList());
     }
 
     /** The one memory {@code agent} holds, as its text and source message. */

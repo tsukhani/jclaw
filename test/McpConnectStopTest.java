@@ -183,7 +183,7 @@ class McpConnectStopTest extends UnitTest {
         var breaker = McpConnectionManager.BREAKER_PREFIX + server.name;
         var record = OperatorAlerts.BREAKER_KEY_PREFIX + breaker;
         try {
-            for (int i = 0; i < 3; i++) McpConnectionManager.breaker(server.name).recordFailure();
+            IntStream.range(0, 3).forEach(_ -> McpConnectionManager.breaker(server.name).recordFailure());
             CircuitBreakers.remove(breaker);
             OperatorAlerts.restartForTest();
             assertNotNull(ConfigService.entry(record), "control: the outage was announced and outlived the restart");

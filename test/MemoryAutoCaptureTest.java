@@ -18,6 +18,8 @@ import utils.CircuitBreaker;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
@@ -376,14 +378,10 @@ class MemoryAutoCaptureTest extends TransactionalUnitTest {
 
     @Test
     void captureRespectsMaxPerTurn() {
-        var sb = new StringBuilder("{\"memories\":[");
-        for (int i = 0; i < 6; i++) {
-            if (i > 0) sb.append(",");
-            sb.append("{\"text\":\"Distinct durable fact number %d about project alpha%d\",\"category\":\"fact\",\"importance\":0.5}"
-                    .formatted(i, i));
-        }
-        sb.append("]}");
-        final var json = sb.toString();
+        var json = IntStream.range(0, 6)
+                .mapToObj(i -> "{\"text\":\"Distinct durable fact number %d about project alpha%d\",\"category\":\"fact\",\"importance\":0.5}"
+                        .formatted(i, i))
+                .collect(Collectors.joining(",", "{\"memories\":[", "]}"));
         MemoryAutoCapture.Extractor extractor = _ -> json;
 
         var result = MemoryAutoCapture.capture(agentId("agent-cap5"), "agent-cap5",

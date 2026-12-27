@@ -67,6 +67,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * JF-351: once JClaw is back after a hand-off that stopped it, the operator's own direct messages, and the
@@ -319,9 +320,8 @@ class SystemEventDeliveryTest extends UnitTest {
                     _ -> {
                         deliverAt(BACK, restart, null, null);
                         // Every send but WhatsApp Web's has run by now; those wait for their session to log in.
-                        for (var binding : List.of(ownerBinding, pairedOnlyBinding, cloudBinding)) {
-                            held.add(heldSends(binding.id));
-                        }
+                        held.addAll(Stream.of(ownerBinding, pairedOnlyBinding, cloudBinding)
+                                .map(binding -> heldSends(binding.id)).toList());
                         assertEquals(List.of(), whatsAppSent, "held until the WhatsApp Web session logs in");
                         List.of(ownerBinding, pairedOnlyBinding, cloudBinding)
                                 .forEach(binding -> WhatsAppCobaltRunner.sessionConnected(binding.id));

@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-525: memory consolidation — supersession and conflict resolution.
@@ -550,11 +551,11 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
         var ids = new Long[hops + 1];
         ids[0] = routineId;
         Tx.run(() -> {
-            for (int k = 1; k <= hops; k++) {
+            IntStream.rangeClosed(1, hops).forEach(k -> {
                 ids[k] = Long.valueOf(MemoryStoreFactory.get().store(agent,
                         "The user's morning routine, version " + k, "fact", 0.7));
                 Memory.<Memory>findById(ids[k - 1]).supersede(ids[k]);
-            }
+            });
         });
         return ids;
     }
@@ -756,12 +757,11 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
 
     @Test
     void aFullShortlistKeepsTheRowsCoveringMostOfTheCandidateOverNewerOnes() {
-        var candidateWords = new ArrayList<String>();
-        for (int k = 0; k < 20; k++) candidateWords.add("kal" + (char) ('a' + k) + "vop");
+        var candidateWords = IntStream.range(0, 20).mapToObj(k -> "kal" + (char) ('a' + k) + "vop").toList();
         var candidate = String.join(" ", candidateWords);
         var strong = rowSharing(candidateWords, 12, 0);
-        var decoys = new ArrayList<String>();
-        for (int shared = 6; shared <= 10; shared++) decoys.add(rowSharing(candidateWords, shared, 20 * shared));
+        var decoys = IntStream.rangeClosed(6, 10).mapToObj(shared -> rowSharing(candidateWords, shared, 20 * shared))
+                .toList();
         assertEquals(0.6, candidateShare(candidate, strong), 1e-9);
         assertEquals(0.3, candidateShare(candidate, decoys.getFirst()), 1e-9);
         assertEquals(0.5, candidateShare(candidate, decoys.getLast()), 1e-9);
@@ -784,11 +784,10 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
     @Test
     void aWordInEveryMemoryAdmitsNothingButASharedRareWordStillDoes() {
         var agent = agentId("shortlist-common-word");
-        var unrelated = new ArrayList<String>();
-        for (int k = 0; k < 24; k++) {
+        var unrelated = IntStream.range(0, 24).mapToObj(k -> {
             var letter = (char) ('a' + k);
-            unrelated.add("tarvok zor" + letter + "auk zor" + letter + "buk zor" + letter + "cuk");
-        }
+            return "tarvok zor" + letter + "auk zor" + letter + "buk zor" + letter + "cuk";
+        }).toList();
         for (var text : unrelated) MemoryStoreFactory.get().store(agent, text, "fact", 0.7);
         var match = "tarvok plemvat kesdur volnap hesmik dorpal jintor balmuk sopret fimlad";
         MemoryStoreFactory.get().store(agent, match, "fact", 0.7);

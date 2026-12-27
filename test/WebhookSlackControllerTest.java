@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 /**
  * Happy-path and edge coverage for {@link controllers.WebhookSlackController}
@@ -495,11 +496,11 @@ class WebhookSlackControllerTest extends FunctionalTest {
         try {
             var id = seedBinding();
             var ts = String.valueOf(Instant.now().getEpochSecond());
-            for (int i = 0; i < 3; i++) {
+            IntStream.range(0, 3).forEach(i -> {
                 var r = postWithSlackHeaders(id, "{}", ts, "v0=bad");
                 assertEquals(401, r.status.intValue(),
                         "request " + (i + 1) + " is under the limit, so the bad signature yields 401");
-            }
+            });
             var flooded = postWithSlackHeaders(id, "{}", ts, "v0=bad");
             assertEquals(429, flooded.status.intValue(),
                     "exceeding the rate-limit window returns 429 before the binding lookup / signature check");

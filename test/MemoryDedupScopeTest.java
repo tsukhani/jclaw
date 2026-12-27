@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 
 /**
@@ -298,10 +299,9 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         store.store(agent, target, "core", 0.9);
 
         // Push the target out of the recency slice the pre-JCLAW-920 dedup scanned.
-        for (int i = 0; i < FILLER_ROWS; i++) {
-            store.store(agent, "Unrelated filler observation number %d about widgets.".formatted(i),
-                    "fact", 0.4);
-        }
+        IntStream.range(0, FILLER_ROWS)
+                .forEach(i -> store.store(agent, "Unrelated filler observation number %d about widgets.".formatted(i),
+                        "fact", 0.4));
         assertTrue(Memory.findByAgent(agent, FILLER_ROWS + 10).size() > 100,
                 "filler must exceed the default scan limit for this test to mean anything");
 

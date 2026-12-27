@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * JF-374: a renewed secret's value is taken by the secrets proxy from the sign-in answer the operator's capture rule
@@ -668,7 +669,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
             all.add(timed("the sign-in holding the lock", failures, ends, () -> expectStandIn(holder, signIn(holder))));
             assertTrue(inStore.await(30, TimeUnit.SECONDS), "the first sign-in never reached its store");
             var saves = new ArrayList<Thread>();
-            for (int i = 0; i < pool + 4; i++) {
+            IntStream.range(0, pool + 4).forEach(i -> {
                 var name = "JF374_EXTRA_KEY_" + i;
                 var value = "fake-extra-key-jf374-" + i;
                 saves.add(timed("save " + name, failures, ends, () -> Tx.run(() -> {
@@ -676,11 +677,10 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                     SkillSecrets.put(owner, "backoffice", name, value, List.of(bound()));
                     SecretGrants.reconcileAfterCommit(owner);
                 })));
-            }
+            });
             all.addAll(saves);
-            for (int i = 0; i < 4; i++) {
-                all.add(timed("sign-in " + i, failures, ends, () -> expectStandIn(signer, signIn(signer))));
-            }
+            IntStream.range(0, 4).forEach(i -> all.add(
+                    timed("sign-in " + i, failures, ends, () -> expectStandIn(signer, signIn(signer)))));
             awaitParked(saves);
             long released = System.nanoTime();
             release.countDown();

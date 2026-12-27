@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 class ToolSystemTest extends TransactionalUnitTest {
 
@@ -1370,7 +1371,7 @@ class ToolSystemTest extends TransactionalUnitTest {
     /** JSON-escape a string for embedding in a tool-call arg blob. */
     private static String jsonEscape(String raw) {
         var sb = new StringBuilder("\"");
-        for (int i = 0; i < raw.length(); i++) {
+        IntStream.range(0, raw.length()).forEach(i -> {
             var c = raw.charAt(i);
             switch (c) {
                 case '\\' -> sb.append("\\\\");
@@ -1383,7 +1384,7 @@ class ToolSystemTest extends TransactionalUnitTest {
                     else sb.append(c);
                 }
             }
-        }
+        });
         sb.append('"');
         return sb.toString();
     }

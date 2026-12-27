@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -2009,11 +2010,11 @@ class OperatorAlertsTest extends UnitTest {
 
     /** Let {@code breaker}'s probes through and report each a success, which closes it; its cooldown must be over. */
     private static void closeThroughProbes(CircuitBreaker breaker) {
-        for (int i = 0; i < breaker.config().halfOpenPermits(); i++) {
+        IntStream.range(0, breaker.config().halfOpenPermits()).forEach(_ -> {
             var probe = breaker.admit();
             assertTrue(probe.probe(), "control: the cooldown is over");
             breaker.recordSuccess(0L, probe.probeWindow());
-        }
+        });
         assertEquals(State.CLOSED, breaker.state());
     }
 
@@ -2025,7 +2026,7 @@ class OperatorAlertsTest extends UnitTest {
 
     /** Three failures in a row, which open each breaker these tests drive. */
     private static void failThrice(CircuitBreaker breaker) {
-        for (int i = 0; i < 3; i++) breaker.recordFailure();
+        IntStream.range(0, 3).forEach(_ -> breaker.recordFailure());
     }
 
     /** The stored record of breaker {@code name}'s announced outage, read from the database: its subject, or null. */

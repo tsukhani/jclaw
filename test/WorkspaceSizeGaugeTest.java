@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.stream.IntStream;
 
 /** JF-35: the dashboard's workspace size is served from the last count, recounted off the request path. */
 class WorkspaceSizeGaugeTest extends UnitTest {
@@ -197,7 +198,7 @@ class WorkspaceSizeGaugeTest extends UnitTest {
         var running = walk.call(2);
 
         walk.size.set(120);
-        for (int i = 1; i <= 10; i++) invalidate(gauge, T0.plus(MAX_AGE).plusSeconds(i));
+        IntStream.rangeClosed(1, 10).forEach(i -> invalidate(gauge, T0.plus(MAX_AGE).plusSeconds(i)));
         assertEquals(2, walk.started(), "ten deletes during a walk start nothing until it ends");
         assertEquals(new Reading(100, true), read(gauge, T0.plus(MAX_AGE).plusSeconds(11)));
 

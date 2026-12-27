@@ -38,6 +38,7 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-919: the agent-callable memory tool.
@@ -449,10 +450,8 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void aGuestStoreIsNotRefusedWhenCoreIsFull() {
         int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
-        for (int i = 0; i < cap; i++) {
-            MemoryStoreFactory.get().store(String.valueOf(agent.id),
-                    "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
-        }
+        IntStream.range(0, cap).forEach(i -> MemoryStoreFactory.get().store(String.valueOf(agent.id),
+                "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9));
 
         assertEquals("Remembered [fact]: The user keeps a kayak by the lake", in(whatsAppChat("60111"), KAYAK_STORE));
     }
@@ -474,11 +473,9 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void aGuestsCoreRowsDoNotFillTheOperatorsCoreTier() {
         int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
-        for (int i = 0; i <= cap; i++) {
-            MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id), "A guest's core note number %d".formatted(i),
-                    MemoryCategory.CORE.label, 0.9, null,
-                    MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN));
-        }
+        IntStream.rangeClosed(0, cap).forEach(i -> MemoryStoreFactory.get().storeDeferred(String.valueOf(agent.id),
+                "A guest's core note number %d".formatted(i), MemoryCategory.CORE.label, 0.9, null,
+                MemoryProvenance.extractor("m", MemoryAuthorType.GUEST_TURN)));
 
         assertEquals("Remembered [core]: The user keeps a kayak by the lake",
                 in(ConversationService.create(agent, "web", "admin"), KAYAK_STORE));
@@ -618,7 +615,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     private static Set<String> ownersRecall(String... more) {
         var lines = new TreeSet<>(List.of("[core] " + OWNER_CORE, "[fact] " + OWNER_FACT,
                 "[fact] " + AGENT_ROW, "[fact] " + DERIVED_ROW, "[fact] " + LEGACY_ROW));
-        for (var m : more) lines.add("[fact] " + m);
+        lines.addAll(Arrays.stream(more).map(m -> "[fact] " + m).toList());
         return lines;
     }
 
@@ -660,10 +657,9 @@ class MemoryToolTest extends TransactionalUnitTest {
         seedMain();
         var canoe = "The group member stores a canoe by the jetty";
         // Forget reads 25 rows; with the substring scan reading in id order, these fill that window alone.
-        for (int i = 0; i < 25; i++) {
-            MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id), canoe + ", the owner noted " + i,
-                    MemoryCategory.FACT.label, 0.6, null, MemoryProvenance.extractor("m1"));
-        }
+        IntStream.range(0, 25).forEach(i -> MemoryStoreFactory.get().storeDeferred(String.valueOf(main.id),
+                canoe + ", the owner noted " + i, MemoryCategory.FACT.label, 0.6, null,
+                MemoryProvenance.extractor("m1")));
         storeAsGuestOf(main, group, canoe);
 
         var out = onMain(group, false, "{\"action\":\"forget\",\"query\":\"" + canoe + "\"}");
@@ -832,10 +828,8 @@ class MemoryToolTest extends TransactionalUnitTest {
     @Test
     void storeRefusesANewCoreMemoryOnceTheCapIsReached() {
         int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
-        for (int i = 0; i < cap; i++) {
-            MemoryStoreFactory.get().store(String.valueOf(agent.id),
-                    "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
-        }
+        IntStream.range(0, cap).forEach(i -> MemoryStoreFactory.get().store(String.valueOf(agent.id),
+                "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9));
 
         var out = call("{\"action\":\"store\",\"text\":\"The user's dog is called Biscuit\"}");
 
@@ -851,10 +845,8 @@ class MemoryToolTest extends TransactionalUnitTest {
         // This is the operator having agreed to a different category — the path the
         // refusal above points the agent at.
         int cap = ConfigService.getInt("memory.coreload.maxCount", 20);
-        for (int i = 0; i < cap; i++) {
-            MemoryStoreFactory.get().store(String.valueOf(agent.id),
-                    "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9);
-        }
+        IntStream.range(0, cap).forEach(i -> MemoryStoreFactory.get().store(String.valueOf(agent.id),
+                "Core fact number %d about the user".formatted(i), MemoryCategory.CORE.label, 0.9));
 
         var out = call("{\"action\":\"store\",\"text\":\"The user's dog is called Biscuit\","
                 + "\"category\":\"entity\"}");
@@ -947,9 +939,7 @@ class MemoryToolTest extends TransactionalUnitTest {
         // narrow. The tool description tells the agent to "recall again with a better query
         // whenever you need a stored detail you cannot see" — an agent asking for 20 got 10,
         // with nothing in the response saying its request had been capped.
-        for (int i = 0; i < 16; i++) {
-            seed("Deployment note number " + i + " about the widgetserver rollout");
-        }
+        IntStream.range(0, 16).forEach(i -> seed("Deployment note number " + i + " about the widgetserver rollout"));
 
         var narrow = call("{\"action\":\"recall\",\"query\":\"widgetserver\",\"limit\":3}");
         var wide = call("{\"action\":\"recall\",\"query\":\"widgetserver\",\"limit\":16}");
@@ -965,9 +955,7 @@ class MemoryToolTest extends TransactionalUnitTest {
     void recallLimitIsBoundedByTheDocumentedCeiling() {
         // Widening is not unbounded — the schema promises a cap, and an agent that asks for
         // 5000 must not turn one tool call into a 5000-row retrieval.
-        for (int i = 0; i < 12; i++) {
-            seed("Ceiling note number " + i + " about the widgetserver rollout");
-        }
+        IntStream.range(0, 12).forEach(i -> seed("Ceiling note number " + i + " about the widgetserver rollout"));
         var out = call("{\"action\":\"recall\",\"query\":\"widgetserver\",\"limit\":5000}");
         assertTrue(out.lines().filter(l -> l.startsWith("- ")).count() <= 50,
                 "the recall must stay within memory.recall.toolMaxLimit");

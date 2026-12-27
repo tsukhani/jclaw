@@ -62,13 +62,11 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
         var task = recurringTask("Morning briefing");
         var states = new ArrayList<String>();
 
-        var alerts = alertsFor("Morning briefing", () -> {
-            IntStream.range(0, 3).forEach(_ -> {
-                failOccurrence(task.id, new RuntimeException(ERROR));
-                var t = reload(task.id);
-                states.add(t.failedOccurrences + ":" + t.paused + ":" + t.pauseReason);
-            });
-        });
+        var alerts = alertsFor("Morning briefing", () -> IntStream.range(0, 3).forEach(_ -> {
+            failOccurrence(task.id, new RuntimeException(ERROR));
+            var t = reload(task.id);
+            states.add(t.failedOccurrences + ":" + t.paused + ":" + t.pauseReason);
+        }));
 
         var reason = "Paused after 3 scheduled runs in a row failed. Last error (permanent error): " + ERROR;
         assertEquals(List.of("1:false:null", "2:false:null", "3:true:" + reason), states);
@@ -161,9 +159,8 @@ class JClawFailureHandlerPauseTest extends TransactionalUnitTest {
     void withTheKeyAbsentAFailingTaskIsNeverPaused() {
         var task = recurringTask("never-paused");
 
-        var alerts = alertsFor("never-paused", () -> {
-            IntStream.range(0, 5).forEach(_ -> failOccurrence(task.id, new RuntimeException(ERROR)));
-        });
+        var alerts = alertsFor("never-paused",
+                () -> IntStream.range(0, 5).forEach(_ -> failOccurrence(task.id, new RuntimeException(ERROR))));
 
         var fresh = reload(task.id);
         assertFalse(fresh.paused);

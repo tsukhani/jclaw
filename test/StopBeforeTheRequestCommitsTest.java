@@ -44,6 +44,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -662,10 +663,8 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
         @Override
         String messageText(String path, String body) {
             if (!path.endsWith("/chat.postMessage")) return null;
-            for (var field : body.split("&")) {
-                if (field.startsWith("text=")) return URLDecoder.decode(field.substring(5), StandardCharsets.UTF_8);
-            }
-            return null;
+            return Arrays.stream(body.split("&")).filter(field -> field.startsWith("text=")).findFirst()
+                    .map(field -> URLDecoder.decode(field.substring(5), StandardCharsets.UTF_8)).orElse(null);
         }
 
         @Override
