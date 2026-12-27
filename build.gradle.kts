@@ -72,6 +72,8 @@ tasks.named<JavaCompile>("compileTestJava") {
 listOf("compileJava", "compileTestJava").forEach { taskName ->
     tasks.named<JavaCompile>(taskName) {
         options.compilerArgs.add("-Xdoclint:reference/private")
+        // JF-1578: -Werror fails every warning, so only lints at 0 in both trees go here (not serial, classfile, try).
+        options.compilerArgs.addAll(listOf("-Xlint:deprecation,removal,this-escape,dangling-doc-comments", "-Werror"))
     }
 }
 
