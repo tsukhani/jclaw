@@ -38,7 +38,7 @@ const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "whi
 // ends the command string.
 const SPACE = String.raw`(?:[ \t]|\\t)+`;
 const WORD = String.raw`(?:[^\s|;&\\"]|\\[^nt])+`;
-const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|\bmerge\b(?!-)|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_transition_issue`
+const TRIGGER = new RegExp(String.raw`push|no-v|stash|\badd\b|\bcommit\b|\bmerge\b(?!-)|play1|hookspath|JCLAW_SKIP_TESTS|jclaw\.sh|jclaw\.cmd|kill|--stop|jira_(?:transition|update)_issue|\bbranch\b`
   + String.raw`|(?:(?<![\w.-])|(?<=\\[nt]))jclaw(?:\\?["'])?(?:${SPACE}${WORD})*?${SPACE}(?:\\?["'])?`
   + `(?:${[...STOPS].join("|")})\\b`, "i");
 
@@ -83,8 +83,13 @@ export const REASONS = {
   done: "A JF ticket reaches Done only through bin/jira-release.mjs (AGENTS.md Policy): /deploy's done moves each "
     + "ticket a release ships. For one no commit names, node bin/jira-release.mjs close <key> \"<reason>\" closes work "
     + "done without a commit, such as a spike or a verification task, and drop <key> \"<reason>\" closes one that "
-    + "delivered nothing, such as a duplicate or a won't-do, and takes it out of its sprint's count. Through this tool "
-    + "a JF ticket moves only to To Do, In Progress or Review.",
+    + "delivered nothing, such as a duplicate or a won't-do, and takes it out of its sprint's count. Through the Jira "
+    + "tools, jira_transition_issue or jira_update_issue's transition or a status in its fields, a JF ticket moves "
+    + "only to To Do, In Progress or Review.",
+  branchForce: "git branch -D, or -d with --force, deletes a ticket's branch whether or not main holds its commits, so "
+    + "they are lost when another session has moved main (AGENTS.md Policy). Land the branch with ./jclaw.sh land "
+    + "<branch>, then delete it with git branch -d, which refuses a branch whose commits main does not hold. If -d "
+    + "refuses, the work is not on main: land it, or ask the operator, who can delete it in their own terminal.",
 };
 
 const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
@@ -93,14 +98,42 @@ const deny = (rule, reason = REASONS[rule]) => ({ rule, reason });
 // sonar-fixes, are no ticket's.
 const TICKET_BRANCH = /^(?:refs\/heads\/|heads\/)?(?:epic\/[A-Z]+-\d+\/)?(?:story|bug|task)\/[A-Z]+-\d+$/;
 
-// JF's workflow ids for To Do, In Progress and Review. Done, and any id this does not know, is refused, so a renumbered
+// JF's workflow ids and names for To Do, In Progress and Review: each transition is named for the status it reaches, and
+// the MCP matches either name case-insensitively. Done, and any move this does not know, is refused, so a renumbered
 // workflow fails closed.
-const JF_MOVES = new Set(["11", "21", "41"]);
-const JIRA_TRANSITION = /jira_transition_issue$/;
+const JF_MOVES = new Set(["11", "21", "41", "to do", "in progress", "review"]);
+// The jira-confluence tools that move an issue (mcp-atlassian 0.24.6): jira_update_issue performs its transition, and
+// a status key in its fields or additional_fields, as a transition too.
+const JIRA_MOVES = /jira_(?:transition|update)_issue$/;
 
-function transitionVerdict(input) {
+/** fields and additional_fields as the MCP reads them: a JSON object, or nothing, since it refuses anything else. */
+function jiraFields(arg) {
+  if (typeof arg !== "string") return arg !== null && typeof arg === "object" ? arg : {};
+  try {
+    const parsed = JSON.parse(arg);
+    return parsed !== null && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Every move a Jira call carries. A status object counts by its name and its id, since the MCP takes either. */
+function jiraMoves(tool, input) {
+  if (/jira_transition_issue$/.test(tool)) return [input.transition_id];
+  const given = (v) => v !== undefined && v !== null && v !== "";
+  const moves = given(input.transition) ? [input.transition] : [];
+  for (const { status } of [jiraFields(input.fields), jiraFields(input.additional_fields)]) {
+    if (!given(status)) continue;
+    const parts = typeof status === "object" ? [status.name, status.id].filter(given) : [status];
+    moves.push(...(parts.length ? parts : [undefined]));
+  }
+  return moves;
+}
+
+function transitionVerdict(tool, input) {
   if (!/^JF-\d+$/i.test(String(input.issue_key ?? "").trim())) return null;
-  return JF_MOVES.has(String(input.transition_id ?? "").trim()) ? null : deny("done");
+  const known = (move) => JF_MOVES.has(String(move ?? "").trim().toLowerCase());
+  return jiraMoves(tool, input).every(known) ? null : deny("done");
 }
 
 // ─── Shell parsing ───
@@ -551,6 +584,26 @@ function mergesTicket(rest) {
   return false;
 }
 
+// -D is --delete --force. git reads options after the branch names too, takes --d for --delete and --forc for --force,
+// and stops on --f to --for, which are ambiguous with --format.
+function forceDeletesTicket(rest) {
+  let del = false;
+  let force = false;
+  const names = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === "--") { names.push(...rest.slice(i + 1)); break; }
+    if (abbreviates(a, "--delete", "--d")) del = true;
+    else if (abbreviates(a, "--force", "--forc")) force = true;
+    else if (/^-[A-Za-z]+$/.test(a)) {
+      if (a.includes("D")) del = force = true;
+      if (a.includes("d")) del = true;
+      if (a.includes("f")) force = true;
+    } else if (!a.startsWith("-")) names.push(a);
+  }
+  return del && force && names.some((n) => TICKET_BRANCH.test(n));
+}
+
 function gitRule(cmd, ctx, line) {
   const { dir, config, sub, rest } = gitArgs(cmd.words.slice(1));
   if (config.some((c) => /^core\.hookspath=/i.test(c))) return deny("hooksPath");
@@ -565,6 +618,7 @@ function gitRule(cmd, ctx, line) {
   // `git -C "$MAIN" merge` and `cd "$MAIN" && git merge` name their directory only when the shell runs them.
   const unresolved = !ctx.dirKnown || EXPANSION.test(dir ?? "");
   if (sub === "merge" && mergesTicket(rest) && (unresolved || ctx.state(where).sharedCheckout)) return deny("landing");
+  if (sub === "branch" && forceDeletesTicket(rest)) return deny("branchForce");
   return null;
 }
 
@@ -1087,7 +1141,8 @@ export function hookVerdict(event, ctx = liveContext(event.cwd ?? process.cwd())
     const path = input.file_path ?? input.notebook_path;
     return typeof path === "string" && inFork(path, ctx) ? deny("fork") : null;
   }
-  return JIRA_TRANSITION.test(event.tool_name ?? "") ? transitionVerdict(input) : null;
+  const tool = event.tool_name ?? "";
+  return JIRA_MOVES.test(tool) ? transitionVerdict(tool, input) : null;
 }
 
 function main(argv) {

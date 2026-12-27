@@ -14,7 +14,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__jira-confluence__jira_transition_issue",
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__jira-confluence__jira_transition_issue|mcp__jira-confluence__jira_update_issue",
         "hooks": [
           {
             "type": "command",

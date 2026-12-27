@@ -631,6 +631,59 @@ test("Claude Code hands the Jira transition tool to the guard, and a guard that 
   strictEqual(JSON.parse(run.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
+test("the transition tool takes a JF move by its name too, in any case, and refuses Done by name", () => {
+  const move = (transition_id) => hookVerdict({ tool_name: "mcp__jira-confluence__jira_transition_issue",
+    tool_input: { issue_key: "JF-504", transition_id } }, ctx());
+  for (const name of ["To Do", "In Progress", "Review", "in progress", "REVIEW", " to do "]) {
+    deepStrictEqual(move(name), null, name);
+  }
+  for (const name of ["Done", "done", " DONE ", "Closed", "In  Progress"]) deepStrictEqual(move(name), refused("done"), name);
+});
+
+test("jira_update_issue moves a JF ticket only to To Do, In Progress or Review, by its transition or a status in its fields", () => {
+  const c = ctx();
+  const update = (tool_input, tool_name = "mcp__jira-confluence__jira_update_issue") =>
+    hookVerdict({ tool_name, tool_input: { issue_key: "JF-504", ...tool_input } }, c);
+  for (const transition of ["Done", "done", " DONE ", "31", 31, "Closed", "51"]) {
+    deepStrictEqual(update({ transition }), refused("done"), String(transition));
+  }
+  deepStrictEqual(update({ transition: "Done" }, "jira-confluence__jira_update_issue"), refused("done"));
+  for (const fields of ['{"status": "Done"}', '{"status": "31"}', '{"status": 31}', '{"status": {"name": "done"}}',
+    '{"status": {"id": "31"}}', '{"status": {"name": "Review", "id": "31"}}', { status: "Done" },
+    '{"summary": "x", "status": "Done"}']) {
+    deepStrictEqual(update({ fields }), refused("done"), JSON.stringify(fields));
+    deepStrictEqual(update({ additional_fields: fields }), refused("done"), JSON.stringify(fields));
+  }
+  deepStrictEqual(update({ transition: "Review", fields: '{"status": "Done"}' }), refused("done"));
+  for (const transition of ["In Progress", "in progress", "Review", "To Do", "21", "41", "11", 41, null, ""]) {
+    deepStrictEqual(update({ transition, fields: '{"summary": "x"}' }), null, String(transition));
+  }
+  for (const fields of ['{"summary": "x"}', '{"status": "Review"}', '{"status": {"name": "In Progress"}}',
+    '{"status": {"id": "41"}}', '{"status": null}', '{"status": ""}', "{not json", "", '["status"]']) {
+    deepStrictEqual(update({ fields }), null, fields);
+  }
+  deepStrictEqual(update({ comment: "x" }), null);
+  deepStrictEqual(update({ additional_fields: '{"customfield_10014": "JF-171"}' }), null);
+  for (const key of ["JLS-20", "JCLAW-1413"]) deepStrictEqual(update({ issue_key: key, transition: "Done" }), null, key);
+  deepStrictEqual(update({ issue_key: " jf-504", fields: '{"status": "Done"}' }), refused("done"));
+});
+
+test("Claude Code hands jira_update_issue to the guard, which refuses its Done, and a guard that fails on one refuses it", () => {
+  const settings = JSON.parse(readFileSync(join(ROOT, ".claude", "settings.json"), "utf8"));
+  const guarded = settings.hooks.PreToolUse.filter((h) => h.hooks.some((x) => x.command.includes("policy-guard.mjs")));
+  strictEqual(guarded.some((h) => new RegExp(`^(?:${h.matcher})$`).test("mcp__jira-confluence__jira_update_issue")), true);
+  const run = (input) => spawnSync("node", [GUARD, "hook"], { input, encoding: "utf8" }).stdout;
+  const event = (tool_input) => JSON.stringify({ tool_name: "mcp__jira-confluence__jira_update_issue",
+    tool_input: { issue_key: "JF-504", ...tool_input }, cwd: ROOT });
+  strictEqual(JSON.parse(run(event({ transition: "Done" }))).hookSpecificOutput.permissionDecisionReason, REASONS.done);
+  strictEqual(JSON.parse(run(event({ transition: "31" }))).hookSpecificOutput.permissionDecisionReason, REASONS.done);
+  strictEqual(run(event({ transition: "In Progress" })), "");
+  strictEqual(run(event({ summary: "x" })), "");
+  const truncated = '{"tool_name":"mcp__jira-confluence__jira_update_issue","tool_input":{"issue_key":"JF-504"';
+  strictEqual(JSON.parse(run(truncated)).hookSpecificOutput.permissionDecision, "deny");
+});
+
+
 const SHARED = { ...RELEASE, sharedCheckout: true };
 const OWN_WORKTREE = { ...RELEASE, mainCheckout: false, sharedCheckout: false };
 const STAGES_WHOLE_TREE = ["git add -A", "git add --all", "git add --al", "git add --no-ignore-removal", "git add .",
@@ -698,6 +751,40 @@ test("the live hook refuses a merge of a ticket's branch in this repository's ma
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+const FORCE_DELETES_TICKET = ["git branch -D story/JF-1", "git branch -D epic/JF-1/story/JF-2", "/usr/bin/git branch -D bug/JF-57",
+  "git branch --delete --force task/JF-1580", "git branch --force --delete task/JF-1580", "git branch --del --forc bug/JF-7",
+  "git branch -d -f bug/JF-7", "git branch -f -d bug/JF-7", "git branch -df bug/JF-7", "git branch -fd bug/JF-7",
+  "git branch -Df bug/JF-7", "git branch bug/JF-7 -D", "git branch -D -- bug/JF-7", "git branch -D sonar-fixes bug/JF-7",
+  "git -C /repo branch -D bug/JF-7", "cd /repo && git branch -D bug/JF-7", "rtk git branch -D bug/JF-7",
+  "git worktree remove .claude/worktrees/bug/JF-7 && git branch -D bug/JF-7"];
+
+test("git branch -D of a ticket's branch is refused anywhere, and points to -d and ./jclaw.sh land", () => {
+  for (const state of [SHARED, OWN_WORKTREE]) {
+    for (const command of FORCE_DELETES_TICKET) deepStrictEqual(commandVerdict(command, ctx(state)), refused("branchForce"), command);
+  }
+  strictEqual(REASONS.branchForce.includes("git branch -d"), true);
+  strictEqual(REASONS.branchForce.includes("./jclaw.sh land <branch>"), true);
+});
+
+test("git branch -d of a ticket's branch, and -D of a branch that is no ticket's, are allowed", () => {
+  for (const command of ["git branch -d bug/JF-7", "git branch --delete epic/JF-198/story/JF-354", "git branch --d bug/JF-7",
+    "git branch -d story/JF-1 task/JF-2", "git branch -D sonar-fixes", "git branch -D agent/JF-7", "git branch -D epic/JF-198",
+    "git branch -D quality-sweep wcag-fixes", "git branch --delete --force renovate/pnpm-11.x", "git branch -dr origin/bug/JF-7",
+    "git branch --show-current", "git branch -v", "git commit -m \"git branch -D bug/JF-7\""]) {
+    deepStrictEqual(commandVerdict(command, ctx(SHARED)), null, command);
+  }
+});
+
+test("the live hook refuses git branch -D of a ticket's branch and lets -d through", () => {
+  const run = (command) => spawnSync("node", [GUARD, "hook"],
+    { input: JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: ROOT }), encoding: "utf8" }).stdout;
+  strictEqual(JSON.parse(run("git branch -D epic/JF-1/story/JF-2")).hookSpecificOutput.permissionDecisionReason,
+    REASONS.branchForce);
+  strictEqual(run("git branch -d epic/JF-1/story/JF-2"), "");
+  const crashed = spawnSync("node", [GUARD, "hook"], { input: "{not json git branch -D bug/JF-7", encoding: "utf8" });
+  strictEqual(JSON.parse(crashed.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
 test("in a worktree of the session's own, an add or a commit of the whole tree is allowed", () => {
