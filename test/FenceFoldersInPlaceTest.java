@@ -74,8 +74,8 @@ class FenceFoldersInPlaceTest extends UnitTest {
     /** The install folder is a mount point of the Main Agent's fence, but a coding run's leaves it writable. */
     @Test
     void theFenceKeepsEachFolderAboveItsOwnThatACommandCouldRename() throws IOException {
-        var framework = Files.createDirectories(root.resolve("src/play"));
-        var main = new MainFence(List.of(install, framework), install.resolve("workspace"),
+        var fork = Files.createDirectories(root.resolve("src/play"));
+        var main = new MainFence(List.of(install, fork), install.resolve("workspace"),
                 List.of(install.resolve("data"), install.resolve("logs")), List.of(), 4242);
         assertEquals(aboveRoot(root, projects, root.resolve("src")), keptInPlace(main));
 
