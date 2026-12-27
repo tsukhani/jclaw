@@ -255,11 +255,11 @@ public final class LockedMountCheck {
         var out = new ArrayList<String>();
         var table = new StringBuilder();
         for (var mount : mounts) {
-            for (var c : mount.toCharArray()) {
+            mount.chars().forEach(c -> {
                 if (c == '%') table.append("%%");
-                else if (c == '\\' || c < ' ' || c > '~') table.append("\\%03o".formatted((int) c));
-                else table.append(c);
-            }
+                else if (c == '\\' || c < ' ' || c > '~') table.append("\\%03o".formatted(c));
+                else table.append((char) c);
+            });
             table.append('\n');
             if (table.length() > TABLE_CHARS) {
                 out.add(table.toString());

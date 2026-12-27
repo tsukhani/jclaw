@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -517,13 +518,13 @@ public final class TailscaleFunnel {
             // Binary not found / not executable — treated as "not available".
             return new ExecResult(ExecResult.NOT_STARTED, "", e.getMessage() != null ? e.getMessage() : "exec failed", false);
         }
-        // StringBuffer (not StringBuilder): the drain virtual threads write
-        // concurrently with the waiter's toString() read on the timeout path,
-        // where joinQuietly's 2s cap can elapse before a wedged drainer
-        // finishes. The synchronized append/toString closes that data-race
-        // window — without it the read is not guaranteed to see the writes.
-        var out = new StringBuffer();
-        var err = new StringBuffer();
+        // AtomicReference (not a StringBuilder): the drain virtual threads write
+        // concurrently with the waiter's read on the timeout path, where
+        // joinQuietly's 2s cap can elapse before a wedged drainer finishes.
+        // The volatile set, and toString()'s volatile read, close that data-race
+        // window — without them the read is not guaranteed to see the write.
+        var out = new AtomicReference<>("");
+        var err = new AtomicReference<>("");
         var tOut = Thread.ofVirtual().start(() -> drain(proc.getInputStream(), out));
         var tErr = Thread.ofVirtual().start(() -> drain(proc.getErrorStream(), err));
         try {
@@ -553,9 +554,9 @@ public final class TailscaleFunnel {
         }
     }
 
-    private static void drain(InputStream in, StringBuffer sink) {
+    private static void drain(InputStream in, AtomicReference<String> sink) {
         try (in) {
-            sink.append(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            sink.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
         } catch (IOException _) {
             // best effort — partial output is acceptable for diagnostics
         }

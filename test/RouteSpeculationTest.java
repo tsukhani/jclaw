@@ -164,7 +164,7 @@ class RouteSpeculationTest extends TransactionalUnitTest {
 
         assertNull(turn.error.get());
         assertEquals("the kept reply", turn.completed());
-        assertEquals("the kept reply", turn.tokens.toString());
+        assertEquals("the kept reply", String.join("", turn.tokens));
         assertTrue(previous.lastArrival() < classifierAnsweredAt.get(),
                 "the call started before the classifier answered");
         assertTrue(turn.firstTokenMs() >= HOLD_MS && turn.firstTokenMs() < 2 * HOLD_MS - 300,
@@ -220,8 +220,8 @@ class RouteSpeculationTest extends TransactionalUnitTest {
                 _ -> turn.set(turnUnchecked(agent, convo, "Prove that there are infinitely many primes")));
 
         assertEquals("the chosen reply", turn.get().completed());
-        assertEquals("the chosen reply", turn.get().tokens.toString(), "the discarded call's text never reached the reader");
-        assertEquals("", turn.get().reasoning.toString());
+        assertEquals("the chosen reply", String.join("", turn.get().tokens), "the discarded call's text never reached the reader");
+        assertEquals("", String.join("", turn.get().reasoning));
         assertEquals(List.of(), turn.get().toolCalls, "the discarded call's tool call was not run");
         assertEquals(List.of(other.name), routeStatuses(turn.get()), "only the chosen route is announced");
         assertTrue(previous.lastArrival() < classifierAnsweredAt.get(), "the turn started on the previous model");
@@ -268,7 +268,7 @@ class RouteSpeculationTest extends TransactionalUnitTest {
         var turn = turn(agent, convo, "Now describe the orbit of Mars the same way");
 
         assertEquals("the high-effort reply", turn.completed());
-        assertEquals("the high-effort reply", turn.tokens.toString());
+        assertEquals("the high-effort reply", String.join("", turn.tokens));
         assertEquals(List.of("low", "low", "high"),
                 previous.requests.stream().map(r -> r.get("reasoning_effort").getAsString()).toList(),
                 "started at the previous turn's effort, restarted at the route's");
@@ -411,8 +411,8 @@ class RouteSpeculationTest extends TransactionalUnitTest {
     private static final class Turn {
         final long startNanos = System.nanoTime();
         final AtomicLong firstTokenNanos = new AtomicLong();
-        final StringBuffer tokens = new StringBuffer();
-        final StringBuffer reasoning = new StringBuffer();
+        final List<String> tokens = new CopyOnWriteArrayList<>();
+        final List<String> reasoning = new CopyOnWriteArrayList<>();
         final List<String> statuses = new CopyOnWriteArrayList<>();
         final List<AgentRunner.ToolCallEvent> toolCalls = new CopyOnWriteArrayList<>();
         final AtomicReference<String> completed = new AtomicReference<>();
@@ -434,9 +434,9 @@ class RouteSpeculationTest extends TransactionalUnitTest {
                 _ -> {},
                 token -> {
                     t.firstTokenNanos.compareAndSet(0, System.nanoTime());
-                    t.tokens.append(token);
+                    t.tokens.add(token);
                 },
-                t.reasoning::append,
+                t.reasoning::add,
                 t.statuses::add,
                 t.toolCalls::add,
                 content -> {

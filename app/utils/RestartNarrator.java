@@ -388,11 +388,11 @@ public final class RestartNarrator {
 
     static String quote(String s) {
         var out = new StringBuilder(s.length() + 2).append('"');
-        for (var c : s.toCharArray()) {
-            if (c == '"' || c == '\\') out.append('\\').append(c);
-            else if (c < 0x20 || c == '\u2028' || c == '\u2029') out.append(String.format("\\u%04x", (int) c));
-            else out.append(c);
-        }
+        s.chars().forEach(c -> {
+            if (c == '"' || c == '\\') out.append('\\').append((char) c);
+            else if (c < 0x20 || c == '\u2028' || c == '\u2029') out.append(String.format("\\u%04x", c));
+            else out.append((char) c);
+        });
         return out.append('"').toString();
     }
 

@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -472,9 +473,9 @@ public final class WireGuardReconnect {
         } catch (IOException e) {
             return new Result(Result.NOT_STARTED, "", e.getMessage() != null ? e.getMessage() : "exec failed", false);
         }
-        // StringBuffer: the drainers append while a timed-out wait reads.
-        var out = new StringBuffer();
-        var err = new StringBuffer();
+        // Atomic, read through toString(): the drainers write while a timed-out wait reads.
+        var out = new AtomicReference<>("");
+        var err = new AtomicReference<>("");
         var tOut = Thread.ofVirtual().start(() -> drain(proc.getInputStream(), out));
         var tErr = Thread.ofVirtual().start(() -> drain(proc.getErrorStream(), err));
         try {
@@ -498,9 +499,9 @@ public final class WireGuardReconnect {
         }
     }
 
-    private static void drain(InputStream in, StringBuffer sink) {
+    private static void drain(InputStream in, AtomicReference<String> sink) {
         try (in) {
-            sink.append(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            sink.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
         } catch (IOException _) {
             // Partial output still says enough for the log.
         }

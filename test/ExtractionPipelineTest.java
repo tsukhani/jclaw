@@ -919,7 +919,7 @@ class ExtractionPipelineTest extends UnitTest {
         assertEquals(negations.size(), run.questionsByStage().get(ExtractionPipeline.NEGATION));
         for (var q : negations) {
             var key = relationKey(q).split(" ");
-            var relation = Arrays.stream(key).filter(SCHEMA.relations()::containsKey).findFirst().orElseThrow();
+            var relation = Arrays.stream(key).filter(SCHEMA.relations().keySet()::contains).findFirst().orElseThrow();
             var from = relationKey(q).substring(0, relationKey(q).indexOf(" " + relation + " "));
             assertTrue(SCHEMA.effectiveStatuses(relation, types.get(from)).contains(ExtractionPipeline.DENIED),
                     relationKey(q));

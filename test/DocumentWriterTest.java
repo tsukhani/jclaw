@@ -1146,8 +1146,8 @@ class DocumentWriterTest extends UnitTest {
         var letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrs";
         var header = new StringBuilder("|");
         var rule = new StringBuilder("|");
-        for (char c : letters.toCharArray()) {
-            header.append(' ').append(c).append(" |");
+        for (int i = 0; i < letters.length(); i++) {
+            header.append(' ').append(letters.charAt(i)).append(" |");
             rule.append("---|");
         }
 

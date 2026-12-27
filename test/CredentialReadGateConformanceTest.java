@@ -333,7 +333,8 @@ class CredentialReadGateConformanceTest extends UnitTest {
         var out = new ArrayList<String>();
         var current = new StringBuilder();
         int depth = 0;
-        for (var ch : signature.toCharArray()) {
+        for (int i = 0; i < signature.length(); i++) {
+            var ch = signature.charAt(i);
             if (ch == '<') depth++;
             if (ch == '>') depth--;
             if (ch == ',' && depth == 0) {

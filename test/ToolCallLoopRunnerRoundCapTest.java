@@ -140,13 +140,13 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     @Test
     void aStreamedTurnThatUsesEveryRoundEndsWithTheModelsClosingAnswer() throws Exception {
         var llm = serve(toolCall("r2"), text(CLOSING));
-        var tokens = new StringBuffer();
+        var tokens = new CopyOnWriteArrayList<String>();
 
         var result = runContinuation(provider(llm), tokens, new AtomicBoolean(false), 0, 1);
 
         assertEquals(CLOSING + NOTE, result.content());
         assertFalse(result.truncated());
-        assertEquals(CLOSING + NOTE, tokens.toString(), "the reader sees what is stored");
+        assertEquals(CLOSING + NOTE, String.join("", tokens), "the reader sees what is stored");
         assertEquals(2, llm.bodies().size(), "the continuation, then the closing call");
         assertTrue(offersTools(llm.bodies().get(0)));
         assertFalse(offersTools(llm.bodies().get(1)), "the closing call offers no tools");
@@ -158,7 +158,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     void aStreamedClosingAnswerCutOffAtTheOutputLimitIsFlaggedTruncated() throws Exception {
         var llm = serve(toolCall("r2"), text(CLOSING, "length"));
 
-        var result = runContinuation(provider(llm), new StringBuffer(), new AtomicBoolean(false), 0, 1);
+        var result = runContinuation(provider(llm), new CopyOnWriteArrayList<>(), new AtomicBoolean(false), 0, 1);
 
         assertEquals(CLOSING + NOTE, result.content());
         assertTrue(result.truncated(), "flagged as the sync loop flags it");
@@ -168,7 +168,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     void aStreamedContinuationThatAnswersBeforeTheCapMakesNoClosingCall() throws Exception {
         var llm = serve(text("Finished."));
 
-        var result = runContinuation(provider(llm), new StringBuffer(), new AtomicBoolean(false), 0, 1);
+        var result = runContinuation(provider(llm), new CopyOnWriteArrayList<>(), new AtomicBoolean(false), 0, 1);
 
         assertEquals("Finished.", result.content());
         assertEquals(1, llm.bodies().size());
@@ -178,7 +178,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     void aStreamedClosingCallThatFailsEndsWithTheFixedReply() throws Exception {
         var llm = serve(toolCall("r2"), clientError());
 
-        var result = runContinuation(provider(llm), new StringBuffer(), new AtomicBoolean(false), 0, 1);
+        var result = runContinuation(provider(llm), new CopyOnWriteArrayList<>(), new AtomicBoolean(false), 0, 1);
 
         assertEquals(FIXED_REPLY, result.content());
         assertEquals(2, llm.bodies().size());
@@ -188,7 +188,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     void aStreamedClosingCallThatComesBackEmptyEndsWithTheFixedReply() throws Exception {
         var llm = serve(toolCall("r2"), text(""));
 
-        var result = runContinuation(provider(llm), new StringBuffer(), new AtomicBoolean(false), 0, 1);
+        var result = runContinuation(provider(llm), new CopyOnWriteArrayList<>(), new AtomicBoolean(false), 0, 1);
 
         assertEquals(FIXED_REPLY, result.content());
         assertEquals(2, llm.bodies().size(), "no fallback is configured, so one closing call");
@@ -198,7 +198,7 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     void aCanceledTurnAtTheRoundCapMakesNoClosingCall() throws Exception {
         var llm = serve(text(CLOSING));
 
-        var result = runContinuation(provider(llm), new StringBuffer(), new AtomicBoolean(true), 1, 1);
+        var result = runContinuation(provider(llm), new CopyOnWriteArrayList<>(), new AtomicBoolean(true), 1, 1);
 
         assertEquals("prior content", result.content());
         assertEquals(0, llm.bodies().size());
@@ -329,12 +329,12 @@ class ToolCallLoopRunnerRoundCapTest extends TransactionalUnitTest {
     }
 
     /** One streamed tool round for call {@code r1}, then whatever the scripted model answers. */
-    private ToolCallLoopRunner.LoopOutcome runContinuation(LlmProvider primary, StringBuffer tokens,
+    private ToolCallLoopRunner.LoopOutcome runContinuation(LlmProvider primary, List<String> tokens,
                                                            AtomicBoolean cancelled, int round, int maxRounds)
             throws Exception {
         var convo = conversation(primary);
         var cb = new AgentRunner.StreamingCallbacks(
-                _ -> {}, tokens::append, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
+                _ -> {}, tokens::add, _ -> {}, _ -> {}, _ -> {}, _ -> {}, _ -> {}, () -> {});
         var ctx = new ToolCallLoopRunner.StreamingTurnContext(convo.agent, convo, convo.id, tools(), primary, null,
                 cb, null, cancelled, new LatencyTrace(), new LlmProvider.TurnUsage(), new ArrayList<>(), "web",
                 new ConversationSink(convo));
