@@ -53,6 +53,8 @@ trees. Nothing here ships in a `play dist` tarball.
 | `secret-scan-range.test.mjs` | Its tests, a pattern the release matched nothing for among them: `node --test bin/secret-scan-range.test.mjs` |
 | `third-party-outside-bundle.mjs` | Writes `gradle/third-party-outside-bundle.json`, the licenses of what an install puts in place outside the release bundle — see below |
 | `third-party-outside-bundle.test.mjs` | Its tests, the committed inventory's checks among them: `node --test bin/third-party-outside-bundle.test.mjs` |
+| `sbom.mjs` | Writes the release's component list, a CycloneDX SBOM, and names each jar of a zip it lacks, for the Package stage — see below |
+| `sbom.test.mjs` | Its tests, the Package stage's lines among them: `node --test bin/sbom.test.mjs` |
 | `transcription-smoke.mjs` | Transcribes a speech clip with the transcription worker, provisioned as a sidecar provisions it, for the candidate pipeline — see below |
 | `transcription-smoke.test.mjs`, `fixtures/speech-smoke.wav` | Its tests, against a stand-in worker, and the clip the pipeline transcribes: `node --test bin/transcription-smoke.test.mjs` |
 | `eslint.config.mjs` | ESLint's recommended rules for these scripts, which `./jclaw.sh check` runs; it loads ESLint from `frontend/`'s dependencies |
@@ -1052,6 +1054,37 @@ package with no license still writes the file, and lists each under `needs a loo
 
 Exit 0 wrote the file or `--check` found it valid, exit 1 something needs a look or `--check` found a problem, exit 2
 uv, docker or a network call failed.
+
+## sbom.mjs
+
+```bash
+./gradlew playDist playBundle                                # its thirdPartyNotices writes build/shipped-components.json
+node bin/sbom.mjs write dist/jclaw-sbom.cdx.json
+node bin/sbom.mjs check dist/jclaw-sbom.cdx.json dist/jclaw-bundle.zip dist/jclaw.zip
+```
+
+`write` makes the CycloneDX 1.6 list a release publishes (JF-1199) from two files already kept: what
+`thirdPartyNotices` gathered from the build, and the outside-bundle inventory. Each component has its license,
+its version where it states one, and a purl where a package registry holds it. A `required` one is in the release bundle: the jars with their
+SHA-256, the web interface's packages, the skills and files by other authors, and the Node.js inside Playwright's
+driver. An `optional` one is added on the machine, its `jclaw:delivery` property saying how: the sidecars' Python
+packages and the libraries inside their wheels, Chromium, the first-use downloads and the Java runtime.
+
+What it cannot state exactly, it says or leaves out:
+
+- The Python versions are uv's resolution on `jclaw:sidecarPackagesResolved`, the inventory's date. A machine resolves
+  its own on first start.
+- The installer takes the newest Java 25 of the day, so the Java runtime's version is `25`.
+- A package that several sidecars take in several versions names them in `jclaw:usedBy` and has no edge, since the
+  inventory does not say which takes which. `compositions` lists every component whose dependencies are unknown.
+- The Docker image's Ubuntu packages are left out: the image is not a file of the release, and
+  `gradle/third-party-outside-bundle.json` holds them.
+
+The time and serial number come from the commit, so building a commit again gives the same ones. `check` matches jars
+by file name and skips `precompiled/classes.jar`, JClaw's own classes.
+
+Exit 0 wrote the list, or `check` found every jar in it; exit 1 `check` named one it lacks; exit 2 the arguments are
+wrong. An input that is missing or changed shape throws, which also exits 1.
 
 ## secret-scan-range.mjs
 

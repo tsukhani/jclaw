@@ -93,6 +93,17 @@ class ReleaseSigningConformanceTest extends UnitTest {
     }
 
     @Test
+    void theReleaseStagePublishesTheComponentListUnderTheSignedSums() throws IOException {
+        var jenkinsfile = read("Jenkinsfile");
+        assertTrue(Pattern.compile("shasum -a 256 [^\\n]*jclaw-sbom\\.cdx\\.json[^\\n]*> SHA256SUMS").matcher(jenkinsfile).find(),
+                "SHA256SUMS no longer lists jclaw-sbom.cdx.json, so its signature does not cover the component list: "
+                        + "name it in the Release stage's shasum line (JF-1199)");
+        assertTrue(Pattern.compile("gh release create (?:[^\\n]*\\\\\\n)*[^\\n]*dist/jclaw-sbom\\.cdx\\.json").matcher(jenkinsfile).find(),
+                "the Release stage no longer attaches the component list: list dist/jclaw-sbom.cdx.json in its "
+                        + "`gh release create` (JF-1199)");
+    }
+
+    @Test
     void theReleaseStageSignsTheDigestOfTheImageItPushed() throws IOException {
         var jenkinsfile = read("Jenkinsfile");
         assertTrue(jenkinsfile.contains("--metadata-file dist/image-metadata.json"),

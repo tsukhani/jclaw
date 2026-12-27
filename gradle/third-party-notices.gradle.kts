@@ -8,10 +8,13 @@
 // the inventory must have resolved what the sidecars declare now (JF-594).
 // What a POM, a package or a skill cannot say is recorded by hand in gradle/third-party-licenses.json.
 
+import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.maven.MavenModule
 import org.gradle.maven.MavenPomArtifact
@@ -72,6 +75,8 @@ data class OutsideEntry(
 )
 
 val noticesOut = layout.projectDirectory.file("THIRD-PARTY-NOTICES.md").asFile
+/** What the notices gathered, for bin/sbom.mjs to write the release's SBOM from (JF-1199). */
+val shippedOut = layout.buildDirectory.file("shipped-components.json").get().asFile
 val overridesIn = layout.projectDirectory.file("gradle/third-party-licenses.json").asFile
 val outsideIn = layout.projectDirectory.file("gradle/third-party-outside-bundle.json").asFile
 val sidecarsDir = layout.projectDirectory.dir("sidecar").asFile
@@ -392,6 +397,22 @@ fun pnpmLicenses(): Map<String, List<Map<String, Any?>>> {
     return JsonSlurper().parseText(out) as Map<String, List<Map<String, Any?>>>
 }
 
+fun sha256Of(file: File): String =
+    MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+
+/** Each module Gradle resolved for the runtime classpath, with the modules it brought in; the project itself is "". */
+fun moduleGraph(): Map<String, List<String>> {
+    fun key(id: Any) = (id as? ModuleComponentIdentifier)?.let { "${it.group}:${it.module}:${it.version}" }.orEmpty()
+    return configurations.getByName("runtimeClasspath").incoming.resolutionResult.allComponents.associate { c ->
+        key(c.id) to c.dependencies.filterIsInstance<ResolvedDependencyResult>().map { key(it.selected.id) }.distinct().sorted()
+    }.toSortedMap()
+}
+
+/** The browsers.json of Playwright's driver jar, which pins the Chromium an install downloads. */
+fun playwrightBrowsers(jars: List<File>): Any? = jars.firstNotNullOfOrNull { jar ->
+    ZipFile(jar).use { zip -> zip.getEntry("driver/package/browsers.json")?.let { JsonSlurper().parse(zip.getInputStream(it)) } }
+}
+
 fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     @Suppress("UNCHECKED_CAST")
     val overrides = JsonSlurper().parse(overridesIn) as Map<String, Any?>
@@ -427,8 +448,12 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
     resolvePoms(jars.mapNotNull { coordsByPath[it.canonicalPath] ?: frameworkCoords[it.name] })
 
     val java = mutableMapOf<String, Component>()
-    fun addJava(c: Component) {
+    val jarRows = mutableListOf<Map<String, Any?>>()
+    fun addJava(jar: File, gav: Gav?, c: Component) {
         shipped += "Java library" to c
+        jarRows += mapOf("file" to jar.name, "sha256" to sha256Of(jar), "framework" to (jar.canonicalPath in frameworkPaths),
+            "group" to gav?.group, "artifact" to gav?.artifact, "version" to (gav?.version ?: c.versions.single()),
+            "name" to c.name, "licenses" to c.licenses, "source" to c.source)
         val prior = java[c.name]
         java[c.name] = if (prior == null) c else prior.copy(
             versions = prior.versions + c.versions,
@@ -447,7 +472,7 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
             val (ownLicense, ownNotice) = jarTexts(jar, o["licenseEntry"]?.toString())
             val licenseText = o["licenseFile"]?.let { playHome.resolve(it.toString()).readText() } ?: ownLicense
             val noticeText = o["noticeFile"]?.let { playHome.resolve(it.toString()).readText() } ?: ownNotice
-            addJava(Component(
+            addJava(jar, gav, Component(
                 o["name"].toString(), setOf(jar.nameWithoutExtension.substringAfterLast('-').takeIf { it.any(Char::isDigit) } ?: "-"),
                 o["source"]?.toString(), licensesOf(o["license"]),
                 (strings(o["copyright"]) + copyrightLines(licenseText, noticeText)).distinct(), licenseText, noticeText, o["note"]?.toString(),
@@ -476,7 +501,7 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
             note = o["note"]?.toString()
         }
         val (licenseText, noticeText) = jarTexts(jar)
-        addJava(Component(key, setOf(gav.version), url ?: "https://central.sonatype.com/artifact/${gav.group}/${gav.artifact}",
+        addJava(jar, gav, Component(key, setOf(gav.version), url ?: "https://central.sonatype.com/artifact/${gav.group}/${gav.artifact}",
             licenses, copyrightLines(licenseText, noticeText), licenseText, noticeText, note, textShipped = licenseText != null, declared = declared))
     }
 
@@ -541,11 +566,13 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
 
     // ── Other files: third-party code or documents the repo carries outside a jar, a package or a skill ──
     val files = mutableListOf<Component>()
+    val filePaths = mutableListOf<String>()
     fileOverrides.forEach { (path, value) ->
         @Suppress("UNCHECKED_CAST") val o = value as Map<String, Any?>
         val file = projectDir.resolve(path)
         if (!file.isFile) return@forEach
         used += "files.$path"
+        filePaths += path
         val licenseFile = o["licenseFile"]?.let { projectDir.resolve(it.toString()) }
         val (jarLicense, jarNotice) = if (file.name.endsWith(".jar")) jarTexts(file) else (null to null)
         val licenseText = licenseFile?.takeIf { it.isFile }?.readText() ?: jarLicense
@@ -591,6 +618,11 @@ fun writeNotices(libJars: Set<File>, frameworkJars: Set<File>) {
         bundledRestrictive(shipped, permissive))?.let { throw GradleException(it) }
     noticesOut.writeText(render(java.values.sortedBy { it.name.lowercase() }, js.values.sortedBy { it.name.lowercase() }, skills, files,
         renderOutsideSections(entries, section(inventory, "sources")), outside))
+    fun row(c: Component) = mapOf("name" to c.name, "version" to c.versions.single(), "licenses" to c.licenses, "source" to c.source)
+    fun rows(kind: String) = shipped.filter { it.first == kind }.map { row(it.second) }.distinct()
+    shippedOut.parentFile.mkdirs()
+    shippedOut.writeText(JsonOutput.toJson(mapOf("jars" to jarRows, "packages" to rows("JavaScript package"), "skills" to rows("skill"),
+        "files" to files.zip(filePaths) { c, path -> row(c) + mapOf("path" to path, "sha256" to sha256Of(projectDir.resolve(path))) }, "graph" to moduleGraph(), "browsers" to playwrightBrowsers(jars))))
     logger.lifecycle("Wrote ${noticesOut.name}: ${java.size} Java libraries, ${js.size} JavaScript packages, ${skills.size} skills, ${files.size} other files, " +
         "and outside the bundle ${entries.size} components, ${outside.distinctBy { it.first.name }.size} of them copyleft-only")
 }
@@ -1713,7 +1745,7 @@ val thirdPartyNotices = tasks.register("thirdPartyNotices") {
     val frameworkJars = bundle.javaClass.getMethod("getFrameworkLib").invoke(bundle) as FileCollection
     inputs.file(overridesIn)
     inputs.file(outsideIn)
-    outputs.file(noticesOut)
+    outputs.files(noticesOut, shippedOut)
     outputs.upToDateWhen { false }
     doLast { writeNotices(libJars.files, frameworkJars.files) }
 }
