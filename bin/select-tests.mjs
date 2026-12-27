@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Picks the backend test classes a change can reach, for the pre-push and factory gates; the full suite runs in
-// Jenkins. Contract and exit codes: bin/README.md.
+// Picks the backend test classes a change can reach, for the pre-push and factory gates, and with --mac those only a
+// Mac run tests, for /release-check; the full suite runs in Jenkins. Contract and exit codes: bin/README.md.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -10,12 +10,14 @@ import { fileURLToPath } from "node:url";
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..", "..");
 
 const USAGE = `Usage: node bin/select-tests.mjs [--base REF] [--head REF] [--depth N] [--json]
+       node bin/select-tests.mjs --mac [--json]
        node bin/select-tests.mjs --rules
 
   --base REF   compare against this commit (default origin/main); the diff is base...head
   --head REF   the change to test (default HEAD)
   --depth N    follow dependents N hops above a changed class (default 2; Infinity for all)
   --json       print {mode, tests, fullBecause, reasons} instead of the class list
+  --mac        print the classes only this Mac tests, whatever the change, for /release-check's Mac run
   --rules      print the rule checks alone, for ./jclaw.sh check-arch; needs no compiled classes
 
 Prints ALL, NONE, or a comma-separated class list, each one a --tests of ./gradlew test.
@@ -157,6 +159,59 @@ export function select(changes, graph, versionOnlyConf, maxDepth = Infinity) {
   return { mode: "some", tests, fullBecause, reasons: Object.fromEntries([...reasons].sort()) };
 }
 
+// What only a Mac run tests (JF-1585). Jenkins runs every class on Linux, where a live-browser class skips, since
+// JCLAW_PLAYWRIGHT_TEST is unset there, and an OS-branching test takes its Linux side.
+const BROWSER_GATE = '"JCLAW_PLAYWRIGHT_TEST"';
+const OS_CONDITION = /@(?:Enabled|Disabled)OnOs\b|\bOS\.current\(\)|\bOS\.[A-Z]+\.isCurrentOs\(\)/;
+const OS_NAME_READ = /getProperty\("os\.name"/g;
+const MESSAGE_CALL = /(?:\.formatted|\bString\.format)\s*$/;
+
+/** Where the call whose arguments hold {@code at} opens its parenthesis, or -1 when {@code at} is in none. */
+function enclosingCall(source, at) {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = source[i];
+    if (c === ")") depth++;
+    else if (c === "(") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (depth === 0 && (c === ";" || c === "{" || c === "}")) return -1;
+  }
+  return -1;
+}
+
+/**
+ * Whether {@code source} reads os.name to act on it. A read that is an argument of a .formatted or String.format
+ * call only prints the OS, as the system prompt's Platform line does, and so behaves alike on Linux.
+ */
+export function readsOsName(source) {
+  for (const m of source.matchAll(OS_NAME_READ)) {
+    const call = enclosingCall(source, m.index);
+    if (call < 0 || !MESSAGE_CALL.test(source.slice(0, call))) return true;
+  }
+  return false;
+}
+
+/**
+ * The test classes only this Mac tests: those that read {@code JCLAW_PLAYWRIGHT_TEST}, those that branch on the OS,
+ * and those that depend on an app/ class that does. {@code appSources} maps each app/ class to its source.
+ */
+export function macSelect(graph, appSources) {
+  const osReaders = [...appSources].filter(([, source]) => readsOsName(source)).map(([cls]) => cls).sort();
+  const reasons = new Map();
+  for (const test of graph.tests) {
+    const source = graph.testSources.get(test) ?? "";
+    // Direct dependents only: within two hops, 432 of the 1,127 classes depended on an OS reader, against 63
+    // directly (2026-12-27).
+    const reader = osReaders.find((cls) => graph.edges.get(test)?.has(cls));
+    if (source.includes(BROWSER_GATE)) reasons.set(test, "reads JCLAW_PLAYWRIGHT_TEST");
+    else if (OS_CONDITION.test(source) || readsOsName(source)) reasons.set(test, "branches on the OS");
+    else if (reader) reasons.set(test, `depends on ${reader}, which reads the OS`);
+  }
+  const tests = [...reasons.keys()].sort();
+  return { mode: tests.length > 0 ? "some" : "none", tests, fullBecause: [], reasons: Object.fromEntries([...reasons].sort()) };
+}
+
 function git(root, ...args) {
   const r = spawnSync("/usr/bin/git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
@@ -185,6 +240,14 @@ function testClassNames(root = PROJECT_ROOT) {
 /** Each test class under test/, by name, with its source. */
 export function readTestSources(root = PROJECT_ROOT) {
   return new Map(testClassNames(root).map((t) => [t, readFileSync(join(root, "test", `${t}.java`), "utf8")]));
+}
+
+/** Each class under app/, by its name, with its source. */
+export function readAppSources(root = PROJECT_ROOT) {
+  const app = join(root, "app");
+  return new Map(readdirSync(app, { recursive: true })
+    .filter((f) => f.endsWith(".java"))
+    .map((f) => [classOfPath(`app/${f.replaceAll("\\", "/")}`), readFileSync(join(app, f), "utf8")]));
 }
 
 /**
@@ -217,10 +280,12 @@ function main(argv) {
   // Measured over 39 changes (2026-10-30): unlimited picked 71% of the suite for a typical backend change,
   // 15.6 min median; depth 2 picked a median 2.4 min and still covered a test driving the class through a caller.
   let depth = 2;
+  let mac = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--base") base = argv[++i];
     else if (argv[i] === "--head") head = argv[++i];
     else if (argv[i] === "--json") json = true;
+    else if (argv[i] === "--mac") mac = true;
     else if (argv[i] === "--rules") {
       process.stdout.write(`${testClassNames().filter(isRuleCheck).join(",")}\n`);
       return;
@@ -232,7 +297,7 @@ function main(argv) {
     }
   }
   const range = `${base}...${head}`;
-  const result = select(changedFiles(range), loadGraph(), versionOnly(range), depth);
+  const result = mac ? macSelect(loadGraph(), readAppSources()) : select(changedFiles(range), loadGraph(), versionOnly(range), depth);
   if (json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else process.stdout.write(`${result.mode === "all" ? "ALL" : result.mode === "none" ? "NONE" : result.tests.join(",")}\n`);
 }

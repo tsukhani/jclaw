@@ -7,7 +7,7 @@ trees. Nothing here ships in a `play dist` tarball.
 | --- | --- |
 | `diagnostics.mjs` | Build and test failures as one JSON array — see below |
 | `diagnostics.test.mjs` | Its parser tests: `node --test bin/diagnostics.test.mjs` |
-| `select-tests.mjs` | The backend test classes a change can reach, for the pre-push and factory gates — see below |
+| `select-tests.mjs` | The backend test classes a change can reach, for the pre-push and factory gates, and those only this Mac tests, for `/release-check` — see below |
 | `select-tests.test.mjs` | Its tests: `node --test bin/select-tests.test.mjs` |
 | `policy-guard.mjs` | Enforces AGENTS.md's Policy block for Claude Code, Codex and `.githooks/pre-push` — see below |
 | `policy-guard.test.mjs` | Its tests: `node --test bin/policy-guard.test.mjs` |
@@ -144,6 +144,7 @@ output is echoed to stderr so the cause is visible.
 ```bash
 node bin/select-tests.mjs                          # origin/main...HEAD, the class list on stdout
 node bin/select-tests.mjs --base main --json       # the selection with a reason for each class
+node bin/select-tests.mjs --mac                    # the classes only this Mac tests, whatever the change
 JCLAW_TEST_BACKEND="$(node bin/select-tests.mjs)" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test   # run a class list (ALL and NONE map to all and none, as .githooks/pre-push does)
 ```
 
@@ -172,6 +173,22 @@ Every consumer runs the list on Gradle's `test` task, the fork's JUnit Platform 
 `./jclaw.sh test`, `diagnostics.mjs --select`, and the factory's gate, as Jenkins runs the whole suite, there in 12 JVMs.
 
 `--rules` prints the rule checks alone, for `./jclaw.sh check-arch`, and needs no compiled classes.
+
+`--mac` prints, whatever the change, the classes only this Mac tests, for `/release-check`'s Mac run, since Jenkins
+runs every class on Linux (JF-1585); `--json` gives each one's reason. A class is in the set when:
+
+- its source reads `JCLAW_PLAYWRIGHT_TEST` as the string `"JCLAW_PLAYWRIGHT_TEST"`: the live-browser classes, which
+  skip where it is unset, as on Jenkins;
+- its source branches on the OS: `@EnabledOnOs`, `@DisabledOnOs`, `OS.<NAME>.isCurrentOs()`, `OS.current()`, or a
+  read of `System.getProperty("os.name")` that is not only an argument of `.formatted` or `String.format`, which
+  prints the OS rather than acting on it;
+- it depends directly, by the jdeps graph, on an `app/` class that reads `os.name` by that same rule. Within two
+  hops, 432 of the 1,127 classes depended on one, against 63 directly (2026-12-27).
+
+A class whose OS-specific behaviour names no OS, such as one relying on a path only macOS has, is outside the set:
+a macOS-only failure there shows only in a Mac run that includes that class, such as the tests of the ticket that
+changes it, a risk the 2026-12-27 agent-setup audit judged medium-low. On 2026-12-27 the set was 70 of 1,127
+classes: 5 live-browser, 30 branching on the OS, 35 through an `app/` class that reads it.
 
 Exit 0 printed a selection; exit 2 means there were no compiled classes, or git or jdeps failed.
 

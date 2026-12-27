@@ -7,7 +7,8 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classOfPath, dependents, isRuleCheck, namesFile, outerClass, parseJdeps, readTestSources, routesOf, select } from "./select-tests.mjs";
+import { classOfPath, dependents, isRuleCheck, macSelect, namesFile, outerClass, parseJdeps, readAppSources, readsOsName, readTestSources, routesOf,
+  select } from "./select-tests.mjs";
 
 const JDEPS = `build/classes/java/test -> build/classes/java/main
    MemoryToolTest                                     -> tools.MemoryTool                                   main
@@ -177,6 +178,98 @@ test("a test names a file by its path, or by a bare name distinctive enough to m
   strictEqual(namesFile('read("play.key")', "conf/play.key"), false);
   strictEqual(namesFile('run("jclaw")', "bin/jclaw"), false);
   strictEqual(namesFile("", "bin/policy-guard.mjs"), false);
+});
+
+const MAC_JDEPS = `build/classes/java/test -> build/classes/java/main
+   BrowserGateTest                                    -> tools.Browser                                      main
+   OsBranchTest                                       -> utils.Strings                                      main
+   SandboxTest                                        -> tools.Sandbox                                      main
+   PromptTest                                         -> agents.Prompt                                      main
+   ShellToolTest                                      -> tools.ShellTool                                    main
+   PlainTest                                          -> utils.Strings                                      main
+   tools.ShellTool                                    -> tools.Sandbox                                      main
+`;
+
+const MAC_APP = new Map(Object.entries({
+  "tools.Sandbox": 'private static final boolean MAC = System.getProperty("os.name", "").startsWith("Mac");',
+  "agents.Prompt": 'sb.append("- Platform: %s\\n".formatted(\n        System.getProperty("os.name", UNKNOWN).toLowerCase()));',
+  "tools.ShellTool": "", "tools.Browser": "", "utils.Strings": "",
+}));
+
+const macGraph = (sources) => ({
+  edges: parseJdeps(MAC_JDEPS),
+  tests: Object.keys(sources),
+  testSources: new Map(Object.entries(sources)),
+  routes: "",
+});
+
+const MAC_TESTS = {
+  BrowserGateTest: 'var v = System.getenv("JCLAW_PLAYWRIGHT_TEST");',
+  OsBranchTest: "@Test @EnabledOnOs(OS.MAC) void seatbeltDeniesTheHomeFolder() {}",
+  SandboxTest: "", PromptTest: "", ShellToolTest: "", PlainTest: "", ArchitectureTest: "",
+};
+
+test("the Mac set is the live-browser classes, the OS-branching ones and the tests of an app class that reads the OS", () => {
+  deepStrictEqual(macSelect(macGraph(MAC_TESTS), MAC_APP), {
+    mode: "some",
+    tests: ["BrowserGateTest", "OsBranchTest", "SandboxTest"],
+    fullBecause: [],
+    reasons: {
+      BrowserGateTest: "reads JCLAW_PLAYWRIGHT_TEST",
+      OsBranchTest: "branches on the OS",
+      SandboxTest: "depends on tools.Sandbox, which reads the OS",
+    },
+  });
+});
+
+test("the Mac set leaves out a test two hops above an OS reader, and one of a class that only prints the OS", () => {
+  const { tests } = macSelect(macGraph(MAC_TESTS), MAC_APP);
+  strictEqual(tests.includes("ShellToolTest"), false, "ShellToolTest reaches tools.Sandbox through tools.ShellTool");
+  strictEqual(tests.includes("PromptTest"), false, "agents.Prompt prints os.name and decides nothing on it");
+});
+
+test("with no live-browser, OS-branching or OS-reading class, the Mac set is NONE", () => {
+  deepStrictEqual(macSelect(macGraph({ PlainTest: "", ArchitectureTest: "" }), MAC_APP),
+    { mode: "none", tests: [], fullBecause: [], reasons: {} });
+});
+
+test("each way a test branches on the OS puts it in the Mac set; an OS it only names or prints does not", () => {
+  for (const [source, why] of [
+    ["@EnabledOnOs({OS.MAC, OS.LINUX})", "branches on the OS"],
+    ['@DisabledOnOs(value = OS.LINUX, disabledReason = "JF-832")', "branches on the OS"],
+    ["if (OS.MAC.isCurrentOs()) assertEquals(1, n);", "branches on the OS"],
+    ["assumeTrue(OS.current() == OS.MAC);", "branches on the OS"],
+    ['assumeTrue(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux"), "bwrap runs on Linux");', "branches on the OS"],
+    ['assertEquals("brew install tesseract", OcrInstallHint.forOs("Mac OS X"));', undefined],
+    ['new Refused("no build for this platform (%s %s)".formatted(System.getProperty("os.name"), System.getProperty("os.arch")))', undefined],
+    ["/** Runs in the default suite rather than only behind {@code JCLAW_PLAYWRIGHT_TEST}. */", undefined],
+  ]) {
+    strictEqual(macSelect(macGraph({ OneTest: source }), MAC_APP).reasons.OneTest, why, source);
+  }
+});
+
+test("a read of os.name acts on the OS unless it is only an argument of .formatted or String.format", () => {
+  strictEqual(readsOsName('var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);'), true);
+  strictEqual(readsOsName('return tesseractCommand(System.getProperty("os.name", ""), Play.configuration);'), true);
+  strictEqual(readsOsName('"%s".formatted(classifier(System.getProperty("os.name")))'), true);
+  strictEqual(readsOsName('"Platform: %s (%s)".formatted(\n    System.getProperty("os.name", UNKNOWN).toLowerCase(),\n    arch)'), false);
+  strictEqual(readsOsName('String.format("no sandbox for %s", System.getProperty("os.name"))'), false);
+  strictEqual(readsOsName('log("x".formatted(1)); boolean mac = System.getProperty("os.name").startsWith("Mac");'), true);
+  strictEqual(readsOsName('System.setProperty("os.name", "Linux");'), false);
+  strictEqual(readsOsName(""), false);
+});
+
+test("in this tree, the live-browser classes of the Mac set are the five docs/agents/browser-runtime.md names", () => {
+  const sources = readTestSources();
+  const { reasons } = macSelect({ edges: new Map(), tests: [...sources.keys()], testSources: sources, routes: "" }, new Map());
+  deepStrictEqual(Object.keys(reasons).filter((t) => reasons[t] === "reads JCLAW_PLAYWRIGHT_TEST"),
+    ["DatabaseCardReadoutBrowserTest", "JevRunTest", "PlaywrightToolTest", "StealthFingerprintTest", "StealthNetworkScreenTest"]);
+});
+
+test("in this tree, the sandbox reads the OS to act on it, and the system prompt only prints it", () => {
+  const app = readAppSources();
+  strictEqual(readsOsName(app.get("tools.HarnessSandbox")), true);
+  strictEqual(readsOsName(app.get("agents.SystemPromptAssembler")), false);
 });
 
 test("the CLI exits 2 and says why when git cannot read the base", () => {
