@@ -82,7 +82,6 @@ public class ModelDiscoveryService {
                 .discover(providerName, baseUrl, apiKey);
     }
 
-    @SuppressWarnings("java:S1193") // Catches Exception broadly; instanceof InterruptedException restores interrupt status defensively
     /**
      * Every model id the provider's OpenAI-compatible {@code /models} advertises, with
      * no capability filtering at all (JCLAW-932 follow-up).
@@ -101,6 +100,7 @@ public class ModelDiscoveryService {
      * @return the ids, or an empty list on any failure — the caller falls back to the
      *         stored catalog rather than surfacing an error for a picker aid.
      */
+    @SuppressWarnings("java:S1193") // Catches Exception broadly; instanceof InterruptedException restores interrupt status defensively
     public static List<String> listAllModelIds(String baseUrl, @Nullable String apiKey) {
         if (baseUrl == null || baseUrl.isBlank()) return List.of();
         try {

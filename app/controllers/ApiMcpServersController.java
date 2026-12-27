@@ -77,21 +77,23 @@ public class ApiMcpServersController extends Controller {
 
     private static final Gson gson = GSON;
 
+    /**
+     * The JSON body of an add, an update or a connection test.
+     *
+     * @param runUnfenced        JF-396, operator-only: start this STDIO server without the Main Agent's fence
+     * @param fenceReadable      JF-396, operator-only: files in JClaw's own folders this STDIO server may read
+     * @param mayOpenApps        JF-718, operator-only: on macOS this STDIO server may open apps, files and links
+     * @param acceptProjectFiles JF-797, operator-only: on Linux, the project files new where a loosened STDIO server
+     *                           starts that this save accepts, as the refused save listed them in its {@code paths}
+     */
     public record McpServerRequest(String name, Boolean enabled, Boolean requiresApproval,
                                    Boolean offerViewToolsEverywhere,
                                    String transport, String command, List<String> args,
                                    Map<String, String> env, String url,
                                    Map<String, String> headers, String protocol,
-                                   /** JF-396, operator-only: start this STDIO server without the Main Agent's fence. */
                                    Boolean runUnfenced,
-                                   /** JF-396, operator-only: files in JClaw's own folders this STDIO server may read. */
                                    List<String> fenceReadable,
-                                   /** JF-718, operator-only: on macOS this STDIO server may open apps, files and links. */
                                    Boolean mayOpenApps,
-                                   /**
-                                    * JF-797, operator-only: on Linux, the project files new where a loosened STDIO server
-                                    * starts that this save accepts, as the refused save listed them in its {@code paths}.
-                                    */
                                    List<String> acceptProjectFiles) {}
 
     public record ViewCallRequest(Long conversationId, String server, String tool, Map<String, Object> arguments) {}

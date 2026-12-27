@@ -79,9 +79,21 @@ public final class McpServerService {
      * fields plus current runtime state. The flat transport-specific
      * fields are exploded out of {@code configJson} so forms can bind
      * directly without re-parsing.
+     *
+     * @param offerViewToolsEverywhere offer the server's view tools on every turn, not only a top-level web-chat one
+     * @param duplicateOf              JCLAW-982: name of the older server this one duplicates, else null
+     * @param protocol                 JCLAW-1443: AUTOMATIC or HANDSHAKE
+     * @param protocolVersion          the protocol version JClaw last connected with, else null
+     * @param protocolGeneration       {@link McpClient#generation} of {@code protocolVersion}: shown as MCP v1 or v2
+     * @param protocolSwitchedAt       when JClaw itself moved the server to HANDSHAKE; null once the operator sets it
+     * @param protocolSwitchReason     why JClaw moved it; null once the operator sets it
+     * @param runUnfenced              JF-396: the operator lets this stdio server start without the Main Agent's fence
+     * @param fenceReadable            JF-396: the files in JClaw's own folders this stdio server may read
+     *                                 through the fence
+     * @param mayOpenApps              JF-718: on macOS the operator lets this stdio server open apps, files and links
+     *                                 through the fence
      */
     public record View(Long id, String name, boolean enabled, boolean requiresApproval,
-                       /** Offer the server's view tools on every turn, not only a top-level web-chat one. */
                        boolean offerViewToolsEverywhere, String transport,
                        @Nullable String command, List<String> args, Map<String, String> env,
                        @Nullable String url, Map<String, String> headers,
@@ -90,22 +102,14 @@ public final class McpServerService {
                        int toolCount,
                        List<ToolInfo> tools,
                        @Nullable String createdAt, @Nullable String updatedAt,
-                       /** JCLAW-982: name of the older server this one duplicates, else null. */
                        @Nullable String duplicateOf,
-                       /** JCLAW-1443: AUTOMATIC or HANDSHAKE. */
                        String protocol,
-                       /** The protocol version JClaw last connected with, else null. */
                        @Nullable String protocolVersion,
-                       /** {@link McpClient#generation} of {@code protocolVersion}: shown as MCP v1 or v2. */
                        @Nullable Integer protocolGeneration,
-                       /** When JClaw itself moved the server to HANDSHAKE, and why; null once the operator sets it. */
                        @Nullable String protocolSwitchedAt,
                        @Nullable String protocolSwitchReason,
-                       /** JF-396: the operator lets this stdio server start without the Main Agent's fence. */
                        boolean runUnfenced,
-                       /** JF-396: the files in JClaw's own folders this stdio server may read through the fence. */
                        List<String> fenceReadable,
-                       /** JF-718: on macOS the operator lets this stdio server open apps, files and links through the fence. */
                        boolean mayOpenApps) {
 
         public static View of(McpServer row) {

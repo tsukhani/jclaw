@@ -606,8 +606,8 @@ public class ShellExecTool implements ToolRegistry.Tool {
         return SubprocessEnv.isSensitive(name);
     }
 
-    @SuppressWarnings("java:S107") // one call's whole environment, resolved by execute
     /** The call's result: the exit code, the output with any kill note, and the remedy when the run failed. */
+    @SuppressWarnings("java:S107") // one call's whole environment, resolved by execute
     private String resultEnvelope(String command, Process process, String output, long durationMs, boolean truncated,
                                   boolean timedOut, boolean stopped, int timeoutSec, boolean background) {
         boolean wasStopped = stopped && !timedOut;
