@@ -172,7 +172,8 @@ written below it. A test that starts a confined run in the checkout therefore po
 
 **So is one whose folder a link leads to another agent's workspace (JF-1567).** By the operator's ruling of 2026-12-27, no
 agent works in another's workspace through a link. `HarnessSandbox.linkedWorkspaceRejection` asks `otherAgentsWorkspace`
-(JF-1569, below), as a shell's check does, and refuses four more places a link may lead a run to:
+(JF-1569, below), as a shell's check does, so a folder that holds such a workspace, or a link on the way to one, is refused
+too, whether or not the workspace is made yet. It refuses four more places a link may lead a run to:
 
 - a folder that holds the agents' workspaces, the workspaces folder itself included;
 - the agent's own workspace as a whole, and, where that workspace is itself a link, a folder that holds the place it leads
@@ -191,7 +192,9 @@ a subagent works in the one it shares. The Main Agent's runs are held to all but
 `shell.sandbox`: the key asks that a run write in its own folder alone, whichever agent starts it. None of this, the
 built-in skills included, is asked where no link leads the run to its folder: `subagent.acp.workdir`, which applies to every
 agent's runs, may name a workspace or a folder in one. Only a run behind a link has the other agents looked up.
-`CodingRunWorkspaceLinkTest` runs each case confined on both platforms.
+`CodingRunWorkspaceLinkTest` runs these cases confined on both platforms, and on macOS alone those of a folder named in
+another spelling or by its path on the data volume. That a hidden folder is told by what the file system says is tested on
+macOS alone. No test mounts a folder a second time, which was checked by hand on Linux.
 
 **A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
 `HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,
@@ -292,15 +295,19 @@ written.
 **Another agent's workspace is where that agent works (JF-1569).** The operator ruled on 2026-12-27 that no agent works in
 another's through a link, so two agents can no longer share a workspace that way.
 `HarnessSandbox.otherAgentsWorkspace` takes the folders from the agents' rows (`WorkspaceFiles.workspacesOfOthers`):
-each root agent's, and the Main Agent's with or without a row, at the place its own link leads to if it is one. A link
-that leads to the workspaces folder or out of it gives its agent no folder. So two agents linked to one ordinary folder
-are both refused, until one of them has a folder of its own. A subagent works in its root's workspace and has none
-itself. A rename moves the folder and a delete removes it, so the old name is nobody's: a folder found there is an
-ordinary one, as it is for a new agent of that name, which takes it with what it holds. Files cannot tell an agent's
-folder from an ordinary one, since JClaw writes an agent's Standing Orders into whatever folder its workspace links to.
-Folders are compared as the home secrets above are (`isIn`), so another spelling or a second mount of one is that
-folder. A workspace that is no link costs no lookup, and one that is adds one query and about 25 µs an agent (0.4 ms
-with 5 agents, 1.3 ms with 50, on a busy Mac).
+each root agent's, and the Main Agent's with or without a row, at the place its own link leads to if it is one. So two
+agents linked to one ordinary folder are both refused, until one of them has a folder of its own. The place counts before
+anything is made there, and a folder that holds a link on the way to it, or a folder that link's target passes through
+(`Way.steps`), inside the workspaces folder or outside, is refused as one that holds the workspace is, since the workspace
+could be replaced there (JF-1567). A link that ends at the workspaces folder or outside it gives its agent no folder. A broken one stops no agent but one whose folder holds a part of
+the way: the place that is not made yet, or a link of those that lead round in a circle. A subagent works in its root's
+workspace and has none itself. A rename moves the folder and a delete removes it, so the old name is nobody's: a folder
+found there is an ordinary one, as it is for a new agent of that name, which takes it with what it holds. Files cannot tell
+an agent's folder from an ordinary one, since JClaw writes an agent's Standing Orders into whatever folder its workspace
+links to. Folders are compared as the home secrets above are (`isIn`), so another spelling or a second mount of one is that
+folder. A shell whose workspace is no link, and a run that no link leads to its folder, cost no lookup. Any other adds one
+query and about 25 µs for each other agent (0.4 ms with 5 agents, 1.3 ms with 50, on a busy Mac). Another agent whose
+workspace is itself a link costs about 0.3 ms instead, and about 0.4 ms where it links to a second link.
 
 **A command cannot take its workspace's place, nor a confined coding run its folder's.** `file-write*` on a folder covers
 that folder's own name, so a macOS profile says apart what stays where it is: for a custom agent `builtInSkillsReadOnly`

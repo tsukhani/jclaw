@@ -358,6 +358,67 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         assertReadsAndWrites(custom, beside);
     }
 
+    private void assertRefusedTo(Agent agent, Path behind, String whatIsThere) throws IOException {
+        var link = linkWorkspace(agent, behind);
+        assertRefusedSaying(link + ", the agent's workspace, leads through a link to " + behind + ", " + whatIsThere
+                + ". Replace the link with a real folder", agent, arguments(READ_AND_WRITE), behind);
+    }
+
+    /** The other agent's workspace is a link to a second link here, which a command beside that one could lead elsewhere. */
+    @Test
+    void aWorkspaceLinkedToAFolderWhereAnotherAgentsCouldBeReplacedIsRefusedAndOneBesideItWorks() throws IOException {
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var files = holdingAKey(workspaces.resolve("files"));
+        var way = holdingAKey(files.resolve("way"));
+        var theirs = holdingAKey(workspaces.resolve("homes/theirs"));
+        Files.createSymbolicLink(way.resolve("current"), theirs);
+        var bothWays = List.of(List.of(custom, main()), List.of(main(), custom));
+        for (var agents : bothWays) {
+            var agent = agents.getFirst();
+            var other = agents.getLast();
+            var named = linkWorkspace(other, way.resolve("current"));
+            for (var behind : List.of(way, files)) {
+                assertRefusedTo(agent, behind, "where " + theirs + ", the workspace of the agent " + other.name
+                        + ", could be replaced");
+            }
+            assertEquals(theirs, named.toRealPath());
+        }
+
+        assumeWorkingSandbox();
+        var beside = holdingAKey(files.resolve("beside"));
+        for (var agents : bothWays) {
+            linkWorkspace(agents.getLast(), way.resolve("current"));
+            linkWorkspace(agents.getFirst(), beside);
+            assertReadsAndWrites(agents.getFirst(), beside);
+        }
+    }
+
+    /** A command that made the folder would make the other agent's workspace, with what it left there. */
+    @Test
+    void aWorkspaceLinkedToAFolderWhereAnotherAgentsIsNotMadeYetIsRefusedAndOneBesideItWorks() throws IOException {
+        ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
+        var files = holdingAKey(workspaces.resolve("files"));
+        var group = holdingAKey(files.resolve("group"));
+        var theirs = group.resolve("deeper/theirs");
+        var bothWays = List.of(List.of(custom, main()), List.of(main(), custom));
+        for (var agents : bothWays) {
+            var agent = agents.getFirst();
+            var other = agents.getLast();
+            linkWorkspace(other, theirs);
+            for (var behind : List.of(group, files)) {
+                assertRefusedTo(agent, behind, "which holds " + theirs + ", the workspace of the agent " + other.name);
+            }
+        }
+
+        assumeWorkingSandbox();
+        var beside = holdingAKey(files.resolve("beside"));
+        for (var agents : bothWays) {
+            linkWorkspace(agents.getLast(), theirs);
+            linkWorkspace(agents.getFirst(), beside);
+            assertReadsAndWrites(agents.getFirst(), beside);
+        }
+    }
+
     /** Else one agent's broken link would stop every other agent whose workspace is a link. */
     @Test
     void anAgentWhoseOwnLinkGivesItNoFolderStopsNoOther() throws IOException {
@@ -421,6 +482,32 @@ class LinkedWorkspaceShellTest extends TransactionalUnitTest {
         for (var folder : List.of(own, own.resolve("coding/run"), workspaces.resolve("main-2"),
                 folderIn("tmp/test-linked-workspace"))) {
             assertNull(HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+        }
+    }
+
+    /** The links may lie anywhere: only where they end, made or not, tells whether there is a workspace to replace. */
+    @Test
+    void theOtherAgentsWorkspaceIsNamedForAFolderThatHoldsALinkOnTheWayThereOrItsPlaceNotMadeYet() throws IOException {
+        var own = WorkspaceFiles.workspacePathAsNamed(custom.name);
+        var made = holdingAKey(workspaces.resolve("homes/main"));
+        for (var way : List.of(holdingAKey(workspaces.resolve("files/way")), folderIn("tmp/test-linked-workspace"))) {
+            linkWorkspace(main(), way.resolve("current"));
+            for (var theirs : List.of(made, workspaces.resolve("homes/group/main"))) {
+                Files.deleteIfExists(way.resolve("current"));
+                Files.createSymbolicLink(way.resolve("current"), theirs);
+                var mains = new WorkspaceFiles.AgentWorkspace(Agent.MAIN_AGENT_NAME, theirs);
+                for (var folder : List.of(way, theirs, theirs.resolve("not/made/yet"), theirs.getParent())) {
+                    assertEquals(mains, HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+                }
+                for (var folder : List.of(way.resolve("beside"), theirs.resolveSibling("beside"))) {
+                    assertNull(HarnessSandbox.otherAgentsWorkspace(folder, own), folder.toString());
+                }
+            }
+            for (var nobodys : List.of(workspaces, workspaces.resolveSibling("missing"))) {
+                Files.delete(way.resolve("current"));
+                Files.createSymbolicLink(way.resolve("current"), nobodys);
+                assertNull(HarnessSandbox.otherAgentsWorkspace(way, own), nobodys.toString());
+            }
         }
     }
 

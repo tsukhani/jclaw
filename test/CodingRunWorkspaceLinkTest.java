@@ -165,6 +165,15 @@ class CodingRunWorkspaceLinkTest extends TransactionalUnitTest {
         return leads(named, "into " + workspace + ", the workspace of the agent " + agent);
     }
 
+    private static String holding(Path named, Path folder, Path workspace) {
+        return leads(named, "to " + folder + ", which holds " + workspace + ", the workspace of the agent " + OTHER);
+    }
+
+    private static String replacing(Path named, Path folder, Path workspace) {
+        return leads(named, "to " + folder + ", where " + workspace + ", the workspace of the agent " + OTHER
+                + ", could be replaced");
+    }
+
     /** {@code agent}'s run ends refused with {@code reason}, having made and changed nothing and recorded no folder. */
     private void assertRefused(String agent, String request, String reason) throws Exception {
         var before = agedFiles();
@@ -339,6 +348,122 @@ class CodingRunWorkspaceLinkTest extends TransactionalUnitTest {
                 "to " + projects + ", which holds " + theirs + ", the workspace of the agent " + OTHER));
     }
 
+    /** The other agent's workspace is a link to a second link here, which a run beside that one could lead elsewhere. */
+    @Test
+    void aConfinedRunIsRefusedALinkToAFolderWhereItCouldReplaceAnotherAgentsWorkspace() throws Exception {
+        assumeASandbox();
+        var theirs = Files.createDirectories(workspaces.resolve("homes/theirs"));
+        for (var name : List.of(OWN, Agent.MAIN_AGENT_NAME)) {
+            for (var files : List.of(workspaces.resolve("files"), base.resolve("files"))) {
+                holdingAHarness(files);
+                var way = holdingAHarness(files.resolve("way"));
+                Files.writeString(way.resolve("harness.sh"),
+                        "cat > /dev/null\nrm current && ln -s '%s' current && echo replaced\n".formatted(workspaceOf(name)));
+                link(way.resolve("current"), theirs);
+                link(workspaceOf(OTHER), way.resolve("current"));
+
+                var coding = linkCodingFolderOf(name, files);
+                assertRefused(name, inFolder("way"), replacing(coding.resolve("way"), way, theirs));
+                linkCodingFolderOf(name, files.getParent());
+                assertRefused(name, inFolder("files"), replacing(coding.resolve("files"), files, theirs));
+                assertEquals(theirs, workspaceOf(OTHER).toRealPath());
+
+                linkCodingFolderOf(name, files);
+                assertWorks(name, "beside", holdingAHarness(files.resolve("beside")));
+                linkCodingFolderOf(name, way);
+                assertWorks(name, "project", holdingAHarness(way.resolve("project")));
+            }
+        }
+    }
+
+    /** The other agent's link goes into a folder and leaves it again by "..", which a link in its place leads elsewhere. */
+    @Test
+    void aConfinedRunIsRefusedAFolderThatAnotherAgentsLinkPassesThrough() throws Exception {
+        assumeASandbox();
+        var theirs = Files.createDirectories(workspaces.resolve("homes/theirs"));
+        var files = workspaces.resolve("files");
+        var passed = holdingAHarness(files.resolve("group/passed"));
+        var group = holdingAHarness(passed.getParent());
+        link(workspaceOf(OTHER), passed.resolve("../../../homes/theirs"));
+        assertEquals(theirs, workspaceOf(OTHER).toRealPath());
+        for (var name : List.of(OWN, Agent.MAIN_AGENT_NAME)) {
+            var coding = linkCodingFolderOf(name, files);
+            assertRefused(name, inFolder("group"), replacing(coding.resolve("group"), group, theirs));
+            assertWorks(name, "beside", holdingAHarness(files.resolve("beside")));
+            linkCodingFolderOf(name, group);
+            assertWorks(name, "project", holdingAHarness(group.resolve("project")));
+        }
+    }
+
+    /** A run that made the folder would make the other agent's workspace, with what it left there. */
+    @Test
+    void aConfinedRunIsRefusedAFolderOnTheWayToWhereAnotherAgentsWorkspaceIsNotMadeYet() throws Exception {
+        assumeASandbox();
+        for (var name : List.of(OWN, Agent.MAIN_AGENT_NAME)) {
+            var files = workspaces.resolve("files-for-" + name);
+            var group = holdingAHarness(files.resolve("group"));
+            var theirs = group.resolve("deeper/theirs");
+            link(workspaceOf(OTHER), theirs);
+
+            var coding = linkCodingFolderOf(name, files);
+            assertRefused(name, inFolder("group"), holding(coding.resolve("group"), group, theirs));
+            deleteTree(group);
+            assertRefused(name, inFolder("group"), holding(coding.resolve("group"), group, theirs));
+            linkCodingFolderOf(name, Files.createDirectory(group));
+            assertRefused(name, inFolder("deeper"), holding(coding.resolve("deeper"), theirs.getParent(), theirs));
+            linkCodingFolderOf(name, Files.createDirectory(theirs.getParent()));
+            assertRefused(name, inFolder("theirs"), into(coding.resolve("theirs"), theirs, OTHER));
+            assertWorks(name, "beside", holdingAHarness(theirs.resolveSibling("beside")));
+
+            link(workspaceOf(OTHER), files.resolve("read-it"));
+            linkCodingFolderOf(name, files);
+            assertRefused(name, NEW_FOLDER, into(coding.resolve("read-it"), files.resolve("read-it"), OTHER));
+
+            var way = holdingAHarness(base.resolve("way"));
+            link(way.resolve("current"), theirs);
+            link(workspaceOf(OTHER), way.resolve("current"));
+            linkCodingFolderOf(name, base);
+            assertRefused(name, inFolder("way"), replacing(coding.resolve("way"), way, theirs));
+            assertEquals(way.resolve("current"), Files.readSymbolicLink(workspaceOf(OTHER)));
+            assertEquals(theirs, Files.readSymbolicLink(way.resolve("current")));
+            assertFalse(Files.exists(theirs, LinkOption.NOFOLLOW_LINKS));
+        }
+    }
+
+    /** Such a link gives its agent no workspace (JF-1569), so no folder on the way is one of another agent's. */
+    @Test
+    void aConfinedRunWorksOnTheWayOfALinkThatLeadsToNoWorkspace() throws Exception {
+        assumeASandbox();
+        var way = holdingAHarness(workspaces.resolve("files/way"));
+        link(workspaceOf(OTHER), way.resolve("current"));
+        for (var name : List.of(OWN, Agent.MAIN_AGENT_NAME)) {
+            linkCodingFolderOf(name, way.getParent());
+            for (var end : List.of(Files.createDirectories(base.resolve("outside")), base.resolve("missing"), workspaces)) {
+                link(way.resolve("current"), end);
+                assertWorks(name, "way", way);
+            }
+        }
+    }
+
+    @Test
+    void anotherAgentsBrokenLinkStopsNoConfinedRunButOneThatCouldMendIt() throws Exception {
+        assumeASandbox();
+        var files = workspaces.resolve("files");
+        var round = holdingAHarness(files.resolve("round"));
+        link(round.resolve("a"), Path.of("b"));
+        link(round.resolve("b"), Path.of("a"));
+        for (var name : List.of(OWN, Agent.MAIN_AGENT_NAME)) {
+            var coding = linkCodingFolderOf(name, files);
+            var beside = holdingAHarness(files.resolve("beside"));
+            for (var nowhere : List.of(Path.of("."), Path.of("missing"), Path.of(OTHER), base, base.resolve("missing"),
+                    files.resolve("missing"), round.resolve("a"))) {
+                link(workspaceOf(OTHER), nowhere);
+                assertWorks(name, "beside", beside);
+            }
+            assertRefused(name, inFolder("round"), holding(coding.resolve("round"), round, round.resolve("b")));
+        }
+    }
+
     /** JClaw asks before it makes the folder and again as it starts the run, by when something may have put a link there. */
     @Test
     void aLinkPutInTheFoldersPlaceOnceItWasJudgedIsRefusedAsTheRunStarts() throws Exception {
@@ -387,6 +512,31 @@ class CodingRunWorkspaceLinkTest extends TransactionalUnitTest {
         var coding = linkCodingFolderOf(OWN, workspaces);
         assertRefused(OWN, inFolder(OTHER.toUpperCase(Locale.ROOT)),
                 into(coding.resolve(OTHER.toUpperCase(Locale.ROOT)), theirs, OTHER));
+    }
+
+    /** The links on the way, and a folder there that is not made yet, may be spelled by any of those names as well. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aConfinedRunIsRefusedTheWayToAnotherAgentsWorkspaceByEveryNameMacOsHasForIt() throws Exception {
+        assumeASandbox();
+        assumeTrue(Files.exists(base.resolve("JCLAW")), "this volume tells letter cases apart");
+        var volume = "/System/Volumes/Data";
+        var files = workspaces.resolve("files");
+        var way = holdingAHarness(files.resolve("way"));
+        var made = Files.createDirectories(workspaces.resolve("homes/theirs"));
+        var coding = linkCodingFolderOf(OWN, files);
+        for (var theirs : List.of(made, files.resolve("group/theirs"))) {
+            for (var spelled : List.of(Path.of(volume + theirs), workspaces.resolveSibling("WORKSPACE")
+                    .resolve(workspaces.relativize(theirs)))) {
+                link(way.resolve("current"), spelled);
+                link(workspaceOf(OTHER), Path.of(volume + files + "/WAY/CURRENT"));
+                assertRefused(OWN, inFolder("WAY"), replacing(coding.resolve("WAY"), way, theirs));
+            }
+        }
+        for (var spelled : List.of("group", "GROUP")) {
+            assertRefused(OWN, inFolder(spelled), holding(coding.resolve(spelled), files.resolve(spelled),
+                    files.resolve("group/theirs")));
+        }
     }
 
     /** Of a hidden folder that is not there yet, only its name can tell. */
@@ -447,6 +597,21 @@ class CodingRunWorkspaceLinkTest extends TransactionalUnitTest {
         holdingAHarness(projects.resolve("project"));
         link(workspaceOf(OTHER), projects);
         linkCodingFolderOf(OWN, projects);
+        assertWorks(OWN, "project", projects.resolve("project"));
+    }
+
+    /** The agent's row and its folder may spell its name in two letter cases, which macOS opens as one. */
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void aFolderOfTheAgentsOwnStaysItsOwnWhereItsWorkspaceIsSpelledInAnotherLetterCase() throws Exception {
+        assumeASandbox();
+        assumeTrue(Files.exists(base.resolve("JCLAW")), "this volume tells letter cases apart");
+        deleteTree(workspaceOf(OWN));
+        var spelled = Files.createDirectory(workspaces.resolve(OWN.toUpperCase(Locale.ROOT)));
+        var projects = holdingAHarness(spelled.resolve("projects/project")).getParent();
+        link(workspaceOf(OTHER), projects);
+        linkCodingFolderOf(OWN, projects);
+        assertEquals(spelled, workspaceOf(OWN).toRealPath());
         assertWorks(OWN, "project", projects.resolve("project"));
     }
 

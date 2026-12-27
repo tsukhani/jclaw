@@ -819,8 +819,8 @@ public final class HarnessSandbox {
 
     /**
      * Refuses an agent's shell where a link at {@code named}, its workspace, leads into a folder hidden from it or into
-     * another agent's workspace, or to a folder that holds either. {@code workspace} is that path with the link followed,
-     * as the wraps are given it.
+     * another agent's workspace, or to a folder that holds either or a link on the way to such a workspace. {@code workspace}
+     * is that path with the link followed, as the wraps are given it.
      *
      * @throws LinkedWorkspaceException naming the link, where it leads and what to change
      */
@@ -848,25 +848,44 @@ public final class HarnessSandbox {
         }
     }
 
-    /** How a refusal says where a link leads: {@code real}, which is in the workspace of {@code other} or holds it. */
+    /** How a refusal says where a link leads: {@code real}, for which {@link #otherAgentsWorkspace} gave {@code other}. */
     private static String whereToOthers(Path real, WorkspaceFiles.AgentWorkspace other) {
-        return isIn(real, other.folder()) ? "into %s, the workspace of the agent %s".formatted(other.folder(), other.agent())
-                : "to %s, which holds %s, the workspace of the agent %s".formatted(real, other.folder(), other.agent());
+        if (isIn(real, other.folder())) return "into %s, the workspace of the agent %s".formatted(other.folder(), other.agent());
+        return (isIn(other.folder(), real) ? "to %s, which holds %s, the workspace of the agent %s"
+                : "to %s, where %s, the workspace of the agent %s, could be replaced")
+                .formatted(real, other.folder(), other.agent());
     }
 
     /**
      * The workspace of an agent other than the one whose own is named {@code own}, where {@code folder}, a real path, is
-     * that workspace, lies in it or holds it, or null (JF-1569). It looks every agent up, so ask it only where a link
-     * leads to {@code folder}.
+     * that workspace, lies in it, holds it or is on the way there ({@link Way#heldBy}), or null (JF-1569, JF-1567). It looks
+     * every agent up, so ask it only where a link leads to {@code folder}.
      *
      * @param own {@link WorkspaceFiles#workspacePathAsNamed}, for a subagent its root's, or null for no agent
      */
     public static WorkspaceFiles.@Nullable AgentWorkspace otherAgentsWorkspace(Path folder, @Nullable Path own) {
         var all = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
         var holdsAll = isIn(all, folder);
-        return WorkspaceFiles.workspacesOfOthers(own).stream()
-                .filter(other -> holdsAll || isIn(folder, other.folder(), all) || isIn(other.folder(), folder, all))
-                .findFirst().orElse(null);
+        return WorkspaceFiles.workspacesOfOthers(own).stream().map(other -> LinkedPlace.of(other, all))
+                .filter(other -> strictlyBelow(other.end(), all))
+                .filter(other -> holdsAll || isIn(folder, other.end(), all)
+                        || Stream.concat(Stream.of(other.end()), other.steps().stream()).anyMatch(p -> isIn(p, folder, all)))
+                .findFirst().map(other -> new WorkspaceFiles.AgentWorkspace(other.agent(), other.end())).orElse(null);
+    }
+
+    /**
+     * Where {@code agent}'s workspace is: the folder at its name, or the {@code end} of a link there, by the
+     * {@link Way#steps}. Nothing need be made at that end yet, since whoever makes the folder makes the agent's workspace.
+     */
+    private record LinkedPlace(String agent, List<Path> steps, Path end) {
+
+        static LinkedPlace of(WorkspaceFiles.AgentWorkspace other, Path all) {
+            var named = all.resolve(other.agent());
+            // Asked first: following the path looks at each folder on it, and hardly any workspace is a link.
+            if (!Files.isSymbolicLink(named)) return new LinkedPlace(other.agent(), List.of(), other.folder());
+            var way = Way.to(named);
+            return new LinkedPlace(other.agent(), way.steps().toList(), SandboxHiddenRoots.canonical(way.real()));
+        }
     }
 
     /**
@@ -906,8 +925,9 @@ public final class HarnessSandbox {
     }
 
     /**
-     * Where {@code real} is, for a refusal, if a run there could change a built-in skill its agent may only read, or make one
-     * the agent has no copy of, or null.
+     * Where {@code real} is, for a refusal, if it is the agent's copy of a built-in skill, which the agent may only read, a
+     * folder in one, or a folder that holds one or a link on the way to it. Where the agent has no copy, only a folder at
+     * that name or in it is refused. Null otherwise, a {@code skills/} that holds no copy included.
      */
     private static @Nullable String atOwnBuiltInSkill(Path real, Path own) {
         if (WorkspaceFiles.isMainAgents(own)) return null;
