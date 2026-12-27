@@ -181,6 +181,22 @@ test("a candidate takes its name from its branch, a vouched push build skips Pac
   strictEqual(helpers.includes("withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')])"), true);
 });
 
+test("a failed quality gate lists the open Sonar issues before it fails the build, and a green one skips the list (JF-1586)", () => {
+  const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
+  const at = jenkinsfile.indexOf("stage('Sonar Analysis')");
+  const stage = jenkinsfile.slice(at, jenkinsfile.indexOf("stage('Package')", at));
+  strictEqual(stage.includes("abortPipeline: true"), false, "the plugin's own abort names no issue");
+  strictEqual(stage.split("gate = waitForQualityGate(abortPipeline: false)").length, 2);
+  const failed = stage.indexOf("if (gate.status != 'OK') {");
+  const listed = stage.indexOf("def open = sonarOpenIssues()", failed);
+  const caught = stage.indexOf("} catch (e) {", failed);
+  const fails = stage.indexOf('error("Pipeline aborted due to quality gate failure: ${gate.status}")', failed);
+  strictEqual(failed > stage.indexOf("timeout(time: 5, unit: 'MINUTES') {"), true, "the status is read once the gate is known");
+  strictEqual(failed < listed && listed < caught && caught < fails, true,
+    "the list is tried first, and the gate fails the build whether or not it could be read");
+  strictEqual(fails < stage.indexOf("if (params.CANDIDATE) {", failed), true, "a candidate's 0-open check follows a green gate");
+});
+
 test("a candidate rehearses its upgrade, small and large, and builds its image side by side, and a red branch lets the others finish", () => {
   const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
   const at = jenkinsfile.indexOf("stage('Candidate Artifacts')");

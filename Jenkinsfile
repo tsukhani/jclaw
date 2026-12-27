@@ -482,9 +482,11 @@ pipeline {
                 // The quality-gate check (waitForQualityGate) stays OUTSIDE
                 // that catchError on purpose (JCLAW-306): once analysis has
                 // landed in Sonar, a Failed gate is a real signal about new
-                // code quality and SHOULD abort the build. abortPipeline: true
-                // raises a flow-control error() that bypasses any surrounding
-                // catchError, so the gate is binding even if we ever wrap it.
+                // code quality and SHOULD fail the build, which a catchError
+                // around it would turn into UNSTABLE. The step only reports
+                // the gate's status: its own abort names no issue, so a status
+                // other than OK lists the open issues before error() fails the
+                // build (JF-1586).
                 // Timeout caps the polling wait at 5 minutes so a server hang
                 // doesn't pin the executor indefinitely.
                 //
@@ -508,8 +510,21 @@ pipeline {
                         error("Sonar analysis did not complete for candidate ${params.CANDIDATE}, so it is not verified: run it again.")
                     }
                     if (analysed) {
+                        def gate
                         timeout(time: 5, unit: 'MINUTES') {
-                            waitForQualityGate abortPipeline: true
+                            gate = waitForQualityGate(abortPipeline: false)
+                        }
+                        if (gate.status != 'OK') {
+                            try {
+                                def open = sonarOpenIssues()
+                                echo "Quality gate ${gate.status} with ${open} open Sonar issue(s), listed above. " +
+                                     'A gate also fails on coverage, duplication or a hotspot left to review, which ' +
+                                     "that list leaves out: see ${sonarDashboardUrl()}"
+                            } catch (e) {
+                                // The gate's verdict stands whether or not its issues could be listed.
+                                echo "The open Sonar issues could not be listed: ${e.message}"
+                            }
+                            error("Pipeline aborted due to quality gate failure: ${gate.status}")
                         }
                         // A green gate can still leave open issues, and a version with any open is never released,
                         // so a candidate passes only at 0: the release build then skips Sonar on its word (JF-441).
