@@ -244,7 +244,7 @@ class EvalCaptureTest extends UnitTest {
     @Test
     void theSteerFormsASuiteMayNameAreTheQueuesForms() {
         // The loader runs offline and cannot read ConversationQueue, so it keeps the forms by name.
-        assertEquals(Arrays.stream(ConversationQueue.SteerForm.values()).map(f -> f.wire).collect(Collectors.toSet()),
+        assertEquals(Arrays.stream(ConversationQueue.SteerForm.values()).map(f -> f.wire).collect(Collectors.toUnmodifiableSet()),
                 EvalCase.Steer.FORMS);
     }
 

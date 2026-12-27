@@ -652,7 +652,7 @@ class ShellExecToolTest extends TransactionalUnitTest {
         var dir = AgentService.workspacePath("shell-test-agent").resolve(".exec");
         if (!Files.isDirectory(dir)) return Set.of();
         try (var files = Files.list(dir)) {
-            return files.collect(Collectors.toSet());
+            return files.collect(Collectors.toUnmodifiableSet());
         }
     }
 

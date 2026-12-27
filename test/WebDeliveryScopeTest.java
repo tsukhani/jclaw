@@ -24,6 +24,7 @@ import utils.AppClock;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -589,7 +590,7 @@ class WebDeliveryScopeTest extends TransactionalUnitTest {
 
     private static Saved savedOn(String taskName) {
         var task = taskNamed(taskName);
-        return new Saved(String.valueOf(task.delivery), task.deliverySetByOperator);
+        return new Saved(Objects.toString(task.delivery), task.deliverySetByOperator);
     }
 
     private static Task taskNamed(String taskName) {

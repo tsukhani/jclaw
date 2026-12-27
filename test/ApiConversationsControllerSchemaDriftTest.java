@@ -37,7 +37,7 @@ class ApiConversationsControllerSchemaDriftTest extends UnitTest {
     private static Set<String> componentNames(Class<?> recordClass) {
         return Arrays.stream(recordClass.getRecordComponents())
                 .map(RecordComponent::getName)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private static Set<String> missing(Set<String> emitted, Set<String> allowed) {

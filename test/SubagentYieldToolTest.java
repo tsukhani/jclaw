@@ -374,15 +374,15 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
         var freshB = (SubagentRun) SubagentRun.findById(runB.id);
         var freshC = (SubagentRun) SubagentRun.findById(runC.id);
         var freshD = (SubagentRun) SubagentRun.findById(runD.id);
-        assertEquals(Integer.valueOf(42), freshA.yieldTimeoutSeconds,
+        assertEquals(42, freshA.yieldTimeoutSeconds,
                 "in-range timeoutSeconds must persist verbatim");
-        assertEquals(Integer.valueOf(SubagentYieldTool.MAX_TIMEOUT_SECONDS),
+        assertEquals(SubagentYieldTool.MAX_TIMEOUT_SECONDS,
                 freshB.yieldTimeoutSeconds,
                 "above-max timeoutSeconds must clamp to MAX_TIMEOUT_SECONDS");
-        assertEquals(Integer.valueOf(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS),
+        assertEquals(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS,
                 freshC.yieldTimeoutSeconds,
                 "missing timeoutSeconds must fall back to DEFAULT");
-        assertEquals(Integer.valueOf(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS),
+        assertEquals(SubagentYieldTool.DEFAULT_TIMEOUT_SECONDS,
                 freshD.yieldTimeoutSeconds,
                 "negative timeoutSeconds must fall back to DEFAULT");
     }
@@ -406,7 +406,7 @@ class SubagentYieldToolTest extends TransactionalUnitTest {
 
         JPA.em().clear();
         var fresh = (SubagentRun) SubagentRun.findById(run.id);
-        assertEquals(Integer.valueOf(0), fresh.yieldTimeoutSeconds,
+        assertEquals(0, fresh.yieldTimeoutSeconds,
                 "explicit timeoutSeconds=0 must persist as 0 (no-watchdog sentinel)");
         assertTrue(fresh.yielded, "yield must still install — only the watchdog is skipped");
     }

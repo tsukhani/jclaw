@@ -35,6 +35,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1237,7 +1238,7 @@ class SubscriptionUsageTest extends UnitTest {
             assertFalse(events.isEmpty(), "each failure is logged");
             for (var e : events) {
                 assertFalse(e.message().contains(key), () -> "the key reached the log: " + e.message());
-                assertFalse(String.valueOf(e.details()).contains(key), () -> "the key reached the log: " + e.details());
+                assertFalse(Objects.toString(e.details()).contains(key), () -> "the key reached the log: " + e.details());
             }
         }
     }

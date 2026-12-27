@@ -43,6 +43,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -1846,7 +1847,7 @@ class OperatorAlertsTest extends UnitTest {
         var thrown = assertThrows(RuntimeException.class,
                 () -> Tx.run(() -> DeliveryDispatcher.dispatchOwnText(unsaved, spec, text)),
                 "control: the conversation lookup refuses an agent that was never saved");
-        var reason = String.valueOf(thrown.getMessage());
+        var reason = Objects.toString(thrown.getMessage());
 
         var result = new AtomicReference<DeliveryDispatcher.DispatchResult>();
         var events = EventLogger.captureForTest(

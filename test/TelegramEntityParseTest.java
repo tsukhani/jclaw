@@ -224,7 +224,7 @@ class TelegramEntityParseTest extends UnitTest {
                 """);
         var msg = TelegramChannel.parseUpdate(u, BOT_USERNAME, BOT_USER_ID);
         assertNotNull(msg);
-        assertEquals(Integer.valueOf(4242), msg.messageId(),
+        assertEquals(4242, msg.messageId(),
                 "message_id must be captured verbatim from the Update");
     }
 
@@ -241,8 +241,8 @@ class TelegramEntityParseTest extends UnitTest {
                 """);
         var msg = TelegramChannel.parseUpdate(u, BOT_USERNAME, BOT_USER_ID);
         assertNotNull(msg);
-        assertEquals(Integer.valueOf(7), msg.messageId());
-        assertEquals(Integer.valueOf(99), msg.messageThreadId(),
+        assertEquals(7, msg.messageId());
+        assertEquals(99, msg.messageThreadId(),
                 "message_thread_id must be captured for a forum-topic message");
     }
 
@@ -257,7 +257,7 @@ class TelegramEntityParseTest extends UnitTest {
                 """);
         var msg = TelegramChannel.parseUpdate(u, BOT_USERNAME, BOT_USER_ID);
         assertNotNull(msg);
-        assertEquals(Integer.valueOf(8), msg.messageId());
+        assertEquals(8, msg.messageId());
         assertNull(msg.messageThreadId(),
                 "message_thread_id must be null for a plain non-topic message");
     }

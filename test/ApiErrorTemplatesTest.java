@@ -5,6 +5,7 @@ import utils.ApiResponses;
 import utils.ErrorTemplates;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Wording defects the JCLAW-60 rubric scoring found in the API templates: a remedy that promised
@@ -31,7 +32,7 @@ class ApiErrorTemplatesTest extends UnitTest {
                         + "Every other agent's rows, and the instance's setup, status and the calls that spend, are "
                         + "the operator's and main's.",
                 "Do it yourself in the admin UI, or ask main."),
-                List.of(template.whatBroke(), template.whatToCheck(), String.valueOf(template.howToRetry())));
+                List.of(template.whatBroke(), template.whatToCheck(), Objects.toString(template.howToRetry())));
     }
 
     @Test
@@ -43,7 +44,7 @@ class ApiErrorTemplatesTest extends UnitTest {
                 "The channel provider rejected the credentials.",
                 "Check the phone number id and access token against the provider's console.",
                 "Correct the credentials and save again to re-verify."),
-                List.of(template.whatBroke(), template.whatToCheck(), String.valueOf(template.howToRetry())));
+                List.of(template.whatBroke(), template.whatToCheck(), Objects.toString(template.howToRetry())));
     }
 
     @Test
@@ -56,7 +57,7 @@ class ApiErrorTemplatesTest extends UnitTest {
                 "An agent backs one binding per channel, so two bots or numbers never share its memory. "
                         + "Check which binding uses it.",
                 "Pick another agent, or first move that binding to another agent or delete it."),
-                List.of(template.whatBroke(), template.whatToCheck(), String.valueOf(template.howToRetry())));
+                List.of(template.whatBroke(), template.whatToCheck(), Objects.toString(template.howToRetry())));
     }
 
     @Test

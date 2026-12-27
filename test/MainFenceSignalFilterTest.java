@@ -18,6 +18,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -324,7 +325,7 @@ class MainFenceSignalFilterTest extends UnitTest {
             for (var path : Arrays.asList(empty.toString(), "", null)) {
                 var thrown = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
                         () -> HarnessSandbox.onJclawPath("bwrap", path));
-                assertEquals("'bwrap' is not on JClaw's PATH", thrown.getMessage(), String.valueOf(path));
+                assertEquals("'bwrap' is not on JClaw's PATH", thrown.getMessage(), Objects.toString(path));
             }
         } finally {
             Files.delete(empty);
@@ -384,7 +385,8 @@ class MainFenceSignalFilterTest extends UnitTest {
             assertEquals(file, MainFenceSignalFilter.callWithSourceForTest(System.getProperty("os.arch"), dir, () -> current()));
             assertArrayEquals(expected, Files.readAllBytes(file));
             try (var left = Files.list(dir)) {
-                assertEquals(Set.of(file, runningFile, unrelated), left.collect(Collectors.toSet()), "no copy is left behind");
+                assertEquals(Set.of(file, runningFile, unrelated), left.collect(Collectors.toUnmodifiableSet()),
+                        "no copy is left behind");
             }
         } finally {
             running.destroyForcibly().waitFor();

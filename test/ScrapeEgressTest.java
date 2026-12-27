@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A crawl goes out the way it started, whatever Settings says by the time it finishes, and a job records
@@ -112,7 +113,7 @@ class ScrapeEgressTest extends UnitTest {
         }
 
         @Override public void egress(@Nullable String proxyUrl) {
-            egress.add(String.valueOf(proxyUrl));
+            egress.add(Objects.toString(proxyUrl));
         }
     }
 

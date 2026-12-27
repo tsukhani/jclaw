@@ -211,7 +211,7 @@ class GateSuppressionConformanceTest extends UnitTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return scan(sources).stream().collect(Collectors.groupingBy(Site::key, TreeMap::new, Collectors.toList()));
+        return scan(sources).stream().collect(Collectors.groupingBy(Site::key, TreeMap::new, Collectors.toUnmodifiableList()));
     }
 
     private static List<Site> scan(List<Source> sources) {
@@ -259,7 +259,7 @@ class GateSuppressionConformanceTest extends UnitTest {
                             .map(arg -> arg instanceof AssignmentTree assignment ? assignment.getExpression() : arg)
                             .flatMap(value -> value instanceof NewArrayTree array
                                     ? array.getInitializers().stream() : Stream.of(value))
-                            .map(value -> constant(value, constants).orElse("<unreadable: " + value + ">"))
+                            .map(value -> constant(value, constants).orElseGet(() -> "<unreadable: " + value + ">"))
                             .filter(name -> !UNWATCHED.contains(name))
                             .forEach(name -> sites.add(new Site(file, line, name, member)));
                 }

@@ -55,7 +55,7 @@ class DbSchedulerBootstrapJobLifecycleTest extends UnitTest {
     }
 
     private Scheduler newScheduler() {
-        var scheduler = Scheduler.create(dataSource, List.of())
+        var scheduler = Scheduler.create(dataSource)
                 .jdbcCustomization(new DefaultJdbcCustomization(false))
                 .pollingInterval(Duration.ofSeconds(1))
                 .build();

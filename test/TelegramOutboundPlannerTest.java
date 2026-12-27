@@ -76,8 +76,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
 
         var fileSegment = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
-                .map(s -> (TelegramOutboundPlanner.FileSegment) s)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
+                .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("expected a FileSegment; got " + segments));
 
@@ -157,7 +157,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         AgentService.writeWorkspaceFile(agent.name, "SHOT.JPG", "bytes");
         var segments = TelegramOutboundPlanner.plan("[img](<SHOT.JPG>)", agent.name);
         var fs = (TelegramOutboundPlanner.FileSegment) segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
                 .findFirst().orElseThrow();
         assertTrue(fs.isImage(), "uppercase .JPG must still be image");
     }
@@ -281,8 +281,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     private static TelegramOutboundPlanner.FileSegment onlyFileSegment(
             List<TelegramOutboundPlanner.Segment> segments) {
         var files = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
-                .map(s -> (TelegramOutboundPlanner.FileSegment) s)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
+                .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .toList();
         assertEquals(1, files.size(), () -> "expected exactly one FileSegment: " + segments);
         return files.get(0);
@@ -418,7 +418,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(md, agent.name);
 
         var fileCount = (int) segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
                 .count();
         assertEquals(2, fileCount,
                 "image must emit one photo + one document; duplicate link must NOT "
@@ -437,7 +437,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // final text — leaving it in would render as a broken anchor pointing
         // at a localhost-only URL.
         var joinedText = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.TextSegment)
+                .filter(TelegramOutboundPlanner.TextSegment.class::isInstance)
                 .map(s -> ((TelegramOutboundPlanner.TextSegment) s).markdown())
                 .reduce("", String::concat);
         assertFalse(joinedText.contains("/api/agents/1/files/screenshot-1776748706808.png"),
@@ -476,7 +476,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // And the file segment must still be produced (JCLAW-123: image
         // produces photo + document = 2 FileSegments).
         long fileCount = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
                 .count();
         assertEquals(2, fileCount, "image must emit photo + document: " + segments);
     }
@@ -486,7 +486,7 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     /** Count MediaGroupSegments in {@code segments}. */
     private static long mediaGroupCount(List<TelegramOutboundPlanner.Segment> segments) {
         return segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.MediaGroupSegment)
+                .filter(TelegramOutboundPlanner.MediaGroupSegment.class::isInstance)
                 .count();
     }
 
@@ -494,8 +494,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
     private static TelegramOutboundPlanner.MediaGroupSegment onlyMediaGroup(
             List<TelegramOutboundPlanner.Segment> segments) {
         var groups = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.MediaGroupSegment)
-                .map(s -> (TelegramOutboundPlanner.MediaGroupSegment) s)
+                .filter(TelegramOutboundPlanner.MediaGroupSegment.class::isInstance)
+                .map(TelegramOutboundPlanner.MediaGroupSegment.class::cast)
                 .toList();
         assertEquals(1, groups.size(), () -> "expected exactly one MediaGroupSegment: " + segments);
         return groups.get(0);
@@ -600,8 +600,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         var segments = TelegramOutboundPlanner.plan(md.toString(), agent.name);
 
         var groups = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.MediaGroupSegment)
-                .map(s -> (TelegramOutboundPlanner.MediaGroupSegment) s)
+                .filter(TelegramOutboundPlanner.MediaGroupSegment.class::isInstance)
+                .map(TelegramOutboundPlanner.MediaGroupSegment.class::cast)
                 .toList();
         assertEquals(1, groups.size(), () -> "11 photos -> one 10-item album + a lone 11th: " + segments);
         assertEquals(10, groups.get(0).items().size(), "the album holds 10 (the Telegram cap)");
@@ -609,8 +609,8 @@ class TelegramOutboundPlannerTest extends TransactionalUnitTest {
         // group (sendMediaGroup rejects < 2). Background original-quality documents
         // (JCLAW-123) are emitted per image separately and are excluded here.
         var foreground = segments.stream()
-                .filter(s -> s instanceof TelegramOutboundPlanner.FileSegment)
-                .map(s -> (TelegramOutboundPlanner.FileSegment) s)
+                .filter(TelegramOutboundPlanner.FileSegment.class::isInstance)
+                .map(TelegramOutboundPlanner.FileSegment.class::cast)
                 .filter(f -> !f.isBackground())
                 .toList();
         assertEquals(1, foreground.size(), () -> "the 11th photo must be a lone foreground FileSegment: " + segments);

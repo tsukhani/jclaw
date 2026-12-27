@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -241,7 +242,7 @@ class OperatorWebTargetFireTest extends FunctionalTest {
             TaskRun run = TaskRun.find("task.id = ?1 ORDER BY id DESC", taskId).first();
             assertNotNull(run, "the fire opened a run");
             return List.of(String.valueOf(run.status), String.valueOf(run.deliveryStatus),
-                    String.valueOf(run.deliveryTarget), String.valueOf(run.deliveryError));
+                    Objects.toString(run.deliveryTarget), Objects.toString(run.deliveryError));
         });
     }
 

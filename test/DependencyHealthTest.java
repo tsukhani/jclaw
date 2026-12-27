@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -551,7 +552,7 @@ class DependencyHealthTest extends UnitTest {
         var authorizations = new CopyOnWriteArrayList<String>();
         var http = client(chain -> {
             var auth = chain.request().header("Authorization");
-            authorizations.add(String.valueOf(auth));
+            authorizations.add(Objects.toString(auth));
             return "Bearer dep-health-key".equals(auth) ? reply(chain, 200, "{\"data\":[]}") : reply(chain, 401, "");
         });
 
@@ -1065,7 +1066,7 @@ class DependencyHealthTest extends UnitTest {
                 "transcription.diarization.provider", "speaker labels in transcripts");
         var pairs = settingPairs();
 
-        assertEquals(texts.keySet(), pairs.stream().map(Map.Entry::getKey).collect(Collectors.toSet()),
+        assertEquals(texts.keySet(), pairs.stream().map(Map.Entry::getKey).collect(Collectors.toUnmodifiableSet()),
                 "every ProviderModelReferences setting has a feature text");
         var countedWithNoModel = new ArrayList<String>();
         for (var pair : pairs) {

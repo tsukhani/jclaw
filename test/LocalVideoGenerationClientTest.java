@@ -111,7 +111,7 @@ class LocalVideoGenerationClientTest extends UnitTest {
         server.enqueue(json(200, "{\"job_id\":\"j\",\"state\":\"running\",\"percent\":42}"));
         var r = client().poll("j");
         assertEquals(State.RUNNING, r.state());
-        assertEquals(Integer.valueOf(42), r.percent());
+        assertEquals(42, r.percent());
         assertNull(r.resultUrl());
     }
 

@@ -305,7 +305,7 @@ class SystemPromptCoreMemoryTest extends TransactionalUnitTest {
                 null, 3, MemoryScope.of(b)).selected();
 
         assertEquals(visible, selected.stream().map(MemoryEntry::text)
-                .collect(Collectors.toSet()));
+                .collect(Collectors.toUnmodifiableSet()));
         assertEquals(3, selected.size());
     }
 

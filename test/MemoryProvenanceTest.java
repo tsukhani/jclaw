@@ -424,7 +424,7 @@ class MemoryProvenanceTest extends TransactionalUnitTest {
         }
         assertEquals(List.of(), Memory.findCore(aid(), 0.0, 10));
         assertEquals(Set.of(orphaned, unsourced),
-                Memory.findByAgent(aid()).stream().map(m -> m.id).collect(Collectors.toSet()),
+                Memory.findByAgent(aid()).stream().map(m -> m.id).collect(Collectors.toUnmodifiableSet()),
                 "both rows are still stored and listed");
     }
 

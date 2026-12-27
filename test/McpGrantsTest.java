@@ -416,7 +416,7 @@ class McpGrantsTest extends TransactionalUnitTest {
             var managed = (Agent) Agent.findById(agent.id);
             var offered = ToolRegistry.getToolDefsForAgent(managed).stream()
                     .map(d -> d.function().name())
-                    .collect(Collectors.toSet());
+                    .collect(Collectors.toUnmodifiableSet());
 
             assertFalse(offered.contains("mcp_alpha"),
                     "a disabled server must not be put in front of the model");

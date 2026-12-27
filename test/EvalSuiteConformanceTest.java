@@ -61,10 +61,10 @@ class EvalSuiteConformanceTest extends UnitTest {
                 .getAsJsonObject();
         var documented = schema.getAsJsonObject("$defs").getAsJsonObject("check")
                 .getAsJsonObject("properties").getAsJsonObject("kind").getAsJsonArray("enum")
-                .asList().stream().map(JsonElement::getAsString).collect(Collectors.toSet());
+                .asList().stream().map(JsonElement::getAsString).collect(Collectors.toUnmodifiableSet());
 
         var implemented = Arrays.stream(EvalCheck.Kind.values())
-                .map(EvalCheck.Kind::wire).collect(Collectors.toSet());
+                .map(EvalCheck.Kind::wire).collect(Collectors.toUnmodifiableSet());
 
         assertEquals(implemented, documented, "eval-suite.schema.json and EvalCheck.Kind disagree: add or remove the "
                 + "kind in both $defs.check.properties.kind.enum and EvalCheck.Kind");
@@ -78,7 +78,7 @@ class EvalSuiteConformanceTest extends UnitTest {
                 .flatMap(s -> s.cases().stream())
                 .flatMap(c -> c.checks().stream())
                 .map(EvalCheck::kind)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toUnmodifiableSet());
         var unused = EnumSet.allOf(EvalCheck.Kind.class);
         unused.removeAll(used);
 
@@ -134,7 +134,7 @@ class EvalSuiteConformanceTest extends UnitTest {
                 .getAsJsonObject();
         var documented = schema.getAsJsonObject("$defs").getAsJsonObject("case").getAsJsonObject("properties")
                 .getAsJsonObject("steer").getAsJsonObject("properties").getAsJsonObject("form")
-                .getAsJsonArray("enum").asList().stream().map(JsonElement::getAsString).collect(Collectors.toSet());
+                .getAsJsonArray("enum").asList().stream().map(JsonElement::getAsString).collect(Collectors.toUnmodifiableSet());
 
         assertEquals(EvalCase.Steer.FORMS, documented, "eval-suite.schema.json and EvalCase.Steer.FORMS disagree");
     }

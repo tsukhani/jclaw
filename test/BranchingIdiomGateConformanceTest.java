@@ -187,7 +187,8 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
 
     private static List<String> gateProblems(String script, List<String> gated) {
         var lists = CHECK_LIST.matcher(script).results()
-                .collect(Collectors.toMap(r -> r.group(1), r -> quotedNames(r.group(2)), (first, second) -> second));
+                .collect(Collectors.toUnmodifiableMap(r -> r.group(1), r -> quotedNames(r.group(2)),
+                        (first, second) -> second));
         var mainBlock = errorProneBlock(script, MAIN_COMPILE_BLOCK);
         var testBlock = errorProneBlock(script, TEST_COMPILE_BLOCK);
         var problems = new ArrayList<String>();
@@ -236,7 +237,7 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
     }
 
     private static Map<String, String> allAt(List<String> checks, String severity) {
-        return checks.stream().collect(Collectors.toMap(c -> c, _ -> severity, (first, second) -> second));
+        return checks.stream().collect(Collectors.toUnmodifiableMap(c -> c, _ -> severity, (first, second) -> second));
     }
 
     private static Optional<String> problem(String compile, String check, String severity, String unread) {

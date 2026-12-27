@@ -2290,7 +2290,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
         var values = List.of("correcthorsebatterystaple", "books@ledger-example.com");
 
         BiPredicate<Captured, String> holds =
-                (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
+                (e, text) -> e.message().contains(text) || Objects.toString(e.details()).contains(text);
 
         var logged = EventLogger.captureMatchingForTest(
                 e -> holds.test(e, "'ledger'") || values.stream().anyMatch(v -> holds.test(e, v)),
@@ -2693,7 +2693,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
             var response = new Response[1];
             var logged = EventLogger.captureMatchingForTest(
                     e -> e.message().contains("dry-run-fails") || e.message().contains(marker)
-                            || String.valueOf(e.details()).contains(marker),
+                            || Objects.toString(e.details()).contains(marker),
                     _ -> response[0] = GET("/api/skills/dry-run-fails/conversion"));
 
             assertStatus(500, response[0]);
@@ -2727,7 +2727,7 @@ class ApiSkillsControllerTest extends FunctionalTest {
             var answer = new String[1];
             var logged = EventLogger.captureMatchingForTest(
                     e -> e.message().contains("convert") || e.message().contains(marker)
-                            || String.valueOf(e.details()).contains(marker),
+                            || Objects.toString(e.details()).contains(marker),
                     _ -> answer[0] = getContent(POST("/api/skills/import", Map.of(),
                             Map.of("file", upload))));
 

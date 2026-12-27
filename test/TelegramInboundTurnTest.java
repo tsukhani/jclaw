@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -413,7 +414,7 @@ class TelegramInboundTurnTest extends UnitTest {
                 List.of(7001), "jf723-agent"));
 
         assertEquals(List.of(List.of("WARN", "channel", "jf723-agent", "telegram", prefix)), logged.stream()
-                .map(e -> List.of(e.level(), e.category(), String.valueOf(e.agentId()), String.valueOf(e.channel()),
+                .map(e -> List.of(e.level(), e.category(), Objects.toString(e.agentId()), Objects.toString(e.channel()),
                         e.message().substring(0, Math.min(prefix.length(), e.message().length()))))
                 .toList());
         assertEquals(0L, (long) Tx.run(() -> TelegramAnswer.count("conversation.id = ?1", Long.MAX_VALUE)));

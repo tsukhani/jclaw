@@ -244,7 +244,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
         assertIsOk(resp);
         return JsonParser.parseString(getContent(resp)).getAsJsonArray().asList().stream()
                 .map(JsonElement::getAsJsonObject)
-                .collect(Collectors.toMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
+                .collect(Collectors.toUnmodifiableMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
     }
 
     /** The members of this agent's one linked group, by id, with their marks. */
@@ -255,7 +255,7 @@ class ApiConversationsWaitingTest extends FunctionalTest {
         assertEquals(1, groups.size(), groups.toString());
         return groups.get(0).getAsJsonObject().getAsJsonArray("conversations").asList().stream()
                 .map(JsonElement::getAsJsonObject)
-                .collect(Collectors.toMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
+                .collect(Collectors.toUnmodifiableMap(row -> row.get("id").getAsLong(), ApiConversationsWaitingTest::mark));
     }
 
     private AtomicBoolean turn() {

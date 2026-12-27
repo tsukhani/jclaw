@@ -38,7 +38,7 @@ class TelegramTopicBindingTest extends UnitTest {
                 TelegramTopicBinding.findByBindingAndTopic(binding, "-100123", 7));
         assertNotNull(found, "persisted topic override must round-trip");
         assertEquals("-100123", found.chatId);
-        assertEquals(Integer.valueOf(7), found.threadId);
+        assertEquals(7, found.threadId);
         assertEquals(overrideAgent.id, found.agent.id);
         assertEquals(binding.id, found.binding.id);
     }

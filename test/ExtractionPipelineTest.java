@@ -45,6 +45,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -266,7 +267,7 @@ class ExtractionPipelineTest extends UnitTest {
         assertEquals("tev1", relation.get("model").getAsString());
         assertEquals(TEXT, relation.getAsJsonObject("state").get("memory").getAsString());
         var asked = relation.getAsJsonObject("questions").entrySet().stream()
-                .map(q -> relationKey(q.getValue().getAsJsonObject())).collect(Collectors.toSet());
+                .map(q -> relationKey(q.getValue().getAsJsonObject())).collect(Collectors.toUnmodifiableSet());
         assertEquals(Set.of("Dana Reyes works_at Harborlight Analytics"), asked);
         var works = relation.getAsJsonObject("questions").entrySet().stream().map(q -> q.getValue().getAsJsonObject())
                 .filter(q -> relationKey(q).contains("works_at")).findFirst().orElseThrow();
@@ -302,7 +303,7 @@ class ExtractionPipelineTest extends UnitTest {
                 .map(q -> q.getValue().getAsJsonObject()).toList();
         assertEquals(Set.of("Wren Castillo family_of Mateo Castillo", "Wren Castillo same_as Mateo Castillo",
                 "Wren Castillo kind_of Mateo Castillo", "Mateo Castillo kind_of Wren Castillo"),
-                questions.stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toSet()));
+                questions.stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toUnmodifiableSet()));
         assertEquals(4, questions.size());
         for (var q : questions) {
             var falseCriterion = q.getAsJsonObject("criteria").get("false").getAsString();
@@ -775,7 +776,7 @@ class ExtractionPipelineTest extends UnitTest {
             var run = HttpFactories.callWith(client, () -> run(TEXT, spans("Dana Reyes"),
                     Decider.ollama(base, "tev1", 1_000)));
             var decision = run.decisions().getFirst();
-            assertFalse(decision.failed(), String.valueOf(decision.failure()));
+            assertFalse(decision.failed(), Objects.toString(decision.failure()));
             assertEquals("Person", decision.choice());
             assertEquals(2, asked.get(), "asked once, timed out, asked again");
             assertEquals(1, paths.stream().filter("/api/generate"::equals).count(), "the model loaded between the two");
@@ -937,7 +938,7 @@ class ExtractionPipelineTest extends UnitTest {
         assertTrue(asked("r").stream().map(ExtractionPipelineTest::relationKey)
                 .anyMatch("Avery Lin holds_view_on jazz"::equals), "the view pair is related");
         assertEquals(Set.of("Avery Lin -owns-> Osprey Dashboard", "Avery Lin -uses-> Osprey Dashboard"),
-                stage(run, ExtractionPipeline.NEGATION).stream().map(Decision::subject).collect(Collectors.toSet()),
+                stage(run, ExtractionPipeline.NEGATION).stream().map(Decision::subject).collect(Collectors.toUnmodifiableSet()),
                 "holds_view_on admits no denied status");
     }
 
@@ -1039,7 +1040,7 @@ class ExtractionPipelineTest extends UnitTest {
         assertEquals(3, lineage.size());
         assertEquals(3, run.questionsByStage().get(ExtractionPipeline.LINEAGE));
         var earlier = requests.stream().filter(r -> r.getAsJsonObject("state").has("earlier"))
-                .map(r -> r.getAsJsonObject("state").get("earlier").getAsString()).collect(Collectors.toSet());
+                .map(r -> r.getAsJsonObject("state").get("earlier").getAsString()).collect(Collectors.toUnmodifiableSet());
         assertEquals(Set.of("The user plans a kickoff.", "The user plans the Meridian launch.",
                 "The user dropped the kickoff."), earlier);
         requests.stream().filter(r -> r.getAsJsonObject("state").has("earlier"))
@@ -1102,16 +1103,16 @@ class ExtractionPipelineTest extends UnitTest {
         var types = Map.of("Avery Lin", "Person", "Dana Reyes", "Person", "Harborlight Analytics", "Organization",
                 "Mateo Castillo", "Person", "Atlas Migration", "Project");
         run(text, CandidateGenerator.generate(text), scripted(types, Map.of()));
-        var unfiltered = asked("r").stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toSet());
+        var unfiltered = asked("r").stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toUnmodifiableSet());
         requests.clear();
         run(text, inputs(text, "Avery Lin", MemoryAuthorType.HUMAN_TURN, false), scripted(types, Map.of()));
         assertEquals(unfiltered, asked("r").stream().map(ExtractionPipelineTest::relationKey)
-                .collect(Collectors.toSet()), "off asks what the unfiltered pipeline asks");
+                .collect(Collectors.toUnmodifiableSet()), "off asks what the unfiltered pipeline asks");
         assertTrue(unfiltered.contains("Dana Reyes works_on Atlas Migration"), unfiltered.toString());
 
         requests.clear();
         run(text, inputs(text, "Avery Lin", MemoryAuthorType.HUMAN_TURN, true), scripted(types, Map.of()));
-        var filtered = asked("r").stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toSet());
+        var filtered = asked("r").stream().map(ExtractionPipelineTest::relationKey).collect(Collectors.toUnmodifiableSet());
         assertFalse(filtered.contains("Dana Reyes works_on Atlas Migration"), "across a sentence boundary");
         assertTrue(filtered.contains("Avery Lin works_on Atlas Migration"), "the owner pairs with every clause");
         assertTrue(filtered.contains("Mateo Castillo works_on Atlas Migration"), "one clause");

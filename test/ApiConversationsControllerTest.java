@@ -379,7 +379,7 @@ class ApiConversationsControllerTest extends FunctionalTest {
         // the number of top-level rows the filter resolved to — 1.
         Integer deletedCount = Tx.run(() ->
                 ConversationService.deleteByFilter(null, null, null, "delete-filter-test", null, null, null, null));
-        assertEquals(Integer.valueOf(1), deletedCount,
+        assertEquals(1, deletedCount,
                 "expected deletedCount=1 (parent only — child not directly matched by filter)");
 
         // The parent IS deleted, and the cascade walks down to the child

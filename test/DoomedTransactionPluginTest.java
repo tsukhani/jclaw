@@ -360,7 +360,7 @@ class DoomedTransactionPluginTest extends FunctionalTest {
 
     private static Map<String, String> headers(Http.Response response) {
         return response.headers.entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().value()));
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> e.getValue().value()));
     }
 
     /** A saved row, then a doom: only a doomed transaction that saved or tried to save something answers 500. */

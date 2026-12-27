@@ -95,9 +95,9 @@ class TelegramInboundTextBufferTest extends UnitTest {
         assertEquals(longText('a', 4096) + longText('b', 4096), merged.text(),
                 "merged text is the concatenation of the buffered pieces in arrival order");
         // First-piece metadata preserved verbatim.
-        assertEquals(Integer.valueOf(100), merged.messageId(),
+        assertEquals(100, merged.messageId(),
                 "merged inbound keeps the FIRST piece's messageId");
-        assertEquals(Integer.valueOf(7), merged.messageThreadId(),
+        assertEquals(7, merged.messageThreadId(),
                 "merged inbound keeps the FIRST piece's messageThreadId");
         assertTrue(merged.botMentioned(),
                 "merged inbound keeps the FIRST piece's botMentioned flag");
@@ -141,7 +141,7 @@ class TelegramInboundTextBufferTest extends UnitTest {
         assertEquals(longText('a', 4096) + longText('b', 4096) + longText('c', 808),
                 dispatched.get().text(),
                 "merged text includes the short tail piece appended in arrival order");
-        assertEquals(Integer.valueOf(100), dispatched.get().messageId(),
+        assertEquals(100, dispatched.get().messageId(),
                 "merged inbound keeps the FIRST piece's metadata even with a tail");
     }
 

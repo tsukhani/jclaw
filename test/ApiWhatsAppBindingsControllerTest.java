@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 
@@ -150,7 +151,7 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
         assertRefusedForMain(response);
         assertEquals(List.of("WHATSAPP_WEB", "null"), Tx.run(() -> {
             WhatsAppBinding b = WhatsAppBinding.findById(id);
-            return List.of(b.transport.name(), String.valueOf(b.phoneNumberId));
+            return List.of(b.transport.name(), Objects.toString(b.phoneNumberId));
         }));
     }
 
@@ -791,8 +792,8 @@ class ApiWhatsAppBindingsControllerTest extends FunctionalTest {
     private static List<String> storedRow(Long id) {
         return Tx.run(() -> {
             WhatsAppBinding b = WhatsAppBinding.findById(id);
-            return List.of(b.transport.name(), String.valueOf(b.phoneNumberId),
-                    String.valueOf(b.accessToken), String.valueOf(b.verifiedName), String.valueOf(b.enabled));
+            return List.of(b.transport.name(), Objects.toString(b.phoneNumberId),
+                    Objects.toString(b.accessToken), Objects.toString(b.verifiedName), String.valueOf(b.enabled));
         });
     }
 

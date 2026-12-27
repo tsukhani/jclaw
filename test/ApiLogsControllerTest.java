@@ -191,7 +191,7 @@ class ApiLogsControllerTest extends FunctionalTest {
 
     /** The ids {@code /api/logs} returns for a query, keeping only the seeded ones: other classes log too. */
     private static List<Long> listedIds(String query, List<Seeded> seeded) {
-        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toSet());
+        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toUnmodifiableSet());
         var resp = GET("/api/logs?" + query);
         assertIsOk(resp);
         var ids = new ArrayList<Long>();
@@ -211,7 +211,7 @@ class ApiLogsControllerTest extends FunctionalTest {
 
     /** The seeded ids one page holds, read by the given plan. */
     private static List<Long> pageIds(Filter filter, int limit, int offset, Plan plan, List<Seeded> seeded) {
-        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toSet());
+        Set<Long> mine = seeded.stream().map(Seeded::id).collect(Collectors.toUnmodifiableSet());
         return Tx.run(() -> EventLogQuery.page(filter, limit, offset, plan).stream()
                 .map(e -> e.id).filter(mine::contains).toList());
     }

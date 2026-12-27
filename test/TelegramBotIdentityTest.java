@@ -186,7 +186,7 @@ class TelegramBotIdentityTest extends FunctionalTest {
         // No getMe override needed for the id — it's parsed from the token.
         server.respondWith("getMe", 200, GET_ME_OK);
         var identity = TelegramBotIdentity.resolve(OK_TOKEN);
-        assertEquals(Long.valueOf(424242L), identity.userId(),
+        assertEquals(424242L, identity.userId(),
                 "user id should be the numeric token prefix before ':'");
     }
 
@@ -214,7 +214,7 @@ class TelegramBotIdentityTest extends FunctionalTest {
     void fallsBackToNullUsernameWhenGetMeFails() {
         server.respondWith("getMe", 401, UNAUTHORIZED);
         var identity = TelegramBotIdentity.resolve(FAIL_TOKEN);
-        assertEquals(Long.valueOf(777L), identity.userId(),
+        assertEquals(777L, identity.userId(),
                 "user id should still be derived from the token on getMe failure");
         assertNull(identity.username(),
                 "username should be null when getMe fails — mention-by-handle stays dormant");
@@ -230,7 +230,7 @@ class TelegramBotIdentityTest extends FunctionalTest {
         assertNull(first.username(), "first resolve sees the getMe failure → null username");
         var second = TelegramBotIdentity.resolve(OK_TOKEN);
         assertNull(second.username(), "the backoff still degrades to (userId, null)");
-        assertEquals(Long.valueOf(424242L), second.userId(),
+        assertEquals(424242L, second.userId(),
                 "the token-derived user id survives the backoff");
         assertEquals(1, server.countRequests("getMe"),
                 "the second resolve must be served from the backoff, not re-call getMe");

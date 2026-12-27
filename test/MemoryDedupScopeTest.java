@@ -170,7 +170,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
         var rows = Memory.findByAgent(agent);
         assertEquals(2, rows.size(), "the operator's statement is stored as the operator's own row");
         assertEquals(Set.of(MemoryAuthorType.GUEST_TURN, MemoryAuthorType.HUMAN_TURN),
-                rows.stream().map(m -> m.authorType).collect(Collectors.toSet()));
+                rows.stream().map(m -> m.authorType).collect(Collectors.toUnmodifiableSet()));
         assertEquals(0, corroborations(guestRow), "the guest's row is untouched");
     }
 
@@ -209,7 +209,7 @@ class MemoryDedupScopeTest extends TransactionalUnitTest {
 
         var rows = Memory.findByAgent(main);
         assertEquals(Set.of(MemoryAuthorType.GUEST_TURN, MemoryAuthorType.HUMAN_TURN),
-                rows.stream().map(m -> m.authorType).collect(Collectors.toSet()));
+                rows.stream().map(m -> m.authorType).collect(Collectors.toUnmodifiableSet()));
         assertEquals(2, rows.size());
         assertEquals(0, corroborations(ownersRow), "the owner's row is untouched");
     }

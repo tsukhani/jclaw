@@ -274,7 +274,7 @@ class ConversationQueueTest extends TransactionalUnitTest {
             var waiting = texts(QueueSnapshots.waiting(convId));
             assertEquals(ConversationQueue.MAX_QUEUE_SIZE, ConversationQueue.getQueueSize(convId));
             assertEquals(ConversationQueue.MAX_QUEUE_SIZE, new HashSet<>(waiting).size(), "no send waits twice: " + waiting);
-            assertTrue(IntStream.range(0, threadCount).mapToObj(i -> "Thread " + i).collect(Collectors.toSet())
+            assertTrue(IntStream.range(0, threadCount).mapToObj(i -> "Thread " + i).collect(Collectors.toUnmodifiableSet())
                     .containsAll(waiting), "each waiting text was sent: " + waiting);
             assertEquals(extra, refused.get(), "every send past the limit was refused");
         } finally {

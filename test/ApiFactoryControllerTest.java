@@ -64,7 +64,7 @@ class ApiFactoryControllerTest extends FunctionalTest {
                     .filter(e -> joined.startsWith(e.getKey()))
                     .max((a, b) -> a.getKey().length() - b.getKey().length())
                     .map(Map.Entry::getValue)
-                    .orElse(new FactoryProcess.ExecResult(0, "ok\n", false));
+                    .orElseGet(() -> new FactoryProcess.ExecResult(0, "ok\n", false));
         }
 
         boolean ranPrefix(String prefix) {

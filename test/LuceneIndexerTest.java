@@ -40,7 +40,7 @@ class LuceneIndexerTest extends UnitTest {
 
             var hits = repo.searchIds(SCOPE, "brown", 10);
             assertEquals(1, hits.size(), "upserted doc must be searchable via maybeRefresh, no per-write commit");
-            assertEquals(Long.valueOf(42L), hits.getFirst());
+            assertEquals(42L, hits.getFirst());
         }
     }
 
@@ -79,7 +79,7 @@ class LuceneIndexerTest extends UnitTest {
             // Exactly one hit proves the id was overwritten, not duplicated — a
             // second copy of id 99 would surface as a second hit for this token.
             assertEquals(1, hits.size(), "new content must match the same id exactly once, not duplicated");
-            assertEquals(Long.valueOf(99L), hits.getFirst());
+            assertEquals(99L, hits.getFirst());
         }
     }
 

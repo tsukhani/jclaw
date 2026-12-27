@@ -91,7 +91,7 @@ class WhatsAppCobaltSessionTest extends UnitTest {
         assertNull(session.pairedJid());
         assertNull(session.whatsapp());
         assertNull(session.recentMessage("anything"));
-        assertEquals(Long.valueOf(99L), session.bindingId());
+        assertEquals(99L, session.bindingId());
     }
 
     @Test

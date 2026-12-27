@@ -259,8 +259,8 @@ class MemoryGraphRetractionTest extends UnitTest {
             var agent = run.agentId();
             var e = ev(agent, "e" + run.runId().charAt(5), run.source(), run.runId());
             store.recordRun(agent, run, records -> {
-                var term = records.stream().filter(r -> r.id().equals("T")).map(r -> (Term) r).findFirst();
-                var evidence = new ArrayList<>(term.map(Term::evidenceIds).orElse(List.of()));
+                var term = records.stream().filter(r -> r.id().equals("T")).map(Term.class::cast).findFirst();
+                var evidence = new ArrayList<>(term.map(Term::evidenceIds).orElseGet(List::of));
                 evidence.add(e.id());
                 return put(e, new Term(meta(agent, "T"), "Organization", "Acme", List.of(), evidence)).apply(records);
             });

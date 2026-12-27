@@ -353,7 +353,7 @@ class BackgroundProcessesTest extends TransactionalUnitTest {
             AwaitFixture.await().untilAsserted(() -> assertEquals(List.of("127.0.0.1:" + port),
                     BackgroundProcesses.list(List.of(agent)).stream()
                             .filter(e -> e.command().endsWith(server)).findFirst()
-                            .map(BackgroundProcesses.Entry::listening).orElse(List.of())));
+                            .map(BackgroundProcesses.Entry::listening).orElseGet(List::of)));
         } finally {
             sleepers(server).forEach(ProcessHandle::destroyForcibly);
         }

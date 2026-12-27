@@ -149,9 +149,9 @@ class TelegramMediaGroupBufferTest extends UnitTest {
         assertEquals("Display Name", merged.fromDisplayName());
         assertTrue(merged.botMentioned(),
                 "merged album keeps the FIRST piece's botMentioned flag");
-        assertEquals(Integer.valueOf(100), merged.messageId(),
+        assertEquals(100, merged.messageId(),
                 "merged album keeps the FIRST piece's messageId");
-        assertEquals(Integer.valueOf(7), merged.messageThreadId(),
+        assertEquals(7, merged.messageThreadId(),
                 "merged album keeps the FIRST piece's messageThreadId");
         assertEquals("in reply to: hi", merged.replyContext(),
                 "merged album keeps the FIRST piece's replyContext");

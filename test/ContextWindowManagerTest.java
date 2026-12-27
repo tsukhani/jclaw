@@ -252,7 +252,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
     @Test
     void effectiveMaxTokensReturnsConfiguredWhenNoContextWindow() throws Exception {
         var r = effectiveMaxTokens(agentUsing("model-1"), providerWith(0, 777), SMALL_PROMPT);
-        assertEquals(Integer.valueOf(777), r,
+        assertEquals(777, r,
                 "contextWindow<=0 → skip context-fit, return the configured cap");
     }
 
@@ -262,7 +262,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         // window 100 is smaller than the safety margin alone → headroom goes
         // negative → clamped up to the floor rather than shipping a useless cap.
         var r = effectiveMaxTokens(agentUsing("model-1"), providerWith(100, 5000), SMALL_PROMPT);
-        assertEquals(Integer.valueOf(min), r);
+        assertEquals(min, r);
     }
 
     @Test
@@ -270,7 +270,7 @@ class ContextWindowManagerTest extends TransactionalUnitTest {
         // Huge window, small configured cap, tiny prompt → the configured cap
         // wins (min(configured, headroom) == configured).
         var r = effectiveMaxTokens(agentUsing("model-1"), providerWith(100_000, 1000), SMALL_PROMPT);
-        assertEquals(Integer.valueOf(1000), r);
+        assertEquals(1000, r);
     }
 
     @Test

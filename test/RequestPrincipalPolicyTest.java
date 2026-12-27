@@ -67,16 +67,16 @@ class RequestPrincipalPolicyTest extends UnitTest {
 
     @Test
     void mainKeepsTheAgentFilterItAskedForIncludingNone() {
-        assertEquals(Long.valueOf(7L), RequestPrincipal.scopedAgentId(main(), 7L));
+        assertEquals(7L, RequestPrincipal.scopedAgentId(main(), 7L));
         assertNull(RequestPrincipal.scopedAgentId(main(), null), "main with no filter lists every agent's rows");
     }
 
     @Test
     void aCustomAgentsListIsPinnedToItselfWhateverItAskedFor() {
         var custom = agent(7L, "custom");
-        assertEquals(Long.valueOf(7L), RequestPrincipal.scopedAgentId(custom, null));
-        assertEquals(Long.valueOf(7L), RequestPrincipal.scopedAgentId(custom, 8L));
-        assertEquals(Long.valueOf(7L), RequestPrincipal.scopedAgentId(custom, 1L), "not even main's rows");
+        assertEquals(7L, RequestPrincipal.scopedAgentId(custom, null));
+        assertEquals(7L, RequestPrincipal.scopedAgentId(custom, 8L));
+        assertEquals(7L, RequestPrincipal.scopedAgentId(custom, 1L), "not even main's rows");
     }
 
     @Test

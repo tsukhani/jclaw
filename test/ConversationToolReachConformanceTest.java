@@ -110,7 +110,7 @@ class ConversationToolReachConformanceTest extends UnitTest {
     private static Set<String> conversationTools() {
         ToolRegistryFixture.canonicalForTest();
         return ToolRegistry.listTools().stream().filter(t -> t.name().startsWith("conversation_"))
-                .map(t -> t.getClass().getName()).collect(Collectors.toSet());
+                .map(t -> t.getClass().getName()).collect(Collectors.toUnmodifiableSet());
     }
 
     /** {@code tools} each consult the fence, themselves or in a class nested in them, as {@code scope} holds them. */

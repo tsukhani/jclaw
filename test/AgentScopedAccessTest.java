@@ -23,6 +23,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -270,7 +271,7 @@ class AgentScopedAccessTest extends FunctionalTest {
 
     private static List<String> settingsOf(Long agentId) {
         Agent agent = Agent.findById(agentId);
-        return List.of(agent.modelProvider, agent.modelId, String.valueOf(agent.enabled), String.valueOf(agent.description));
+        return List.of(agent.modelProvider, agent.modelId, String.valueOf(agent.enabled), Objects.toString(agent.description));
     }
 
     private static String field(Http.Response resp, String name) {

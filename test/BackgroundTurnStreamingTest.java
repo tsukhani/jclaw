@@ -264,7 +264,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
     @Test
     void aResumeWhoseReplyWriteIsHeldPastAMillisecondTimesItsPersistOnce() {
         script.add(json(reply("Done.")));
-        var channel = "jf805-persist-" + Long.toString(System.nanoTime() % 10_000_000_000L);
+        var channel = "jf805-persist-" + System.nanoTime() % 10_000_000_000L;
         var convo = seedConversation(channel);
         seedRequest(convo, ANNOUNCE);
 
@@ -297,7 +297,7 @@ class BackgroundTurnStreamingTest extends UnitTest {
     @Test
     void aResumesTtftAfterAnAttemptTakenBackIsThatAttemptsFirstToken() {
         script.addAll(List.of(brokenAfter("Recov"), firstTokenAfter(RETRY_FIRST_TOKEN_MS, "Recovered.")));
-        var channel = "jf805-ttft-" + Long.toString(System.nanoTime() % 10_000_000_000L);
+        var channel = "jf805-ttft-" + System.nanoTime() % 10_000_000_000L;
         var convo = seedConversation(channel);
         seedRequest(convo, ANNOUNCE);
 

@@ -268,7 +268,7 @@ class MemorySafetyTest extends UnitTest {
         var eight = new StringBuilder();
         for (int i = 0; i < 8; i++) eight.appendCodePoint(0x845B).appendCodePoint(0xE0100 + i);
         assertEquals(List.of(), MemorySafety.injectionMatches(eight.toString()));
-        var nine = eight.toString() + cps(0x845B, 0xE0108);
+        var nine = eight + cps(0x845B, 0xE0108);
         assertEquals(9, MemorySafety.injectionMatches(nine).size());
         assertEquals("invisible-character", MemorySafety.injectionRule(nine));
     }

@@ -103,7 +103,7 @@ class CertificateDocumentTest extends UnitTest {
         var sets = cert.json().getAsJsonObject("sets");
         assertEquals(Map.of("terms", "heldout", "relations", "heldout", "G_written", "heldout", "recall", "heldout",
                 "classes", "cases", "G_trap", "cases", "lineage", "sequences", "timeline", "sequences"),
-                sets.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
+                sets.entrySet().stream().collect(Collectors.toUnmodifiableMap(Map.Entry::getKey,
                         e -> e.getValue().getAsString())));
         assertEquals(cert, CertificateDocument.parse(cert.text()));
         var file = CertificateDocument.path(root, "tev1");

@@ -160,7 +160,7 @@ class HarnessPermissionModeTest extends UnitTest {
         var agent = Files.writeString(dir.resolve("agent.mjs"), STAND_IN);
         var log = dir.resolve("calls.log");
         var transport = new StdioAcpClientTransport(AgentParameters.builder("node")
-                .args(List.of(agent.toString(), log.toString(), variant)).build());
+                .args(agent.toString(), log.toString(), variant).build());
         var reply = new StringBuilder();
         String note;
         try (var client = AcpClient.sync(transport).clientCapabilities(new AcpSchema.ClientCapabilities())

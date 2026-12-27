@@ -17,6 +17,7 @@ import services.Tx;
 import java.io.ByteArrayInputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -443,11 +444,11 @@ class ApiTasksControllerUpdateTest extends FunctionalTest {
         return Tx.run(() -> {
             Task t = Task.findById(taskId);
             return String.join(" | ", t.name, t.description, String.valueOf(t.type), t.scheduleDisplay,
-                    String.valueOf(t.cronExpression), String.valueOf(t.intervalSeconds), String.valueOf(t.scheduledAt),
+                    Objects.toString(t.cronExpression), String.valueOf(t.intervalSeconds), String.valueOf(t.scheduledAt),
                     String.valueOf(t.nextRunAt), String.valueOf(t.paused), String.valueOf(t.autoDeleteOnComplete),
-                    String.valueOf(t.delivery), String.valueOf(t.payloadType), String.valueOf(t.modelProvider),
-                    String.valueOf(t.modelId), String.valueOf(t.enabledToolNames), String.valueOf(t.timezone),
-                    String.valueOf(t.originChannel), String.valueOf(t.updatedAt));
+                    Objects.toString(t.delivery), Objects.toString(t.payloadType), Objects.toString(t.modelProvider),
+                    Objects.toString(t.modelId), Objects.toString(t.enabledToolNames), Objects.toString(t.timezone),
+                    Objects.toString(t.originChannel), String.valueOf(t.updatedAt));
         });
     }
 

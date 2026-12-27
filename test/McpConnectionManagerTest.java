@@ -2667,7 +2667,7 @@ class McpConnectionManagerTest extends UnitTest {
             assertTrue(McpConnectionManager.startupConnectsSettled());
             assertEquals(McpServer.Status.CONNECTED, McpConnectionManager.status(on));
             assertEquals(Set.of(on), McpConnectionManager.connectedServerNames().stream()
-                    .filter(n -> n.startsWith(prefix)).collect(Collectors.toSet()));
+                    .filter(n -> n.startsWith(prefix)).collect(Collectors.toUnmodifiableSet()));
         });
     }
 

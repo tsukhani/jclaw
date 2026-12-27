@@ -100,7 +100,7 @@ class VideoGenerationJobServiceTest extends TransactionalUnitTest {
         VideoGenerationJob reloaded = VideoGenerationJob.findById(job.id);
         assertEquals(State.SUCCEEDED, reloaded.state);
         assertNotNull(reloaded.completedAt);
-        assertEquals(Integer.valueOf(100), reloaded.percent, "a finished job reads 100%");
+        assertEquals(100, reloaded.percent, "a finished job reads 100%");
     }
 
     @Test
@@ -147,7 +147,7 @@ class VideoGenerationJobServiceTest extends TransactionalUnitTest {
 
         VideoGenerationJob reloaded = VideoGenerationJob.findById(job.id);
         assertEquals(State.RUNNING, reloaded.state);
-        assertEquals(Integer.valueOf(42), reloaded.percent);
+        assertEquals(42, reloaded.percent);
     }
 
     @Test

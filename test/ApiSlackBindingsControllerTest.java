@@ -300,7 +300,7 @@ class ApiSlackBindingsControllerTest extends FunctionalTest {
     private static Map<Long, Long> agentIdByBindingId() {
         return Tx.run(() -> {
             List<SlackBinding> bindings = SlackBinding.findAll();
-            return bindings.stream().collect(Collectors.toMap(b -> b.id, b -> b.agent.id));
+            return bindings.stream().collect(Collectors.toUnmodifiableMap(b -> b.id, b -> b.agent.id));
         });
     }
 

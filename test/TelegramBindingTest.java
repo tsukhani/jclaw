@@ -134,7 +134,7 @@ class TelegramBindingTest extends UnitTest {
         assertNotNull(found);
         assertEquals("all", found.replyToMode);
         assertEquals("silent", found.errorReplyPolicy);
-        assertEquals(Long.valueOf(12_345L), found.notifierCooldownMs);
+        assertEquals(12_345L, found.notifierCooldownMs);
     }
 
     @Test
@@ -168,7 +168,7 @@ class TelegramBindingTest extends UnitTest {
         var ov = TelegramBinding.overridesForToken("tok-snapshot");
         assertEquals("first", ov.replyToMode());
         assertEquals("reply", ov.errorReplyPolicy());
-        assertEquals(Long.valueOf(90_000L), ov.cooldownMs());
+        assertEquals(90_000L, ov.cooldownMs());
     }
 
     @Test

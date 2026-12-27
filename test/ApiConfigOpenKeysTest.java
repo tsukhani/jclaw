@@ -443,7 +443,7 @@ class ApiConfigOpenKeysTest extends FunctionalTest {
                 var failure = assertThrows(RuntimeException.class, () -> patch("{\"%s\":null,\"%s\":\"%s\",\"%s\":\"plain/m1:cloud\"}"
                         .formatted(MULTIPLIER + "unmatched", FIND_PROVIDER, provider, FIND_MODEL)));
                 assertTrue(Stream.iterate((Throwable) failure, Objects::nonNull, Throwable::getCause)
-                        .anyMatch(cause -> String.valueOf(cause.getMessage()).contains("CONFIG_UNWRITABLE_IN_TEST")), failure::toString);
+                        .anyMatch(cause -> Objects.toString(cause.getMessage()).contains("CONFIG_UNWRITABLE_IN_TEST")), failure::toString);
             }));
         } finally {
             ConfigService.failWritesForTest(null);

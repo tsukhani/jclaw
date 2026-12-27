@@ -35,7 +35,7 @@ class FactorySetupTest extends UnitTest {
         FactoryProcess.setRunnerForTest((List<String> command, File dir, Duration timeout) -> {
             var joined = String.join(" ", command);
             return replies.entrySet().stream().filter(e -> joined.startsWith(e.getKey())).findFirst()
-                    .map(Map.Entry::getValue).orElse(new FactoryProcess.ExecResult(0, "", false));
+                    .map(Map.Entry::getValue).orElseGet(() -> new FactoryProcess.ExecResult(0, "", false));
         });
     }
 

@@ -212,7 +212,7 @@ class MemoryEvalTest extends UnitTest {
                 List.of(1L), List.of(2L), List.of(99L, 3L), List.of(98L)));
 
         var byShape = report.byShape().stream()
-                .collect(Collectors.toMap(
+                .collect(Collectors.toUnmodifiableMap(
                         MemoryEvalScorer.ShapeReport::shape, r -> r));
         assertEquals(3, byShape.size());
         assertEquals(1.0, byShape.get(MemoryEvalCase.SHAPE_SINGLE).recallAt1(), 1e-9);

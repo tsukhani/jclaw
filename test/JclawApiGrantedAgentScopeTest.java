@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -153,11 +154,11 @@ class JclawApiGrantedAgentScopeTest extends FunctionalTest {
         assertEquals(1, sent.size());
         var request = sent.getFirst();
         assertEquals(List.of(String.valueOf(own.agentId()), "web", String.valueOf(own.chatId()), "true"),
-                List.of(String.valueOf(request.header(RequestPrincipal.AGENT_ID_HEADER)),
-                        String.valueOf(request.header(RequestPrincipal.CALLER_ORIGIN_HEADER)),
-                        String.valueOf(request.header(RequestPrincipal.CALLER_CONVERSATION_HEADER)),
-                        String.valueOf(request.header(RequestPrincipal.CALLER_OWNER_READS_ALONE_HEADER))));
-        assertEquals("Bearer", String.valueOf(request.header("Authorization")).split(" ")[0]);
+                List.of(Objects.toString(request.header(RequestPrincipal.AGENT_ID_HEADER)),
+                        Objects.toString(request.header(RequestPrincipal.CALLER_ORIGIN_HEADER)),
+                        Objects.toString(request.header(RequestPrincipal.CALLER_CONVERSATION_HEADER)),
+                        Objects.toString(request.header(RequestPrincipal.CALLER_OWNER_READS_ALONE_HEADER))));
+        assertEquals("Bearer", Objects.toString(request.header("Authorization")).split(" ")[0]);
     }
 
     @Test

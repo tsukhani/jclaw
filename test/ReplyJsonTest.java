@@ -17,14 +17,14 @@ class ReplyJsonTest extends UnitTest {
     /** The object is found leniently, strictly, and by the object-shaped reader. */
     private static void findsObject(String expected, String reply) {
         assertEquals(Optional.of(json(expected)), ReplyJson.lenient(reply), "lenient: " + reply);
-        assertEquals(Optional.of(json(expected)), ReplyJson.lenientObject(reply).map(o -> (JsonElement) o),
+        assertEquals(Optional.of(json(expected)), ReplyJson.lenientObject(reply).map(JsonElement.class::cast),
                 "lenientObject: " + reply);
         assertEquals(json(expected), ReplyJson.strictObject(reply).orElseThrow().value(), "strict: " + reply);
     }
 
     private static void findsArray(String expected, String reply) {
         assertEquals(Optional.of(json(expected)), ReplyJson.lenient(reply), "lenient: " + reply);
-        assertEquals(Optional.of(json(expected)), ReplyJson.lenientArray(reply).map(a -> (JsonElement) a),
+        assertEquals(Optional.of(json(expected)), ReplyJson.lenientArray(reply).map(JsonElement.class::cast),
                 "lenientArray: " + reply);
     }
 

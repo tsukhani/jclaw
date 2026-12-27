@@ -832,7 +832,7 @@ class TelegramInboundParserTest extends UnitTest {
         assertEquals("42", cb.fromId());
         assertEquals("-100", cb.chatId(), "chat id comes from the origin message");
         assertEquals("supergroup", cb.chatType());
-        assertEquals(Integer.valueOf(77), cb.messageId());
+        assertEquals(77, cb.messageId());
         assertEquals("model:pick:3", cb.data());
     }
 
@@ -850,7 +850,7 @@ class TelegramInboundParserTest extends UnitTest {
                 """);
         var cb = TelegramInboundParser.parseCallback(u);
         assertNotNull(cb);
-        assertEquals(Integer.valueOf(88), cb.messageId(),
+        assertEquals(88, cb.messageId(),
                 "the message id survives even for an inaccessible origin");
         assertNull(cb.chatId(), "an inaccessible origin exposes no chat id");
         assertNull(cb.chatType(), "an inaccessible origin exposes no chat type");

@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The Content-Security-Policy an MCP Apps view page is served under, where the wheel relay goes in its HTML, and the
@@ -232,7 +233,7 @@ class McpAppPageTest extends UnitTest {
         }
         for (var other : Arrays.asList("text/html", "text/plain;profile=mcp-app", "text/html;profile=mcp-apps",
                 "text/html;profile", "text/html;charset=mcp-app", "text/html;profile=\"mcp-app", "", null)) {
-            assertFalse(McpResources.isAppPage(other), String.valueOf(other));
+            assertFalse(McpResources.isAppPage(other), Objects.toString(other));
         }
     }
 

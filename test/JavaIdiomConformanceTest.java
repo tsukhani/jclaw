@@ -128,7 +128,7 @@ class JavaIdiomConformanceTest extends UnitTest {
         var found = Stream.of(new Loop("a.java", 3, "A.m", "index", "x"), new Loop("a.java", 5, "A.m", "index", "x"),
                 new Loop("b.java", 7, "B.renamed", "fold", "y"), new Loop("c.java", 9, "C.n", "match", "z"),
                 new Loop("moved/d.java", 2, "D.k", "collect", "w"), new Loop("e.java", 4, "E.p", "collect", "v"))
-                .collect(Collectors.groupingBy(Loop::key, TreeMap::new, Collectors.toList()));
+                .collect(Collectors.groupingBy(Loop::key, TreeMap::new, Collectors.toUnmodifiableList()));
         var stored = new TreeMap<>(Map.of("a.java | A.m | index", 1, "b.java | B.m | fold", 1,
                 "c.java | C.other | collect", 1, "d.java | D.k | collect", 1, "e.java | E.p | collect", 3,
                 "f.java | F.q | index", 1));
@@ -225,14 +225,16 @@ class JavaIdiomConformanceTest extends UnitTest {
                 "34 collect Probe.forEach: a stream's filter(…).map(…).toList(), or"
                         + " collect(Collectors.toCollection(ArrayList::new)) when a caller adds to the list; addAll it"
                         + " where the collection already holds elements",
-                "36 collect Probe.forEach: a stream's collect(Collectors.toMap(…)), passing a merge function to keep"
-                        + " put's last value and LinkedHashMap::new where the order matters, or collect(LinkedHashMap::new,"
+                "36 collect Probe.forEach: a stream's collect(Collectors.toUnmodifiableMap(…)), passing a merge function"
+                        + " to keep put's last value, or toMap(…) with that and HashMap::new when a caller adds to the map,"
+                        + " LinkedHashMap::new where the order matters, or collect(LinkedHashMap::new,"
                         + " (map, e) -> map.put(…), Map::putAll) where a value may be null; putAll it where the map already"
                         + " holds entries",
                 "38 collect Probe.forEach: a stream's collect(Collectors.groupingBy(…)), passing LinkedHashMap::new and"
                         + " a downstream collector where the map's order or its value collections matter",
-                "40 collect Probe.forEach: a stream's flatMap(…).collect(Collectors.toSet()), or"
-                        + " Collectors.toCollection(LinkedHashSet::new) or TreeSet::new where the order matters; addAll it"
+                "40 collect Probe.forEach: a stream's flatMap(…).collect(Collectors.toUnmodifiableSet()), or"
+                        + " Collectors.toCollection(HashSet::new) when a caller adds to the set, LinkedHashSet::new or"
+                        + " TreeSet::new where the order matters; addAll it"
                         + " where the collection already holds elements",
                 "42 fold Probe.forEach: a stream's filter(…).count()",
                 "44 fold Probe.forEach: a stream's mapToLong(…).sum()",
@@ -317,7 +319,7 @@ class JavaIdiomConformanceTest extends UnitTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return scan(sources).stream().collect(Collectors.groupingBy(Loop::key, TreeMap::new, Collectors.toList()));
+        return scan(sources).stream().collect(Collectors.groupingBy(Loop::key, TreeMap::new, Collectors.toUnmodifiableList()));
     }
 
     // Every file is parsed, not only those holding a loop: which methods declare a checked exception is read from all.
@@ -606,7 +608,8 @@ class JavaIdiomConformanceTest extends UnitTest {
     private static final Set<String> SETS = Set.of("Set", "HashSet", "LinkedHashSet", "TreeSet", "SortedSet",
             "NavigableSet", "SequencedSet", "EnumSet");
     private static final Set<String> COLLECTIONS = Stream.concat(SETS.stream(),
-            Stream.of("Collection", "SequencedCollection", "List", "ArrayList", "LinkedList")).collect(Collectors.toSet());
+            Stream.of("Collection", "SequencedCollection", "List", "ArrayList", "LinkedList"))
+            .collect(Collectors.toUnmodifiableSet());
     private static final Set<String> MAPS = Set.of("Map", "HashMap", "LinkedHashMap", "TreeMap", "SortedMap",
             "NavigableMap", "SequencedMap", "EnumMap");
     // Not a Collection, so no stream() to call; a queue is often a work list the loop refills.
@@ -687,15 +690,16 @@ class JavaIdiomConformanceTest extends UnitTest {
                 && methodName(grouped).equals("computeIfAbsent") && grouped.getArguments().size() == 2
                 && grouped.getMethodSelect() instanceof MemberSelectTree groupedSelect
                 && groupedSelect.getExpression() instanceof IdentifierTree map
-                && MAPS.contains(String.valueOf(scope.localType(map.getName().toString())))) {
+                && MAPS.contains(Objects.toString(scope.localType(map.getName().toString())))) {
             return new Collect(List.of(call, grouped), "a stream's " + filter + "collect(Collectors.groupingBy(…)), passing"
                     + " LinkedHashMap::new and a downstream collector where the map's order or its value collections matter");
         }
         // Only a plain local: a field or parameter is state the loop changes for others.
         if (!(select.getExpression() instanceof IdentifierTree receiver)) return null;
-        var type = String.valueOf(scope.localType(receiver.getName().toString()));
-        var gather = (SETS.contains(type) ? ".collect(Collectors.toSet()), or Collectors.toCollection(LinkedHashSet::new)"
-                + " or TreeSet::new where the order matters" : ".toList(), or collect(Collectors.toCollection(ArrayList::new))"
+        var type = Objects.toString(scope.localType(receiver.getName().toString()));
+        var gather = (SETS.contains(type) ? ".collect(Collectors.toUnmodifiableSet()), or Collectors.toCollection(HashSet::new)"
+                + " when a caller adds to the set, LinkedHashSet::new or TreeSet::new where the order matters"
+                : ".toList(), or collect(Collectors.toCollection(ArrayList::new))"
                 + " when a caller adds to the list") + "; addAll it where the collection already holds elements";
         if (COLLECTIONS.contains(type) && method.equals("add") && arguments == 1) {
             return new Collect(List.of(call), "a stream's " + filter + "map(…)" + gather);
@@ -704,9 +708,10 @@ class JavaIdiomConformanceTest extends UnitTest {
             return new Collect(List.of(call), "a stream's " + filter + "flatMap(…)" + gather);
         }
         if (MAPS.contains(type) && method.equals("put") && arguments == 2) {
-            return new Collect(List.of(call), "a stream's " + filter + "collect(Collectors.toMap(…)), passing a merge"
-                    + " function to keep put's last value and LinkedHashMap::new where the order matters, or"
-                    + " collect(LinkedHashMap::new, (map, e) -> map.put(…), Map::putAll) where a value may be null;"
+            return new Collect(List.of(call), "a stream's " + filter + "collect(Collectors.toUnmodifiableMap(…)), passing"
+                    + " a merge function to keep put's last value, or toMap(…) with that and HashMap::new when a caller adds"
+                    + " to the map, LinkedHashMap::new where the order matters, or collect(LinkedHashMap::new,"
+                    + " (map, e) -> map.put(…), Map::putAll) where a value may be null;"
                     + " putAll it where the map already holds entries");
         }
         return null;
@@ -729,7 +734,7 @@ class JavaIdiomConformanceTest extends UnitTest {
     private static String foldIdiom(ExpressionTree expression, String type, boolean tested) {
         var filter = tested ? "filter(…)." : "";
         if (expression instanceof UnaryTree) {
-            return Set.of("int", "long").contains(String.valueOf(type)) ? "a stream's " + filter + "count()" : null;
+            return Set.of("int", "long").contains(Objects.toString(type)) ? "a stream's " + filter + "count()" : null;
         }
         return switch (String.valueOf(type)) {
             case "int" -> "a stream's " + filter + "mapToInt(…).sum()";
@@ -954,7 +959,7 @@ class JavaIdiomConformanceTest extends UnitTest {
                     && lambda.getBody() instanceof BlockTree block && !returnsValue(block);
         }
         return parent instanceof VariableTree variable
-                && PLAIN_FUNCTIONAL_TYPES.contains(String.valueOf(simpleTypeName(variable.getType())));
+                && PLAIN_FUNCTIONAL_TYPES.contains(Objects.toString(simpleTypeName(variable.getType())));
     }
 
     private static boolean returnsValue(BlockTree block) {
@@ -975,9 +980,9 @@ class JavaIdiomConformanceTest extends UnitTest {
 
     private static List<String> exceptionNames(Tree type) {
         if (type instanceof UnionTypeTree union) {
-            return union.getTypeAlternatives().stream().map(t -> String.valueOf(simpleTypeName(t))).toList();
+            return union.getTypeAlternatives().stream().map(t -> Objects.toString(simpleTypeName(t))).toList();
         }
-        return List.of(String.valueOf(simpleTypeName(type)));
+        return List.of(Objects.toString(simpleTypeName(type)));
     }
 
     /** Scans the code a loop body runs itself: a lambda or a nested class runs in a context of its own. */
@@ -1047,7 +1052,7 @@ class JavaIdiomConformanceTest extends UnitTest {
         }
 
         boolean mayThrow(NewClassTree created) {
-            var name = String.valueOf(simpleTypeName(created.getIdentifier()));
+            var name = Objects.toString(simpleTypeName(created.getIdentifier()));
             if (throwingConstructors.contains(name)) return true;
             return !(created.getClassBody() != null || classes.contains(name) || CONSTRUCTED_PLAIN.contains(name)
                     || name.endsWith("Exception") || name.endsWith("Error"));
@@ -1072,7 +1077,7 @@ class JavaIdiomConformanceTest extends UnitTest {
                 @Override
                 public Void visitVariable(VariableTree variable, Void unused) {
                     var name = variable.getName().toString();
-                    var type = String.valueOf(declaredType(variable));
+                    var type = Objects.toString(declaredType(variable));
                     types.computeIfAbsent(name, _ -> new HashSet<>()).add(type);
                     var parent = getCurrentPath().getParentPath().getLeaf();
                     if (parent instanceof BlockTree || parent instanceof CaseTree) {
@@ -1092,7 +1097,7 @@ class JavaIdiomConformanceTest extends UnitTest {
                     .flatMap(type -> type.getMembers().stream()).filter(VariableTree.class::isInstance)
                     .map(VariableTree.class::cast)
                     .collect(Collectors.groupingBy(field -> field.getName().toString(),
-                            Collectors.mapping(field -> String.valueOf(declaredType(field)), Collectors.toSet())));
+                            Collectors.mapping(field -> Objects.toString(declaredType(field)), Collectors.toUnmodifiableSet())));
             return new Scope(declaredIn(member.getLeaf()), reassigned, types, localTypes, fieldTypes);
         }
 

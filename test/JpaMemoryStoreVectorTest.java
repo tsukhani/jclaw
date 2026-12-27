@@ -408,7 +408,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
 
         var hits = searched.search(agent, query, FILL, null, MemoryScope.of(other));
         return List.of(hits.stream().map(MemoryStore.MemoryEntry::text)
-                .collect(Collectors.toSet()), visible);
+                .collect(Collectors.toUnmodifiableSet()), visible);
     }
 
     @Test
@@ -490,7 +490,7 @@ class JpaMemoryStoreVectorTest extends TransactionalUnitTest {
                     () -> ToolContext.withConversation(group.id, () -> new MemoryTool().execute(
                             "{\"action\":\"recall\",\"query\":\"%s\",\"limit\":%d}".formatted(query, FILL), main)));
             var recalled = reply.lines().filter(l -> l.startsWith("- [fact] ")).map(l -> l.substring(9))
-                    .collect(Collectors.toSet());
+                    .collect(Collectors.toUnmodifiableSet());
             return List.of(recalled, visible);
         } finally {
             MemoryStoreFactory.reset();

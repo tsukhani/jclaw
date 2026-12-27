@@ -35,7 +35,7 @@ class JsonBodyReaderTest extends UnitTest {
             RenderJson r = assertThrows(RenderJson.class,
                     () -> JsonBodyReader.requiredOr400(obj("{\"name\":{}}"), "name"));
             assertNotNull(r.getJson());
-            assertEquals(Integer.valueOf(400), response.status);
+            assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
         }
@@ -48,7 +48,7 @@ class JsonBodyReaderTest extends UnitTest {
         try {
             assertThrows(RenderJson.class,
                     () -> JsonBodyReader.requiredOr400(obj("{\"name\":[1,2]}"), "name"));
-            assertEquals(Integer.valueOf(400), response.status);
+            assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
         }
@@ -61,7 +61,7 @@ class JsonBodyReaderTest extends UnitTest {
         try {
             assertThrows(RenderJson.class,
                     () -> JsonBodyReader.requiredOr400(obj("{\"other\":\"x\"}"), "name"));
-            assertEquals(Integer.valueOf(400), response.status);
+            assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
         }
@@ -74,7 +74,7 @@ class JsonBodyReaderTest extends UnitTest {
         try {
             assertThrows(RenderJson.class,
                     () -> JsonBodyReader.requiredOr400(obj("{\"name\":null}"), "name"));
-            assertEquals(Integer.valueOf(400), response.status);
+            assertEquals(400, response.status);
         } finally {
             Http.Response.current.remove();
         }

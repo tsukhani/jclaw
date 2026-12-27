@@ -93,7 +93,7 @@ class AnthropicDiscoveryStrategyTest extends UnitTest {
         assertEquals(List.of("limit=1000", "limit=1000&after_id=claude-haiku-test"), queries);
         assertEquals(List.of(AnthropicProvider.API_VERSION, AnthropicProvider.API_VERSION), versions);
         var models = ((DiscoveryResult.Ok) result).models().stream()
-                .collect(Collectors.toMap(m -> (String) m.get("id"), m -> m));
+                .collect(Collectors.toUnmodifiableMap(m -> (String) m.get("id"), m -> m));
         assertEquals(3, models.size());
 
         var opus = models.get("claude-opus-test");

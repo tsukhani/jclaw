@@ -102,7 +102,7 @@ class OntologySchemaTest extends UnitTest {
     void theSeedDeclaresExactlyTheFamiliesOfTheSealedInterface() {
         var permits = Arrays.stream(OntologyRecord.class.getPermittedSubclasses())
                 .map(Class::getSimpleName)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toUnmodifiableSet());
         var schema = OntologySchema.seed();
         assertEquals(Set.of("Term", "Mapping", "Relation", "Constraint", "Evidence"), permits);
         assertEquals(permits, schema.families().keySet());

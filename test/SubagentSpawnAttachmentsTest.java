@@ -1127,7 +1127,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
     private static Map<String, List<String>> filesByTask() {
         List<Long> children = Tx.run(() -> JPA.em().createQuery(
                 "SELECT r.childConversation.id FROM SubagentRun r", Long.class).getResultList());
-        return children.stream().collect(Collectors.toMap(
+        return children.stream().collect(Collectors.toUnmodifiableMap(
                 id -> Tx.run(() -> ((Message) Message.findById(firstUserMessage(id))).content),
                 SubagentSpawnAttachmentsTest::namesOf));
     }

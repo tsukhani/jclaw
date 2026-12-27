@@ -16,6 +16,7 @@ import tools.SubagentSpawnTool;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -101,6 +102,6 @@ class AcpChannelGateTest extends TransactionalUnitTest {
         thread.join(30_000);
         assertFalse(thread.isAlive(), "acp spawn must complete within 30s");
         if (errorRef.get() != null) return "failed: " + errorRef.get().getMessage();
-        return String.valueOf(resultRef.get());
+        return Objects.toString(resultRef.get());
     }
 }

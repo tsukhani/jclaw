@@ -313,7 +313,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         assertNotNull(persisted);
         assertEquals("all", persisted.replyToMode);
         assertEquals("silent", persisted.errorReplyPolicy);
-        assertEquals(Long.valueOf(12345L), persisted.notifierCooldownMs);
+        assertEquals(12345L, persisted.notifierCooldownMs);
     }
 
     @Test
@@ -346,7 +346,7 @@ class ApiTelegramBindingsControllerTest extends FunctionalTest {
         var afterSet = Tx.run(() -> TelegramBinding.findById(bindingId));
         assertEquals("first", ((TelegramBinding) afterSet).replyToMode);
         assertEquals("silent", ((TelegramBinding) afterSet).errorReplyPolicy);
-        assertEquals(Long.valueOf(5000L), ((TelegramBinding) afterSet).notifierCooldownMs);
+        assertEquals(5000L, ((TelegramBinding) afterSet).notifierCooldownMs);
 
         // Null clears the overrides back to config fallback.
         var clear = PUT("/api/channels/telegram/bindings/" + bindingId,

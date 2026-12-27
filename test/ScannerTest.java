@@ -124,7 +124,7 @@ class ScannerTest extends UnitTest {
 
         var keys = ScannerRegistry.defaultConfig().stream()
                 .map(ScannerRegistry.ConfigDefault::key)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toUnmodifiableSet());
         assertTrue(keys.contains("scanner.malwarebazaar.authKey"));
         assertTrue(keys.contains("scanner.metadefender.apiKey"));
         assertTrue(keys.contains("scanner.virustotal.apiKey"));

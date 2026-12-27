@@ -481,7 +481,7 @@ class AgentRunnerCoreTest extends TransactionalUnitTest {
 
         runOnVirtualThread(agent, convo, "Hi");
 
-        assertEquals(Integer.valueOf(4096), captured.get(),
+        assertEquals(4096, captured.get(),
                 "Small prompt should pass configured max_tokens through unchanged");
     }
 

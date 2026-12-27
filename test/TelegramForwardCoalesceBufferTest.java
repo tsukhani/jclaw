@@ -77,9 +77,9 @@ class TelegramForwardCoalesceBufferTest extends UnitTest {
         assertEquals("forwarded one\n\nforwarded two", merged.text(),
                 "merged text joins the forwarded bodies (blank-line separated) in arrival order");
         // First-piece metadata preserved verbatim.
-        assertEquals(Integer.valueOf(100), merged.messageId(),
+        assertEquals(100, merged.messageId(),
                 "merged inbound keeps the FIRST forward's messageId");
-        assertEquals(Integer.valueOf(7), merged.messageThreadId(),
+        assertEquals(7, merged.messageThreadId(),
                 "merged inbound keeps the FIRST forward's messageThreadId");
         assertTrue(merged.botMentioned(),
                 "merged inbound keeps the FIRST forward's botMentioned flag");

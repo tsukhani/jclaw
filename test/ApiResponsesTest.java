@@ -60,7 +60,7 @@ class ApiResponsesTest extends UnitTest {
             assertEquals("error", b.get("type"));
             assertEquals("not_found", b.get("code"));
             assertEquals("no such thing", b.get("message"));
-            assertEquals(Integer.valueOf(404), response.status);
+            assertEquals(404, response.status);
         } finally {
             Http.Response.current.remove();
         }
@@ -119,7 +119,7 @@ class ApiResponsesTest extends UnitTest {
             assertEquals("error", b.get("type"));
             assertEquals("internal_error", b.get("code"));
             assertEquals("kaboom", b.get("message"));
-            assertEquals(Integer.valueOf(500), response.status);
+            assertEquals(500, response.status);
         } finally {
             Http.Response.current.remove();
         }

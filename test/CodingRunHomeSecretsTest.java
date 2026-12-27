@@ -104,7 +104,7 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
     /** Every path in {@link #base} with what each file holds, to show that a refused run changed nothing. */
     private Map<Path, String> allFiles() throws IOException {
         try (var files = Files.walk(base)) {
-            return files.collect(Collectors.toMap(p -> p, p -> {
+            return files.collect(Collectors.toUnmodifiableMap(p -> p, p -> {
                 try {
                     return Files.isRegularFile(p) ? Files.readString(p) : "";
                 } catch (IOException e) {
@@ -329,7 +329,7 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
                 outcomes.put(folder, "REFUSED");
             }
         }
-        assertEquals(folders.stream().collect(Collectors.toMap(f -> f, _ -> "REFUSED")), outcomes);
+        assertEquals(folders.stream().collect(Collectors.toUnmodifiableMap(f -> f, _ -> "REFUSED")), outcomes);
         assertEquals(before, allFiles());
     }
 

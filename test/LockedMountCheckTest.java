@@ -879,7 +879,7 @@ class LockedMountCheckTest extends UnitTest {
         var kept = Files.createDirectories(root.resolve("kept"));
         var pinned = Files.createDirectories(root.resolve("ws/pinned"));
         var functions = Stream.of("exit", "shift", "exec", "eval", "set", "printf", "echo", "test", "[", "command", "read",
-                "local", "true", "false", "cd").collect(Collectors.toMap(name -> "BASH_FUNC_" + name + "%%",
+                "local", "true", "false", "cd").collect(Collectors.toUnmodifiableMap(name -> "BASH_FUNC_" + name + "%%",
                 name -> "() { /usr/bin/echo ran " + name + "; }"));
         var asBash = List.of("--ro-bind", s(bash), s(Path.of("/usr/bin/sh").toRealPath()));
         var asked = with(mounts("--ro-bind", kept, pinned), asBash);

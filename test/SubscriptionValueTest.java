@@ -139,7 +139,7 @@ class SubscriptionValueTest extends UnitTest {
     @Test
     void eachModelCarriesItsTokensItsCostByKindAndTheShareThatRanOffPeak() {
         var week = window(compute(plan("2026-03-17"), TURNS, null, NOW), "7d");
-        var byModel = week.models().stream().collect(Collectors.toMap(
+        var byModel = week.models().stream().collect(Collectors.toUnmodifiableMap(
                 SubscriptionValue.ModelValue::modelId, m -> m));
         assertEquals(List.of("clef", "deepseek-v4.1-flash", "minimax-m3.5"), byModel.keySet().stream().sorted().toList());
 

@@ -243,7 +243,7 @@ class PrinterReadAtStopTest extends UnitTest {
 
         assertEquals(Set.of("options", "defaultStatus"), controller.getMethodCallsFromSelf().stream()
                 .filter(call -> call.getTargetOwner().isEquivalentTo(JvmShutdown.class) && call.getName().equals("untilStop"))
-                .map(call -> call.getOrigin().getName()).collect(Collectors.toSet()));
+                .map(call -> call.getOrigin().getName()).collect(Collectors.toUnmodifiableSet()));
     }
 
     private Set<String> page(String question, ServerSocket printer, long limitMs) throws Exception {

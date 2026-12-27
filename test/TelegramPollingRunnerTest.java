@@ -499,7 +499,7 @@ class TelegramPollingRunnerTest extends FunctionalTest {
         assertNotNull(delta, "a message_reaction update must parse into a delta");
         assertEquals("100", delta.chatId());
         assertEquals("private", delta.chatType());
-        assertEquals(Integer.valueOf(42), delta.messageId());
+        assertEquals(42, delta.messageId());
         assertEquals("@ada", delta.reactor());
         assertEquals(List.of("👍"), delta.added());
         assertTrue(delta.removed().isEmpty());

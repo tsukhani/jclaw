@@ -179,7 +179,7 @@ class RoutedTurnHandoverTest extends UnitTest {
     }
 
     private final Map<Who, Queue<Responder>> scripts = Arrays.stream(Who.values())
-            .collect(Collectors.toMap(who -> who, _ -> new ConcurrentLinkedQueue<>()));
+            .collect(Collectors.toUnmodifiableMap(who -> who, _ -> new ConcurrentLinkedQueue<>()));
     private final List<String> calls = new CopyOnWriteArrayList<>();
     private final Map<Who, List<JsonObject>> bodies = new ConcurrentHashMap<>();
     private HttpServer server;

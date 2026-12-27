@@ -13,6 +13,7 @@ import services.discovery.LlamaCppDiscoveryStrategy;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -242,7 +243,7 @@ class LlamaCppDiscoveryTest extends UnitTest {
     /** A router describes itself on a plain {@code /props}, and loads the named model unless {@code autoload=false}. */
     private static MockResponse routerProps(RouterLog log, RecordedRequest request, Routed... models) {
         var name = request.getUrl().queryParameter("model");
-        log.props().add(String.valueOf(name));
+        log.props().add(Objects.toString(name));
         if (name == null) return json(200, "{\"role\":\"router\",\"models_autoload\":true,\"model_alias\":\"llama-server\"}");
         var model = Arrays.stream(models).filter(m -> m.id().equals(name)).findFirst();
         if (model.isEmpty()) return json(400, "{\"error\":{\"code\":400,\"message\":\"model '%s' not found\"}}".formatted(name));
@@ -257,7 +258,8 @@ class LlamaCppDiscoveryTest extends UnitTest {
 
     /** Each discovered model's {@code thinkingLevels}, {@code "none"} for a model stored without any. */
     private static Map<Object, Object> levelsById(List<Map<String, Object>> models) {
-        return models.stream().collect(Collectors.toMap(m -> m.get("id"), m -> m.getOrDefault("thinkingLevels", "none")));
+        return models.stream()
+                .collect(Collectors.toUnmodifiableMap(m -> m.get("id"), m -> m.getOrDefault("thinkingLevels", "none")));
     }
 
     @Test

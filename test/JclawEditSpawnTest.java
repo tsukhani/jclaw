@@ -62,6 +62,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -541,7 +542,7 @@ class JclawEditSpawnTest extends UnitTest {
         var request = awaitRequest(chat.conversationId());
         for (var action : new String[] {"accept", "APPROVE", "", null}) {
             assertEquals(new JclawEditApprovals.Outcome.Refused("Field 'action' must be approve or decline"),
-                    answer(request.id(), action), String.valueOf(action));
+                    answer(request.id(), action), Objects.toString(action));
         }
         assertEquals(List.of(request), JclawEditApprovals.pendingFor(chat.conversationId()));
         assertEquals(List.of(pendingRecord(chat, request)), records(chat.conversationId()));

@@ -31,6 +31,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -538,7 +539,7 @@ class SkillPromotionServiceCoverageTest extends TransactionalUnitTest {
                 "{\"ledger_password\": \"correcthorsebatterystaple\", \"ledger_email\": \"books@ledger-example.com\"}");
         var values = List.of("correcthorsebatterystaple", "books@ledger-example.com");
         BiPredicate<Captured, String> holds =
-                (e, text) -> e.message().contains(text) || String.valueOf(e.details()).contains(text);
+                (e, text) -> e.message().contains(text) || Objects.toString(e.details()).contains(text);
 
         var payload = new AtomicReference<String>();
         var logged = EventLogger.captureMatchingForTest(

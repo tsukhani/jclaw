@@ -244,7 +244,7 @@ class SequenceHarnessTest extends UnitTest {
                         ZONE);
                 assertEquals(chain.memories().size(), sets.size());
                 boolean asserts = !chain.tags().contains(GraphCases.GUEST_ABOUT_OWNER);
-                assertEquals(asserts, sets.getLast().stream().anyMatch(r -> r instanceof OntologyRecord.Relation),
+                assertEquals(asserts, sets.getLast().stream().anyMatch(OntologyRecord.Relation.class::isInstance),
                         () -> chain.id() + " " + variant + ": a relation is written exactly when the chain asserts one");
                 for (int i = 0; i < sets.size(); i++) {
                     var records = sets.get(i);
@@ -460,7 +460,7 @@ class SequenceHarnessTest extends UnitTest {
             var chain = set.chains().get(c);
             var sets = SequenceHarness.replay(SCHEMA, chain, c, runs.get(c), Variant.END_TO_END, off, 0.5, ZONE);
             for (var records : sets) {
-                assertTrue(records.stream().noneMatch(r -> r instanceof OntologyRecord.Relation),
+                assertTrue(records.stream().noneMatch(OntologyRecord.Relation.class::isInstance),
                         () -> chain.id() + ": " + records);
             }
         }

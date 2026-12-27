@@ -1454,7 +1454,8 @@ class LoosenedServerProgramsTest extends UnitTest {
             caches.put(words, lock.ownCaches());
         });
         assertEquals(expected, locked);
-        assertEquals(cases.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().ownCaches())),
+        assertEquals(cases.entrySet().stream()
+                        .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> e.getValue().ownCaches())),
                 caches, "the Main Agent's npx and uvx keep caches of their own beside one");
         assertEquals(List.of(missingFile(ahead.resolve("node")), present(root.resolve("tools/node")),
                 present(Path.of(server))), lockedHere(node), "a control: the program, its name ahead and its script");
@@ -1597,7 +1598,7 @@ class LoosenedServerProgramsTest extends UnitTest {
             unread.put(line.getKey(), LoosenedServerPrograms.unreadScripts(start, host()));
         }
         assertEquals(expected, locked);
-        assertEquals(cases.keySet().stream().collect(Collectors.toMap(line -> line, _ -> List.of(script))), unread);
+        assertEquals(cases.keySet().stream().collect(Collectors.toUnmodifiableMap(line -> line, _ -> List.of(script))), unread);
 
         var inner = executable(root.resolve("tools/inner"), "#!" + env + " -S " + link + " run\n");
         executable(script, "#!" + env + " inner\n");
@@ -1637,9 +1638,9 @@ class LoosenedServerProgramsTest extends UnitTest {
         var expected = new LinkedHashMap<Start, Set<LockedPath>>();
         var locked = new LinkedHashMap<Start, Set<LockedPath>>();
         cases.forEach((start, read) -> {
-            expected.put(start, read.stream().map(LoosenedServerProgramsTest::present).collect(Collectors.toSet()));
+            expected.put(start, read.stream().map(LoosenedServerProgramsTest::present).collect(Collectors.toUnmodifiableSet()));
             locked.put(start, LoosenedServerPrograms.lockFor(List.of(start), host()).locked().stream()
-                    .filter(l -> l.path().startsWith(app) && l.shape() == Shape.PRESENT).collect(Collectors.toSet()));
+                    .filter(l -> l.path().startsWith(app) && l.shape() == Shape.PRESENT).collect(Collectors.toUnmodifiableSet()));
         });
         assertEquals(expected, locked);
     }
@@ -2661,8 +2662,8 @@ class LoosenedServerProgramsTest extends UnitTest {
                 + " its real path does not find the environment's packages.";
         var refused = linkRefusal(python + " leads to " + real) + copy;
 
-        assertEquals(List.of(refused, refused), List.of(String.valueOf(refusal(byPath, Map.of())),
-                String.valueOf(refusal(byEnv, Map.of()))));
+        assertEquals(List.of(refused, refused), List.of(Objects.toString(refusal(byPath, Map.of())),
+                Objects.toString(refusal(byEnv, Map.of()))));
         assertNull(refusal(byTool, Map.of()), "a program in its bin");
         var config = Files.createSymbolicLink(root.resolve("current.json"), Files.writeString(root.resolve("a.json"), ""));
         assertEquals(linkRefusal(config + " leads to " + root.resolve("a.json")), refusal(new Start(tool.toString(),

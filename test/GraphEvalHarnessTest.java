@@ -58,6 +58,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -200,7 +201,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
                     choice = ids.stream().filter(id -> {
                         var e = c.entityAt(id);
                         return e != null && id.equals(e.mention());
-                    }).findFirst().orElse(ids.stream().filter(id -> c.entityAt(id) != null).findFirst()
+                    }).findFirst().orElseGet(() -> ids.stream().filter(id -> c.entityAt(id) != null).findFirst()
                             .orElse(ExtractionPipeline.NEITHER));
                 } else if (key.startsWith("m")) {
                     var e = c.entityAt(spans.getFirst());
@@ -447,7 +448,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
         var cases = committed();
         var model = run(cases, gold(cases)).models().getFirst();
         for (var run : model.runs()) {
-            assertFalse(String.valueOf(run.walk().failure()).contains("trap upper bound"), run.walk().failure());
+            assertFalse(Objects.toString(run.walk().failure()).contains("trap upper bound"), run.walk().failure());
             var first = run.walk().steps().getFirst();
             // 76 ended, 102 denied and 62 unasserted labels (JCLAW-1376): zero violations now bound below 0.05.
             assertEquals(240, first.trapGold());
@@ -1151,7 +1152,7 @@ class GraphEvalHarnessTest extends TransactionalUnitTest {
 
     private static Sequencer.Evaluation recallOnly(List<GateBounds.MemoryCounts> labeled) {
         var none = List.<GateBounds.MemoryCounts>of();
-        var classes = Sequencer.V2_CLASSES.stream().collect(Collectors.toMap(Function.identity(), _ -> none));
+        var classes = Sequencer.V2_CLASSES.stream().collect(Collectors.toUnmodifiableMap(Function.identity(), _ -> none));
         return new Sequencer.Evaluation(Map.of("uses", new Sequencer.GateCounts(none, labeled)), classes, none, none);
     }
 

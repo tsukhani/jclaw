@@ -106,7 +106,7 @@ class TaskCreatorSkillTest extends TransactionalUnitTest {
     void theSkillFolderHoldsOnlySkillMdAndItsReferences() throws IOException {
         try (var entries = Files.list(BUNDLED)) {
             assertEquals(Set.of("SKILL.md", "references"),
-                    entries.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+                    entries.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()));
         }
     }
 

@@ -1049,8 +1049,8 @@ class HarnessSandboxTest extends UnitTest {
         assertRunFolders(folders, first);
         assertRunFolders(folders, second);
         try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
-            assertEquals(Set.of(first, second), temp.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
-            assertEquals(Set.of(first, second), cache.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+            assertEquals(Set.of(first, second), temp.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()));
+            assertEquals(Set.of(first, second), cache.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()));
         }
     }
 
@@ -1121,7 +1121,7 @@ class HarnessSandboxTest extends UnitTest {
         for (var shared : List.of(folders.temp(), folders.cache(), folders.user())) {
             try (var entries = Files.list(shared)) {
                 assertEquals(Set.of(liveJvm, leftFile),
-                        entries.map(p -> p.getFileName().toString()).collect(Collectors.toSet()), shared.toString());
+                        entries.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()), shared.toString());
             }
         }
         assertEquals("perf", Files.readString(folders.temp().resolve(liveJvm).resolve("hsperfdata_operator/4242")));
@@ -1168,9 +1168,9 @@ class HarnessSandboxTest extends UnitTest {
 
         try (var temp = Files.list(folders.temp()); var cache = Files.list(folders.cache())) {
             assertEquals(Set.of(atCutoff, perfDataNewer, oldWithFile, "jclaw-0123abcd"),
-                    temp.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+                    temp.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()));
             assertEquals(Set.of(atCutoff, perfDataNewer, oldWithFile, newLinksOnly),
-                    cache.map(p -> p.getFileName().toString()).collect(Collectors.toSet()));
+                    cache.map(p -> p.getFileName().toString()).collect(Collectors.toUnmodifiableSet()));
         }
     }
 

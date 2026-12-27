@@ -1355,7 +1355,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void theTelegramMenuDescribesStopAndQueueAsTheyWorkNow() {
-        var described = TelegramCommandsRegistrationJob.toBotCommands().stream().collect(Collectors.toMap(
+        var described = TelegramCommandsRegistrationJob.toBotCommands().stream().collect(Collectors.toUnmodifiableMap(
                 BotCommand::getCommand,
                 BotCommand::getDescription));
         assertEquals("Stop the current reply", described.get("stop"));
@@ -2173,9 +2173,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
             assertTrue(Commands.HELP_TEXT.contains(cmd.literal),
                     "HELP_TEXT must document " + cmd.literal);
         }
-        var known = Arrays.stream(Commands.Command.values()).map(c -> c.literal).collect(Collectors.toSet());
+        var known = Arrays.stream(Commands.Command.values()).map(c -> c.literal).collect(Collectors.toUnmodifiableSet());
         var mentioned = Pattern.compile("/[a-z]+").matcher(Commands.HELP_TEXT).results()
-                .map(MatchResult::group).collect(Collectors.toSet());
+                .map(MatchResult::group).collect(Collectors.toUnmodifiableSet());
         assertEquals(known, mentioned, "HELP_TEXT must not document a command the enum dropped");
     }
 

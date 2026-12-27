@@ -34,6 +34,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -607,7 +608,7 @@ class RenewedSecretCaptureTest extends FunctionalTest {
                 other.join(30_000);
                 assertFalse(other.isAlive(), "the second sign-in never ended");
                 assertNull(failure.get());
-                for (var answer : List.of(Map.entry(a, answeredA), Map.entry(b, String.valueOf(answeredB.get())))) {
+                for (var answer : List.of(Map.entry(a, answeredA), Map.entry(b, Objects.toString(answeredB.get())))) {
                     var standIn = answer.getKey().environment().get(NAME);
                     if (!answer.getValue().equals("201 {\"session\":\"" + standIn + "\"}")) {
                         wrong.add(round + ": a sign-in got " + answer.getValue() + ", not its stand-in " + standIn);

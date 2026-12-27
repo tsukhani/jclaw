@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ObjIntConsumer;
@@ -172,8 +173,8 @@ class SearchIndexRebuildApiTest extends FunctionalTest {
         var during = new ArrayList<String>();
         start(10, (scope, _) -> {
             if (scope == Scope.CONVERSATION_MESSAGE) {
-                during.add(String.valueOf(noteOn("/api/tasks?q=wholetoken")));
-                during.add(String.valueOf(noteOn("/api/conversations?q=wholetoken")));
+                during.add(Objects.toString(noteOn("/api/tasks?q=wholetoken")));
+                during.add(Objects.toString(noteOn("/api/conversations?q=wholetoken")));
             }
         });
 

@@ -8,6 +8,7 @@ import play.test.FunctionalTest;
 import services.ConfigService;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * What the config routes show of a saved secret (JF-294), driven over HTTP: the save's own answer, the single
@@ -91,7 +92,7 @@ class ConfigSecretMaskReadTest extends FunctionalTest {
 
         assertEquals(List.of("403", "That is the saved value's mask, not a new value. Enter the whole new value, or leave "
                         + SECRET_KEY + " unchanged."),
-                List.of(String.valueOf(refused.status), String.valueOf(message(refused))));
+                List.of(String.valueOf(refused.status), Objects.toString(message(refused))));
         assertEquals("abc", ConfigService.entry(SECRET_KEY).value());
     }
 }

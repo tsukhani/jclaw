@@ -121,7 +121,7 @@ class CompressionTotalsPropertyTest extends FunctionalTest {
         var retrievals = window.stream().filter(m -> m.kind == Kind.CCR_RETRIEVAL).filter(ofAgent).toList();
 
         var hitResults = retrievals.stream().filter(m -> Boolean.TRUE.equals(m.ccrHit) && m.resultHash != null)
-                .map(m -> m.resultHash).collect(Collectors.toSet());
+                .map(m -> m.resultHash).collect(Collectors.toUnmodifiableSet());
         var pairsByTool = new TreeMap<String, TreeSet<String>>();
         for (var m : compressions) {
             if (m.toolName != null && m.resultHash != null) {

@@ -29,7 +29,7 @@ class NginxExampleConformanceTest extends UnitTest {
         var play = "http://127.0.0.1:" + groups(PORT, read("conf/application.conf")).getFirst();
 
         assertEquals(Map.of("/", List.of(play), "/api/", List.of(play + "/api/")), locations().entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> groups(PROXY_PASS, e.getValue()))));
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> groups(PROXY_PASS, e.getValue()))));
         assertEquals(2, groups(PROXY_PASS, example()).size(),
                 "the example proxies from somewhere other than the locations checked above");
     }
@@ -63,7 +63,7 @@ class NginxExampleConformanceTest extends UnitTest {
     /** Each location's body by its prefix, with the modifier in front of it if it has one, up to its first closing brace. */
     private static Map<String, String> locations() throws IOException {
         return LOCATION.matcher(example()).results()
-                .collect(Collectors.toMap(m -> m.group(1), m -> m.group(2)));
+                .collect(Collectors.toUnmodifiableMap(m -> m.group(1), m -> m.group(2)));
     }
 
     /** The example without its comments, whose text may hold a brace. */
