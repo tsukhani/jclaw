@@ -240,11 +240,8 @@ class SynthesisRetryTimeoutTest extends UnitTest {
             server.createContext("/chat/completions", exchange -> {
                 try {
                     var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                    int call;
-                    synchronized (bodies) {
-                        call = bodies.size();
-                        bodies.add(body);
-                    }
+                    bodies.add(body);
+                    int call = Integer.parseInt(exchange.getRequestHeaders().getFirst(ReadTimeoutFixture.ATTEMPT_HEADER));
                     replies.get(Math.min(call, replies.size() - 1)).respond(exchange);
                 } catch (Exception _) {
                     exchange.close();

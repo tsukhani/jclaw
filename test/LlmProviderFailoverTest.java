@@ -12,6 +12,8 @@ import llm.OpenAiProvider;
 import llm.ReportedWindows;
 import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
+import mockwebserver3.QueueDispatcher;
+import mockwebserver3.RecordedRequest;
 import mockwebserver3.SocketEffect;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -863,8 +865,16 @@ class LlmProviderFailoverTest extends UnitTest {
         return wire.answering("Too late.").headersDelay(10, TimeUnit.SECONDS).build();
     }
 
+    /** A server giving a request the reply at its {@link ReadTimeoutFixture#ATTEMPT_HEADER}, or else the next one. */
     private static MockWebServer started(MockResponse... replies) throws Exception {
         var server = new MockWebServer();
+        server.setDispatcher(new QueueDispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                var attempt = request.getHeaders().get(ReadTimeoutFixture.ATTEMPT_HEADER);
+                return attempt == null ? super.dispatch(request) : replies[Integer.parseInt(attempt)];
+            }
+        });
         server.start();
         for (var reply : replies) server.enqueue(reply);
         return server;
