@@ -101,6 +101,8 @@ tasks.withType<JavaCompile>().configureEach {
         // JCLAW-1156: an @MustBeClosed AutoCloseable whose result escapes without a
         // try-with-resources (or a @MustBeClosed caller that returns it on) fails the build.
         check("MustBeClosed", CheckSeverity.ERROR)
+        // JF-1633: the same for what java.nio.file.Files opens, a folder listing or a file's lines: Sonar removed S2095.
+        check("StreamResourceLeak", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
         javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
         errorProneSupportChecks.forEach { check(it, CheckSeverity.ERROR) }
@@ -111,6 +113,8 @@ tasks.withType<JavaCompile>().configureEach {
         // absent too, as it is not JClaw code. Widening to another package is a
         // name here plus a @NullMarked package-info per (sub)package it contains.
         option("NullAway:AnnotatedPackages", "utils,llm,agents,tools,services,controllers,channels,jobs,slash,mcp,memory")
+        // JF-1633: an Optional read with no look at whether it holds a value, which Sonar's S3655 reported until 26.11.
+        option("NullAway:CheckOptionalEmptiness", "true")
     }
 }
 
@@ -126,6 +130,7 @@ tasks.named<JavaCompile>("compileTestJava") {
         disableAllWarnings.set(true)
         check("NullAway", CheckSeverity.OFF)
         check("MustBeClosed", CheckSeverity.ERROR)
+        check("StreamResourceLeak", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
         javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
         errorProneSupportChecks.forEach { check(it, CheckSeverity.ERROR) }

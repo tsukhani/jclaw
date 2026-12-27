@@ -5,6 +5,7 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.core.domain.Source;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
@@ -16,10 +17,17 @@ import controllers.AgentAccess;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import play.Play;
+import play.libs.XML;
+import play.libs.XPath;
 import play.test.UnitTest;
 import utils.SsrfGuard;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -328,6 +336,44 @@ class CapabilityRulesTest extends UnitTest {
                 .because("outbound HTTP is OkHttp-only in app/ (JCLAW-185..188); the JDK HttpClient was "
                         + "removed, so take a client from utils.HttpFactories instead");
         rule.check(APP_CLASSES);
+    }
+
+    private static final ArchRule NO_XML_PARSER_OR_OBJECT_STREAM = noClasses()
+            .should().dependOnClassesThat(JavaClass.Predicates
+                    .resideInAnyPackage("javax.xml..", "org.w3c.dom.ls..", "org.w3c.dom.bootstrap..", "org.xml.sax.helpers..")
+                    .or(JavaClass.Predicates.belongToAnyOf(ObjectInputStream.class, ObjectOutputStream.class,
+                            XML.class, XPath.class)))
+            .because("a JDK XML parser reads local files and calls addresses its input names unless told not to, a Java "
+                    + "object stream runs code its input picks, and no check reports either since Sonar removed its rules "
+                    + "(JF-1633): read a document through utils.DocumentText, and store data as JSON");
+
+    @Test
+    void noXmlParserXmlSignatureOrJavaSerializationInApp() {
+        NO_XML_PARSER_OR_OBJECT_STREAM.check(APP_CLASSES);
+    }
+
+    @Test
+    void aClassWithItsOwnXmlParserOrObjectStreamFailsThatRule() {
+        var details = NO_XML_PARSER_OR_OBJECT_STREAM.evaluate(new ClassFileImporter()
+                .importClasses(ParsesXml.class, ReadsObjects.class)).getFailureReport().getDetails();
+        assertTrue(details.stream().anyMatch(d -> d.contains("ParsesXml") && d.contains("DocumentBuilderFactory")),
+                details.toString());
+        assertTrue(details.stream().anyMatch(d -> d.contains("ReadsObjects") && d.contains("ObjectInputStream")),
+                details.toString());
+    }
+
+    private static final class ParsesXml {
+        static Object parser() {
+            return DocumentBuilderFactory.newInstance();
+        }
+    }
+
+    private static final class ReadsObjects {
+        static Object read(InputStream in) throws IOException, ClassNotFoundException {
+            try (var objects = new ObjectInputStream(in)) {
+                return objects.readObject();
+            }
+        }
     }
 
     // ===== Capability: reach the database =====

@@ -339,6 +339,7 @@ public final class CodingRunFolders {
 
     /** {@code folder} opened by its name in {@code above}, or by its path where that is null, as {@link #held} gives it. */
     @MustBeClosed
+    @SuppressWarnings("StreamResourceLeak") // reachedByNoLink returns it open for the caller to close, or closes it.
     private static @Nullable SecureDirectoryStream<Path> opened(Path folder, @Nullable SecureDirectoryStream<Path> above)
             throws IOException {
         var entry = above == null ? entry(folder) : entry(above, folder.getFileName());
@@ -376,6 +377,7 @@ public final class CodingRunFolders {
      * Opened with a {@code /.} at its end, which fails at once on a FIFO, whose own open waits for a writer.
      */
     @MustBeClosed
+    @SuppressWarnings("StreamResourceLeak") // Returned open for the caller to close, or closed here.
     private static @Nullable SecureDirectoryStream<Path> openedAbove(Path entry) throws IOException {
         var stream = Files.newDirectoryStream(entry.resolveSibling("."));
         if (stream instanceof SecureDirectoryStream<Path> secure) return secure;

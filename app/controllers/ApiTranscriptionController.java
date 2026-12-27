@@ -109,14 +109,15 @@ public class ApiTranscriptionController extends Controller {
      *  download for the model with the given id. Returns 202-style
      *  {@code {"status":"downloading"}} immediately on success, 400 on
      *  unknown id. */
-    // S3655: error(400) halts via a Result Sonar can't see, so it thinks model.get() is reachable when empty — same Play-1.x gap as S2259.
-    @SuppressWarnings({"java:S2259", "java:S3655"})
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DownloadStartedResponse.class)))
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "triggers an ASR model download -- disk/network resource action")
     public static void download(String id) {
         var model = AsrModel.byId(id);
-        if (model.isEmpty()) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown whisper model id: " + id);
+        if (model.isEmpty()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown whisper model id: " + id);
+            throw ApiResponses.unreachable();
+        }
         // Single-flight per model id; concurrent calls from the polling UI
         // attach to the same in-flight prefetch, no harm done (JCLAW-650:
         // downloads the HOST engine's weights via the sidecar).

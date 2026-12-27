@@ -78,6 +78,10 @@ class NullnessGateConformanceTest extends UnitTest {
                         + "check(\"NullAway\", CheckSeverity.ERROR) in the shared Error Prone block");
         assertFalse(mainBlock.contains("check(\"NullAway\", CheckSeverity.OFF)"),
                 "NullAway is OFF for compileTestJava only: move check(\"NullAway\", CheckSeverity.OFF) into that block");
+        assertTrue(mainBlock.contains("option(\"NullAway:CheckOptionalEmptiness\", \"true\")"),
+                "an Optional read without a look at whether it holds a value no longer fails the compile, and no other "
+                        + "check reports it: restore option(\"NullAway:CheckOptionalEmptiness\", \"true\") in the shared "
+                        + "Error Prone block");
         for (var off : SILENT_SWITCH_OFFS) {
             assertFalse(script.contains(off), off + " would leave every token above intact while the checker checks "
                     + "nothing: remove it from build.gradle.kts");

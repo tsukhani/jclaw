@@ -243,15 +243,15 @@ public class ApiTtsController extends Controller {
 
     /** POST /api/tts/models/{id}/download — provision a JVM-native model's
      *  weights in the background; sidecar models auto-provision on first use. */
-    // S2259/S3655: ApiResponses.error(400) halts via a Play Result the analyzer
-    // can't see across the framework boundary, so model.get() past the guard is safe.
-    @SuppressWarnings({"java:S2259", "java:S3655"})
     @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DownloadStartedResponse.class)))
     @AgentAccess(value = OPERATOR_ONLY,
             reason = "triggers a TTS model download -- disk/network resource action")
     public static void download(String id) {
         var model = TtsModel.byId(id);
-        if (model.isEmpty()) ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown TTS model id: " + id);
+        if (model.isEmpty()) {
+            ApiResponses.error(400, ApiResponses.INVALID_REQUEST, "Unknown TTS model id: " + id);
+            throw ApiResponses.unreachable();
+        }
         if (model.get().engine() != TtsEngine.JVM) {
             renderJSON(gson.toJson(new DownloadStartedResponse("managed", id)));
             return;

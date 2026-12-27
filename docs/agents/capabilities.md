@@ -224,6 +224,11 @@ tool arguments, since those are the only ones an operator does not control.
 Application-internal file access — config, caches, sidecar working directories — is not
 this capability and is not gated.
 
+No class in `app/` may use a JDK XML parser, an XML signature or a Java object stream, or the framework's `XML` and
+`XPath` helpers: `noXmlParserXmlSignatureOrJavaSerializationInApp` in the same class, with none to list (JF-1633). XML
+from outside goes through Tika (`utils.DocumentText`) or, for a sitemap, crawler-commons, and `HostileXmlTest` checks
+that neither reads a file, calls an address or expands an entity without end.
+
 The agent-principal capability is the one rule that reads `conf/routes`. ArchUnit imports
 bytecode and cannot see the routes file, so `everyRoutedApiActionDeclaresAnAgentAccessLevel`
 parses it the way `WebhookControllerTest.webhookRoutes` does and checks the action each route

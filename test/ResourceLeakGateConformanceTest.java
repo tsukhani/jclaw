@@ -28,6 +28,7 @@ import java.util.stream.Stream;
 class ResourceLeakGateConformanceTest extends UnitTest {
 
     private static final String MUST_BE_CLOSED_AT_ERROR = "check(\"MustBeClosed\", CheckSeverity.ERROR)";
+    private static final String STREAM_LEAK_AT_ERROR = "check(\"StreamResourceLeak\", CheckSeverity.ERROR)";
     private static final String TEST_COMPILE_BLOCK = "tasks.named<JavaCompile>(\"compileTestJava\")";
 
     /** A release inside a teardown hook or a finally block — one that runs whether or not the body finished. */
@@ -68,8 +69,13 @@ class ResourceLeakGateConformanceTest extends UnitTest {
         assertTrue(script.indexOf(MUST_BE_CLOSED_AT_ERROR, testBlock) >= 0,
                 "test/ enforcement is what reaches LuceneTestIndex's lease; app/-only cannot. Restore "
                         + MUST_BE_CLOSED_AT_ERROR + " in the compileTestJava block");
+        assertTrue(script.substring(0, testBlock).contains(STREAM_LEAK_AT_ERROR)
+                        && script.indexOf(STREAM_LEAK_AT_ERROR, testBlock) >= 0,
+                "a folder listing or file stream left open fails neither compile otherwise. Restore "
+                        + STREAM_LEAK_AT_ERROR + " in both Error Prone blocks");
         // Any of these leaves every token above intact while the checker checks nothing.
-        for (var off : List.of("enabled.set(false)", "excludedPaths", "disable(\"MustBeClosed\")")) {
+        for (var off : List.of("enabled.set(false)", "excludedPaths", "disable(\"MustBeClosed\")",
+                "disable(\"StreamResourceLeak\")")) {
             assertFalse(script.contains(off), off + " would switch the leak gate off silently: remove it from "
                     + "build.gradle.kts");
         }

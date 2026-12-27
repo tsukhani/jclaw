@@ -71,6 +71,10 @@ exclusions — so a new package cannot land silently unchecked.
 an array it goes after the element type (`float @Nullable [] vector` annotates the array;
 `@Nullable float[]` annotates the elements and leaves the array non-null).
 
+**Optional.** The `NullAway:CheckOptionalEmptiness` option fails an `Optional.get()` with no `isPresent()` or
+`isEmpty()` before it (JF-1633, in place of Sonar's removed S3655). It does not read `OptionalInt` and its siblings.
+After a refusal that always throws but is typed to return, add `throw ApiResponses.unreachable();`, as for a null.
+
 **Result carriers.** The commonest false positive is a record that means "either a value or an
 error" — NullAway cannot see that a null `error()` implies a non-null payload. The convention
 here is an accessor that asserts the invariant and names it in one line, rather than a

@@ -27,6 +27,16 @@ resource on that path is the `Response`, which belongs to whoever executes the c
 to completion rather than returning a live stream handle, so neither returns anything a caller
 could leak.
 
+**What `Files` opens.** `StreamResourceLeak` fails both compiles too, on a `Files.list`, `walk`, `find`, `lines` or
+`newDirectoryStream` outside a try-with-resources, the part of Sonar's removed S2095 a check exists for (JF-1633).
+Nothing reports an unclosed reader, input stream, statement or executor. Three sites are suppressed, as they return
+the folder open for the caller to close: `ToolImages.openAbove`, and `CodingRunFolders.opened` and `openedAbove`.
+
+**Locks.** `LockReleaseConformanceTest` fails a `lock()` or `lockInterruptibly()` in `app/` whose next statement is not a
+`try` with an unconditional `unlock()` of the same lock in its `finally`. A method that releases one another way, such
+as one that returns it locked, is listed there with how, and a new entry needs the operator's yes. No check reads a
+`tryLock()` (JF-1633).
+
 **The Lucene test window.** `LuceneTestIndex` opens a JVM-global index for a test; an open
 with no matching `release()` does not fail — it leaves the index open for every later test in the
 JVM, where a turn's memory recall leaves the LIKE path the test-mode JVM starts on, and the

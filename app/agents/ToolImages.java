@@ -628,6 +628,7 @@ public final class ToolImages {
 
     /** The folder {@code workspace} is in. */
     @MustBeClosed
+    @SuppressWarnings("StreamResourceLeak") // Returned open for the caller to close, or closed here.
     private static SecureDirectoryStream<Path> openAbove(Path workspace) throws IOException {
         var root = workspace.getParent();
         if (root == null) throw new IOException("the workspace " + workspace + " has no folder above it");
