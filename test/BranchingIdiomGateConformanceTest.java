@@ -39,9 +39,8 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
             "UnnecessaryTypeArgument", "JdkObsolete", "Varifier");
 
     private static final List<String> SUPPORT_CHECKS = List.of(
-            "IdentityConversion", "CollectorMutability", "OptionalOrElseGet", "IsInstanceLambdaUsage",
-            "ClassCastLambdaUsage", "PrimitiveComparison", "RedundantStringConversion", "ExplicitArgumentEnumeration",
-            "DirectReturn");
+            "CollectorMutability", "OptionalOrElseGet", "IsInstanceLambdaUsage", "ClassCastLambdaUsage",
+            "PrimitiveComparison", "RedundantStringConversion", "ExplicitArgumentEnumeration", "DirectReturn");
 
     /** Turns off every check not named in the block, Error Prone's error-level ones included. */
     private static final String ALL_CHECKS_OFF = "disableAllChecks.set(true)";

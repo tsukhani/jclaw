@@ -53,11 +53,9 @@ val javaIdiomSweepChecks = listOf(
     "Varifier",
 )
 
-// JF-1432: the checks spike JF-1331 chose from Error Prone Support, errors in both compiles. IdentityConversion also
-// reports a String.valueOf that turns a null text into "null", and its own fix lets the null through: Objects.toString
-// says the same and passes.
+// JF-1432: the checks spike JF-1331 chose from Error Prone Support, errors in both compiles, without IdentityConversion:
+// 47 of its 48 hits in app/ were a String.valueOf that makes a null text read "null", where its fix lets the null through.
 val errorProneSupportChecks = listOf(
-    "IdentityConversion",
     "CollectorMutability",
     "OptionalOrElseGet",
     "IsInstanceLambdaUsage",
