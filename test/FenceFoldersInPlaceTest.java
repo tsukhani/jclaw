@@ -432,6 +432,30 @@ class FenceFoldersInPlaceTest extends UnitTest {
         assertEquals("moved\nexit 0", unfenced(moves), "with no fence the same command moves it");
     }
 
+    /**
+     * The start itself, read and not run: were {@code /tmp} left out, a run would move the host's. The secrets proxy's
+     * trust folder lies in {@code /tmp} as well and would take the view, so the start is one before any grant made it.
+     */
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void aFencedStartKeepsTmpInPlaceWhereJclawRunsAsRoot() throws Exception {
+        assumeWorkingSandbox();
+        var running = Class.forName("services.secrets.SecretsCa").getDeclaredField("instance");
+        running.setAccessible(true);
+        var made = running.get(null);
+        running.set(null, null);
+        try {
+            var tmux = "/tmp/tmux-" + UID;
+            var view = List.of("--ro-bind", "/", tmux, "--tmpfs", tmux + "/tmp", "--tmpfs", tmux);
+            for (var fence : Fence.values()) {
+                var argv = start(fence, "true").argv();
+                assertEquals(UID == 0, Collections.indexOfSubList(argv, view) >= 0, fence + ": " + argv);
+            }
+        } finally {
+            running.set(null, made);
+        }
+    }
+
     /** bwrap would make it to mount a view in it. */
     @Test
     @EnabledOnOs(OS.LINUX)

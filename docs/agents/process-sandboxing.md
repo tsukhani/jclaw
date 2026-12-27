@@ -597,7 +597,7 @@ each of three rounds, on a start of 3.6 to 8.6 ms:
 | A hard link between the two | made | EXDEV |
 
 The mounts keep the folder in place and leave moves and links alone on bubblewrap 0.4.0 (Rocky Linux 8) and 0.12.0
-(Debian 12) too. The cost is that no command behind a fence can move the folder the operator keeps JClaw in, nor one above
+(Debian 13) too. The cost is that no command behind a fence can move the folder the operator keeps JClaw in, nor one above
 it. The operator still can, while such a command runs too. Comparing each folder's device and inode with those JClaw
 started with was turned down: it does nothing about a command still running, and refuses every command after a move the
 operator made until JClaw restarts.
