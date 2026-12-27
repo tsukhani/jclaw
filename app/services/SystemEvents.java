@@ -271,9 +271,7 @@ public final class SystemEvents {
         var file = file();
         if (!Files.exists(file)) return List.of();
         var root = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-        var events = new ArrayList<SystemEvent>();
-        for (var element : root.getAsJsonArray("events")) events.add(fromJson(element.getAsJsonObject()));
-        return List.copyOf(events);
+        return root.getAsJsonArray("events").asList().stream().map(e -> fromJson(e.getAsJsonObject())).toList();
     }
 
     /** Through a temporary file, so a reader never sees half of one. */

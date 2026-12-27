@@ -449,15 +449,11 @@ public final class ParallelToolExecutor {
     private static void runReadsAtOnce(DispatchContext ctx, ToolRegistry.ToolResult[] results, List<Integer> reads) {
         var turnTrace = LatencyTrace.current();
         var subagentRun = SubagentRegistry.currentRun();
-        var tasks = new ArrayList<Runnable>(reads.size());
-        for (int idx : reads) {
-            tasks.add(() -> {
-                try (var _ = LatencyTrace.bind(turnTrace)) {
-                    SubagentRegistry.runAs(subagentRun, () -> runInGroup(ctx, results, idx));
-                }
-            });
-        }
-        VirtualThreads.runAll("agent-tool-read", tasks);
+        VirtualThreads.runAll("agent-tool-read", reads.stream().<Runnable>map(idx -> () -> {
+            try (var _ = LatencyTrace.bind(turnTrace)) {
+                SubagentRegistry.runAs(subagentRun, () -> runInGroup(ctx, results, idx));
+            }
+        }).toList());
     }
 
     /**

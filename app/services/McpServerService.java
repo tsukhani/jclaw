@@ -655,9 +655,7 @@ public final class McpServerService {
 
     private static List<String> optionalStringList(JsonObject obj, String key) {
         if (!obj.has(key) || !obj.get(key).isJsonArray()) return List.of();
-        var list = new ArrayList<String>();
-        for (JsonElement el : obj.getAsJsonArray(key)) list.add(el.getAsString());
-        return List.copyOf(list);
+        return obj.getAsJsonArray(key).asList().stream().map(JsonElement::getAsString).toList();
     }
 
     private static Map<String, String> optionalStringMap(JsonObject obj, String key) {

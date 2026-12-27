@@ -295,12 +295,8 @@ public class ApiChatController extends Controller {
         if (body == null || !body.has(KEY_ATTACHMENTS) || body.get(KEY_ATTACHMENTS).isJsonNull()) {
             return List.of();
         }
-        var arr = body.getAsJsonArray(KEY_ATTACHMENTS);
-        var out = new ArrayList<AttachmentService.Input>(arr.size());
-        for (var el : arr) {
-            out.add(parseAttachment(el.getAsJsonObject()));
-        }
-        return out;
+        return body.getAsJsonArray(KEY_ATTACHMENTS).asList().stream()
+                .map(el -> parseAttachment(el.getAsJsonObject())).toList();
     }
 
     @SuppressWarnings("java:S2259")

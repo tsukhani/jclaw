@@ -156,10 +156,8 @@ public class ApiSkillSecretsController extends Controller {
                     held != null && held.filledBySignIn(), d.renewed(), CaptureView.of(d.suggested()),
                     d.unreadableSuggestion(), d.jar()));
         }
-        var settings = new ArrayList<SettingView>();
-        for (var listing : SkillSettings.list(owner, name)) {
-            settings.add(new SettingView(listing.name(), listing.value(), listing.setAt().toString()));
-        }
+        var settings = SkillSettings.list(owner, name).stream()
+                .map(s -> new SettingView(s.name(), s.value(), s.setAt().toString())).toList();
         var expectedSettings = SkillSecrets.declaredSettings(dir).stream()
                 .map(d -> new ExpectedSettingView(d.name(), d.description(), d.example(), d.optional(),
                         provided.to(name, d.name()), provided.holder(d.name())))

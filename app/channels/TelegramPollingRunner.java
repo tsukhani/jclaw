@@ -193,13 +193,9 @@ public final class TelegramPollingRunner {
         // deleteWebhook round trip. The SDK checks and records a token without a lock between, which is
         // safe because no two bindings share one: bot_token_lookup is unique and the binding API checks
         // the lookup under every key.
-        var toStart = new ArrayList<Runnable>();
         var now = AppClock.now();
-        for (var target : desired) {
-            if (!ACTIVE.containsKey(target.id)) {
-                toStart.add(() -> registerInternal(target, now));
-            }
-        }
+        var toStart = desired.stream().filter(target -> !ACTIVE.containsKey(target.id))
+                .<Runnable>map(target -> () -> registerInternal(target, now)).toList();
         VirtualThreads.runAll("telegram-register", toStart);
 
         // No app.start() here — and there must not be one. JCLAW-431:

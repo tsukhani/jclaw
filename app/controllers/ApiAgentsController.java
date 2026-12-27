@@ -40,7 +40,6 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,6 +47,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static controllers.AgentAccess.Level.OPEN;
 import static controllers.AgentAccess.Level.OPERATOR_ONLY;
@@ -362,11 +362,8 @@ public class ApiAgentsController extends Controller {
 
         // Per-skill contributions: only surface skills that are currently
         // enabled for this agent (enabled-by-default when no config row).
-        var configs = AgentSkillConfig.findByAgent(agent);
-        var disabledSkills = new HashSet<String>();
-        for (var c : configs) {
-            if (!c.enabled) disabledSkills.add(c.skillName);
-        }
+        var disabledSkills = AgentSkillConfig.findByAgent(agent).stream()
+                .filter(c -> !c.enabled).map(c -> c.skillName).collect(Collectors.toUnmodifiableSet());
         var bySkill = new TreeMap<String, List<String>>();
         for (var row : AgentSkillAllowedTool.findShellGrantsByAgent(agent)) {
             if (disabledSkills.contains(row.skillName)) continue;

@@ -79,13 +79,9 @@ public final class InterruptedRequests {
         return Tx.run(() -> {
             List<InterruptedRequest> rows = InterruptedRequest.find(
                     "conversation.id = ?1 ORDER BY interruptedAt DESC, id DESC", conversationId).fetch();
-            var views = new ArrayList<View>();
-            for (var row : rows) {
-                views.add(new View(row.id, row.text, attachmentsOf(row).stream()
-                        .map(a -> a.originalFilename() != null ? a.originalFilename() : a.kind()).toList(),
-                        row.interruptedFor, row.interruptedAt.toString(), row.markerMessageId));
-            }
-            return views;
+            return rows.stream().map(row -> new View(row.id, row.text, attachmentsOf(row).stream()
+                    .map(a -> a.originalFilename() != null ? a.originalFilename() : a.kind()).toList(),
+                    row.interruptedFor, row.interruptedAt.toString(), row.markerMessageId)).toList();
         });
     }
 

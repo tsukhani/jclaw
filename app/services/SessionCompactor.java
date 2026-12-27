@@ -2006,8 +2006,7 @@ public final class SessionCompactor {
     private static List<ChatMessage> turnRequest(CompactionPlan plan, List<ChatMessage> turn,
                                                  @Nullable String additionalInstructions) {
         var prefix = turn.subList(0, plan.toSummarize().size() + 1 + leadingNotes(turn));
-        var request = new ArrayList<ChatMessage>(prefix.size() + 1);
-        for (var m : prefix) request.add(withoutMedia(m));
+        var request = prefix.stream().map(SessionCompactor::withoutMedia).collect(Collectors.toCollection(ArrayList::new));
         request.add(ChatMessage.user(instructions(additionalInstructions)));
         return request;
     }

@@ -333,16 +333,10 @@ public final class DirectLuceneMessageSearchRepository implements MessageSearchR
 
     private static List<TaskRunMessage> hydrateTaskRunMessagesInOrder(List<Long> ids) {
         // Bulk-fetch JPA rows, then re-order to match Lucene's relevance ranking.
-        var rows = Tx.run(() -> {
-            @SuppressWarnings("unchecked")
-            var raw = JPA.em()
-                    .createQuery("SELECT m FROM TaskRunMessage m WHERE m.id IN :ids")
-                    .setParameter("ids", ids)
-                    .getResultList();
-            var typed = new ArrayList<TaskRunMessage>(raw.size());
-            for (var r : raw) typed.add((TaskRunMessage) r);
-            return typed;
-        });
+        var rows = Tx.run(() -> JPA.em()
+                .createQuery("SELECT m FROM TaskRunMessage m WHERE m.id IN :ids", TaskRunMessage.class)
+                .setParameter("ids", ids)
+                .getResultList());
         var byId = HashMap.<Long, TaskRunMessage>newHashMap(rows.size());
         for (var row : rows) byId.put(row.id, row);
         var ordered = new ArrayList<TaskRunMessage>(ids.size());

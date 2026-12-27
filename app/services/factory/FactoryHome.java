@@ -234,7 +234,7 @@ public final class FactoryHome {
                 out.add(line);
             }
         }
-        for (var key : pending) out.add(key + "=" + updates.get(key));
+        out.addAll(pending.stream().map(key -> key + "=" + updates.get(key)).toList());
 
         var dir = parentOf(file);
         FileAttribute<?>[] ownerOnly = posix(dir)

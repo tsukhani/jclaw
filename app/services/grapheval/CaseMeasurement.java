@@ -166,12 +166,9 @@ public final class CaseMeasurement {
                                        int concurrency, Map<String, HeldOut.HeldCase> held) {
         var sample = new ArrayList<Case>();
         for (int i = 0; i < cases.size(); i += SPOT_CHECK_STRIDE) sample.add(cases.get(i));
-        var tasks = new ArrayList<Callable<CaseRun>>();
-        for (var c : sample) {
-            tasks.add(() -> ExtractionPipeline.run(schema, c.id(), c.text(),
-                    CandidateGenerator.generate(c.text(), knownNames, ownerName), m.name(), m.decider(),
-                    inputs(c, ownerName, pairFilter, held.get(c.id()))));
-        }
+        var tasks = sample.stream().<Callable<CaseRun>>map(c -> () -> ExtractionPipeline.run(schema, c.id(), c.text(),
+                CandidateGenerator.generate(c.text(), knownNames, ownerName), m.name(), m.decider(),
+                inputs(c, ownerName, pairFilter, held.get(c.id())))).toList();
         var byId = new HashMap<String, CaseRun>();
         first.forEach(r -> byId.put(r.caseId(), r));
         int decisions = 0;

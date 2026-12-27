@@ -45,6 +45,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
@@ -918,11 +919,9 @@ public final class H2Maintenance {
         var shortTables = tables.stream().filter(t -> !t.matches()).toList();
         if (!shortTables.isEmpty()) {
             sb.append("; ").append(shortTables.size()).append(" table").append(shortTables.size() == 1 ? "" : "s").append(" short: ");
-            var named = new ArrayList<String>();
-            for (var t : shortTables) {
-                named.add(t.name() + " " + t.restored() + " of " + (t.expected() != null ? t.expected() : t.staged()));
-            }
-            sb.append(String.join(", ", named));
+            sb.append(shortTables.stream()
+                    .map(t -> t.name() + " " + t.restored() + " of " + (t.expected() != null ? t.expected() : t.staged()))
+                    .collect(Collectors.joining(", ")));
         }
         if (reference.error() != null) {
             sb.append("; no reference counts (").append(reference.error()).append(")");

@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * WhatsApp-Web (Cobalt) connection runner (JCLAW-449). The direct analog of
@@ -126,8 +127,7 @@ public final class WhatsAppCobaltRunner {
     public static synchronized void reconcileUnless(BooleanSupplier stopping) {
         if (stopping.getAsBoolean()) return;
         var desired = Tx.run(() -> WhatsAppBinding.findAllEnabledByTransport(WhatsAppTransport.WHATSAPP_WEB));
-        var desiredIds = new HashSet<Long>();
-        for (var b : desired) desiredIds.add(b.id);
+        var desiredIds = desired.stream().map(b -> b.id).collect(Collectors.toUnmodifiableSet());
         // A given-up binding has no session for unregister to find.
         PAIRING_PROBLEMS.keySet().retainAll(desiredIds);
 

@@ -434,11 +434,9 @@ public class JpaMemoryStore implements MemoryStore {
             throws IOException {
         // The caller is outside a transaction by contract, because it just embedded.
         var passed = filter != null ? filter : Tx.run(() -> Memory.searchFilter(pk, scope));
-        var out = new ArrayList<Long>();
-        for (var hit : DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, passed)) {
-            if (2 * hit.score() - 1 >= minCosine) out.add(hit.id());
-        }
-        return activeOnly(agentId, out, scope);
+        var ids = DirectLuceneMessageSearchRepository.searchMemoryIdsByVector(agentId, embedding, limit, passed).stream()
+                .filter(hit -> 2 * hit.score() - 1 >= minCosine).map(ScoredId::id).toList();
+        return activeOnly(agentId, ids, scope);
     }
 
     /**

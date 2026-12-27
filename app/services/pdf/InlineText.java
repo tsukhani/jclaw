@@ -461,9 +461,7 @@ final class InlineText {
         var levelArray = new byte[levels.size()];
         IntStream.range(0, levelArray.length).forEach(k -> levelArray[k] = levels.get(k));
         Bidi.reorderVisually(levelArray, 0, ordered, 0, ordered.length);
-        var visual = new ArrayList<Piece>(ordered.length);
-        for (var o : ordered) visual.add((Piece) o);
-        return visual;
+        return Arrays.stream(ordered).map(Piece.class::cast).toList();
     }
 
     private void split(int start, int end, boolean reversed, List<Piece> out) {

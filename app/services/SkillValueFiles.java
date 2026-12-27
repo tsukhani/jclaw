@@ -453,11 +453,8 @@ final class SkillValueFiles {
         var keys = object.entrySet().stream().filter(e -> !e.getValue().isJsonNull()).toList();
         if (keys.isEmpty()) return List.of();
         if (keys.stream().noneMatch(e -> e.getValue().isJsonPrimitive())) return List.of(whole(path, text));
-        var out = new ArrayList<Value>();
-        for (var entry : keys) {
-            out.add(new Value(keyName(stem, entry.getKey()), entry.getKey(), valueOf(entry.getValue())));
-        }
-        return out;
+        return keys.stream()
+                .map(e -> new Value(keyName(stem, e.getKey()), e.getKey(), valueOf(e.getValue()))).toList();
     }
 
     private static String valueOf(JsonElement v) {

@@ -258,7 +258,6 @@ public final class PromptClassifier {
      */
     private static List<String> agenticSignals(String text, String lower, int priorToolCalls) {
         var leading = new LinkedHashSet<String>();
-        var mentioned = new LinkedHashSet<String>();
         for (var rawClause : CLAUSE_SPLIT.split(lower)) {
             var clause = stripLeadIn(rawClause.strip());
             if (clause.isEmpty()) continue;
@@ -270,9 +269,8 @@ public final class PromptClassifier {
                 leading.add(verb);
             }
         }
-        for (var verb : SYSTEM_ACTIONS) {
-            if (Pattern.compile("(?<![\\w-])" + verb + "(?![\\w-])").matcher(lower).find()) mentioned.add(verb);
-        }
+        var mentioned = SYSTEM_ACTIONS.stream()
+                .filter(verb -> Pattern.compile("(?<![\\w-])" + verb + "(?![\\w-])").matcher(lower).find()).toList();
         var listItems = LIST_ITEM.matcher(text).results().count();
         var toolHeavy = priorToolCalls >= AGENTIC_PRIOR_TOOL_CALLS;
         // A verb merely mentioned mid-sentence ("you may want to look at…") is not an instruction, so

@@ -1,6 +1,7 @@
 package controllers;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.swagger.v3.oas.annotations.Operation;
@@ -431,8 +432,7 @@ public class ApiSubagentRunsController extends Controller {
      * empty list, so {@link #deleteBulk()} reports 0 deleted without special-casing.
      */
     private static List<SubagentRun> targetsFromIds(JsonObject body) {
-        var ids = new ArrayList<Long>();
-        for (var elem : body.getAsJsonArray("ids")) ids.add(elem.getAsLong());
+        var ids = body.getAsJsonArray("ids").asList().stream().map(JsonElement::getAsLong).toList();
         if (ids.isEmpty()) return List.of();
         return JPA.em()
                 .createQuery("SELECT r FROM SubagentRun r WHERE r.id IN :ids", SubagentRun.class)

@@ -1,5 +1,6 @@
 package memory;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import llm.LlmTypes.ChatMessage;
 import llm.ProviderRegistry;
@@ -229,9 +230,7 @@ public final class CoreMemoryCapMigration {
         if (arr.size() != expected) {
             throw new JsonParseException("the reply answers for %d memories, not %d".formatted(arr.size(), expected));
         }
-        var out = new ArrayList<String>(arr.size());
-        for (var el : arr) out.add(el.getAsString());
-        return out;
+        return arr.asList().stream().map(JsonElement::getAsString).toList();
     }
 
     /**

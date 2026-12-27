@@ -326,10 +326,9 @@ public final class CookieJar {
                     removed.add(new Gone(o.get("name").getAsString(), o.get("domain").getAsString(),
                             o.get("hostOnly").getAsBoolean(), o.get("path").getAsString()));
                 }
-                var hosts = new ArrayList<String>();
-                for (var host : u.getAsJsonArray("hosts")) hosts.add(host.getAsString());
+                var hosts = u.getAsJsonArray("hosts").asList().stream().map(JsonElement::getAsString).toList();
                 update = new Update(u.get("id").getAsString(), Instant.ofEpochMilli(u.get("at").getAsLong()),
-                        List.copyOf(hosts), u.get("changed").getAsInt(), u.get("added").getAsInt(), List.copyOf(removed));
+                        hosts, u.get("changed").getAsInt(), u.get("added").getAsInt(), List.copyOf(removed));
             }
             var gone = new ArrayList<Expired>();
             for (var element : root.getAsJsonArray("expired")) {

@@ -8,11 +8,11 @@ import models.McpServer;
 import org.jspecify.annotations.Nullable;
 import services.TaskToolPolicy;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -156,14 +156,8 @@ public final class McpServerCatalog {
     }
 
     public static List<String> serversForAgent(Set<String> disabledForAgent) {
-        var out = new ArrayList<String>();
-        for (var tool : ToolRegistry.listTools()) {
-            if (tool.isServerLevel() && tool.group() != null
-                    && !disabledForAgent.contains(tool.name())
-                    && !out.contains(tool.group())) {
-                out.add(tool.group());
-            }
-        }
-        return out;
+        return ToolRegistry.listTools().stream()
+                .filter(tool -> tool.isServerLevel() && !disabledForAgent.contains(tool.name()))
+                .map(ToolRegistry.Tool::group).filter(Objects::nonNull).distinct().toList();
     }
 }

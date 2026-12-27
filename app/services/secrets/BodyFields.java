@@ -65,11 +65,7 @@ public final class BodyFields {
     public static @Nullable List<String> multipartValues(byte[] body, MediaType media, String name) {
         var parts = multipartParts(body, media);
         if (parts == null) return null;
-        var out = new ArrayList<String>();
-        for (var part : parts) {
-            if (part.getKey().equals(name)) out.add(part.getValue());
-        }
-        return out;
+        return parts.stream().filter(part -> part.getKey().equals(name)).map(Map.Entry::getValue).toList();
     }
 
     private static boolean delimiterAfterBareLf(String text, String delimiter) {

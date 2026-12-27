@@ -17,7 +17,6 @@ import utils.AppClock;
 import utils.GsonHolder;
 
 import java.lang.ScopedValue.CallableOp;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -665,9 +664,8 @@ public final class TaskExecutor {
     public static boolean deliveredViaMessageTool(Long runId) {
         // Element copy, not a cast: Play's find().fetch() hands back a raw List and
         // (List<TaskRunMessage>) on it fails at runtime.
-        var raw = TaskRunMessage.find("taskRun.id = ?1 ORDER BY turnIndex", runId).fetch();
-        List<TaskRunMessage> rows = new ArrayList<>(raw.size());
-        for (var r : raw) rows.add((TaskRunMessage) r);
+        var rows = TaskRunMessage.find("taskRun.id = ?1 ORDER BY turnIndex", runId).fetch().stream()
+                .map(TaskRunMessage.class::cast).toList();
 
         // Calls that would have delivered something. The tool name alone is not enough:
         // react/pin/unpin/delete name the same tool and push nothing (JCLAW-1017).

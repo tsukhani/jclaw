@@ -4,6 +4,7 @@ import agents.SkillFrontmatter;
 import agents.SkillLoader;
 import agents.SkillVersionManager;
 import agents.ToolCatalog;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import llm.LlmProvider;
@@ -456,10 +457,7 @@ public final class SkillConformanceService {
 
     private static List<String> strList(JsonObject o, String key) {
         if (!o.has(key) || !o.get(key).isJsonArray()) return List.of();
-        var out = new ArrayList<String>();
-        for (var el : o.getAsJsonArray(key)) {
-            if (!el.isJsonNull()) out.add(el.getAsString());
-        }
-        return out;
+        return o.getAsJsonArray(key).asList().stream()
+                .filter(el -> !el.isJsonNull()).map(JsonElement::getAsString).toList();
     }
 }

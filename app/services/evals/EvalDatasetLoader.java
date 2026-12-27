@@ -155,10 +155,7 @@ public final class EvalDatasetLoader {
         if (checksEl == null || !checksEl.isJsonArray() || checksEl.getAsJsonArray().isEmpty()) {
             throw new IllegalArgumentException(ctx + ": 'checks' must be a non-empty array");
         }
-        var checks = new ArrayList<EvalCheck>();
-        for (var checkEl : checksEl.getAsJsonArray()) {
-            checks.add(parseCheck(ctx, checkEl));
-        }
+        var checks = checksEl.getAsJsonArray().asList().stream().map(check -> parseCheck(ctx, check)).toList();
         rejectUnreachableCallRange(ctx, checks);
         if (steer != null && checks.stream().noneMatch(c -> c.kind() == EvalCheck.Kind.MIN_LLM_CALLS)) {
             throw new IllegalArgumentException(ctx + ": a steered case needs a min_llm_calls check: a turn that does "

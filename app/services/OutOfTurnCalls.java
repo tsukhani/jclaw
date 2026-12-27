@@ -87,17 +87,14 @@ public final class OutOfTurnCalls {
 
     /** Every call recorded at or after {@code from}, oldest first; the caller holds a transaction. */
     public static List<Call> since(Instant from) {
-        var rows = JPA.em().createQuery("SELECT c.createdAt, c.provider, c.modelId, c.promptTokens, c.cachedTokens, "
+        return JPA.em().createQuery("SELECT c.createdAt, c.provider, c.modelId, c.promptTokens, c.cachedTokens, "
                         + "c.completionTokens, c.costUsd FROM OutOfTurnCall c WHERE c.createdAt >= :from "
                         + "ORDER BY c.createdAt, c.id", Object[].class)
                 .setParameter("from", from)
-                .getResultList();
-        var out = new ArrayList<Call>(rows.size());
-        for (var r : rows) {
-            out.add(new Call((Instant) r[0], (String) r[1], (String) r[2], (Long) r[3], (Long) r[4], (Long) r[5],
-                    (Double) r[6]));
-        }
-        return out;
+                .getResultList().stream()
+                .map(r -> new Call((Instant) r[0], (String) r[1], (String) r[2], (Long) r[3], (Long) r[4], (Long) r[5],
+                        (Double) r[6]))
+                .toList();
     }
 
     /** One call as Chat Cost reads a turn: when it ran, the provider it counts under, and a usage record to price. */

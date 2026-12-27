@@ -1336,9 +1336,7 @@ public class ApiConversationsController extends Controller {
         }
 
         if (body.has("ids")) {
-            var ids = body.getAsJsonArray("ids");
-            var idList = new ArrayList<Long>();
-            for (var elem : ids) idList.add(elem.getAsLong());
+            var idList = body.getAsJsonArray("ids").asList().stream().map(JsonElement::getAsLong).toList();
             if (idList.isEmpty()) {
                 renderJSON(gson.toJson(new DeletedCountResponse(0)));
                 return;

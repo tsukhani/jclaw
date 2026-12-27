@@ -20,6 +20,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * The spans of a memory that may name a term, found by fixed rules rather than a model (JCLAW-1356, JCLAW-1357,
@@ -414,9 +415,8 @@ public final class CandidateGenerator {
      */
     private static @Nullable String subject(String text, int verb, List<Found> found, List<Candidate> operators) {
         int[] best = null;
-        var ranges = new ArrayList<int[]>();
-        for (var r : found) ranges.add(new int[] {r.start(), r.end()});
-        for (var op : operators) if (!op.implicit()) ranges.add(new int[] {op.start(), op.end()});
+        var ranges = Stream.concat(found.stream().map(f -> new int[] {f.start(), f.end()}),
+                operators.stream().filter(op -> !op.implicit()).map(op -> new int[] {op.start(), op.end()})).toList();
         for (var r : ranges) {
             if (r[1] > verb || !onlyFrameWords(text.substring(r[1], verb))) continue;
             if (best == null || r[0] < best[0]) best = r;

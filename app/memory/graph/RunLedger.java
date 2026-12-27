@@ -215,10 +215,9 @@ public final class RunLedger {
     private static Entry decode(String line) throws IOException {
         var o = object(read(line), "entry");
         keys(o, ENTRY_KEYS, ENTRY_KEYS);
-        var decisions = new ArrayList<DecisionEntry>();
         var array = o.get(KEY_DECISIONS);
         if (!array.isJsonArray()) throw new IllegalArgumentException("'decisions' is not an array");
-        for (var d : array.getAsJsonArray()) decisions.add(decision(object(d, "decision")));
+        var decisions = array.getAsJsonArray().asList().stream().map(d -> decision(object(d, "decision"))).toList();
         return new Entry(string(o, KEY_RUN_ID), Long.parseLong(number(o, KEY_AGENT_ID).getAsString()),
                 string(o, KEY_SOURCE), string(o, KEY_TEXT), Outcome.ofWire(string(o, KEY_OUTCOME)),
                 string(o, KEY_MODEL), string(o, KEY_DIGEST), string(o, KEY_CERTIFICATE), string(o, KEY_SCHEMA),
