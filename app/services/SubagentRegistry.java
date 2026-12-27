@@ -330,8 +330,7 @@ public final class SubagentRegistry {
      * JCLAW-664: force-terminate the external-harness process for {@code runId},
      * if any — descendants first (snapshotted before the parent dies so the whole
      * tree is reaped), then the process itself. A no-op for a native run (no
-     * process registered). Uses only {@link Process#destroyForcibly()} /
-     * {@link ProcessHandle#destroyForcibly()} — never {@link Thread#interrupt} —
+     * process registered). Uses only {@link ProcessHandle#destroyForcibly()} — never {@link Thread#interrupt} —
      * because the harness reader VT touches the DB.
      */
     private static void destroyHarnessProcess(Long runId) {
@@ -348,7 +347,9 @@ public final class SubagentRegistry {
         var proc = HARNESS_PROCS.remove(runId);
         if (proc == null) return;
         var descendants = proc.descendants().toList();
-        proc.destroyForcibly();
+        // Through the handle: Process.destroyForcibly also closes the harness's stdin, which waits for a task still being
+        // written, and that write ends only once every process holding the pipe is gone (JF-1612).
+        proc.toHandle().destroyForcibly();
         descendants.forEach(ProcessHandle::destroyForcibly);
     }
 

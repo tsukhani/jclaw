@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
@@ -317,12 +319,28 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
     }
 
     @Test
+    @DisabledOnOs(value = OS.LINUX, disabledReason = "bwrap holds the run's input open until the harness ends, so the write waits")
     void aHarnessThatClosesItsInputAndRunsOnFailsForTheWrite() throws Exception {
         assertEquals("FAILED: ACP harness failed: Broken pipe", outcomeOf("batch", "exec 0<&-\nexec sleep 300\n"));
     }
 
+    /** Its child holds the pipe the task is still being written to, as the harness itself does under bwrap. */
+    @ParameterizedTest
+    @ValueSource(strings = {"batch", "json", "rpc"})
+    void aHarnessThatNeverReadsItsTaskIsStoppedAtTheRunsTimeLimit(String mode) throws Exception {
+        var sleep = "sleep 300." + System.nanoTime();
+        assertEquals("TIMEOUT: Subagent run exceeded its 1-second idle budget (no activity)",
+                outcomeOf(mode, sleep + "\ntrue\n", 1));
+        AwaitFixture.await().untilAsserted(() -> assertEquals(0, ProcessHandle.allProcesses()
+                .filter(p -> p.info().commandLine().orElse("").contains(sleep)).count(), "processes the run left behind"));
+    }
+
     /** The status, then the error or the reply, of a run given {@link #LONG_TASK} whose harness is a script of {@code body}. */
     private String outcomeOf(String mode, String body) throws Exception {
+        return outcomeOf(mode, body, SubagentSpawnTool.DEFAULT_TIMEOUT_SECONDS);
+    }
+
+    private String outcomeOf(String mode, String body, int runTimeoutSeconds) throws Exception {
         // Pi is the harness whose rpc mode keeps its input open.
         ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "rpc".equals(mode) ? "pi" : "generic");
         if ("rpc".equals(mode)) {
@@ -335,6 +353,7 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         var args = new JsonObject();
         args.addProperty("task", LONG_TASK);
         args.addProperty("runtime", "acp");
+        args.addProperty("runTimeoutSeconds", runTimeoutSeconds);
         var run = JsonParser.parseString(invokeOnVirtualThread(parent.id, args.toString())).getAsJsonObject();
         var status = run.get("status").getAsString();
         return status + ": " + run.get("COMPLETED".equals(status) ? "reply" : "error").getAsString();
