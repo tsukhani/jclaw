@@ -81,7 +81,7 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
    ```bash
    cd ../jclaw-sonar/frontend && pnpm install --frozen-lockfile && cd .. && ./jclaw.sh test
    ```
-   (Or `./gradlew test --rerun` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
+   (Or `./gradlew test --rerun` for backend-only; `cd frontend && pnpm test` when only `frontend/**` changed.) Run by `/deploy`, this step runs a narrower set instead, the one its "Run by /deploy" section names. Fix every failure the changes introduce; re-run until green. Regex hardening (possessive quantifiers) must keep the compression/detection tests green — if a match outcome changed, the quantifier choice was wrong; revisit it.
    - **Env-flake guard:** if a broad batch of *unrelated* controller/functional tests fails (401s, FK violations, search-scope mismatches), blame the known load interference of another suite running beside it only once you have shown one did (the pre-run checks in AGENTS.md, run now), and re-run after it ends. If none ran, the failure is real: a flake is a defect until proven environmental (AGENTS.md).
 11. Commit the fixes in the worktree with a clear message referencing the rules/hotspots/duplicated-files addressed. **Do not push or merge.**
 
@@ -96,7 +96,15 @@ Present a **triage table** (rule/file, severity/probability/density, count, verd
 When `/deploy`'s candidate fails only on open Sonar issues, it runs this command on exactly those issues (its candidate preflight). Run that way, it asks nothing (the operator's instruction, 2026-11-19), and the triage table goes into `/deploy`'s report rather than to a confirmation:
 
 - Every verdict is applied as triaged. A FIX stays a FIX: never trade one for a mark because the mark is quicker or because rewriting the flagged line might reopen the issue. The known-FP list and the other FALSE_POSITIVE / ACCEPT verdicts are marked with their justification, as an inline comment where the code carries none. A verdict that suppresses in code, with `@SuppressWarnings("java:S…")` or `// NOSONAR`, adds that site's line to `archunit_store/gate-suppressions` in the same commit, or `GateSuppressionConformanceTest` fails the push, and the report lists each line it added.
-- The fixes are tested as Phase 4 says, plus the classes `/usr/bin/git grep -l '"<function>"' -- test` finds for each changed `jclaw.sh` function and each of its callers. They are committed signed, then landed as AGENTS.md lands any worktree: rebase onto `main`, `./jclaw.sh land sonar-fixes` from the main checkout, then remove the worktree and the branch. Never push: `/deploy` ships the fix with the release commit it makes next.
+- The fixes are committed signed (step 11) and then tested on that commit, in the worktree once Phase 4 has installed its frontend, by the backend classes `bin/select-tests.mjs` picks for the fix, the classes `/usr/bin/git grep -l '"<function>"' -- test` finds for each changed `jclaw.sh` function and each of its callers, the vitest files covering any `frontend/` file the fix changed, and `./jclaw.sh check`, rather than Phase 4's whole `./jclaw.sh test`: the next candidate's Jenkins build runs the whole suite on the release commit that carries the fix, and a test failing there stops `/deploy` before anything ships (JF-1587). The selection reads compiled classes and the committed diff:
+  ```bash
+  ./gradlew --quiet compileTestJava
+  sel=$(node bin/select-tests.mjs --base main --head HEAD)
+  case "$sel" in NONE) scope=none ;; ALL) scope=all ;; *) scope=$sel ;; esac
+  JCLAW_TEST_BACKEND="$scope" JCLAW_TEST_FRONTEND=0 ./jclaw.sh test > logs/sonar-fix-tests.log 2>&1
+  ./jclaw.sh check
+  ```
+  The `jclaw.sh` callers' classes go in as `--tests` of one more `./gradlew test --rerun` start when the selection left them out, and the vitest files run with `cd frontend && pnpm exec vitest run <file>…`. A failure is fixed in a further commit and the set run again. Landed as AGENTS.md lands any worktree: rebase onto `main`, `./jclaw.sh land sonar-fixes` from the main checkout, then remove the worktree and the branch. Never push: `/deploy` ships the fix with the release commit it makes next.
 - A fix whose tests will not pass is not landed and not traded for a mark: say so, and `/deploy` stops.
 
 ---
