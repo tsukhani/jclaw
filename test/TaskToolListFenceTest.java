@@ -139,8 +139,7 @@ class TaskToolListFenceTest extends FunctionalTest {
                 names.add(tool.getAsJsonObject().getAsJsonObject("function").get("name").getAsString());
             }
         }
-        Collections.sort(names);
-        return names;
+        return names.stream().sorted().toList();
     }
 
     /** The content of the tool message the second model request carried: what the model was told the call did. */

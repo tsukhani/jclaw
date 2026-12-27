@@ -519,8 +519,7 @@ public record OntologySchema(
             change(changes, "valence", x.valence(), y.valence());
             return changes;
         }, r -> r.identifier().toString());
-        Collections.sort(lines);
-        return List.copyOf(lines);
+        return lines.stream().sorted().toList();
     }
 
     private static <T> void diffMap(

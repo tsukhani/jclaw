@@ -168,8 +168,8 @@ public final class ProviderRegistry {
                 .filter(k -> k.startsWith(CONFIG_KEY_PREFIX) && k.endsWith(".baseUrl"))
                 .map(k -> k.substring(CONFIG_KEY_PREFIX.length(), k.lastIndexOf(".")))
                 .distinct()
+                .sorted()
                 .toList());
-        Collections.sort(providerNames);
 
         // Optional operator pin (Settings > LLM Providers): forces a named provider to the
         // front of the deterministic order when it matches a configured provider.

@@ -2,7 +2,6 @@ package tools;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,8 +51,7 @@ final class FsLocks {
         for (var t : targets) {
             lockKeys.add(lockKey(t));
         }
-        var sortedKeys = new ArrayList<>(lockKeys);
-        Collections.sort(sortedKeys);
+        var sortedKeys = lockKeys.stream().sorted().toList();
 
         // Resolve all locks first (allocation only, nothing acquired yet) so a
         // late OOM during ArrayList growth can't leave a held lock outside the

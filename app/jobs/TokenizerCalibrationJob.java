@@ -15,7 +15,6 @@ import utils.AppClock;
 
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -222,8 +221,7 @@ public class TokenizerCalibrationJob extends PeriodicJob {
     }
 
     public static double p95(List<Double> values) {
-        var sorted = new ArrayList<>(values);
-        Collections.sort(sorted);
+        var sorted = values.stream().sorted().toList();
         // S2184: widen to long before the -1 so a near-Integer.MAX_VALUE count can't wrap; n is tiny in practice.
         var ceil = (long) Math.ceil(0.95 * sorted.size());
         int idx = Math.clamp(ceil - 1, 0, sorted.size() - 1);
