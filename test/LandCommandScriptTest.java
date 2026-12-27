@@ -74,6 +74,44 @@ class LandCommandScriptTest extends UnitTest {
     }
 
     @Test
+    void aLandingStartsTheBuildOfMainOnceMainHasMovedAndStandsWhateverThatSays() throws Exception {
+        write(main, "bin/main-build.mjs", """
+                import { appendFileSync } from "node:fs";
+                import { execFileSync } from "node:child_process";
+                const at = execFileSync("/usr/bin/git", ["rev-parse", "main"], { encoding: "utf8" });
+                appendFileSync(process.env.LAND_TEST_CALLS, `main-build ${process.argv.slice(2)} ${at}`);
+                console.log("Jenkins could not be asked");
+                process.exit(2);
+                """);
+        commit(main, "the script that builds main");
+        git(worktree, "rebase", "-q", "main");
+        var tip = git(worktree, "rev-parse", "HEAD");
+
+        var run = land(BRANCH);
+
+        assertEquals(0, run.exit(), run.out());
+        assertEquals(tip, git(main, "rev-parse", "main"));
+        assertEquals("check --backend-only\ncheck-arch\nmain-build landed " + tip + "\n", Files.readString(calls));
+        assertEquals("Jenkins could not be asked", run.out().strip().lines().toList().getLast());
+    }
+
+    @Test
+    void aRefusedLandingStartsNoBuildOfMain() throws Exception {
+        write(main, "bin/main-build.mjs", """
+                import { appendFileSync } from "node:fs";
+                appendFileSync(process.env.LAND_TEST_CALLS, "main-build\\n");
+                """);
+        commit(main, "the script that builds main");
+        git(worktree, "rebase", "-q", "main");
+        failOnTheBranch("check-arch");
+
+        var run = land(BRANCH);
+
+        assertEquals(1, run.exit(), run.out());
+        assertEquals("check --backend-only\ncheck-arch\n", Files.readString(calls));
+    }
+
+    @Test
     void aBranchFailingCheckIsNotLandedAndMainDoesNotMove() throws Exception {
         failOnTheBranch("check");
         var before = git(main, "rev-parse", "main");

@@ -70,6 +70,29 @@ def sonarOpenIssues() {
     return open
 }
 
+// Pins Sonar's new-code period to the last release's analysis. By default Sonar counts new code from the newest analysis
+// of another version, which between releases is a build of main, so a candidate would be judged only on what landed
+// after that build (JF-1620).
+def pinNewCodeToLastRelease() {
+    withSonarQubeEnv(installationName: 'SonarQube', envOnly: true) {
+        withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')]) {
+            sh '''
+                set +x
+                release=$(git log -1 --format=%H -E --grep='^Release v[0-9]+[.][0-9]+[.][0-9]+$')
+                api="${SONAR_HOST_URL%/}/api"
+                analyses=$(curl -fsS -u "$SONAR_TOKEN:" "$api/project_analyses/search?project=abundent:jclaw&ps=500")
+                if ! key=$(printf '%s' "$analyses" | jq -er --arg release "$release" 'first(.analyses[] | select(.revision == $release)).key'); then
+                    echo "Sonar holds no analysis of the last release, commit $release, to count new code from." >&2
+                    exit 1
+                fi
+                curl -fsS -u "$SONAR_TOKEN:" -X POST "$api/new_code_periods/set" -d project=abundent:jclaw -d branch=main \
+                    -d type=SPECIFIC_ANALYSIS -d "value=$key"
+                echo "New code counts from the last release, commit $release."
+            '''
+        }
+    }
+}
+
 // The project's dashboard on the "SonarQube" server Jenkins is configured with.
 def sonarDashboardUrl() {
     def url = ''
@@ -97,8 +120,8 @@ pipeline {
         // ~/.gradle and any live Gradle daemon, and two suites would share
         // the host's cores and memory.
         disableConcurrentBuilds()
-        // JClaw-candidate runs this Jenkinsfile too, and disableConcurrentBuilds holds within one job only, so both
-        // jobs take this lock (Lockable Resources plugin) for the reasons above (JF-453).
+        // JClaw-candidate and JClaw-main run this Jenkinsfile too, and disableConcurrentBuilds holds within one job
+        // only, so all three take this lock (Lockable Resources plugin) for the reasons above (JF-453, JF-1620).
         lock(resource: 'jclaw-build')
         // Requires the Timestamper plugin. Purely diagnostic — drop this line
         // if the plugin isn't installed on the controller.
@@ -109,6 +132,7 @@ pipeline {
         booleanParam(name: 'RELEASE', defaultValue: false, description: 'Check to create a GitHub Release from this build')
         string(name: 'CANDIDATE', defaultValue: '', description: 'A release commit /release-check pushed to candidate/v<version>-rc.<N>: JClaw-candidate tests, analyses and packages it as the version it carries, and releases nothing (JF-441, JF-448, JF-453)')
         string(name: 'CANDIDATE_BRANCH', defaultValue: '', description: 'candidate/v<version>-rc.<N>: the branch JClaw-candidate checks out and names its build after, which /release-check sets with CANDIDATE (JF-453, JF-471)')
+        string(name: 'MAIN_BUILD', defaultValue: '', description: 'A commit on main bin/main-build.mjs pushed to main-build/<sha>: JClaw-main tests and analyses it between releases, and packages nothing (JF-1620)')
         booleanParam(name: 'PUBLISH_DEVCONTAINER', defaultValue: false, description: 'Check to build and push .devcontainer/Dockerfile to ghcr.io/tsukhani/jclaw-devcontainer (independent of RELEASE; rerun only when .devcontainer/ changes)')
     }
 
@@ -175,8 +199,8 @@ pipeline {
                         if (env.JOB_NAME != 'JClaw-candidate') {
                             error("A candidate builds in JClaw-candidate, not ${env.JOB_NAME}: start that job with CANDIDATE and CANDIDATE_BRANCH.")
                         }
-                        if (params.RELEASE || params.PUBLISH_DEVCONTAINER) {
-                            error('A candidate build tests and analyses only: untick RELEASE and PUBLISH_DEVCONTAINER.')
+                        if (params.RELEASE || params.PUBLISH_DEVCONTAINER || params.MAIN_BUILD) {
+                            error('A candidate build tests and analyses only: untick RELEASE and PUBLISH_DEVCONTAINER, and leave MAIN_BUILD empty.')
                         }
                         if (!params.CANDIDATE.matches('[0-9a-f]{40}')) {
                             error("CANDIDATE is a full commit sha, not '${params.CANDIDATE}'.")
@@ -191,6 +215,23 @@ pipeline {
                         }
                     } else if (env.JOB_NAME == 'JClaw-candidate') {
                         error('JClaw-candidate builds only /release-check candidates: start it with CANDIDATE and CANDIDATE_BRANCH.')
+                    } else if (params.MAIN_BUILD) {
+                        if (env.JOB_NAME != 'JClaw-main') {
+                            error("A commit on main builds between releases in JClaw-main, not ${env.JOB_NAME}: start that job with MAIN_BUILD.")
+                        }
+                        if (params.RELEASE || params.PUBLISH_DEVCONTAINER) {
+                            error('A build of main tests and analyses only: untick RELEASE and PUBLISH_DEVCONTAINER.')
+                        }
+                        if (!params.MAIN_BUILD.matches('[0-9a-f]{40}')) {
+                            error("MAIN_BUILD is a full commit sha, not '${params.MAIN_BUILD}'.")
+                        }
+                        def head = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
+                        if (head != params.MAIN_BUILD) {
+                            error("main-build/${params.MAIN_BUILD} holds ${head}: that branch is named for its commit and never moved.")
+                        }
+                        currentBuild.displayName = "main ${head.substring(0, 12)}"
+                    } else if (env.JOB_NAME == 'JClaw-main') {
+                        error('JClaw-main builds only commits on main: ./jclaw.sh land starts it with MAIN_BUILD.')
                     }
                 }
                 sh 'java -version'
@@ -260,7 +301,7 @@ pipeline {
                     // build counts, as in bin/candidate-vouch.mjs: an earlier push build of the commit may itself have
                     // skipped its tests on a candidate's word.
                     env.TESTED_CANDIDATE = ''
-                    if (!params.RELEASE && !params.CANDIDATE) {
+                    if (!params.RELEASE && !params.CANDIDATE && !params.MAIN_BUILD) {
                         // Candidates build in another job, whose builds the sandbox cannot walk, so their records are
                         // read on this host (bin/candidate-builds.mjs prints "<job> <number>", or nothing).
                         def found = sh(returnStdout: true,
@@ -499,15 +540,23 @@ pipeline {
                 // gate binding when it can be evaluated and skips it (leaving
                 // the stage UNSTABLE) when it can't.
                 script {
+                    // A name of its own, so a build of main never takes a release's version mark from its analysis.
+                    def analysedAs = params.MAIN_BUILD ? 'main' : "v${env.APP_VERSION}"
+                    if (params.MAIN_BUILD) {
+                        pinNewCodeToLastRelease()
+                    }
                     def analysed = false
                     catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
                         withSonarQubeEnv('SonarQube') {
-                            sh "./gradlew sonar -Dsonar.projectVersion=v${env.APP_VERSION}"
+                            sh "./gradlew sonar -Dsonar.projectVersion=${analysedAs}"
                         }
                         analysed = true
                     }
                     if (params.CANDIDATE && !analysed) {
                         error("Sonar analysis did not complete for candidate ${params.CANDIDATE}, so it is not verified: run it again.")
+                    }
+                    if (params.MAIN_BUILD && !analysed) {
+                        error("Sonar analysis did not complete for main at ${params.MAIN_BUILD}, so it is not verified.")
                     }
                     if (analysed) {
                         def gate
@@ -536,6 +585,15 @@ pipeline {
                             }
                             echo "Candidate ${params.CANDIDATE}: Sonar shows 0 open issues."
                         }
+                        // The same bar as a candidate's, met while the change is still at hand (JF-1620).
+                        if (params.MAIN_BUILD) {
+                            def open = sonarOpenIssues()
+                            if (open > 0) {
+                                error("main at ${params.MAIN_BUILD} leaves ${open} open Sonar issue(s), listed above: " +
+                                      'fix them on main, or accept or mark them in Sonar.')
+                            }
+                            echo "main at ${params.MAIN_BUILD}: Sonar shows 0 open issues."
+                        }
                     } else {
                         echo 'Sonar analysis did not complete — skipping the quality gate. ' +
                              'Stage is UNSTABLE; new-code quality was NOT verified for this build.'
@@ -548,9 +606,9 @@ pipeline {
             // A candidate packages too: a zip that fails to build or keeps its debug info would otherwise first fail
             // in the release commit's build, after the version is spent. A RELEASE build packages nothing: it
             // publishes its candidate's zips (JF-449). Nor does the push of a release commit a candidate tested, whose
-            // zips no release would use (JF-465).
+            // zips no release would use (JF-465), nor a build of main between releases (JF-1620).
             when {
-                expression { !params.RELEASE && !env.TESTED_CANDIDATE }
+                expression { !params.RELEASE && !env.TESTED_CANDIDATE && !params.MAIN_BUILD }
             }
             steps {
                 // ONE Gradle invocation, both packaging tasks. This is load-

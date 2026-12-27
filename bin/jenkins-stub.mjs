@@ -6,17 +6,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Runs {@code body} against a Jenkins that answers each path of {@code routes} with its JSON, or with the status when
- * it is a number, and any other with 404. A job's builds are cut to the range the request asks for, as Jenkins cuts
+ * Runs {@code body} against a Jenkins that answers each path of {@code routes} with its JSON, with the status when it
+ * is a number, as text when it is a string, or with what it returns when it is a function, and any other with 404. A job's builds are cut to the range the request asks for, as Jenkins cuts
  * them. {@code body} gets the {@code config} file naming the stub and the urls it has {@code seen}.
  */
 export async function withJenkins(routes, body) {
   const seen = [];
   const server = createServer((req, res) => {
     seen.push(req.url);
-    const answer = routes[req.url.split("?")[0]];
+    const route = routes[req.url.split("?")[0]];
+    const answer = typeof route === "function" ? route(req) : route;
     if (answer === undefined || typeof answer === "number") {
       res.writeHead(answer ?? 404).end();
+      return;
+    }
+    if (typeof answer === "string") {
+      res.writeHead(200, { "Content-Type": "text/plain" }).end(answer);
       return;
     }
     const count = req.url.match(/\{0,(\d+)\}$/)?.[1];

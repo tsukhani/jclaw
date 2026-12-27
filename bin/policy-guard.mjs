@@ -22,6 +22,10 @@ const CANDIDATE_NAME = String.raw`candidate\/(?:v\d+\.\d+\.\d+-rc\.[1-9]\d*|[0-9
 const CANDIDATE_BRANCH = new RegExp(String.raw`^(?:refs\/heads\/)?${CANDIDATE_NAME}$`);
 const CANDIDATE_DELETE_REF = new RegExp(String.raw`^refs\/heads\/${CANDIDATE_NAME}$`);
 const CANDIDATE_REF = /^refs\/heads\/candidate\/v(\d+\.\d+\.\d+)-rc\.[1-9]\d*$/;
+// main's own commit on a branch named for it, which bin/main-build.mjs pushes for Jenkins to test between releases
+// (JF-1620). Only the ref layer passes it: that script scans the commits for credentials first, and a push typed by hand
+// would not.
+const MAIN_BUILD_REF = /^refs\/heads\/main-build\/([0-9a-f]{40})$/;
 const STOPS = new Set(["restart", "stop", "restore", "repair", "compact", "reset", "upgrade", "uninstall"]);
 const APPROVAL = "JCLAW_OPERATOR_APPROVED";
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
@@ -47,7 +51,8 @@ export const REASONS = {
     + "a \"Release vX.Y.Z\" commit on main pushed to origin or github as HEAD or by its full sha, its vX.Y.Z tag pushed "
     + "alone, /release-check's candidate/v<version>-rc.<N> branch on origin for a release commit over main that carries "
     + "that version, and the deletion of "
-    + "renovate/* and candidate/* branches.",
+    + "renovate/* and candidate/* branches. main reaches Jenkins between releases through ./jclaw.sh land or "
+    + "node bin/main-build.mjs, never a push typed by hand.",
   noVerify: "Skipping git hooks is refused (AGENTS.md Policy): fix what the hook reports, then commit again.",
   hooksPath: "Changing core.hooksPath skips the repository's hooks (AGENTS.md Policy): leave it at .githooks.",
   skipTests: "JCLAW_SKIP_TESTS is a human's bypass, never an agent's (AGENTS.md Policy): let the pre-push tests run.",
@@ -1058,7 +1063,15 @@ export function refsVerdict(text, remote, state) {
 
 function refAllowed(localRef, localSha, remoteRef, remoteSha, remote, state) {
   if (/^0+$/.test(localSha)) {
-    return remote === "origin" && (remoteRef.startsWith("refs/heads/renovate/") || CANDIDATE_DELETE_REF.test(remoteRef));
+    return remote === "origin" && (remoteRef.startsWith("refs/heads/renovate/") || CANDIDATE_DELETE_REF.test(remoteRef)
+      || MAIN_BUILD_REF.test(remoteRef));
+  }
+  const mainBuild = remoteRef.match(MAIN_BUILD_REF);
+  if (mainBuild) {
+    if (remote !== "origin" || localRef !== localSha || mainBuild[1] !== localSha) return false;
+    if (!/^0+$/.test(remoteSha)) return false;
+    const s = state(localSha, remoteSha);
+    return s.branch === "main" && s.mainCheckout && s.onMain;
   }
   const candidate = remoteRef.match(CANDIDATE_REF);
   if (candidate) {

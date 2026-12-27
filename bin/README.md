@@ -343,6 +343,7 @@ would prune every candidate image.
 ```bash
 node bin/candidate-job.mjs           # says what it would create or update, and writes nothing
 node bin/candidate-job.mjs --apply   # creates JClaw-candidate, or updates it when it exists
+node bin/candidate-job.mjs --main [--apply]   # the same for JClaw-main, which builds main between releases
 ```
 
 `JClaw-candidate` is the `JClaw` job's pipeline, with four changes:
@@ -358,8 +359,48 @@ out. `JClaw`'s webhook builds only when polling, against the checkouts of its la
 A candidate checked out in `JClaw` would therefore put its result on `main`'s head, and a candidate checked out there
 without `main` would leave `/deploy`'s push with no build (JF-453). Rerun with `--apply` after a change to `JClaw`'s
 SCM or parameters. It refuses a config of any other shape rather than guess. It reads Jenkins' URL and header as
-`candidate-vouch.mjs` does. Exit 0 said what it did or would do; exit 2 means a malformed argument, a config without
+`candidate-vouch.mjs` does. `JClaw-main` is made the same way, checking out `refs/heads/main-build/${MAIN_BUILD}` with a
+`MAIN_BUILD` parameter (JF-1620, § main-build.mjs). Exit 0 said what it did or would do; exit 2 means a malformed argument, a config without
 the server, a refusal, or a `JClaw` config of another shape.
+
+## main-build.mjs
+
+```bash
+node bin/main-build.mjs landed   # ./jclaw.sh land runs it once main has moved
+node bin/main-build.mjs wait     # /release-check runs it before it writes the notes
+```
+
+It has Jenkins test `main` between releases, so a failing test or an open Sonar issue shows while its change is at hand:
+all 8 releases from v1.1.13 to v1.1.20 had a red first candidate, 10 of their 14 red candidates on Sonar (JF-1620). The
+`JClaw-main` job runs the release's Jenkinsfile with `MAIN_BUILD` set: Build, Test and Sonar, about 7 minutes, with
+no zip, rehearsal, image or release. It is green only when Sonar shows 0 open issues, as a candidate is.
+
+- `landed` prints the last finished build's verdict: green, or red with the failed tests, the open Sonar issues or the
+  error that ended it. Then it starts a build of `main`'s HEAD, without waiting. It starts none when HEAD has its
+  verdict, while `JClaw`, `JClaw-candidate` or `JClaw-main` runs or is queued, since they share a lock and one Sonar
+  project, or while a release is under way: `/release-check`'s worktree exists, or the newest `Release vX.Y.Z` commit
+  on `main` has no tag yet. A build of `main` then could leave an issue open that closes the release's own gate.
+- `wait` prints the verdict on HEAD, waiting up to an hour for its build and starting one when it has none. A build of
+  an older commit is left to end first, at most about 7 minutes, rather than cancelled, since its verdict still counts.
+
+To start a build it pushes HEAD by its full SHA to `main-build/<sha>` on `origin`, never `github`. The branch is created
+once and never moved, so no push is forced, and the push that makes the next one deletes it. `policy-guard.mjs`'s ref
+layer passes that push only for a commit on `main`, from the main checkout, and its command layer refuses it typed by
+hand, because this script first reads the lines and messages of every commit `origin` lacks for credentials: private
+keys and the token formats that are findings wherever they sit (`/secret-scan`, Phase 2). A match stops the push and
+names the commit and the file, never the value. `/secret-scan` still reads the whole range at the release, for what
+needs judgment.
+
+**What a candidate is judged on does not change.** Sonar counts new code from the newest analysis of another version, so
+after a build of `main` a candidate would be judged only on what landed after it (measured on a scratch project,
+2026-12-27). Each build of `main` therefore pins the project's new-code period to the last release's own analysis, found
+by its commit, and is analysed as version `main`, so it never takes a release's version mark.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `landed` said what it did; for `wait`, HEAD's build is green |
+| 1 | For `wait`, HEAD's build is red; for either, a credential stopped the push |
+| 2 | Jenkins gave no verdict or could not be asked, git failed, or the argument is wrong; the reason goes to stderr |
 
 ## candidate-rc.mjs
 
@@ -536,10 +577,11 @@ results, so that all of them tie a build to the same commit (JF-966). It takes t
 - `listBuilds(jenkins, job, count)`: the newest builds, newest first, each with the `commit` it ran on and
   `failedTests`, null for a build with no test results. The commit is the one a green build recorded, or, for a failed
   build, which records none, the revision it checked out.
+- `jenkinsJson(jenkins, path)`: what Jenkins answers for a path, null when it has no such thing.
 - `testReport(jenkins, job, number, { cases })`: a build's suites with their seconds, and with `cases` every test's
   status and failure message, about 3.5 MB a build. Null when Jenkins holds none.
 
-`test-class-times.mjs` and `flaky-report.mjs` import it.
+`test-class-times.mjs`, `flaky-report.mjs` and `main-build.mjs` import it.
 
 ## test-profile.mjs
 
@@ -733,7 +775,10 @@ and `candidate/*` branches on `origin`, and `/release-check`'s candidate: its `R
 parent is on `main` and which changes `conf/application.conf` and at most the regenerated `THIRD-PARTY-NOTICES.md` (JF-502), pushed from the main checkout on `main` by its full
 SHA to `origin`'s `candidate/v<version>-rc.<N>`, where the version is the one that commit's `conf/application.conf`
 carries, which the ref layer lets be created but never moved, so its build tests the commit it was made for (JF-448,
-JF-471). A deletion also takes a branch named for its commit, the form before JF-471. `pre-push` runs no tests for a push of candidates alone, since their Jenkins build runs the whole suite. The ref layer also requires a fast-forward of the remote's `main`, so a forced push cannot roll it
+JF-471). A deletion also takes a branch named for its commit, the form before JF-471. The ref layer alone also passes the push
+`main-build.mjs` makes: a commit on `main`, by its full SHA, from the main checkout on `main`, creating
+`main-build/<that sha>` on `origin`, and that branch's deletion (JF-1620). `pre-push` runs no tests for a push of these
+branches alone, since their Jenkins build runs the whole suite. The ref layer also requires a fast-forward of the remote's `main`, so a forced push cannot roll it
 back. `/deploy` pushes by SHA, so a commit another session lands between its two pushes goes out in neither. `pre-push`
 tests the checkout, so a named commit that is not HEAD passes only if it was already tested.
 

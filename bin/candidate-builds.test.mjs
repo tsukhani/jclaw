@@ -171,11 +171,11 @@ test("a candidate takes its name from its branch, a vouched push build skips Pac
   strictEqual(jenkinsfile.includes("if (!branch.matches('candidate/v\\\\d+\\\\.\\\\d+\\\\.\\\\d+-rc\\\\.[1-9]\\\\d*')) {"), true);
   strictEqual(/currentBuild\.displayName = "#/.test(jenkinsfile), false, "no candidate is named for its commit");
   const pack = jenkinsfile.slice(jenkinsfile.indexOf("stage('Package')"), jenkinsfile.indexOf("stage('Upgrade Rehearsal')"));
-  strictEqual(pack.includes("expression { !params.RELEASE && !env.TESTED_CANDIDATE }"), true);
+  strictEqual(pack.includes("expression { !params.RELEASE && !env.TESTED_CANDIDATE && !params.MAIN_BUILD }"), true);
   // Without envOnly, withSonarQubeEnv looks for an analysis report these helpers never have (JF-465).
   const helpers = jenkinsfile.slice(jenkinsfile.indexOf("def sonarOpenIssues()"), jenkinsfile.indexOf("pipeline {"));
   const opens = helpers.split("withSonarQubeEnv(").length - 1;
-  strictEqual(opens, 2, "the open-issue check and the dashboard link each read the configured server");
+  strictEqual(opens, 3, "the open-issue check, the new-code pin and the dashboard link each read the configured server");
   strictEqual(helpers.split("withSonarQubeEnv(installationName: 'SonarQube', envOnly: true)").length - 1, opens);
   strictEqual(helpers.includes('"${SONAR_HOST_URL%/}/api/issues/search?'), true, "the host comes from Jenkins, not the file");
   strictEqual(helpers.includes("withCredentials([string(credentialsId: 'Sonar', variable: 'SONAR_TOKEN')])"), true);

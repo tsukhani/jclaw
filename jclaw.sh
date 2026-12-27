@@ -1407,6 +1407,10 @@ branch changes a frontend input, as the pre-push hook decides) and then
 '${INVOKE} check-arch'; once both pass, it fast-forwards the main checkout to
 that commit. Each check's output is kept in logs/land-<check>.log there.
 
+Then, where bin/main-build.mjs can reach Jenkins, it prints the result of the
+last build of main and starts one of the new commit, unless one or a release is
+under way. It waits for no build, and the landing stands whatever that prints.
+
 It refuses before any check when the branch has no worktree of its own, the
 worktree has uncommitted changes, the main checkout is not on main, or main is
 not an ancestor of the branch's tip: rebase onto main, rerun the tests the
@@ -6322,6 +6326,10 @@ do_land() {
         || land_refuse "the fast-forward failed, for the reason git gave above. If uncommitted edits in $main_root block it, they are another session's: stop and ask, and never stash, commit or discard them."
     echo "Landed $branch: main is at $tip, after $((SECONDS - started)) s."
     echo "Once you are done with it: /usr/bin/git worktree remove $wt && /usr/bin/git branch -d $branch"
+    # Jenkins tests main between releases (JF-1620). The branch has landed whatever this says.
+    if [[ -f "$main_root/bin/main-build.mjs" ]]; then
+        (cd "$main_root" && node bin/main-build.mjs landed) || true
+    fi
 }
 
 # Emit a shell completion script for `jclaw` (the installed shim) and `jclaw.sh`.

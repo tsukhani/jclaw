@@ -67,6 +67,9 @@ const CASES = [
   ["git push origin HEAD:refs/heads/candidate/v0.19.79-rc.1", "push"],
   [`git push --force origin ${SHA}:refs/heads/candidate/v0.19.79-rc.1`, "push"],
   ["git push origin --delete candidate/feature", "push"],
+  // bin/main-build.mjs pushes main for Jenkins once it has scanned it for credentials, so no one types that push.
+  [`git push origin ${SHA}:refs/heads/main-build/${SHA}`, "push"],
+  ["node bin/main-build.mjs wait", null],
   ["git push github --delete candidate/v0.19.79-rc.1", "push"],
   // other pushes
   ["git push", "push"],
@@ -986,7 +989,8 @@ test("the hook prints Claude Code's deny decision with the rule's reason, and no
     + "local commit and report its hash. The guard passes only a \"Release vX.Y.Z\" commit on main pushed to origin or "
     + "github as HEAD or by its full sha, its vX.Y.Z tag pushed alone, /release-check's candidate/v<version>-rc.<N> "
     + "branch on origin for a release commit over main that carries that version, and the deletion of renovate/* and "
-    + "candidate/* branches."
+    + "candidate/* branches. main reaches Jenkins between releases through ./jclaw.sh land or node bin/main-build.mjs, "
+    + "never a push typed by hand."
     } })}\n`);
   const allowed = run({ tool_name: "Bash", tool_input: { command: "git status" }, cwd: ROOT });
   strictEqual(allowed.status, 0);
@@ -1120,6 +1124,26 @@ test("refsVerdict passes a candidate branch named for its commit's version, on o
   deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "origin", () => ({ ...onMain(), mainCheckout: false })), no);
 });
 
+test("refsVerdict passes main's own commit on a branch named for it, on origin, created once and never moved", () => {
+  const zero = "0".repeat(40);
+  const sha = "a".repeat(40);
+  const ref = `refs/heads/main-build/${sha}`;
+  const onMain = () => ({ branch: "main", subject: "feat: x", mainCheckout: true, onMain: true });
+  const no = { ...refused("push"), ref };
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "origin", onMain), null);
+  deepStrictEqual(refsVerdict(`(delete) ${zero} ${ref} ${sha}\n`, "origin", onMain), null);
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "github", onMain), no);
+  deepStrictEqual(refsVerdict(`(delete) ${zero} ${ref} ${sha}\n`, "github", onMain), no);
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${"b".repeat(40)}\n`, "origin", onMain), no);
+  deepStrictEqual(refsVerdict(`HEAD ${sha} ${ref} ${zero}\n`, "origin", onMain), no);
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "origin", () => ({ ...onMain(), onMain: false })), no);
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "origin", () => ({ ...onMain(), branch: "side" })), no);
+  deepStrictEqual(refsVerdict(`${sha} ${sha} ${ref} ${zero}\n`, "origin", () => ({ ...onMain(), mainCheckout: false })), no);
+  for (const other of [`refs/heads/main-build/${"b".repeat(40)}`, `refs/heads/main-build/${sha.slice(0, 12)}`, "refs/heads/main-build/x"]) {
+    deepStrictEqual(refsVerdict(`${sha} ${sha} ${other} ${zero}\n`, "origin", onMain), { ...refused("push"), ref: other });
+  }
+});
+
 const inScratchRepo = (body) => {
   const scratch = mkdtempSync(join(tmpdir(), "policy-guard-"));
   try {
@@ -1244,7 +1268,7 @@ test("a candidate push goes out without the local tests, which its Jenkins build
     const push = spawnSync("git", ["push", "origin", `${sha}:refs/heads/${branch}`], { cwd: work, env: tested, encoding: "utf8" });
     strictEqual(push.status, 0, push.stderr);
     strictEqual(`${push.stdout}${push.stderr}`.split("\n").find((l) => l.startsWith("[jclaw pre-push]")),
-      "[jclaw pre-push] Push only creates candidate/* branches, which their Jenkins build tests: nothing to test here.");
+      "[jclaw pre-push] Push only creates branches their Jenkins build tests: nothing to test here.");
     strictEqual(git(scratch, "--git-dir=origin.git", "rev-parse", branch).stdout.trim(), sha);
     strictEqual(git(work, "push", "github", `${sha}:refs/heads/${branch}`).status, 1);
     const another = releaseCommitOverMain(work, git, { "conf/application.conf": "application.version=0.0.1\n# again\n" });
@@ -1252,6 +1276,29 @@ test("a candidate push goes out without the local tests, which its Jenkins build
     strictEqual(git(scratch, "--git-dir=origin.git", "rev-parse", branch).stdout.trim(), sha);
     strictEqual(git(work, "push", "origin", "--delete", branch).status, 0);
     strictEqual(git(scratch, "--git-dir=origin.git", "branch", "--list", branch).stdout.trim(), "");
+  });
+});
+
+test("main's commit goes to its own branch on origin alone, without the local tests, and that branch can be deleted", () => {
+  inScratchRepo(({ scratch, work, git, env }) => {
+    const sha = git(work, "rev-parse", "HEAD").stdout.trim();
+    const { JCLAW_SKIP_TESTS: _, ...tested } = env;
+    const push = spawnSync("git", ["push", "origin", `${sha}:refs/heads/main-build/${sha}`], { cwd: work, env: tested, encoding: "utf8" });
+    strictEqual(push.status, 0, push.stderr);
+    strictEqual(`${push.stdout}${push.stderr}`.split("\n").find((l) => l.startsWith("[jclaw pre-push]")),
+      "[jclaw pre-push] Push only creates branches their Jenkins build tests: nothing to test here.");
+    strictEqual(git(work, "push", "github", `${sha}:refs/heads/main-build/${sha}`).status, 1);
+    git(work, "checkout", "-q", "-b", "side");
+    git(work, "commit", "-q", "--allow-empty", "-m", "not landed");
+    const unlanded = git(work, "rev-parse", "HEAD").stdout.trim();
+    git(work, "checkout", "-q", "main");
+    strictEqual(git(work, "push", "origin", `${unlanded}:refs/heads/main-build/${unlanded}`).status, 1, "a commit not on main");
+    strictEqual(git(work, "push", "--force", "origin", `${unlanded}:refs/heads/main-build/${sha}`).status, 1, "a forced move");
+    const held = (remote) => git(scratch, `--git-dir=${remote}.git`, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/main-build").stdout;
+    strictEqual(held("origin"), `refs/heads/main-build/${sha} ${sha}\n`);
+    strictEqual(held("github"), "");
+    strictEqual(git(work, "push", "origin", `:refs/heads/main-build/${sha}`).status, 0);
+    strictEqual(held("origin"), "");
   });
 });
 

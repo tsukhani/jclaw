@@ -18,7 +18,8 @@ export function jenkinsAt(configPath) {
   }
 }
 
-async function jenkinsJson(jenkins, path) {
+/** What Jenkins answers for {@code path}, or null when it has no such thing. */
+export async function jenkinsJson(jenkins, path) {
   const response = await fetch(`${jenkins.base}${path}`, {
     headers: { Authorization: jenkins.authorization },
     signal: AbortSignal.timeout(TIMEOUT_MS),

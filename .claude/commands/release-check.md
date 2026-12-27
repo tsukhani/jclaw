@@ -28,6 +28,12 @@ Reject anything else with a clear message; do not guess. `/deploy` passes its ow
 2. **Nothing new on GitHub.** `/usr/bin/git fetch -q origin && /usr/bin/git fetch -q github`, then `/usr/bin/git merge-base --is-ancestor github/main HEAD`. If GitHub holds commits `main` lacks, the release must include them: run `/deploy`'s GitHub-merge preflight on its own first, then this command.
 3. **Every commit is signed and committed by you.** Run `/deploy`'s signature preflight as written; a commit it lists fails the release at GitHub whatever the candidate says.
 4. **The version.** Compute the new version from `application.version` and the argument. If the line is missing, stop: this command runs only against a project that uses that key.
+5. **Jenkins' verdict on `main`'s HEAD** (JF-1620), so that a failing test or an open Sonar issue is fixed before the notes are written and a candidate spent. Run `node bin/main-build.mjs wait` from the main checkout as a background command: it prints the verdict on the build a landing started, waits for one still running, and starts one when HEAD has none, about 7 minutes. No build of `main` starts from here until the release is out, since a landing starts none while this check's worktree, its candidate or the release's builds are there.
+   - **Exit 0:** green. Go on, with the build's number in the report.
+   - **Exit 1:** red, with its failed tests or open Sonar issues named. Fix them on `main` first, or mark the issues with `/sonar`'s verdicts, then start this command again. A build red only on issues Sonar no longer shows open (`mcp__sonarqube__search_sonar_issues_in_projects`), because they were marked since, counts as green: the candidate checks them again. A commit it names for a credential stops the check, as step 9's scan would.
+   - **Exit 2:** Jenkins gave no verdict. Say so in the report and go on: the candidate runs the same tests and the same analysis.
+
+   Step 7 makes the release commit over the HEAD this verdict is on. If `main` has moved since, run this preflight again.
 
 Then, never stopping: `node bin/jira-release.mjs audit` lists each JF ticket out of step with `main` since the last `v*` tag (JF-504), such as one still In Progress that a commit names or one in Review that none does. It changes nothing, and exit 1 only means it listed something; exit 2, Jira or git not asked, is reported the same way. Keep its lines for the report: moving a listed ticket is its owner's or the operator's call, and a ticket left out of Review is one the release's `done` step will leave behind.
 
