@@ -251,12 +251,14 @@ class DrainedTurnStreamingTest extends UnitTest {
         assertEquals(expected, rows(sync.id));
         assertEquals(expected, rows(drained.id));
         var syncSegments = segmentCounts(syncChannel);
-        var drainedSegments = segmentCounts(drainedChannel);
         assertEquals(1L, syncSegments.get("total"));
-        var shared = new TreeMap<>(drainedSegments);
-        shared.keySet().retainAll(syncSegments.keySet());
-        assertEquals(syncSegments, shared, "every segment the sync engine timed, timed as often");
-        var added = new TreeMap<>(drainedSegments);
+        // A drained turn frees its conversation before its trace has written its segments, the shared ones last.
+        AwaitFixture.await().untilAsserted(() -> {
+            var shared = new TreeMap<>(segmentCounts(drainedChannel));
+            shared.keySet().retainAll(syncSegments.keySet());
+            assertEquals(syncSegments, shared, "every segment the sync engine timed, timed as often");
+        });
+        var added = new TreeMap<>(segmentCounts(drainedChannel));
         added.keySet().removeAll(syncSegments.keySet());
         // The persist mark is timed only when the write takes 1 ms or more.
         added.remove("persist");
