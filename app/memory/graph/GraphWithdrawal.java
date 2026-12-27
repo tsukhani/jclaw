@@ -204,21 +204,20 @@ public final class GraphWithdrawal {
     /** The record with removed ids pruned, or null when it no longer stands. */
     private static @Nullable OntologyRecord cascade(OntologyRecord record, Set<String> removed) {
         return switch (record) {
-            case Term t -> {
-                var evidence = prune(t.evidenceIds(), removed);
+            case Term(var meta, var type, var name, var mappingIds, var evidenceIds, var aliases, var mergedInto) -> {
+                var evidence = prune(evidenceIds, removed);
                 yield evidence.isEmpty() ? null
-                        : new Term(t.meta(), t.type(), t.name(), prune(t.mappingIds(), removed), evidence,
-                                t.aliases(), t.mergedInto());
+                        : new Term(meta, type, name, prune(mappingIds, removed), evidence, aliases, mergedInto);
             }
-            case Mapping m -> {
-                var evidence = prune(m.evidenceIds(), removed);
-                yield evidence.isEmpty() || removed.contains(m.termId()) ? null
-                        : new Mapping(m.meta(), m.termId(), m.source(), evidence, m.surfaces());
+            case Mapping(var meta, var termId, var source, var evidenceIds, var surfaces) -> {
+                var evidence = prune(evidenceIds, removed);
+                yield evidence.isEmpty() || removed.contains(termId) ? null
+                        : new Mapping(meta, termId, source, evidence, surfaces);
             }
-            case Relation r -> {
-                var evidence = prune(r.evidenceIds(), removed);
-                yield evidence.isEmpty() || removed.contains(r.from()) || removed.contains(r.to()) ? null
-                        : new Relation(r.meta(), r.type(), r.from(), r.to(), r.weight(), evidence);
+            case Relation(var meta, var type, var from, var to, var weight, var evidenceIds) -> {
+                var evidence = prune(evidenceIds, removed);
+                yield evidence.isEmpty() || removed.contains(from) || removed.contains(to) ? null
+                        : new Relation(meta, type, from, to, weight, evidence);
             }
             case Constraint(var meta, var termId, var rule, var evidenceIds) -> {
                 var evidence = prune(evidenceIds, removed);
