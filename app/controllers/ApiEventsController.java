@@ -36,7 +36,7 @@ public class ApiEventsController extends Controller {
         // The fork sends the response headers with the first chunk, so without this the browser's open event waits for a heartbeat.
         sse.sendComment("open");
         Runnable unsubscribe = NotificationBus.subscribe(sse::sendRaw);
-        sse.onClose(unsubscribe::run);
+        sse.onClose(unsubscribe);
         await(sse.completion());
     }
 }

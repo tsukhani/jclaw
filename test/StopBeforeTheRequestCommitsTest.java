@@ -738,7 +738,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
      * Locks the conversation's row from a transaction of its own until {@code until} opens, up to 30 s, so a write to
      * it, the stop marker's, waits out the database's lock timeout and fails. Returns once the row is locked.
      */
-    private static void lockTheConversationUntil(Long conversationId, CountDownLatch until) throws InterruptedException {
+    private static void lockTheConversationUntil(long conversationId, CountDownLatch until) throws InterruptedException {
         var locked = new CountDownLatch(1);
         var failure = new AtomicReference<Throwable>();
         Thread.ofPlatform().start(() -> {
@@ -869,7 +869,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /** The conversation's committed rows, read through a connection of its own, ordered by {@code orderBy}. */
-    private static List<String> committedRows(Long conversationId, String orderBy) {
+    private static List<String> committedRows(long conversationId, String orderBy) {
         try (var connection = DB.getDataSource().getConnection()) {
             connection.setAutoCommit(true);
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
@@ -973,7 +973,7 @@ class StopBeforeTheRequestCommitsTest extends UnitTest {
     }
 
     /** The stopped turn's prologue commits after the stop returns: waits, up to 10 s, for {@code row} to commit. */
-    private static void awaitCommitted(Long conversationId, String row) {
+    private static void awaitCommitted(long conversationId, String row) {
         AwaitFixture.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             var rows = committedRows(conversationId, "id");
             assertTrue(rows.contains(row), row + " never committed: " + rows);

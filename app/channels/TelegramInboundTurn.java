@@ -140,7 +140,7 @@ public final class TelegramInboundTurn {
      * the chat, one another bot sent, and one sent before JClaw recorded them are no such message, and their quote
      * marks the conversation.
      */
-    private static boolean repliesToAnswerHere(Long bindingId, String botToken, Agent agent, String peerId,
+    private static boolean repliesToAnswerHere(long bindingId, String botToken, Agent agent, String peerId,
                                                InboundMessage message) {
         var repliedTo = message.botMessageRepliedTo();
         if (repliedTo == null) return false;

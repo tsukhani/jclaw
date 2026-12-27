@@ -252,7 +252,7 @@ public final class PrintDispatcher {
         var dropped = protocol == PrintProtocol.IPP || protocol == PrintProtocol.IPPS
                 ? null : describeDropped(job, options);
 
-        switch (protocol) {
+        return switch (protocol) {
             case IPP, IPPS -> {
                 // Ask what this printer takes, then send something it takes.
                 // Sending the source with its own MIME type is what produced
@@ -282,7 +282,7 @@ public final class PrintDispatcher {
                 var applied = effective.isEmpty() ? "" : " with " + effective.describe();
                 var conversion = prepared.explanation() == null
                         ? "" : " — " + prepared.explanation();
-                return new Outcome(protocol, result.jobId(), result.state(), true, null, List.of(),
+                yield new Outcome(protocol, result.jobId(), result.state(), true, null, List.of(),
                         "accepted as job " + result.jobId() + applied
                                 + " (" + result.message() + ")" + conversion);
             }
@@ -290,7 +290,7 @@ public final class PrintDispatcher {
                 var port = printer.protocol() == PrintProtocol.RAW
                         ? printer.port() : PrintProtocol.RAW.defaultPort();
                 RawSocketClient.print(printer.host(), port, document, TIMEOUT_MS);
-                return new Outcome(protocol, null, null, false, dropped, List.of(),
+                yield new Outcome(protocol, null, null, false, dropped, List.of(),
                         "streamed %d bytes to %s:%d — this backend returns no confirmation, "
                                 .formatted(document.length, printer.host(), port)
                                 + "so delivery is confirmed but printing is not");
@@ -299,13 +299,12 @@ public final class PrintDispatcher {
                 var port = printer.protocol() == PrintProtocol.LPD
                         ? printer.port() : PrintProtocol.LPD.defaultPort();
                 LpdClient.print(printer.host(), port, LPD_QUEUE, jobName, user, document, TIMEOUT_MS);
-                return new Outcome(protocol, null, null, false, dropped, List.of(),
+                yield new Outcome(protocol, null, null, false, dropped, List.of(),
                         "queued on %s:%d via LPD queue '%s' — the daemon acknowledged receipt "
                                 .formatted(printer.host(), port, LPD_QUEUE)
                                 + "but reports nothing about printing");
             }
-        }
-        return null;
+        };
     }
 
     /** Printer state, plus the job's own state when {@code jobId} is supplied. */

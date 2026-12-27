@@ -307,11 +307,11 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
                 || phoneNumberId == null || accessToken == null) {
             return true;
         }
-        switch (WhatsAppCloudApiProbe.probe(phoneNumberId, accessToken)) {
+        return switch (WhatsAppCloudApiProbe.probe(phoneNumberId, accessToken)) {
             case WhatsAppCloudApiProbe.Verified(String name, String number) -> {
                 binding.verifiedName = name;
                 binding.displayPhoneNumber = number;
-                return true;
+                yield true;
             }
             case WhatsAppCloudApiProbe.Failed(String reason) -> {
                 EventLogger.warn(EVENT_CATEGORY_CHANNEL,
@@ -319,9 +319,9 @@ public class ApiWhatsAppBindingsController extends ApiBindingController {
                         "Cloud-API credential verification failed: " + reason);
                 ApiResponses.error(422, ApiResponses.CLOUD_API_VERIFICATION_FAILED,
                         "WhatsApp Cloud-API verification failed: " + reason);
-                return false;
+                yield false;
             }
-        }
+        };
     }
 
     // ── update helpers ──

@@ -1109,7 +1109,7 @@ public final class H2Maintenance {
             out.print(USAGE);
             return 1;
         }
-        switch (args[0]) {
+        return switch (args[0]) {
             case "backup" -> {
                 require(args, 3);
                 var dataDir = Path.of(args[1]);
@@ -1126,13 +1126,13 @@ public final class H2Maintenance {
                             + " a restore rewrites the database first; opened directly, it drops new writes.";
                     case NOT_RUN -> "not checked: " + check.detail();
                 });
-                return check.outcome() == Outcome.FAILED ? 1 : 0;
+                yield check.outcome() == Outcome.FAILED ? 1 : 0;
             }
             case "validate" -> {
                 require(args, 2);
                 var check = validateBackup(Path.of(args[1]));
                 out.println(check.ok() ? "ok: " + DATA_FILE + " " + human(check.dbBytes()) : "invalid: " + check.reason());
-                return check.ok() ? 0 : 1;
+                yield check.ok() ? 0 : 1;
             }
             case "restore" -> {
                 require(args, 3);
@@ -1141,20 +1141,20 @@ public final class H2Maintenance {
                         + human(result.backupBytes()) + "; " + result.tables() + (result.tables() == 1 ? " table" : " tables")
                         + " checked row for row, and a test write kept across a reopen)"
                         + (result.preRestoreCopy() == null ? "" : "; previous file kept as " + result.preRestoreCopy()));
-                return 0;
+                yield 0;
             }
             case "repair" -> {
                 require(args, 3);
                 var manifest = repair(Path.of(args[1]), args[2]);
                 printReport(manifest, out);
-                return manifest.ok() ? 0 : 1;
+                yield manifest.ok() ? 0 : 1;
             }
             case "compact" -> {
                 require(args, 3);
                 var result = compact(Path.of(args[1]), args[2]);
                 out.println("compacted " + DATA_FILE + ": " + human(result.beforeBytes()) + " -> " + human(result.afterBytes())
                         + ", " + result.tables() + " tables checked row for row");
-                return 0;
+                yield 0;
             }
             case "clean" -> {
                 require(args, 2);
@@ -1162,24 +1162,24 @@ public final class H2Maintenance {
                 var manifest = latestManifest(dataDir);
                 if (manifest == null) {
                     out.println("nothing to clean: no repair manifest in " + dataDir);
-                    return 0;
+                    yield 0;
                 }
                 var dryRun = args.length > 2 && args[2].equals("--dry-run");
                 var result = clean(dataDir, manifest, dryRun);
                 if (!result.ok()) {
                     out.println("refused: " + result.reason());
-                    return 1;
+                    yield 1;
                 }
                 for (var f : result.deleted()) {
                     out.println("  " + (dryRun ? "would delete " : "deleted ") + f.name() + " (" + human(f.bytes()) + ")");
                 }
                 out.println((dryRun ? "would reclaim " : "reclaimed ") + human(result.reclaimedBytes()));
-                return 0;
+                yield 0;
             }
             case "status" -> {
                 require(args, 2);
                 printStatus(Path.of(args[1]), out);
-                return 0;
+                yield 0;
             }
             case "list" -> {
                 require(args, 2);
@@ -1194,13 +1194,13 @@ public final class H2Maintenance {
                             + "  " + human(b.bytes())
                             + (copies.holdsPlaintext(CredentialCopies.takenAt(dir.resolve(b.name()))) ? "  (credentials unencrypted)" : ""));
                 }
-                return 0;
+                yield 0;
             }
             default -> {
                 out.print(USAGE);
-                return 1;
+                yield 1;
             }
-        }
+        };
     }
 
     private static void require(String[] args, int count) {

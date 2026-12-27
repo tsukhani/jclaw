@@ -47,9 +47,9 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         server = new MockTelegramServer();
         server.start();
         TelegramChannel.installForTest(BOT_TOKEN, server.telegramUrl());
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"name\":\"GPT 4.1\",\"contextWindow\":128000,\"maxTokens\":8192}");
-        seedProvider("ollama-cloud", "kimi-k2",
+        seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000,\"supportsVision\":true}");
         agent = AgentService.create("selector-agent", "openrouter", "gpt-4.1");
         // A Telegram binding is needed so TelegramModelSelector can resolve
@@ -327,7 +327,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // flipped off when idle; it only turns on for the duration of a
         // run. The user-visible filter keys off that flag, so a disabled
         // provider is hidden regardless of whether its config is present.
-        seedProvider("loadtest-mock", "mock-model",
+        seedProvider("loadtest-mock",
                 "{\"id\":\"mock-model\",\"contextWindow\":1000}");
         ConfigService.set("provider.loadtest-mock.enabled", "false");
 
@@ -368,7 +368,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
         // run), it IS visible. The filter is driven by the enabled flag,
         // not a hardcoded name block-list, so operators can deliberately
         // surface internal providers when appropriate.
-        seedProvider("loadtest-mock", "mock-model",
+        seedProvider("loadtest-mock",
                 "{\"id\":\"mock-model\",\"contextWindow\":1000}");
         ConfigService.set("provider.loadtest-mock.enabled", "true");
 
@@ -511,7 +511,7 @@ class TelegramModelSelectorTest extends TransactionalUnitTest {
     }
 
     @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
-    private static void seedProvider(String provider, String modelId, String modelJson) {
+    private static void seedProvider(String provider, String modelJson) {
         ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");

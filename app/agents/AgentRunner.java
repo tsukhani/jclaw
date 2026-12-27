@@ -1586,7 +1586,7 @@ public class AgentRunner {
      * messages it went out as are recorded as that conversation's reply (JF-723).
      */
     public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId, String text,
-                                              Long conversationId) {
+                                              long conversationId) {
         ChannelInboundDispatcher.dispatchReplyToChannel(agent, channelType, peerId, text, conversationId);
     }
 
@@ -1601,7 +1601,7 @@ public class AgentRunner {
 
     /** {@link #dispatchReplyToChannel} into {@code thread}, as {@link #dispatchToChannel(Agent, String, String, String, String)}. */
     public static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId,
-                                              @Nullable String thread, String text, Long conversationId) {
+                                              @Nullable String thread, String text, long conversationId) {
         if (ChannelInboundDispatcher.inSlackThread(channelType, thread)) {
             ChannelInboundDispatcher.dispatchToChannel(agent, channelType, peerId, thread, text);
         } else {

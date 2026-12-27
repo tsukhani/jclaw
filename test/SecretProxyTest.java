@@ -255,15 +255,17 @@ class SecretProxyTest extends UnitTest {
             engine.beginHandshake();
             var status = engine.getHandshakeStatus();
             while (status != HandshakeStatus.FINISHED && status != HandshakeStatus.NOT_HANDSHAKING) {
-                if (status == HandshakeStatus.NEED_WRAP) {
-                    status = wrap(engine, ByteBuffer.allocate(0), net, out);
-                } else if (status == HandshakeStatus.NEED_TASK) {
-                    runTasks(engine);
-                    status = engine.getHandshakeStatus();
-                } else {
-                    var record = record(in);
-                    if (record == null) throw new EOFException("the proxy ended the tunnel during the handshake");
-                    status = engine.unwrap(ByteBuffer.wrap(record), app.clear()).getHandshakeStatus();
+                switch (status) {
+                    case NEED_WRAP -> status = wrap(engine, ByteBuffer.allocate(0), net, out);
+                    case NEED_TASK -> {
+                        runTasks(engine);
+                        status = engine.getHandshakeStatus();
+                    }
+                    default -> {
+                        var record = record(in);
+                        if (record == null) throw new EOFException("the proxy ended the tunnel during the handshake");
+                        status = engine.unwrap(ByteBuffer.wrap(record), app.clear()).getHandshakeStatus();
+                    }
                 }
             }
             wrap(engine, ByteBuffer.wrap(head.getBytes(StandardCharsets.US_ASCII)), net, out);
@@ -429,8 +431,7 @@ class SecretProxyTest extends UnitTest {
         var size = SecretProxy.class.getDeclaredField("BUFFERED_BODY_LIMIT");
         size.setAccessible(true);
         int limit = size.getInt(null);
-        var upload = new StringBuilder("a".repeat(limit + 5_000)).append(placeholder).append("b".repeat(70_000))
-                .append(placeholder).toString();
+        var upload = "a".repeat(limit + 5_000) + placeholder + "b".repeat(70_000) + placeholder;
         try (var r = client.newCall(new Request.Builder().url(url(SecretProxyFixture.BOUND, "/upload"))
                 .post(RequestBody.create(upload.getBytes(StandardCharsets.UTF_8), MediaType.get("text/plain"))).build())
                 .execute()) {

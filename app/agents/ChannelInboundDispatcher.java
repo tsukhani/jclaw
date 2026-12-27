@@ -408,7 +408,7 @@ final class ChannelInboundDispatcher {
      * under the bot the binding named when it sent them (JF-723).
      */
     static void dispatchReplyToChannel(Agent agent, String channelType, @Nullable String peerId, String text,
-                                       Long conversationId) {
+                                       long conversationId) {
         if (ChannelType.TELEGRAM != ChannelType.fromValue(channelType) || peerId == null || text == null) {
             dispatchToChannel(agent, channelType, peerId, text);
             return;

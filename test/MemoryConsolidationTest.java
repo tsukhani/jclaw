@@ -665,7 +665,7 @@ class MemoryConsolidationTest extends TransactionalUnitTest {
     @Test
     void anExtensionOfARoutineReplacedInTheSameTurnByALaterSurvivorIsRefused() {
         var agent = agentId("ext-same-turn");
-        var routineId = Long.valueOf(MemoryStoreFactory.get().store(agent, ROUTINE, "fact", 0.7));
+        long routineId = Long.parseLong(MemoryStoreFactory.get().store(agent, ROUTINE, "fact", 0.7));
         var corrected = "The user's morning routine is now to make green tea, skim the headlines and review the calendar";
 
         var events = EventLogger.captureForTest(() -> MemoryAutoCapture.capture(agent, "ext-same-turn",

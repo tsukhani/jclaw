@@ -354,7 +354,7 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
     // --- helpers ---
 
     /** The conversation's rows in order, read through a connection of its own at READ COMMITTED. */
-    private static List<String> committedRows(Long conversationId) {
+    private static List<String> committedRows(long conversationId) {
         return rows(conversationId, Connection.TRANSACTION_READ_COMMITTED);
     }
 
@@ -363,7 +363,7 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
      * own at {@code isolation}, which the pool resets when it takes the connection back. Never throws: it runs inside
      * the publish, where a throw would end the turn under test, so a failed read comes back as its one row.
      */
-    private static List<String> rows(Long conversationId, int isolation) {
+    private static List<String> rows(long conversationId, int isolation) {
         try (var connection = DB.getDataSource().getConnection()) {
             connection.setAutoCommit(true);
             connection.setTransactionIsolation(isolation);
@@ -465,7 +465,7 @@ class CommittedBeforeTerminalFrameTest extends UnitTest {
     }
 
     /** A terminal callback runs after the release, and a drained turn after that: wait for the conversation to idle. */
-    private static void awaitIdle(Long conversationId) {
+    private static void awaitIdle(long conversationId) {
         AwaitFixture.awaitTurnEnded(conversationId);
     }
 

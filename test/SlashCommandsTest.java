@@ -74,7 +74,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
      * already carries the id field.
      */
     @SuppressWarnings("java:S1172") // modelId is a documentation parameter at call sites
-    private static void seedProvider(String provider, String modelId, String modelJson) {
+    private static void seedProvider(String provider, String modelJson) {
         ConfigService.set("provider." + provider + ".baseUrl",
                 "http://127.0.0.1:9999/v1");
         ConfigService.set("provider." + provider + ".apiKey", "sk-test");
@@ -168,7 +168,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Seed a real provider so we pass the provider gate, then invoke
         // on a conversation of 2 short messages: a few tokens, below even
         // /compact's 200-token minimum.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"name\":\"GPT-4.1\",\"contextWindow\":1000000,\"maxTokens\":32768}");
         var convo = ConversationService.create(agent, "web", "user1");
         ConversationService.appendUserMessage(convo, "Hi");
@@ -631,7 +631,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void modelOnAConversationWhoseOverrideNamesARemovedModelSaysHowToLeaveTheOverride() {
-        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+        seedProvider("openrouter", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         ConversationService.setModelOverride(convo, "openrouter", "retired-model");
 
@@ -644,7 +644,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void modelInANewChatHoldingAPickOfARemovedModelSaysHowToLeaveThePick() {
-        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+        seedProvider("openrouter", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
 
         var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "admin", null,
                 new Commands.Picks("openrouter", "retired-model", null), true);
@@ -659,7 +659,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aGuestsModelSwitchTypedInANewChatIsRefusedAndPicksNothing() {
-        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
+        seedProvider("openrouter", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000}");
 
         var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "peer-guest", "openrouter/gpt-4.1",
                 Commands.Picks.NONE, false);
@@ -670,7 +670,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aGuestsBareModelTypedInANewChatStillDescribesTheModelPickedThere() {
-        seedProvider("openrouter", "gpt-4.1", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000},"
+        seedProvider("openrouter", "{\"id\":\"gpt-4.1\",\"contextWindow\":1000000},"
                 + "{\"id\":\"gpt-5\",\"name\":\"GPT-5\",\"contextWindow\":400000,\"maxTokens\":128000}");
 
         var result = Commands.executeInNewChat(Commands.Command.MODEL, agent, "peer-guest", null,
@@ -687,7 +687,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Seed a provider with a model whose metadata covers the full set
         // JCLAW-107 renders. The response must name all seven fields plus
         // pricing so users coming from OpenClaw's /model see parity content.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"name\":\"GPT 4.1\",\"contextWindow\":128000,"
                         + "\"maxTokens\":8192,\"supportsThinking\":true,"
                         + "\"supportsVision\":true,\"supportsAudio\":false,"
@@ -731,9 +731,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void modelSwitchWritesOverrideAndConfirms() {
         // JCLAW-108: /model provider/model-id populates both override columns
         // atomically and returns a confirmation naming the new model.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
-        seedProvider("ollama-cloud", "kimi-k2",
+        seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
@@ -752,7 +752,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
     @Test
     void modelSwitchRejectsUnknownProvider() {
         // Validation path: unknown provider → no write, clear explanation.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
@@ -768,7 +768,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void modelSwitchRejectsUnknownModelWithinKnownProvider() {
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
@@ -798,9 +798,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Seed two models: a 200K-window one that ran the last turn, and a
         // 10K-window one the user is switching to. Previous turn's prompt
         // was 50K → exceeds the new window → warning must appear.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":200000}");
-        seedProvider("tiny", "tiny-model",
+        seedProvider("tiny",
                 "{\"id\":\"tiny-model\",\"contextWindow\":10000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         ConversationService.appendAssistantMessage(convo, "last answer", null,
@@ -820,9 +820,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void modelSwitchDoesNotWarnWhenNewWindowIsLarger() {
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":100000}");
-        seedProvider("big", "big-model",
+        seedProvider("big",
                 "{\"id\":\"big-model\",\"contextWindow\":1000000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         ConversationService.appendAssistantMessage(convo, "last answer", null,
@@ -839,9 +839,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void modelResetClearsOverrideAndConfirms() {
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
-        seedProvider("ollama-cloud", "kimi-k2",
+        seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         // First set an override.
@@ -878,9 +878,9 @@ class SlashCommandsTest extends TransactionalUnitTest {
     void modelDisplayReflectsActiveOverride() {
         // Once an override is set, /model (no args) shows the override's
         // identity along with a note naming the agent default.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
-        seedProvider("ollama-cloud", "kimi-k2",
+        seedProvider("ollama-cloud",
                 "{\"id\":\"kimi-k2\",\"contextWindow\":200000,\"supportsVision\":true}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         Commands.handle("/model ollama-cloud/kimi-k2", agent, "web", "admin", convo);
@@ -905,7 +905,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // Input: 0 / Output: 0 / Total: 0. The percentage line depends on
         // whether contextWindow is known; with no provider seeded it falls
         // back to "unknown (model metadata incomplete)".
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":128000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
@@ -925,7 +925,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
         // turn's prompt and completion — not a lifetime accumulation. This
         // is the "current context size" interpretation that makes the
         // percentage meaningful.
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"contextWindow\":100000}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         ConversationService.appendUserMessage(convo, "q1");
@@ -1471,7 +1471,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void aCompactWhoseConversationIsGoneSaysItWasDeletedAndSavesNothing() {
-        seedProvider("openrouter", "gpt-4.1",
+        seedProvider("openrouter",
                 "{\"id\":\"gpt-4.1\",\"name\":\"GPT-4.1\",\"contextWindow\":1000000,\"maxTokens\":32768}");
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         convo.delete();
@@ -2376,7 +2376,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void thinkSetsALevelForTheConversationAndLeavesTheAgentAlone() {
-        seedProvider("openrouter", "gpt-4.1", THINKING_MODEL_JSON);
+        seedProvider("openrouter", THINKING_MODEL_JSON);
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
         var result = Commands.handle("/think high", agent, "web", "admin", convo).orElseThrow();
@@ -2389,7 +2389,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void thinkRejectsALevelTheModelDoesNotAdvertise() {
-        seedProvider("openrouter", "gpt-4.1", THINKING_MODEL_JSON);
+        seedProvider("openrouter", THINKING_MODEL_JSON);
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
         var result = Commands.handle("/think medium", agent, "web", "admin", convo).orElseThrow();
@@ -2400,7 +2400,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void thinkOffThenResetRoundTrips() {
-        seedProvider("openrouter", "gpt-4.1", THINKING_MODEL_JSON);
+        seedProvider("openrouter", THINKING_MODEL_JSON);
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
 
         var off = Commands.handle("/think off", agent, "web", "admin", convo).orElseThrow();
@@ -2414,7 +2414,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void thinkAndModelBothReportTheConversationsOverride() {
-        seedProvider("openrouter", "gpt-4.1", THINKING_MODEL_JSON);
+        seedProvider("openrouter", THINKING_MODEL_JSON);
         var convo = ConversationService.findOrCreate(agent, "web", "admin");
         var _ = Commands.handle("/think low", agent, "web", "admin", convo).orElseThrow();
 
@@ -2430,7 +2430,7 @@ class SlashCommandsTest extends TransactionalUnitTest {
 
     @Test
     void nonOwnerModelSwitchIsRefusedAndWritesNoOverride() {
-        seedProvider("ollama-cloud", "kimi-k2", "{\"id\":\"kimi-k2\",\"contextWindow\":200000}");
+        seedProvider("ollama-cloud", "{\"id\":\"kimi-k2\",\"contextWindow\":200000}");
         var convo = ConversationService.findOrCreate(agent, "telegram", "peer-guest-1");
 
         var result = Commands.execute(Commands.Command.MODEL, agent, "telegram", "peer-guest-1",

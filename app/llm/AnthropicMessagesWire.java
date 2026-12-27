@@ -523,33 +523,31 @@ public final class AnthropicMessagesWire implements ChatWire {
 
         private @Nullable ChatCompletionChunk blockDelta(int index, JsonObject delta) {
             var builder = text.get(index);
-            switch (String.valueOf(stringOrNull(delta, TYPE))) {
+            return switch (String.valueOf(stringOrNull(delta, TYPE))) {
                 case "text_delta" -> {
                     var piece = stringOr(delta, TEXT, "");
                     if (builder != null) builder.append(piece);
-                    return content(piece);
+                    yield content(piece);
                 }
                 case "thinking_delta" -> {
                     var piece = stringOr(delta, THINKING, "");
                     if (builder != null) builder.append(piece);
-                    return reasoning(piece);
+                    yield reasoning(piece);
                 }
                 case "signature_delta" -> {
                     var signature = signatures.get(index);
                     if (signature != null) signature.append(stringOr(delta, SIGNATURE, ""));
-                    return null;
+                    yield null;
                 }
                 case "input_json_delta" -> {
                     var piece = stringOr(delta, "partial_json", "");
                     if (builder != null) builder.append(piece);
                     var slot = toolSlots.get(index);
-                    if (slot == null || piece.isEmpty()) return null;
-                    return toolCall(new ToolCallChunk(slot, null, null, new FunctionCall(null, piece)));
+                    if (slot == null || piece.isEmpty()) yield null;
+                    yield toolCall(new ToolCallChunk(slot, null, null, new FunctionCall(null, piece)));
                 }
-                default -> {
-                    return null;
-                }
-            }
+                default -> null;
+            };
         }
 
         private @Nullable ChatCompletionChunk blockStop(int index) {

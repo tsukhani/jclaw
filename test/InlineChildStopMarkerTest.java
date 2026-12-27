@@ -220,7 +220,7 @@ class InlineChildStopMarkerTest extends UnitTest {
     }
 
     /** Each row as its role, its kind when it has one, and its content, read on a connection of its own. */
-    private static List<String> committedRows(Long conversationId) {
+    private static List<String> committedRows(long conversationId) {
         try (var connection = DB.getDataSource().getConnection()) {
             connection.setAutoCommit(true);
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
