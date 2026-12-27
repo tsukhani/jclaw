@@ -218,8 +218,9 @@ class ShellExecToolTest extends TransactionalUnitTest {
                     () -> tool.resolveWorkdir(args, workspace, false, agent.name));
         } finally {
             Files.deleteIfExists(link);
-            Files.walk(outside).sorted(Comparator.reverseOrder())
-                    .forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
+            try (var tree = Files.walk(outside)) {
+                tree.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
+            }
         }
     }
 

@@ -46,9 +46,18 @@ S2057 S2063 S4926 | JClaw writes nothing with Java serialization
 S3414 | every test sits in test/, where Play and the build look for it
 
 # Removed by Sonar, so nothing can turn them on: the first 18 were on until the server's upgrade to 26.11 (2026-11-19)
-S2259 S2637 | removed; NullAway covers app/ but for the entities in models, and nothing covers test/
+# JF-1633 ran them once more, on the last Sonar that has them, over the tree of 2026-12-28: no real fault in app/, and
+# not a word on test/, where they missed three folder listings left open
+S2259 S2637 | removed; NullAway covers app/ but for the entities in models, and neither rule ever read test/
 S2095 | removed; MustBeClosed covers JClaw's own AutoCloseable classes, not the JDK's or a library's
-S2189 S2222 S2689 S2755 S3065 S3516 S3518 S3655 S3824 S3958 S3959 S4165 S6373 S6376 S6377 | removed; what else checks for each has not been looked at yet
+S3958 | removed; Error Prone's ReturnValueIgnored and UnusedVariable, both errors, report the three cases JF-1633 tried
+S3065 | removed; S6885, which is on, reports the same Math.min and Math.max pairs
+S2189 | removed; InfiniteRecursion and LoopConditionChecker cover part, and the first run of an endless loop shows it
+S3518 S3959 | removed; nothing covers them, and the first run that reaches the fault throws
+S3516 S3824 S4165 | removed; nothing covers them, style only, though /quality's sweep looks for S3824's computeIfAbsent
+S2222 | removed; nothing covers it, and it missed the three plain cases JF-1633 tried
+S3655 | removed; nothing covers it
+S2689 S2755 S6373 S6376 S6377 | removed; app/ uses no XML parser, XML signature or Java serialization of its own
 S2583 S2589 S4449 | removed; already off, since they judged nullness less exactly than NullAway
 S4792 S6291 S6300 S6374 | removed; never on in this profile
 

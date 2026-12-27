@@ -218,7 +218,9 @@ class DatabaseServiceTest extends UnitTest {
             assertEquals("00:00", DatabaseService.schedule(), "the schedule must be live, or the tick is not due and the test proves nothing");
             AppClock.runWith(Clock.fixed(fixed, ZoneId.of("UTC")),
                     DatabaseService::runScheduledBackupIfDue);
-            assertEquals(1, Files.list(dir).count(), "the restart must not add a backup");
+            try (var backups = Files.list(dir)) {
+                assertEquals(1, backups.count(), "the restart must not add a backup");
+            }
         } finally {
             ConfigService.set(DatabaseService.KEY_SCHEDULE, "");
             DatabaseService.resetScheduleMarkerForTest();

@@ -565,8 +565,9 @@ class ToolSystemTest extends TransactionalUnitTest {
             assertTrue(result.contains("escapes"), "error must mention escape");
         } finally {
             Files.deleteIfExists(link);
-            Files.walk(outside).sorted(Comparator.reverseOrder())
-                    .forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
+            try (var tree = Files.walk(outside)) {
+                tree.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.delete(p); } catch (Exception _) {} });
+            }
         }
     }
 
