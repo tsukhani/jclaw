@@ -44,7 +44,7 @@
 # carries no sherpa-onnx native lib, which JClaw fetches on first use (JF-1097).
 # Major tag plus digest: Azul re-pushes version tags with OS updates, so only a
 # digest is reproducible, and Renovate bumps it on each push.
-FROM --platform=$BUILDPLATFORM azul/zulu-openjdk:25@sha256:d814c325f5e76df6604e4349746f6a2e33d52c5cfe24dbb97e4c86f5807884a2 AS bundle-stage
+FROM --platform=$BUILDPLATFORM azul/zulu-openjdk:25@sha256:b4e8e06bf1249494d31f71c047e4047806ba81de7210c0cdac5808326008a931 AS bundle-stage
 
 ENV DEBIAN_FRONTEND=noninteractive
 
