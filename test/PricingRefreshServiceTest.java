@@ -583,10 +583,10 @@ class PricingRefreshServiceTest extends UnitTest {
             retireAt(T0.plus(Duration.ofHours(24)), LISTS_OTHER);
 
             var alerts = alertsSent(() -> {
-                var kept = retireAt(T0.plus(Duration.ofHours(48)), LISTS_OTHER);
+                var kept = retireAt(T0.plus(Duration.ofDays(2)), LISTS_OTHER);
                 assertEquals(new PricingRefreshService.Retired(List.of(), List.of(
                         "openrouter: model gone/model is no longer listed but is still in use, so it was kept")), kept);
-                retireAt(T0.plus(Duration.ofHours(72)), LISTS_OTHER);
+                retireAt(T0.plus(Duration.ofDays(3)), LISTS_OTHER);
             });
 
             assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelInUseAlert("openrouter",
@@ -621,7 +621,7 @@ class PricingRefreshServiceTest extends UnitTest {
 
         var events = new ArrayList<EventLogger.Captured>();
         var alerts = alertsSent(() -> events.addAll(EventLogger.captureForTest(
-                () -> retireAt(T0.plus(Duration.ofHours(48)), LISTS_OTHER))));
+                () -> retireAt(T0.plus(Duration.ofDays(2)), LISTS_OTHER))));
 
         assertEquals(List.of(new OperatorAlerts.Sent(OperatorAlerts.unlistedModelRemovedAlert("openrouter", "gone/model",
                 T0.atZone(TimezoneResolver.appZone()).toLocalDate(), 1), false)), alerts);

@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -25,10 +24,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class GitCheckout {
 
     /** git commands here are local and index-bound; a slower answer is a broken one. */
-    private static final long TIMEOUT_SECONDS = 2;
+    private static final Duration TIMEOUT = Duration.ofSeconds(2);
 
     /** A slow listing refuses the run it fences, so it gets longer than a Settings read. */
-    private static final long IGNORED_TIMEOUT_SECONDS = 10;
+    private static final Duration IGNORED_TIMEOUT = Duration.ofSeconds(10);
 
     private GitCheckout() {}
 
@@ -54,7 +53,7 @@ public final class GitCheckout {
      * is absent, the directory is not a repository, or the call outlives its timeout.
      */
     private static @Nullable String run(String... args) {
-        var out = output(Play.applicationPath, Duration.ofSeconds(TIMEOUT_SECONDS), Map.of(), args);
+        var out = output(Play.applicationPath, TIMEOUT, Map.of(), args);
         return out == null ? null : out.trim();
     }
 
@@ -65,7 +64,7 @@ public final class GitCheckout {
      */
     public static @Nullable List<String> ignoredPaths(Path checkout) {
         var parent = checkout.getParent();
-        var out = output(checkout.toFile(), Duration.ofSeconds(IGNORED_TIMEOUT_SECONDS),
+        var out = output(checkout.toFile(), IGNORED_TIMEOUT,
                 parent == null ? Map.of() : Map.of("GIT_CEILING_DIRECTORIES", parent.toString()),
                 "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
         if (out == null) return null;
@@ -98,7 +97,7 @@ public final class GitCheckout {
                     // Child died mid-read; the exit check below decides the outcome.
                 }
             });
-            if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!p.waitFor(timeout)) {
                 p.destroyForcibly();
                 drainer.join(Duration.ofSeconds(1));
                 return null;

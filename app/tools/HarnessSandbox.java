@@ -59,7 +59,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -3429,7 +3428,7 @@ public final class HarnessSandbox {
         try {
             var process = new ProcessBuilder(GETCONF, variable).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             // Waited for before the read: the one line getconf prints fits in the pipe, and a hung getconf is not read.
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(10))) {
                 process.destroyForcibly();
                 throw new IOException("getconf did not exit within 10 s");
             }

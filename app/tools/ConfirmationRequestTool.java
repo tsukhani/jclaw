@@ -36,7 +36,7 @@ public final class ConfirmationRequestTool implements ToolRegistry.Tool {
 
     public static final String TOOL_NAME = ToolRegistry.CONFIRMATION_REQUEST_TOOL;
     public static final int QUESTION_MAX_CHARS = 1_000;
-    public static final Duration GROUP_WAIT = Duration.ofSeconds(120);
+    public static final Duration GROUP_WAIT = Duration.ofMinutes(2);
 
     private static final String ARG_QUESTION = "question";
     private static final String LOG_CATEGORY = "tool";

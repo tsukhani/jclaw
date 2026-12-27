@@ -6,7 +6,7 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 import java.util.regex.Pattern;
 
 /**
@@ -88,7 +88,7 @@ class CheckWildcardImportsScriptTest extends UnitTest {
                 .redirectErrorStream(true);
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "the check hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "the check hung");
         return new Result(p.exitValue(), out);
     }
 }

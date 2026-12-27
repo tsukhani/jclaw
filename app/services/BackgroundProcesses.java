@@ -84,7 +84,7 @@ public final class BackgroundProcesses {
     static final Duration OUTPUT_RETENTION = Duration.ofDays(1);
 
     private static final long TERMINATE_GRACE_MS = 500;
-    private static final long LSOF_TIMEOUT_SECONDS = 10;
+    private static final Duration LSOF_TIMEOUT = Duration.ofSeconds(10);
     private static final Path LSOF = Path.of("/usr/sbin/lsof");
     private static final ScopedValue<Path> LSOF_FOR_TEST = ScopedValue.newInstance();
     private static final ScopedValue<Duration> LSOF_TIMEOUT_FOR_TEST = ScopedValue.newInstance();
@@ -463,8 +463,8 @@ public final class BackgroundProcesses {
                     // the pipe closes when the process is destroyed; what was read still counts
                 }
             });
-            var timeout = LSOF_TIMEOUT_FOR_TEST.orElse(Duration.ofSeconds(LSOF_TIMEOUT_SECONDS));
-            var whole = process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            var timeout = LSOF_TIMEOUT_FOR_TEST.orElse(LSOF_TIMEOUT);
+            var whole = process.waitFor(timeout);
             if (!whole) {
                 process.destroyForcibly();
                 EventLogger.warn("tool", null, "exec",

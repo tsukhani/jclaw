@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -113,7 +114,7 @@ public final class LoadTestHarness {
                 stop();
             }
         }
-        try { Thread.sleep(500); } catch (InterruptedException _) {
+        try { Thread.sleep(Duration.ofMillis(500)); } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
         // Re-acquire the lock for the retry. Re-check server.get() because a

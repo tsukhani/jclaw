@@ -5,11 +5,11 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -81,7 +81,7 @@ class CommandHelpScriptTest extends UnitTest {
         pb.environment().put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "jclaw.sh " + String.join(" ", args) + " hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "jclaw.sh " + String.join(" ", args) + " hung");
         assertEquals(0, p.exitValue(), "jclaw.sh " + String.join(" ", args) + ": " + out);
         return out;
     }

@@ -30,7 +30,7 @@ class ChatStreamTimeoutTest extends UnitTest {
     void raisingTheBudgetRaisesTheCeiling() {
         ConfigService.set(KEY, "1200");
         try {
-            assertEquals(Duration.ofSeconds(1320), ApiChatController.chatStreamTimeout());
+            assertEquals(Duration.ofMinutes(22), ApiChatController.chatStreamTimeout());
         } finally {
             ConfigService.delete(KEY);
         }

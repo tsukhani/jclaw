@@ -72,7 +72,7 @@ class WebScrapeToolTest extends TransactionalUnitTest {
         routes = new RouteInterceptor();
         swap.install(new OkHttpClient.Builder()
                 .addInterceptor(routes)
-                .callTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(Duration.ofSeconds(5))
                 .build());
     }
 

@@ -12,12 +12,12 @@ import utils.WebExtraction;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Properties of the scrape sidecars that only their own interpreter can answer
@@ -43,7 +43,7 @@ class ScrapeSidecarContractTest extends UnitTest {
         var argv = new ArrayList<>(List.of("python3", "-c", script, dir.getAbsolutePath()));
         argv.addAll(List.of(args));
         var proc = new ProcessBuilder(argv).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(90, TimeUnit.SECONDS), sidecar + " probe timed out");
+        assertTrue(proc.waitFor(Duration.ofSeconds(90)), sidecar + " probe timed out");
         var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, proc.exitValue(), sidecar + " probe failed: " + stdout);
 

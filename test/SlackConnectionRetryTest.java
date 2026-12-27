@@ -16,6 +16,7 @@ import services.EventLogger;
 import services.OperatorAlerts;
 import services.Tx;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -80,7 +81,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
         var logged = EventLogger.captureForTest(() -> {
             SlackSocketModeRunner.reconcile();
             // Its retry, had it one, would come 50 ms later.
-            AwaitFixture.await().during(500, TimeUnit.MILLISECONDS).until(() -> opens() == 1);
+            AwaitFixture.await().during(Duration.ofMillis(500)).until(() -> opens() == 1);
         });
 
         var reason = "Failed to connect to the Socket Mode endpoint URL (error: invalid_auth)";
@@ -135,7 +136,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
             b.save();
         });
 
-        AwaitFixture.await().during(600, TimeUnit.MILLISECONDS).until(() -> opens() == 1);
+        AwaitFixture.await().during(Duration.ofMillis(600)).until(() -> opens() == 1);
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 
@@ -148,7 +149,7 @@ class SlackConnectionRetryTest extends FunctionalTest {
 
         SlackSocketModeRunner.stop();
 
-        AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> opens() == 1);
+        AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> opens() == 1);
         assertEquals(Set.of(), SlackSocketModeRunner.activeBindingIds());
     }
 

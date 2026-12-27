@@ -593,7 +593,7 @@ public final class DatabaseService {
         var newest = backups.isEmpty() ? null : backups.getFirst();
         Long age = null;
         if (newest != null) {
-            age = Duration.between(Instant.parse(newest.createdAt()), AppClock.now()).getSeconds();
+            age = Duration.between(Instant.parse(newest.createdAt()), AppClock.now()).toSeconds();
         }
         var cleanupReason = cleanupUnavailableReason(manifest, health, events);
         var maintenance = RestartService.unavailableReason();

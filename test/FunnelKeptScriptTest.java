@@ -8,8 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -51,7 +51,7 @@ class FunnelKeptScriptTest extends UnitTest {
     void aPidFileWhoseJvmHasExitedCountsAsNoJvm() throws Exception {
         var kept = keep();
         var gone = new ProcessBuilder("true").start();
-        assertTrue(gone.waitFor(10, TimeUnit.SECONDS));
+        assertTrue(gone.waitFor(Duration.ofSeconds(10)));
         Files.writeString(tmp.resolve("server.pid"), gone.pid() + "\n");
 
         var run = run("funnel_reset_kept", 0, true);
@@ -206,7 +206,7 @@ class FunnelKeptScriptTest extends UnitTest {
         pb.environment().put("PATH", bin.toString());
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "the harness hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "the harness hung");
         assertNotEquals(99, p.exitValue(), out);
         return new Run(p.exitValue(), out, Files.readString(calls));
     }

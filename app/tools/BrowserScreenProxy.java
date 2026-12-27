@@ -20,6 +20,7 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,7 +71,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
     private static final int BACKLOG = 128;
     private static final int HANDSHAKE_TIMEOUT_MS = 10_000;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
-    private static final int ACCEPT_RETRY_MS = 250;
+    private static final Duration ACCEPT_RETRY = Duration.ofMillis(250);
     private static final int COPY_BUFFER = 16_384;
     private static final int MAX_CONNECT_REPLY = 8_192;
     private static final Pattern CONNECT_OPENED = Pattern.compile("HTTP/\\d(\\.\\d)? 2\\d\\d( .*)?");
@@ -144,7 +145,7 @@ public final class BrowserScreenProxy implements AutoCloseable {
     /** Wait out a repeating accept failure so it cannot spin; false when interrupted. */
     private static boolean pause() {
         try {
-            Thread.sleep(ACCEPT_RETRY_MS);
+            Thread.sleep(ACCEPT_RETRY);
             return true;
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();

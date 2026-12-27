@@ -9,9 +9,9 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -317,7 +317,7 @@ class UpgradeStartBudgetScriptTest extends UnitTest {
                 "JCLAW_UPGRADE_ASSET_URL", tmp.resolve("jclaw-1.0.2.zip").toUri().toString()));
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(120, TimeUnit.SECONDS), "the script hung");
+        assertTrue(p.waitFor(Duration.ofMinutes(2)), "the script hung");
         return new Run(p.exitValue(), out);
     }
 

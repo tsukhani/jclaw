@@ -24,12 +24,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -92,7 +92,7 @@ class PlaywrightNodeTest extends UnitTest {
             Files.copy(in, node);
             assertTrue(node.toFile().setExecutable(true));
             var proc = new ProcessBuilder(node.toString(), "--version").redirectErrorStream(true).start();
-            assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "node --version timed out");
+            assertTrue(proc.waitFor(Duration.ofSeconds(60)), "node --version timed out");
             var version = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
             assertEquals("v" + PlaywrightNode.VERSION, version,
                     "driver-bundle ships Node " + version + "; update PlaywrightNode.VERSION and its hashes");

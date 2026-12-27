@@ -4,9 +4,9 @@ import play.test.UnitTest;
 import utils.SubprocessEnv;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * JCLAW-779: the shared subprocess-environment filter. Every spawn site (the
@@ -109,7 +109,7 @@ class SubprocessEnvTest extends UnitTest {
 
         var proc = pb.start();
         var out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(proc.waitFor(5, TimeUnit.SECONDS), "child must exit");
+        assertTrue(proc.waitFor(Duration.ofSeconds(5)), "child must exit");
 
         assertTrue(out.contains("SECRET=[]"), "seeded host secret must be stripped: " + out);
         assertTrue(out.contains("PATHSET=[yes]"), "non-sensitive PATH must survive: " + out);

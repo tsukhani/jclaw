@@ -8,9 +8,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Runs the fetch script the bundled youtube-transcript skill tells the agent to pass to {@code exec}, as written in
@@ -27,7 +27,7 @@ class YoutubeTranscriptSkillScriptTest extends UnitTest {
     @BeforeEach
     void stubTheLibrary() throws Exception {
         var probe = new ProcessBuilder("python3", "-c", "pass").redirectErrorStream(true).start();
-        Assumptions.assumeTrue(probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0,
+        Assumptions.assumeTrue(probe.waitFor(Duration.ofSeconds(30)) && probe.exitValue() == 0,
                 "python3 is not on this host");
         dir = Files.createTempDirectory("yt-skill-");
         var pkg = Files.createDirectories(dir.resolve("stub/youtube_transcript_api"));
@@ -96,7 +96,7 @@ class YoutubeTranscriptSkillScriptTest extends UnitTest {
         pb.environment().put("STUB_CAPTIONS", dir.resolve("captions.json").toString());
         pb.environment().put("STUB_SEEN", dir.resolve("seen.txt").toString());
         var p = pb.start();
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the skill's script finished");
+        assertTrue(p.waitFor(Duration.ofSeconds(60)), "the skill's script finished");
         assertEquals(0, p.exitValue(), Files.readString(dir.resolve("stderr.txt")));
         return Files.readString(dir.resolve("stdout.txt"), StandardCharsets.UTF_8);
     }

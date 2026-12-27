@@ -45,6 +45,7 @@ import services.voice.WaitingBeat;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,7 +117,7 @@ public class VoiceController extends WebSocketController {
     /** Grace given to an in-flight turn to observe its cancel flag before the
      *  session conversation is deleted (JCLAW-864). A canceled turn stops at its
      *  next cooperative checkpoint, well inside this. */
-    private static final long CANCEL_SETTLE_MS = 250;
+    private static final Duration CANCEL_SETTLE = Duration.ofMillis(250);
 
     /** Pre-roll windows kept before speech-start so the onset isn't clipped
      *  (~320&nbsp;ms at the 32&nbsp;ms Silero window). */
@@ -269,7 +270,7 @@ public class VoiceController extends WebSocketController {
     private static void discardSessionConversation(@Nullable VoiceBinding binding) {
         if (binding == null || binding.conversationId() == null) return;
         try {
-            Thread.sleep(CANCEL_SETTLE_MS);
+            Thread.sleep(CANCEL_SETTLE);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();  // fall through and still delete
         }

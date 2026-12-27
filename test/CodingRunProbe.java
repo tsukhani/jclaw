@@ -3,9 +3,9 @@ import tools.HarnessSandbox;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * A shell command started the way {@code SubagentAcpRunner} starts a coding harness under
@@ -43,7 +43,7 @@ public final class CodingRunProbe {
         try {
             var process = new ProcessBuilder(new ArrayList<>(argv)).directory(folder.toFile()).redirectErrorStream(true)
                     .redirectOutput(output.toFile()).start();
-            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(90))) {
                 process.destroyForcibly();
                 throw new AssertionError("the run did not finish within 90 s: " + Files.readString(output));
             }

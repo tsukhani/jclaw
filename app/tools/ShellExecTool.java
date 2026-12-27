@@ -664,7 +664,7 @@ public class ShellExecTool implements ToolRegistry.Tool {
             var timedOut = new AtomicBoolean(false);
             Thread.ofVirtual().name("shell-exec-watchdog").start(() -> {
                 try {
-                    if (!process.waitFor(timeoutSec, TimeUnit.SECONDS)) {
+                    if (!process.waitFor(Duration.ofSeconds(timeoutSec))) {
                         timedOut.set(true);
                         BackgroundProcesses.terminate(process.toHandle());
                     }
@@ -687,9 +687,9 @@ public class ShellExecTool implements ToolRegistry.Tool {
             }
 
             // Ensure process is fully dead before collecting exit code.
-            if (!process.waitFor(1, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(1))) {
                 process.destroyForcibly();
-                process.waitFor(1, TimeUnit.SECONDS);
+                process.waitFor(Duration.ofSeconds(1));
             }
 
             // Most launchers pass fd 3 on; one that closes inherited descriptors is caught only by its &.

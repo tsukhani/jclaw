@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Comparator;
@@ -197,7 +198,7 @@ public final class McpStdioTransport implements McpTransport {
         if (process != null) {
             process.destroy();
             try {
-                if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly();
+                if (!process.waitFor(Duration.ofSeconds(2))) process.destroyForcibly();
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 process.destroyForcibly();

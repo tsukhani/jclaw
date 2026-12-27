@@ -66,7 +66,7 @@ class RestartNarratorTest extends UnitTest {
     @AfterEach
     void stopEverything() throws Exception {
         for (var narrator : started) narrator.stop();
-        for (var p : processes) p.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        for (var p : processes) p.destroyForcibly().waitFor(Duration.ofSeconds(10));
     }
 
     // --- standing alone ---
@@ -356,7 +356,7 @@ class RestartNarratorTest extends UnitTest {
         var pem = pemPair("EC");
         var key = tmp.resolve("host.key.fifo");
         var mkfifo = new ProcessBuilder("mkfifo", key.toString()).start();
-        assumeTrue(mkfifo.waitFor(10, TimeUnit.SECONDS) && mkfifo.exitValue() == 0, "no mkfifo to hold the key read open");
+        assumeTrue(mkfifo.waitFor(Duration.ofSeconds(10)) && mkfifo.exitValue() == 0, "no mkfifo to hold the key read open");
         var pidFile = tmp.resolve("narrator.pid");
         LongSupplier clock = () -> NOW_MILLIS;
         var options = new RestartNarrator.Options(writeStatus("{\"state\":\"running\",\"phases\":[]}"), Optional.of(pidFile), -1, clock,
@@ -436,7 +436,7 @@ class RestartNarratorTest extends UnitTest {
         assertEquals(503, get("http://127.0.0.1:" + port + "/api/status", null).status());
 
         narrator.destroy();
-        assertTrue(narrator.waitFor(10, TimeUnit.SECONDS));
+        assertTrue(narrator.waitFor(Duration.ofSeconds(10)));
         assertFalse(Files.exists(pidFile), "it removes its pid file as it stops");
     }
 
@@ -488,12 +488,12 @@ class RestartNarratorTest extends UnitTest {
         var narrator = launch(running, pidFile, TestPorts.freeNonEphemeral(), shell.pid());
         awaitBound(narrator, pidFile);
         shell.destroy();
-        assertTrue(narrator.waitFor(10, TimeUnit.SECONDS), "it outlived the jclaw.sh it narrates for");
+        assertTrue(narrator.waitFor(Duration.ofSeconds(10)), "it outlived the jclaw.sh it narrates for");
         assertEquals(0, narrator.exitValue());
 
         var failed = Files.writeString(tmp.resolve("failed.json"), "{\"state\":\"failed\",\"reason\":\"JClaw did not start\",\"finishedAt\":%d,\"phases\":[]}".formatted(NOW));
         var exited = new ProcessBuilder("true").start();
-        assertTrue(exited.waitFor(10, TimeUnit.SECONDS));
+        assertTrue(exited.waitFor(Duration.ofSeconds(10)));
         var lingering = launch(failed, tmp.resolve("lingering.pid"), TestPorts.freeNonEphemeral(), exited.pid());
         awaitBound(lingering, tmp.resolve("lingering.pid"));
         // The narrator looks for its jclaw.sh every 500 ms, so it finds it gone several times inside the window.
@@ -510,7 +510,7 @@ class RestartNarratorTest extends UnitTest {
         var p = noSecret.start();
         processes.add(p);
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(20, TimeUnit.SECONDS));
+        assertTrue(p.waitFor(Duration.ofSeconds(20)));
         assertEquals(2, p.exitValue(), out);
         assertTrue(out.startsWith("usage: RestartNarrator"), out);
     }
@@ -611,7 +611,7 @@ class RestartNarratorTest extends UnitTest {
                 "-storetype", "PKCS12", "-keystore", store.toString(), "-storepass", "changeit")
                 .redirectErrorStream(true).start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS) && p.exitValue() == 0, out);
+        assertTrue(p.waitFor(Duration.ofSeconds(60)) && p.exitValue() == 0, out);
         var keys = KeyStore.getInstance("PKCS12");
         try (var in = Files.newInputStream(store)) {
             keys.load(in, "changeit".toCharArray());

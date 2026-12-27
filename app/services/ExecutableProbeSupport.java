@@ -88,7 +88,7 @@ public final class ExecutableProbeSupport {
                     // whatever was captured; classification comes from waitFor below.
                 }
             });
-            boolean exited = p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            boolean exited = p.waitFor(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
             if (!exited) {
                 p.destroyForcibly();
                 drainer.join(Duration.ofSeconds(1));
@@ -146,7 +146,7 @@ public final class ExecutableProbeSupport {
             SubprocessEnv.apply(pb);
             pb.redirectErrorStream(true);
             var p = pb.start();
-            boolean exited = p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            boolean exited = p.waitFor(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS));
             if (!exited) {
                 p.destroyForcibly();
                 return new Result(false, "%s %s did not exit within %ds".formatted(binary, versionArg, PROBE_TIMEOUT_SECONDS));

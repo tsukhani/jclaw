@@ -7,6 +7,7 @@ import services.EventLogger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -108,7 +109,7 @@ class PeriodicJobTest extends UnitTest {
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
 
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the probe JVM exited");
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "the probe JVM exited");
         assertEquals("running false\nstopping true\n",
                 new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
         assertEquals(0, process.exitValue());

@@ -329,8 +329,8 @@ class ConfirmationRequestToolTest extends UnitTest {
 
     @Test
     void aGroupWaitsTwoMinutesAtMostAndADmTheWholeApprovalTimeout() {
-        assertEquals(Duration.ofSeconds(120), ConfirmationRequestTool.waitFor(true));
-        assertEquals(Duration.ofSeconds(300), ConfirmationRequestTool.waitFor(false));
+        assertEquals(Duration.ofMinutes(2), ConfirmationRequestTool.waitFor(true));
+        assertEquals(Duration.ofMinutes(5), ConfirmationRequestTool.waitFor(false));
         ConfigService.set(DangerousActionGate.APPROVAL_TIMEOUT_KEY, "60");
         assertEquals(Duration.ofSeconds(60), ConfirmationRequestTool.waitFor(true), "a shorter timeout wins");
     }

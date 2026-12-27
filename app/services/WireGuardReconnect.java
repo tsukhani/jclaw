@@ -25,7 +25,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -479,7 +478,7 @@ public final class WireGuardReconnect {
         var tOut = Thread.ofVirtual().start(() -> drain(proc.getInputStream(), out));
         var tErr = Thread.ofVirtual().start(() -> drain(proc.getErrorStream(), err));
         try {
-            if (!proc.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!proc.waitFor(timeout)) {
                 proc.destroyForcibly();
                 closeQuietly(proc.getInputStream());
                 closeQuietly(proc.getErrorStream());

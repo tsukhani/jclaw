@@ -62,7 +62,7 @@ public final class RenderedFetcher {
     /** A render is slow by nature: navigation, then a settle window or a challenge wait.
      *  Well above the budgets below so reaching this means the sidecar is wedged, not that
      *  the page was slow. Public because Play's tests live in the default package. */
-    public static final Duration CALL_TIMEOUT = Duration.ofSeconds(120);
+    public static final Duration CALL_TIMEOUT = Duration.ofMinutes(2);
 
     /** Sent with every render rather than left to the sidecar's defaults, so the budgets are
      *  this class's to keep inside {@link #CALL_TIMEOUT}. */

@@ -6,8 +6,8 @@ import play.test.UnitTest;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * The video sidecar's {@code POST /pull} contract, asked of its own interpreter over a real
@@ -69,7 +69,7 @@ class VideoSidecarPullContractTest extends UnitTest {
 
         var proc = new ProcessBuilder(List.of("python3", "-c", SCRIPT, dir.getAbsolutePath()))
                 .redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(90, TimeUnit.SECONDS), "video sidecar probe timed out");
+        assertTrue(proc.waitFor(Duration.ofSeconds(90)), "video sidecar probe timed out");
         var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, proc.exitValue(), "video sidecar probe failed: " + stdout);
 

@@ -10,6 +10,7 @@ import utils.HttpFactories;
 import utils.Strings;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Base64;
 
 /**
@@ -31,7 +32,7 @@ import java.util.Base64;
 public class ReplicateImageGenerationClient implements ImageGenerationService {
 
     private static final String DEFAULT_MODEL = "black-forest-labs/flux-schnell";
-    private static final long POLL_INTERVAL_MS = 1000L;
+    private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     private static final String STATUS = "status";
 
     private final ReplicatePredictions predictions;
@@ -130,7 +131,7 @@ public class ReplicateImageGenerationClient implements ImageGenerationService {
                 throw new ImageGenerationException("replicate generation timed out after " + (timeoutMs / 1000) + "s");
             }
             try {
-                Thread.sleep(POLL_INTERVAL_MS);
+                Thread.sleep(POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new ImageGenerationException("replicate generation interrupted", e);

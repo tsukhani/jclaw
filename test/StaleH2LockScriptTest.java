@@ -8,8 +8,8 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -104,7 +104,7 @@ class StaleH2LockScriptTest extends UnitTest {
         var pb = new ProcessBuilder("bash", "-c", harness.toString(), "jclaw.sh").redirectErrorStream(true);
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "the harness hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "the harness hung");
         return new Run(p.exitValue(), out);
     }
 }

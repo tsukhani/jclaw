@@ -1860,8 +1860,7 @@ class TelegramChannelTest extends TransactionalUnitTest {
     @Test
     void theShippedWaitForABackgroundCopyLastsAsLongAsAnUploadMayTakeToBeAnswered() throws Exception {
         var wait = (Duration) constant("channels.TelegramMessageSender", "BACKGROUND_COPY_WAIT");
-        var uploadReadTimeout = Duration.ofSeconds(
-                (int) constant("channels.TelegramBotApiHttpClients", "BOT_API_UPLOAD_READ_TIMEOUT_SEC"));
+        var uploadReadTimeout = (Duration) constant("channels.TelegramBotApiHttpClients", "BOT_API_UPLOAD_READ_TIMEOUT");
         assertTrue(wait.compareTo(uploadReadTimeout) >= 0, () -> "a turn's send returns after " + wait
                 + ", while a copy may still upload for " + uploadReadTimeout + ", so the next reply can overtake it");
     }

@@ -15,7 +15,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -484,7 +483,7 @@ public final class TailscaleFunnel {
 
     private static void sleepQuietly(long millis) {
         try {
-            Thread.sleep(millis);
+            Thread.sleep(Duration.ofMillis(millis));
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }
@@ -528,7 +527,7 @@ public final class TailscaleFunnel {
         var tOut = Thread.ofVirtual().start(() -> drain(proc.getInputStream(), out));
         var tErr = Thread.ofVirtual().start(() -> drain(proc.getErrorStream(), err));
         try {
-            boolean finished = proc.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            boolean finished = proc.waitFor(timeout);
             if (!finished) {
                 // destroyForcibly closes the process's stdout/stderr, which
                 // normally unblocks the drainers' readAllBytes(). Close them

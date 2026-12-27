@@ -10,6 +10,7 @@ import utils.SubprocessEnv;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -92,7 +93,7 @@ class McpStdioEnvIsolationTest extends UnitTest {
     private static boolean nodeAvailable() {
         try {
             var p = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
+            return p.waitFor(Duration.ofSeconds(2)) && p.exitValue() == 0;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             return false;

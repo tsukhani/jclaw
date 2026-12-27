@@ -26,7 +26,7 @@ public final class FifoFixture {
 
     public static Path make(Path path) throws IOException, InterruptedException {
         var mkfifo = new ProcessBuilder("mkfifo", path.toString()).redirectErrorStream(true).start();
-        if (!mkfifo.waitFor(WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+        if (!mkfifo.waitFor(WAIT)) {
             mkfifo.destroyForcibly();
             throw new IOException("mkfifo " + path + " did not finish in " + WAIT);
         }

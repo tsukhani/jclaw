@@ -10,8 +10,8 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * JF-1395: an install opens its H2 file with {@code WRITE_DELAY=0}. At H2's 500 ms default, a process killed shortly
@@ -108,7 +108,7 @@ class H2WriteDelayTest extends UnitTest {
         // 200 ms falls inside the window: at H2's default every halt from 50 to 550 ms came back partly applied.
         var writer = new ProcessBuilder(java, "-Dh2.bindAddress=127.0.0.1", "-cp", h2Jar(), source.toString(), url, "200")
                 .directory(tmp.toFile()).redirectErrorStream(true).redirectOutput(out.toFile()).start();
-        assertTrue(writer.waitFor(120, TimeUnit.SECONDS), "the writer hung");
+        assertTrue(writer.waitFor(Duration.ofMinutes(2)), "the writer hung");
         assertEquals(List.of("committed"), Files.readAllLines(out), "the writer must commit before it halts");
 
         try (var c = open(url)) {

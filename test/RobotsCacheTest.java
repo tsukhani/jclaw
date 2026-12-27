@@ -14,11 +14,11 @@ import utils.RobotsCache;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,7 +47,7 @@ class RobotsCacheTest extends UnitTest {
     void setup() throws Exception {
         routes = new RouteInterceptor();
         client = new OkHttpClient.Builder()
-                .addInterceptor(routes).callTimeout(5, TimeUnit.SECONDS).build();
+                .addInterceptor(routes).callTimeout(Duration.ofSeconds(5)).build();
         swap.install(client);
         RobotsCache.resetForTest();
     }

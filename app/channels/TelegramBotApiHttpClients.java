@@ -6,7 +6,7 @@ import org.telegram.telegrambots.client.okhttp.OkHttpTelegramClient;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import org.telegram.telegrambots.meta.generics.TelegramClient;
 
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 
 /**
  * Builder for the two hand-tuned Bot-API {@link TelegramClient}s a
@@ -35,9 +35,9 @@ final class TelegramBotApiHttpClients {
      * caught and absorbed by the sink's retry tick rather than stretching
      * the user-visible turn.
      */
-    private static final int BOT_API_CONNECT_TIMEOUT_SEC = 2;
-    private static final int BOT_API_READ_TIMEOUT_SEC = 3;
-    private static final int BOT_API_WRITE_TIMEOUT_SEC = 2;
+    private static final Duration BOT_API_CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration BOT_API_READ_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration BOT_API_WRITE_TIMEOUT = Duration.ofSeconds(2);
 
     /**
      * Timeouts for {@code sendPhoto} / {@code sendDocument} (JCLAW-122). The
@@ -50,9 +50,9 @@ final class TelegramBotApiHttpClients {
      * accommodate the largest files the planner will deliver (10 MB photo
      * limit, 50 MB document limit in practice).
      */
-    private static final int BOT_API_UPLOAD_CONNECT_TIMEOUT_SEC = 5;
-    private static final int BOT_API_UPLOAD_READ_TIMEOUT_SEC = 60;
-    private static final int BOT_API_UPLOAD_WRITE_TIMEOUT_SEC = 60;
+    private static final Duration BOT_API_UPLOAD_CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration BOT_API_UPLOAD_READ_TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration BOT_API_UPLOAD_WRITE_TIMEOUT = Duration.ofSeconds(60);
 
     /**
      * Fast client for text paths: sendMessage, editMessageText, typing,
@@ -61,9 +61,9 @@ final class TelegramBotApiHttpClients {
      */
     static TelegramClient textClient(String botToken, @Nullable TelegramUrl urlOverride) {
         var http = new OkHttpClient.Builder()
-                .connectTimeout(BOT_API_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-                .readTimeout(BOT_API_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-                .writeTimeout(BOT_API_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .connectTimeout(BOT_API_CONNECT_TIMEOUT)
+                .readTimeout(BOT_API_READ_TIMEOUT)
+                .writeTimeout(BOT_API_WRITE_TIMEOUT)
                 .build();
         return wrap(http, botToken, urlOverride);
     }
@@ -86,9 +86,9 @@ final class TelegramBotApiHttpClients {
      */
     static TelegramClient uploadClient(String botToken, @Nullable TelegramUrl urlOverride) {
         var http = new OkHttpClient.Builder()
-                .connectTimeout(BOT_API_UPLOAD_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-                .readTimeout(BOT_API_UPLOAD_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-                .writeTimeout(BOT_API_UPLOAD_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+                .connectTimeout(BOT_API_UPLOAD_CONNECT_TIMEOUT)
+                .readTimeout(BOT_API_UPLOAD_READ_TIMEOUT)
+                .writeTimeout(BOT_API_UPLOAD_WRITE_TIMEOUT)
                 .retryOnConnectionFailure(false)
                 .build();
         return wrap(http, botToken, urlOverride);

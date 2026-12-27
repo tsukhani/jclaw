@@ -554,7 +554,7 @@ class McpConnectStopTest extends UnitTest {
     private static boolean nodeAvailable() {
         try {
             var p = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
+            return p.waitFor(Duration.ofSeconds(2)) && p.exitValue() == 0;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             return false;

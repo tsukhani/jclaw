@@ -20,11 +20,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -425,7 +425,7 @@ class FrameSamplerTest extends TransactionalUnitTest {
         pb.redirectErrorStream(true);
         var proc = pb.start();
         try (var s = proc.getInputStream()) { s.readAllBytes(); }
-        assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "ffmpeg testsrc generation finished");
+        assertTrue(proc.waitFor(Duration.ofSeconds(60)), "ffmpeg testsrc generation finished");
         assertEquals(0, proc.exitValue(), "ffmpeg testsrc generation succeeded");
     }
 

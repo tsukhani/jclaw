@@ -24,11 +24,11 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -272,7 +272,7 @@ class PrinterReadAtStopTest extends UnitTest {
                 if (answering != null && line.equals("STOPPING")) answerUnavailable(answering);
             }
         }
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the probe JVM exited");
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "the probe JVM exited");
         assertEquals(0, process.exitValue(), () -> lines + "\n" + read(errors));
         return lines;
     }

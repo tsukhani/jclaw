@@ -13,11 +13,11 @@ import tools.WebScrapeTool;
 import utils.RobotsCache;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * What the crawler asks for and what it keeps — markdown preference (JCLAW-1101) and
@@ -39,7 +39,7 @@ class ScrapeContentPreferencesTest extends UnitTest {
     void setup() throws Exception {
         routes = new RouteInterceptor();
         swap.install(new OkHttpClient.Builder()
-                .addInterceptor(routes).callTimeout(5, TimeUnit.SECONDS).build());
+                .addInterceptor(routes).callTimeout(Duration.ofSeconds(5)).build());
         RobotsCache.resetForTest();
         routes.put(HOST + "/robots.txt", "User-agent: *\nAllow: /\n", "text/plain");
     }

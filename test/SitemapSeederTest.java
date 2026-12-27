@@ -13,11 +13,11 @@ import tools.WebScrapeTool;
 import utils.RobotsCache;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Seeding the crawl frontier from sitemaps (JCLAW-1092).
@@ -47,7 +47,7 @@ class SitemapSeederTest extends UnitTest {
     void setup() throws Exception {
         routes = new RouteInterceptor();
         swap.install(new OkHttpClient.Builder()
-                .addInterceptor(routes).callTimeout(5, TimeUnit.SECONDS).build());
+                .addInterceptor(routes).callTimeout(Duration.ofSeconds(5)).build());
         RobotsCache.resetForTest();
     }
 

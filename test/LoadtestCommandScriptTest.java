@@ -9,8 +9,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -126,7 +126,7 @@ class LoadtestCommandScriptTest extends UnitTest {
         env.put("STUB_REPORT", tmp.resolve("report.json").toString());
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the harness hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(60)), "the harness hung");
         var lines = out.lines().toList();
         // The report's JSON, pretty-printed, ends at its first line that closes the top-level object.
         int end = lines.indexOf("}");

@@ -674,7 +674,7 @@ class JclawEditSpawnTest extends UnitTest {
                         .start();
                 control.getOutputStream().close();
                 var controlOut = new String(control.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                assertTrue(control.waitFor(30, TimeUnit.SECONDS));
+                assertTrue(control.waitFor(Duration.ofSeconds(30)));
                 assertEquals(root + "\ncerts=0\nworkspace=0\ngit=0\n", controlOut,
                         "unconfined, the same harness reaches each, or the refusals prove nothing");
                 Files.deleteIfExists(sentinel);
@@ -1463,7 +1463,7 @@ class JclawEditSpawnTest extends UnitTest {
         assertEquals(refusal.formatted("1 minute"), JclawEditApprovals.lapsed(Duration.ofSeconds(60)));
         assertEquals(refusal.formatted("61 seconds"), JclawEditApprovals.lapsed(Duration.ofSeconds(61)));
         assertEquals(refusal.formatted("90 seconds"), JclawEditApprovals.lapsed(Duration.ofSeconds(90)));
-        assertEquals(refusal.formatted("2 minutes"), JclawEditApprovals.lapsed(Duration.ofSeconds(120)));
+        assertEquals(refusal.formatted("2 minutes"), JclawEditApprovals.lapsed(Duration.ofMinutes(2)));
         assertEquals(refusal.formatted("1 second"), JclawEditApprovals.lapsed(Duration.ofSeconds(1)));
     }
 

@@ -169,12 +169,12 @@ class OllamaCloudRatesTest extends UnitTest {
         assertTrue(storedModels().containsKey("deepseek-v4-pro"), "three reads in two hours do not span 47 hours");
 
         assertEquals(new OllamaCloudRates.Refreshed(4, List.of()),
-                readAt(READ_AT.plus(Duration.ofHours(48)).minusSeconds(1), short4));
+                readAt(READ_AT.plus(Duration.ofDays(2)).minusSeconds(1), short4));
         assertTrue(storedModels().containsKey("deepseek-v4-pro"), "a second short of 47 hours since the first miss");
 
         assertEquals(new OllamaCloudRates.Refreshed(4, List.of("deepseek-v4-pro is no longer on "
                         + "https://ollama.com/pricing, so its prices were dropped")),
-                readAt(READ_AT.plus(Duration.ofHours(48)), short4));
+                readAt(READ_AT.plus(Duration.ofDays(2)), short4));
         assertEquals(List.of("clef", "deepseek-v4.1-flash", "gpt-oss:120b", "kimi-k3.1-pro"),
                 storedModels().keySet().stream().sorted().toList());
     }
@@ -271,7 +271,7 @@ class OllamaCloudRatesTest extends UnitTest {
 
         assertEquals(new OllamaCloudRates.Refreshed(0, List.of("https://ollama.com/pricing listed 2 model prices, fewer "
                         + "than half the 5 stored, so the stored prices were kept")),
-                readAt(first.plus(Duration.ofHours(48)), TWO), "two reads of this list since it came back");
+                readAt(first.plus(Duration.ofDays(2)), TWO), "two reads of this list since it came back");
         assertEquals(new OllamaCloudRates.Table(fiveModels(), READ_AT), OllamaCloudRates.stored());
     }
 
@@ -285,7 +285,7 @@ class OllamaCloudRatesTest extends UnitTest {
         var full = first.plus(Duration.ofHours(2));
         readAt(full, OllamaPricingFixture.fivePage());
 
-        assertEquals(REFUSED_TWO, readAt(first.plus(Duration.ofHours(48)), TWO), "one short read since the full one");
+        assertEquals(REFUSED_TWO, readAt(first.plus(Duration.ofDays(2)), TWO), "one short read since the full one");
         assertEquals(new OllamaCloudRates.Table(fiveModels(), full), OllamaCloudRates.stored());
     }
 

@@ -1,3 +1,5 @@
+import java.time.Duration;
+
 /**
  * A delay a test double really takes: work it simulates whose length the code under test reads on the wall clock or
  * {@code System.nanoTime}, where no latch or fake clock reaches. Waiting for an outcome goes through
@@ -12,6 +14,6 @@ public final class SimulatedDelay {
      */
     @SuppressWarnings("java:S2925")
     public static void of(long millis) throws InterruptedException {
-        Thread.sleep(millis);
+        Thread.sleep(Duration.ofMillis(millis));
     }
 }

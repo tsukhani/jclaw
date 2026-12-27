@@ -20,7 +20,6 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * JF-187: db-scheduler polls until ShutdownJob stops it, so a poll after SIGTERM fails when H2's own exit
@@ -240,7 +239,7 @@ class DbSchedulerShutdownLogFilterTest extends UnitTest {
                 .redirectErrorStream(true)
                 .start();
         var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the probe JVM exited");
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "the probe JVM exited");
         assertEquals(0, process.exitValue(), output);
         var lines = output.lines().toList();
         assertTrue(lines.contains("STOPPING"), output);

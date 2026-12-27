@@ -6,8 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Locale;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -100,7 +100,7 @@ public final class ProcessRss {
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
         try {
             var p = pb.start();
-            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+            if (!p.waitFor(Duration.ofSeconds(2))) {
                 p.destroyForcibly();
                 return null;
             }

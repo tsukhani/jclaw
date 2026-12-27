@@ -14,9 +14,9 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -138,7 +138,7 @@ class StealthNetworkScreenTest extends UnitTest {
                 proc = Assumptions.abort("uv is not on PATH: " + e.getMessage());
             }
             // The first run in a fresh checkout installs Patchright before it launches anything.
-            if (!proc.waitFor(240, TimeUnit.SECONDS)) {
+            if (!proc.waitFor(Duration.ofMinutes(4))) {
                 proc.descendants().forEach(ProcessHandle::destroyForcibly); // Python and its browsers outlive uv
                 proc.destroyForcibly();
                 fail("the stealth renders did not finish in 240 s");

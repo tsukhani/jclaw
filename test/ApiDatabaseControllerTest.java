@@ -168,9 +168,9 @@ class ApiDatabaseControllerTest extends FunctionalTest {
                 FileTime.from(newest.minus(Duration.ofDays(1))));
 
         // The request runs on the functional-test thread, which an AppClock binding does not reach: bracket the age.
-        var before = Duration.between(newest, AppClock.now()).getSeconds();
+        var before = Duration.between(newest, AppClock.now()).toSeconds();
         var json = JsonParser.parseString(getContent(GET("/api/system/database"))).getAsJsonObject();
-        var after = Duration.between(newest, AppClock.now()).getSeconds();
+        var after = Duration.between(newest, AppClock.now()).toSeconds();
 
         assertEquals("2026-09-09T12:00:00Z", json.get("lastBackupAt").getAsString());
         var age = json.get("lastBackupAgeSeconds").getAsLong();

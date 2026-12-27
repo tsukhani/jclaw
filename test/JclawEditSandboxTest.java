@@ -29,7 +29,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -95,9 +94,9 @@ class JclawEditSandboxTest extends UnitTest {
     void tearDown() throws Exception {
         for (var process : started) {
             process.getOutputStream().close();
-            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(5))) {
                 process.destroyForcibly();
-                process.waitFor(5, TimeUnit.SECONDS);
+                process.waitFor(Duration.ofSeconds(5));
             }
         }
         for (var socket : sockets) Files.deleteIfExists(socket);
@@ -214,7 +213,7 @@ class JclawEditSandboxTest extends UnitTest {
                 "echo done");
         var proc = new ProcessBuilder(wrap.apply(List.of("/bin/sh", "-c", script))).redirectErrorStream(true).start();
         var out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(proc.waitFor(30, TimeUnit.SECONDS));
+        assertTrue(proc.waitFor(Duration.ofSeconds(30)));
         return out;
     }
 
@@ -621,7 +620,7 @@ class JclawEditSandboxTest extends UnitTest {
 
         var process = new ProcessBuilder(argv).directory(checkout.toFile()).redirectErrorStream(true).start();
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        assertTrue(process.waitFor(Duration.ofSeconds(30)));
         assertEquals("home=0\nproject=1\n", out);
         assertEquals("cached\n", Files.readString(home.resolve("caches/probe")));
         try (var project = Files.list(checkout.resolve(".gradle"))) {
@@ -770,7 +769,7 @@ class JclawEditSandboxTest extends UnitTest {
         try {
             var process = new ProcessBuilder(new ArrayList<>(wrap.apply(List.of("/bin/sh", "-c", script))))
                     .directory(dir.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(90))) {
                 process.destroyForcibly();
                 throw new AssertionError("the run did not finish within 90 s: " + Files.readString(output));
             }
@@ -940,7 +939,7 @@ class JclawEditSandboxTest extends UnitTest {
         var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
                 .redirectErrorStream(true).start();
         probe.getInputStream().transferTo(OutputStream.nullOutputStream());
-        return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
+        return probe.waitFor(Duration.ofSeconds(30)) && probe.exitValue() == 0;
     }
 
     /** A throwaway server at a Unix socket that answers each connection with one HTTP response and counts them. */

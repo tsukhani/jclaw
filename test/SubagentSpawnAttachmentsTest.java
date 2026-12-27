@@ -69,6 +69,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -80,7 +81,6 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1207,7 +1207,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
             try (var output = ffmpeg.getInputStream()) {
                 output.readAllBytes();
             }
-            assertTrue(ffmpeg.waitFor(60, TimeUnit.SECONDS), "ffmpeg finished");
+            assertTrue(ffmpeg.waitFor(Duration.ofSeconds(60)), "ffmpeg finished");
             assertEquals(0, ffmpeg.exitValue(), "ffmpeg made the clip");
             return Files.readAllBytes(out);
         } finally {

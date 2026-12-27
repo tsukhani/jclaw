@@ -33,7 +33,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -80,9 +79,9 @@ class OwnAttachListenerTest extends UnitTest {
     void teardown() throws Exception {
         for (var process : started) {
             process.getOutputStream().close();
-            if (!process.waitFor(5, TimeUnit.SECONDS)) {
+            if (!process.waitFor(Duration.ofSeconds(5))) {
                 process.destroyForcibly();
-                process.waitFor(5, TimeUnit.SECONDS);
+                process.waitFor(Duration.ofSeconds(5));
             }
             leftovers.add(OwnAttachListener.socket(process.pid()));
             leftovers.add(trigger(process.pid()));
@@ -372,7 +371,7 @@ class OwnAttachListenerTest extends UnitTest {
                 .directory(scratch.toFile()).redirectOutput(out.toFile())
                 .redirectError(scratch.resolve("own.err").toFile()).start();
         started.add(process);
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the throwaway JVM did not end");
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "the throwaway JVM did not end");
         var lines = new ArrayList<String>();
         for (var line : Files.readAllLines(out)) lines.add(line.replace(String.valueOf(process.pid()), "<pid>"));
         lines.add("exit " + process.exitValue());

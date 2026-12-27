@@ -56,7 +56,7 @@ class WebScrapeConcurrencyTest extends UnitTest {
     void setup() throws Exception {
         routes = new RouteInterceptor();
         swap.install(new OkHttpClient.Builder()
-                .addInterceptor(routes).callTimeout(20, TimeUnit.SECONDS).build());
+                .addInterceptor(routes).callTimeout(Duration.ofSeconds(20)).build());
         RobotsCache.resetForTest();
     }
 

@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -213,7 +214,7 @@ class CodingRunFoldersTest extends UnitTest {
         argv.addAll(List.of(command));
         var process = new ProcessBuilder(argv).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "still running: " + argv);
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "still running: " + argv);
         return new Ended(process.exitValue(), output);
     }
 

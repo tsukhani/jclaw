@@ -33,7 +33,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 /**
  * JF-373: a run's tool list that names single actions of an MCP server holds the server's handle to those
@@ -124,7 +123,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
         McpConnectionManager.shutdown();
         CircuitBreakers.remove("mcp:" + SERVER);
         McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
+        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
         ToolRegistryFixture.release();
     }
 
@@ -426,7 +425,7 @@ class McpTaskActionFenceTest extends TransactionalUnitTest {
     private static boolean nodeAvailable() {
         try {
             var p = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
+            return p.waitFor(Duration.ofSeconds(2)) && p.exitValue() == 0;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             return false;

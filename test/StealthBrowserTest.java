@@ -27,6 +27,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -101,7 +102,7 @@ class StealthBrowserTest extends UnitTest {
                     """, script.getParent()));
             cmd.addAll(table);
             var proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "python3 proxy probe timed out");
+            assertTrue(proc.waitFor(Duration.ofSeconds(60)), "python3 proxy probe timed out");
             var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
             assertEquals(0, proc.exitValue(), "python3 proxy probe failed: " + stdout);
             var python = JsonParser.parseString(stdout).getAsJsonObject();
@@ -135,7 +136,7 @@ class StealthBrowserTest extends UnitTest {
         cmd.addAll(ADDRESSES);
 
         var proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "python3 parity probe timed out");
+        assertTrue(proc.waitFor(Duration.ofSeconds(60)), "python3 parity probe timed out");
         var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, proc.exitValue(), "python3 parity probe failed: " + stdout);
 

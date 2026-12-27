@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -399,7 +400,7 @@ class ScriptNodeTest extends UnitTest {
                 in.write(stdin);
             }
             var out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "node did not exit");
+            assertTrue(proc.waitFor(Duration.ofSeconds(60)), "node did not exit");
             return new Run(proc.exitValue(), out, Files.readString(err));
         } finally {
             proc.destroyForcibly();

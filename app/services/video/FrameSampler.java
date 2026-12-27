@@ -16,10 +16,10 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Sample evenly-spaced JPEG frames from a video attachment for the JCLAW-208
@@ -92,7 +92,7 @@ public final class FrameSampler {
     private static final long MAX_KEPT_FRAME_BYTES = 32L * 1024 * 1024;
 
     private static final int FFMPEG_FRAME_TIMEOUT_SECONDS = 30;
-    private static final int FFPROBE_TIMEOUT_SECONDS = 15;
+    private static final Duration FFPROBE_TIMEOUT = Duration.ofSeconds(15);
     // mjpeg -q:v runs 2 (best) .. 31 (worst); 3 ≈ JPEG quality ~90.
     private static final String JPEG_QSCALE = "3";
 
@@ -297,7 +297,7 @@ public final class FrameSampler {
                     jpeg = stdout.readAllBytes();
                 }
 
-                boolean exited = proc.waitFor(FFMPEG_FRAME_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                boolean exited = proc.waitFor(Duration.ofSeconds(FFMPEG_FRAME_TIMEOUT_SECONDS));
                 if (!exited) {
                     proc.destroyForcibly();
                     throw new FrameSamplingException(
@@ -351,7 +351,7 @@ public final class FrameSampler {
                     out = new String(stdout.readAllBytes()).trim();
                 }
 
-                boolean exited = proc.waitFor(FFPROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                boolean exited = proc.waitFor(FFPROBE_TIMEOUT);
                 if (!exited) {
                     proc.destroyForcibly();
                     Logger.warn("FrameSampler: ffprobe timed out; using fallback duration " + FALLBACK_DURATION_SECONDS + "s");

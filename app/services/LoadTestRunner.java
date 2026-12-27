@@ -87,7 +87,7 @@ public final class LoadTestRunner {
     private static final String LOADTEST_USERNAME = "admin";
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get(HttpKeys.APPLICATION_JSON);
     private static final String STREAM_TURN = "POST /api/chat/stream";
-    private static final Duration TURN_TIMEOUT = Duration.ofSeconds(120);
+    private static final Duration TURN_TIMEOUT = Duration.ofMinutes(2);
     private static final Duration WARMUP_TIMEOUT = Duration.ofSeconds(60);
     private static final String WARMUP_TURN = "the warmup turn";
     /** Recorded by every trace that got past its prologue, at its end: one per streamed turn. */

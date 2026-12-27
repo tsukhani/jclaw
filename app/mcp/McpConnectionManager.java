@@ -109,7 +109,7 @@ public final class McpConnectionManager {
      *  {@link #DEFAULT_REQUEST_TIMEOUT}. Volatile + setter so tests can
      *  shrink it without waiting two minutes per failure case. */
     @SuppressWarnings("java:S3008") // mutable test hook deliberately not final
-    private static volatile Duration firstAttemptRequestTimeout = Duration.ofSeconds(120);
+    private static volatile Duration firstAttemptRequestTimeout = Duration.ofMinutes(2);
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private static volatile boolean protocolSwitchWritesFailForTest;

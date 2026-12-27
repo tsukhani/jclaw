@@ -36,6 +36,7 @@ import utils.AppClock;
 import java.net.UnknownHostException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -221,7 +222,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             b.enabled = true;
             b.save();
             TelegramPollingRunner.reconcile();
-            AwaitFixture.await().during(300, TimeUnit.MILLISECONDS).until(() -> tries("825:tokUncommitted") == 1);
+            AwaitFixture.await().during(Duration.ofMillis(300)).until(() -> tries("825:tokUncommitted") == 1);
         });
 
         awaitActive(id);
@@ -264,7 +265,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             next.beforeRegister(this::counted);
             TelegramPollingRunnerTestHooks.setApp(next);
 
-            AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> tries("808:tokStop") == 1);
+            AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> tries("808:tokStop") == 1);
             assertEquals(Set.of(), next.registeredTokens());
             assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
         } finally {
@@ -282,7 +283,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
         EventLogger.markShuttingDown();
         try {
-            AwaitFixture.await().during(800, TimeUnit.MILLISECONDS).until(() -> tries("829:tokStopping") == 1);
+            AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> tries("829:tokStopping") == 1);
         } finally {
             EventLogger.clear();
         }
@@ -301,7 +302,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         TelegramPollingRunner.reconcile();
 
         // The two waits replaced would end 500 ms and 1 s after their failures.
-        AwaitFixture.await().during(1500, TimeUnit.MILLISECONDS).until(() -> tries("839:tokOneChain") == 3);
+        AwaitFixture.await().during(Duration.ofMillis(1500)).until(() -> tries("839:tokOneChain") == 3);
     }
 
     /** Deleting an agent reconciles nothing (JF-1287), so the row is looked for until some later save does. */
@@ -318,7 +319,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
         var before = lookups();
 
         // They come 200, 600 and 1400 ms after the failure, and the fourth would at 3 s.
-        AwaitFixture.await().during(2200, TimeUnit.MILLISECONDS).until(() -> tries("840:tokLookups") == 1);
+        AwaitFixture.await().during(Duration.ofMillis(2200)).until(() -> tries("840:tokLookups") == 1);
 
         assertEquals(3, lookups() - before);
     }
@@ -575,7 +576,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
             race.release();
             race.awaitCalls(race.set(BASE), DELETE);
-            AwaitFixture.await().during(300, TimeUnit.MILLISECONDS).until(() -> race.calls.size() == 2);
+            AwaitFixture.await().during(Duration.ofMillis(300)).until(() -> race.calls.size() == 2);
             assertEquals(Set.of("837:tokHookRestart"), telegram.registeredTokens());
         }
     }

@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -456,7 +457,7 @@ final class SubagentAcpRunner {
                 proc.waitFor();   // no ceiling configured — wait until the harness exits
                 done = true;
             } else {
-                done = proc.waitFor(ceiling, TimeUnit.SECONDS);
+                done = proc.waitFor(Duration.ofSeconds(ceiling));
             }
             if (!done) {
                 proc.destroyForcibly();

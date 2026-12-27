@@ -28,6 +28,7 @@ import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -665,7 +666,7 @@ public final class RestartNarrator {
 
     private static void sleep(long millis) {
         try {
-            Thread.sleep(millis);
+            Thread.sleep(Duration.ofMillis(millis));
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
         }

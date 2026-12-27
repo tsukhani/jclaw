@@ -11,9 +11,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -142,7 +142,7 @@ class EvalsCliScriptTest extends UnitTest {
         if (compileFails) env.put("STUB_FAIL", "1");
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the harness hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(60)), "the harness hung");
         return new Run(p.exitValue(), out.lines().toList());
     }
 

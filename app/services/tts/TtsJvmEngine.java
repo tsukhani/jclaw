@@ -238,7 +238,7 @@ public final class TtsJvmEngine {
             pb.redirectErrorStream(true);
             var p = pb.start();
             var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            if (!p.waitFor(600, TimeUnit.SECONDS)) {
+            if (!p.waitFor(Duration.ofMinutes(10))) {
                 p.destroyForcibly();
                 throw new IOException("tar timed out extracting " + archive.getFileName());
             }

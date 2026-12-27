@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.jar.JarOutputStream;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -197,8 +196,8 @@ class RestartProgressScriptTest extends UnitTest {
 
     @AfterEach
     void stopWhatIsLeft() throws Exception {
-        oldJvm.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
-        for (var p : spares) p.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        oldJvm.destroyForcibly().waitFor(Duration.ofSeconds(10));
+        for (var p : spares) p.destroyForcibly().waitFor(Duration.ofSeconds(10));
         // A failed restart's narrator outlives the harness by minutes; each test that leaves one waits for it to bind.
         var pidFile = home.resolve("logs/restart-narrator.pid");
         if (Files.exists(pidFile)) {
@@ -855,7 +854,7 @@ class RestartProgressScriptTest extends UnitTest {
             if (!e.getKey().equals("IS_WINDOWS") && !e.getKey().equals("IS_LINUX")) penv.put(e.getKey(), e.getValue());
         }
         var p = pb.start();
-        assertTrue(p.waitFor(120, TimeUnit.SECONDS), "the harness hung");
+        assertTrue(p.waitFor(Duration.ofMinutes(2)), "the harness hung");
         return new Run(p.exitValue(), Files.readString(tmp.resolve("harness.out")), p.pid());
     }
 

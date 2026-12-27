@@ -8,7 +8,7 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -68,7 +68,7 @@ class StatusScriptTest extends UnitTest {
                 + function(script, "do_status") + kill + "do_status\n", "bash", tmp.toString())
                 .redirectErrorStream(true).start();
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the script hung");
+        assertTrue(process.waitFor(Duration.ofSeconds(30)), "the script hung");
         assertEquals(0, process.exitValue(), out);
         return out;
     }

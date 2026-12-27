@@ -6,10 +6,10 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -36,7 +36,7 @@ class OrphanJvmSweepScriptTest extends UnitTest {
                 "play.server.Server", "--http.port=9000");
 
         assertEquals(terminating(server), sweep());
-        assertTrue(server.waitFor(5, TimeUnit.SECONDS), "the server outlived the sweep");
+        assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived the sweep");
     }
 
     @Test
@@ -67,7 +67,7 @@ class OrphanJvmSweepScriptTest extends UnitTest {
 
         assertEquals(terminating(server) + "         pid " + server.pid()
                 + " ignored SIGTERM — escalating to kill -9.\n", sweep());
-        assertTrue(server.waitFor(5, TimeUnit.SECONDS), "the server outlived kill -9");
+        assertTrue(server.waitFor(Duration.ofSeconds(5)), "the server outlived kill -9");
     }
 
     // --- helpers ---
@@ -95,7 +95,7 @@ class OrphanJvmSweepScriptTest extends UnitTest {
         pb.environment().put("SCRIPT_DIR", checkout);
         var p = pb.start();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "the sweep hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "the sweep hung");
         assertEquals(0, p.exitValue(), out);
         return out;
     }

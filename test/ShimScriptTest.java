@@ -7,9 +7,9 @@ import play.test.UnitTest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Runs the {@code jclaw} command {@code jclaw.sh shim} writes, from the deleted directory a shell is left in when an
@@ -88,7 +88,7 @@ class ShimScriptTest extends UnitTest {
         p.getOutputStream().close();
         var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         var err = new String(p.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "the process hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(30)), "the process hung");
         return new Finished(p.exitValue(), new Run(out, err));
     }
 }

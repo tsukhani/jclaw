@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
@@ -105,9 +104,9 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
             sleeps.forEach(Process::destroyForcibly);
             for (var process : started) {
                 process.getOutputStream().close();
-                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                if (!process.waitFor(Duration.ofSeconds(5))) {
                     process.destroyForcibly();
-                    process.waitFor(5, TimeUnit.SECONDS);
+                    process.waitFor(Duration.ofSeconds(5));
                 }
             }
             for (var socket : sockets) Files.deleteIfExists(socket);
@@ -304,7 +303,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var control = startSleep();
         var unconfined = run(main(), "kill -QUIT %d; echo quit=$?".formatted(control.pid()));
         assertEquals(List.of("quit=0"), lines(unconfined));
-        assertTrue(control.waitFor(10, TimeUnit.SECONDS), "unconfined, SIGQUIT is delivered");
+        assertTrue(control.waitFor(Duration.ofSeconds(10)), "unconfined, SIGQUIT is delivered");
         assertEquals(131, control.exitValue());
     }
 
@@ -661,7 +660,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         if (!OS.MAC.isCurrentOs()) return OwnAttachListener.socket(pid);
         var getconf = new ProcessBuilder("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").redirectErrorStream(true).start();
         var dir = new String(getconf.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        assertTrue(getconf.waitFor(10, TimeUnit.SECONDS) && getconf.exitValue() == 0, dir);
+        assertTrue(getconf.waitFor(Duration.ofSeconds(10)) && getconf.exitValue() == 0, dir);
         return Path.of(dir, ".java_pid" + pid);
     }
 
@@ -720,7 +719,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var probe = new ProcessBuilder(HarnessSandbox.pidNamespaceProbe(HarnessSandbox.LinuxPids.OWN, asRoot))
                 .redirectErrorStream(true).start();
         probe.getInputStream().transferTo(OutputStream.nullOutputStream());
-        return probe.waitFor(30, TimeUnit.SECONDS) && probe.exitValue() == 0;
+        return probe.waitFor(Duration.ofSeconds(30)) && probe.exitValue() == 0;
     }
 
     /**
@@ -912,7 +911,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         var pid = Files.writeString(scratch.resolve("new-jvm.pid"), Long.toString(jvm.pid()));
         Files.move(pid, runFolder.resolve("new-jvm.pid"), StandardCopyOption.ATOMIC_MOVE);
 
-        assertTrue(run.waitFor(60, TimeUnit.SECONDS), "the run did not finish: " + Files.readString(output));
+        assertTrue(run.waitFor(Duration.ofSeconds(60)), "the run did not finish: " + Files.readString(output));
         var lines = Files.readAllLines(output);
         assertTrue(lines.contains("--"), lines.toString());
         assertAttachRefused(lines.subList(0, lines.indexOf("--")), jvm, "through its own folder: " + lines);
@@ -1036,7 +1035,7 @@ class SandboxJvmAttachTest extends TransactionalUnitTest {
         }
 
         Files.writeString(runFolder.resolve("others.done"), "");
-        assertTrue(first.waitFor(60, TimeUnit.SECONDS), "the first run did not finish: " + Files.readString(output));
+        assertTrue(first.waitFor(Duration.ofSeconds(60)), "the first run did not finish: " + Files.readString(output));
         var lines = Files.readAllLines(output);
         assertEquals(List.of("before=0", "after=0"), lines.stream().filter(l -> l.matches("(before|after)=\\d+")).toList(),
                 lines.toString());

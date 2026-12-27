@@ -298,7 +298,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertSecretWritten(controlCopy, "unfenced the server reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the server outside ran the command");
         } finally {
-            startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(Duration.ofSeconds(5));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(controlCopy);
         }
@@ -335,7 +335,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertSecretWritten(controlCopy, "unfenced the session reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
-            startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
+            startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(Duration.ofSeconds(5));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(controlCopy);
         }
@@ -986,7 +986,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertSecretWritten(controlCopy, "unfenced the session reads it, or the refusal proves nothing");
             assertNeverWritten(copy, fencedEnded, Duration.ofSeconds(1), "the session outside ran the command");
         } finally {
-            startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(5, TimeUnit.SECONDS);
+            startOutside(List.of("screen", "-S", session, "-X", "quit")).waitFor(Duration.ofSeconds(5));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(controlCopy);
         }
@@ -1019,7 +1019,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
             assertEquals(SECRET, output(control));
         } finally {
-            startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            startOutside(List.of("tmux", "-L", label, "kill-server")).waitFor(Duration.ofSeconds(5));
             // tmux 3.8 leaves its socket behind a kill-server (measured here).
             Files.deleteIfExists(Path.of(socket));
         }
@@ -1090,7 +1090,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertEquals(0, exit(control), "unfenced the server reads it, or the refusal proves nothing: " + control);
             assertEquals(SECRET, output(control));
         } finally {
-            startOutside(List.of("tmux", "-S", socket.toString(), "kill-server")).waitFor(5, TimeUnit.SECONDS);
+            startOutside(List.of("tmux", "-S", socket.toString(), "kill-server")).waitFor(Duration.ofSeconds(5));
             Files.deleteIfExists(socket);
             Files.deleteIfExists(socket.getParent());
             Files.deleteIfExists(folder);
@@ -1135,7 +1135,7 @@ class SandboxSameUserServiceTest extends TransactionalUnitTest {
             assertSecretWritten(copy, "unfenced the applet reads it, or the refusal proves nothing");
         } finally {
             ProcessHandle.allProcesses().filter(p -> isApplet(p, app)).forEach(ProcessHandle::destroy);
-            new ProcessBuilder(LSREGISTER, "-u", app.toString()).start().waitFor(10, TimeUnit.SECONDS);
+            new ProcessBuilder(LSREGISTER, "-u", app.toString()).start().waitFor(Duration.ofSeconds(10));
             Files.deleteIfExists(copy);
             deleteTree(folder);
         }

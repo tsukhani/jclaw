@@ -19,12 +19,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.DriverManager;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -125,7 +125,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         pb.environment().keySet().removeIf(k -> k.equals("JAVA_TOOL_OPTIONS") || k.startsWith("JCLAW_"));
         pb.environment().put("STUB_ARGS", args().toString());
         var p = pb.start();
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "the CMD hung");
+        assertTrue(p.waitFor(Duration.ofSeconds(60)), "the CMD hung");
         assertEquals(0, p.exitValue(), Files.readString(tmp.resolve("cmd.out")));
 
         var withFlag = new TreeMap<String, Boolean>();
@@ -191,7 +191,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
     private static void release(Process holder) throws Exception {
         if (!holder.isAlive()) return;
         holder.getOutputStream().close();
-        if (!holder.waitFor(30, TimeUnit.SECONDS)) holder.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        if (!holder.waitFor(Duration.ofSeconds(30))) holder.destroyForcibly().waitFor(Duration.ofSeconds(10));
     }
 
     /** The lock file's {@code server=localhost:<port>}, which H2 writes once its server listens; 0 until then. */
@@ -256,7 +256,7 @@ class DatabaseServerLoopbackTest extends UnitTest {
         penv.put("STUB_ARGS", args().toString());
         penv.putAll(env);
         var p = pb.start();
-        assertTrue(p.waitFor(120, TimeUnit.SECONDS), "the script hung");
+        assertTrue(p.waitFor(Duration.ofMinutes(2)), "the script hung");
         return new Run(p.exitValue(), Files.readString(tmp.resolve("script.out")));
     }
 

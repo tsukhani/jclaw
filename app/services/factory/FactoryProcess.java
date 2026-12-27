@@ -13,7 +13,6 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 
 /**
  * The one process spawner behind the Software Factory controls (JCLAW-1392): an argument list,
@@ -140,7 +139,7 @@ public final class FactoryProcess {
         var drainer = Thread.ofVirtual().start(() -> drain(proc.getInputStream(), out, sink));
         boolean finished;
         try {
-            finished = proc.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            finished = proc.waitFor(timeout);
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
             finished = false;

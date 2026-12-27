@@ -120,8 +120,8 @@ public final class LostTaskDetector {
         var now = AppClock.now();
         for (var row : rows) {
             long staleSeconds = row.lastHeartbeat() != null
-                    ? Math.max(0L, Duration.between(row.lastHeartbeat(), now).getSeconds())
-                    : STALE_THRESHOLD.getSeconds();
+                    ? Math.max(0L, Duration.between(row.lastHeartbeat(), now).toSeconds())
+                    : STALE_THRESHOLD.toSeconds();
             // Flip and record the event in one transaction. recordLost
             // traverses lazy-loaded agent.name, so it must run while the
             // Task is still attached — hoisting the entity out to a second

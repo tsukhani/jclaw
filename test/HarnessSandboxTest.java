@@ -36,6 +36,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +47,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -162,7 +162,7 @@ class HarnessSandboxTest extends UnitTest {
         try {
             var proc = new ProcessBuilder(command).redirectErrorStream(true).start();
             proc.getInputStream().transferTo(OutputStream.nullOutputStream());
-            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the probe finished");
+            assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the probe finished");
             return proc.exitValue() == 0;
         } catch (IOException _) {
             return false;
@@ -594,7 +594,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(own.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the run finished");
             assertEquals("""
                     shipped
                     NO-APPEND
@@ -653,7 +653,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(own.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the run finished");
             assertEquals("""
                     NO-READ-OTHER
                     NO-LIST-WORKSPACES
@@ -939,7 +939,7 @@ class HarnessSandboxTest extends UnitTest {
         for (var variable : List.of("DARWIN_USER_DIR", "DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")) {
             var getconf = new ProcessBuilder("/usr/bin/getconf", variable).redirectErrorStream(true).start();
             var printed = new String(getconf.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-            assertTrue(getconf.waitFor(10, TimeUnit.SECONDS) && getconf.exitValue() == 0, printed);
+            assertTrue(getconf.waitFor(Duration.ofSeconds(10)) && getconf.exitValue() == 0, printed);
             named.add(Path.of(printed).toRealPath());
         }
         var folders = HarnessSandbox.macUserFolders();
@@ -1159,7 +1159,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals(List.of("/usr/bin/env", wrapped.get(4), "/bin/echo", "a=b"), wrapped.subList(3, wrapped.size()));
         var out = new ProcessBuilder(wrapped).redirectErrorStream(true).start();
         assertEquals("a=b\n", new String(out.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
-        assertTrue(out.waitFor(30, TimeUnit.SECONDS));
+        assertTrue(out.waitFor(Duration.ofSeconds(30)));
 
         ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
         ConfigService.set(HarnessSandbox.SHELL_NETWORK_KEY, "deny");
@@ -1456,7 +1456,7 @@ class HarnessSandboxTest extends UnitTest {
                     "'%s' && { cat '%s' 2>/dev/null || echo HIDDEN; }".formatted(script, hiddenFile))
                     .directory(session.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the run finished");
             assertEquals(0, proc.exitValue(), out);
             assertEquals("ran\nHIDDEN\n", out);
         } finally {
@@ -2024,7 +2024,7 @@ class HarnessSandboxTest extends UnitTest {
 
     private static String run(List<String> argv, Path cwd) throws Exception {
         var proc = new ProcessBuilder(argv).directory(cwd.toFile()).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
+        assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the run finished");
         return new String(proc.getInputStream().readAllBytes());
     }
 
@@ -2233,7 +2233,7 @@ class HarnessSandboxTest extends UnitTest {
         full.add("-c");
         full.add(script);
         var proc = new ProcessBuilder(full).redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "sandboxed run finished");
+        assertTrue(proc.waitFor(Duration.ofSeconds(30)), "sandboxed run finished");
 
         assertTrue(Files.exists(inside), "write inside the session dir is allowed");
         assertFalse(Files.exists(outside),
@@ -2402,7 +2402,7 @@ class HarnessSandboxTest extends UnitTest {
             var proc = new ProcessBuilder("sandbox-exec", "-p", profile, "/bin/sh", "-c", script)
                     .directory(scratch.toFile()).redirectErrorStream(true).start();
             var out = new String(proc.getInputStream().readAllBytes());
-            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "the run finished");
+            assertTrue(proc.waitFor(Duration.ofSeconds(30)), "the run finished");
             assertEquals("""
                     MKDIR-P-SCRATCH
                     Directory

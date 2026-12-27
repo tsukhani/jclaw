@@ -177,7 +177,7 @@ class McpConnectionManagerTest extends UnitTest {
         // Restore the production backoff + first-attempt-timeout numbers so
         // any later test isn't perturbed (JCLAW-288 added the timeout knob).
         McpConnectionManager.setBackoff(1_000, 30_000);
-        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofSeconds(120));
+        McpConnectionManager.setFirstAttemptRequestTimeout(Duration.ofMinutes(2));
         if (fixturePath != null) Files.deleteIfExists(fixturePath);
         // Re-run native tool registration so the next test sees the canonical set.
         ToolRegistryFixture.release();
@@ -2886,7 +2886,7 @@ class McpConnectionManagerTest extends UnitTest {
     private static boolean nodeAvailable() {
         try {
             var p = new ProcessBuilder("node", "--version").redirectErrorStream(true).start();
-            return p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
+            return p.waitFor(Duration.ofSeconds(2)) && p.exitValue() == 0;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             return false;

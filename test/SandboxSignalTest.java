@@ -23,7 +23,6 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -149,7 +148,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
 
         var control = runUnfenced("kill %d; echo term=$?".formatted(outside.pid()));
         assertEquals(List.of("term=0"), lines(control), "unconfined, the same kill must land or the test proves nothing");
-        assertTrue(outside.waitFor(10, TimeUnit.SECONDS), control.toString());
+        assertTrue(outside.waitFor(Duration.ofSeconds(10)), control.toString());
         assertEquals(143, outside.exitValue());
     }
 
@@ -247,7 +246,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
             builder.environment().putAll(env);
             var launcher = builder.start();
             started.add(launcher);
-            assertTrue(launcher.waitFor(30, TimeUnit.SECONDS), "the launcher ended");
+            assertTrue(launcher.waitFor(Duration.ofSeconds(30)), "the launcher ended");
             if (launcher.exitValue() != 0) {
                 // A signal that ended the launcher reached its sleep in the same call; the sleep is gone a moment later.
                 AwaitFixture.await().atMost(Duration.ofSeconds(5)).untilOrTimeout(() -> sleepers("sleep 4804").isEmpty());
@@ -281,7 +280,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
             var fenced = run(main(), "kill %d; echo term=$?".formatted(first.pid()));
             assertEquals(List.of("term=0"), lines(fenced));
         }
-        assertTrue(first.waitFor(10, TimeUnit.SECONDS), "the kill ended it");
+        assertTrue(first.waitFor(Duration.ofSeconds(10)), "the kill ended it");
         assertEquals(143, first.exitValue());
 
         var second = startSleep();
@@ -344,7 +343,7 @@ class SandboxSignalTest extends TransactionalUnitTest {
 
             var control = CodingRunProbe.unconfined(folder, "kill %d; echo term=$?".formatted(outside.pid()));
             assertEquals(List.of("term=0"), control.lines(), "unconfined, the same kill must land or the test proves nothing");
-            assertTrue(outside.waitFor(10, TimeUnit.SECONDS), control.toString());
+            assertTrue(outside.waitFor(Duration.ofSeconds(10)), control.toString());
             assertEquals(143, outside.exitValue());
         } finally {
             ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");

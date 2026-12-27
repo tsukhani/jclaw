@@ -25,12 +25,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -277,7 +277,7 @@ class SherpaNativeTest extends UnitTest {
                 .redirectErrorStream(true)
                 .start();
         var output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(60, TimeUnit.SECONDS), "the probe JVM exited");
+        assertTrue(process.waitFor(Duration.ofSeconds(60)), "the probe JVM exited");
         assertEquals(0, process.exitValue(), output);
         return output.lines().filter(l -> l.matches("(NATIVE|UNSATISFIED|FOLDER|TEMP) .*")).toList();
     }

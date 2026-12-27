@@ -393,7 +393,7 @@ public final class LocalSidecarDaemon {
             }
             if (isHealthy()) return;
             try {
-                Thread.sleep(1000);
+                Thread.sleep(Duration.ofSeconds(1));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw cfg.fail().apply("interrupted while waiting for " + cfg.displayName(), e);
@@ -558,7 +558,7 @@ public final class LocalSidecarDaemon {
         while (System.nanoTime() < deadline) {
             if (!portOccupied(port())) return true;
             try {
-                Thread.sleep(100);
+                Thread.sleep(Duration.ofMillis(100));
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
                 return false;
@@ -687,7 +687,7 @@ public final class LocalSidecarDaemon {
         if (p == null) return;
         p.destroy();
         try {
-            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+            if (!p.waitFor(Duration.ofSeconds(2))) {
                 p.destroyForcibly();
             }
         } catch (InterruptedException _) {

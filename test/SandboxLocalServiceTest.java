@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -332,7 +331,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         assumeWorkingSandbox();
         var scutil = new ProcessBuilder("/usr/sbin/scutil", "--get", "LocalHostName").redirectErrorStream(true).start();
         var host = new String(scutil.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        assumeTrue(scutil.waitFor(10, TimeUnit.SECONDS) && scutil.exitValue() == 0 && host.matches("[A-Za-z0-9-]+"),
+        assumeTrue(scutil.waitFor(Duration.ofSeconds(10)) && scutil.exitValue() == 0 && host.matches("[A-Za-z0-9-]+"),
                 "this host has no Bonjour name: " + host);
         var lookup = "/usr/bin/dscacheutil -q host -a name %s.local".formatted(host);
 
@@ -677,7 +676,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         assumeWorkingSandbox();
         var scutil = new ProcessBuilder("/usr/sbin/scutil", "--get", "LocalHostName").redirectErrorStream(true).start();
         var host = new String(scutil.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        assumeTrue(scutil.waitFor(10, TimeUnit.SECONDS) && scutil.exitValue() == 0 && host.matches("[A-Za-z0-9-]+"),
+        assumeTrue(scutil.waitFor(Duration.ofSeconds(10)) && scutil.exitValue() == 0 && host.matches("[A-Za-z0-9-]+"),
                 "this host has no Bonjour name: " + host);
         var lookup = "/usr/bin/dscacheutil -q host -a name %s.local".formatted(host);
 
@@ -763,7 +762,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             }
         } finally {
             Files.deleteIfExists(app.marker());
-            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(10, TimeUnit.SECONDS);
+            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(Duration.ofSeconds(10));
         }
     }
 
@@ -799,7 +798,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             }
         } finally {
             Files.deleteIfExists(app.marker());
-            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(10, TimeUnit.SECONDS);
+            new ProcessBuilder(LSREGISTER, "-u", app.app().toString()).start().waitFor(Duration.ofSeconds(10));
         }
     }
 
@@ -833,7 +832,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
         SubprocessEnv.apply(builder, start.environment());
         var process = builder.start();
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the server's command did not end: " + out);
+        assertTrue(process.waitFor(Duration.ofSeconds(30)), "the server's command did not end: " + out);
         return out;
     }
 
@@ -1000,7 +999,7 @@ class SandboxLocalServiceTest extends TransactionalUnitTest {
             AwaitFixture.await().atMost(Duration.ofSeconds(5))
                     .untilAsserted(() -> assertEquals("ran\n", Files.readString(marker)));
         } finally {
-            screenOutside("-S", session, "-X", "quit").waitFor(5, TimeUnit.SECONDS);
+            screenOutside("-S", session, "-X", "quit").waitFor(Duration.ofSeconds(5));
             Files.deleteIfExists(marker);
             Files.deleteIfExists(own);
         }

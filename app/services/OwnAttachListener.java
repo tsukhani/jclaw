@@ -182,7 +182,7 @@ public final class OwnAttachListener {
 
     private static void pause() throws IOException {
         try {
-            Thread.sleep(POLL_MILLIS);
+            Thread.sleep(Duration.ofMillis(POLL_MILLIS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("interrupted while waiting for the attach listener", e);

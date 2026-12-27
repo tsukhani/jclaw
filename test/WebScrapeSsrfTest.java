@@ -12,11 +12,11 @@ import play.test.UnitTest;
 import tools.WebScrapeTool;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,7 +48,7 @@ class WebScrapeSsrfTest extends UnitTest {
         routes = new RouteInterceptor();
         swap.install(new OkHttpClient.Builder()
                 .addInterceptor(routes)
-                .callTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(Duration.ofSeconds(5))
                 .build());
     }
 

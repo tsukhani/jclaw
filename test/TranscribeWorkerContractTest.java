@@ -6,11 +6,11 @@ import play.test.UnitTest;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * What the transcription worker, {@code sidecar/asr/transcribe.py}, declares and resolves, asked of the
@@ -27,7 +27,7 @@ class TranscribeWorkerContractTest extends UnitTest {
         assertTrue(new File(dir, "transcribe.py").isFile(), "sidecar/asr/transcribe.py has moved or gone");
         var proc = new ProcessBuilder(List.of("python3", "-c", script, dir.getAbsolutePath()))
                 .redirectErrorStream(true).start();
-        assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "transcribe.py probe timed out");
+        assertTrue(proc.waitFor(Duration.ofSeconds(60)), "transcribe.py probe timed out");
         var stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertEquals(0, proc.exitValue(), "transcribe.py probe failed: " + stdout);
         var answer = stdout.lines().filter(l -> l.startsWith(MARKER)).reduce((a, b) -> b);

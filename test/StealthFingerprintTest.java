@@ -8,8 +8,8 @@ import play.test.UnitTest;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Rung 3 tells one story on every surface a challenge compares (JCLAW-1305), measured by the stealth
@@ -38,7 +38,7 @@ class StealthFingerprintTest extends UnitTest {
             proc = Assumptions.abort("uv is not on PATH: " + e.getMessage());
         }
         // The first run in a fresh checkout installs Patchright before it launches anything.
-        if (!proc.waitFor(240, TimeUnit.SECONDS)) {
+        if (!proc.waitFor(Duration.ofMinutes(4))) {
             proc.destroyForcibly();
             fail("the stealth self-check did not finish in 240 s");
         }

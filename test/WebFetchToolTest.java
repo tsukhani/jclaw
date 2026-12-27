@@ -44,7 +44,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 
 /**
@@ -93,7 +92,7 @@ class WebFetchToolTest extends UnitTest {
                 .addInterceptor(queue)
                 .followRedirects(false)
                 .followSslRedirects(false)
-                .callTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(Duration.ofSeconds(5))
                 .build());
     }
 

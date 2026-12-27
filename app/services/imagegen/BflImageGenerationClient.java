@@ -14,6 +14,7 @@ import utils.Strings;
 import utils.TikaHolder;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
@@ -38,7 +39,7 @@ import java.util.function.Function;
 public class BflImageGenerationClient implements ImageGenerationService {
 
     private static final String DEFAULT_MODEL = "flux-2-pro";
-    private static final long POLL_INTERVAL_MS = 1000L;
+    private static final Duration POLL_INTERVAL = Duration.ofSeconds(1);
     /** The FLUX 3 {@code aspect_ratio} enum, also used for the models that take a free-form ratio in 21:9..9:21. */
     private static final List<String> ASPECT_RATIOS = List.of(
             "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21");
@@ -203,7 +204,7 @@ public class BflImageGenerationClient implements ImageGenerationService {
 
     private static void sleepBetweenPolls() {
         try {
-            Thread.sleep(POLL_INTERVAL_MS);
+            Thread.sleep(POLL_INTERVAL);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ImageGenerationException("bfl generation interrupted", e);

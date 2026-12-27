@@ -22,7 +22,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * A crawl goes out the way it started, whatever Settings says by the time it finishes, and a job records
@@ -60,7 +59,7 @@ class ScrapeEgressTest extends UnitTest {
             }
         });
         proxy.start();
-        swap.install(new OkHttpClient.Builder().callTimeout(3, TimeUnit.SECONDS).build());
+        swap.install(new OkHttpClient.Builder().callTimeout(Duration.ofSeconds(3)).build());
     }
 
     @AfterEach

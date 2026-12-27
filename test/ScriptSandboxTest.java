@@ -20,13 +20,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -252,7 +252,7 @@ class ScriptSandboxTest extends UnitTest {
         }
         var out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         var err = new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the script finished");
+        assertTrue(process.waitFor(Duration.ofSeconds(30)), "the script finished");
         assertEquals(0, process.exitValue(), "stdout=" + out + " stderr=" + err);
         return new Gson().fromJson(out.strip(), new TypeToken<LinkedHashMap<String, String>>() {}.getType());
     }
@@ -290,7 +290,7 @@ class ScriptSandboxTest extends UnitTest {
     private static String bonjourName() throws Exception {
         var scutil = new ProcessBuilder("/usr/sbin/scutil", "--get", "LocalHostName").redirectErrorStream(true).start();
         var name = new String(scutil.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-        return scutil.waitFor(10, TimeUnit.SECONDS) && scutil.exitValue() == 0 && name.matches("[A-Za-z0-9-]+")
+        return scutil.waitFor(Duration.ofSeconds(10)) && scutil.exitValue() == 0 && name.matches("[A-Za-z0-9-]+")
                 ? name + ".local" : null;
     }
 

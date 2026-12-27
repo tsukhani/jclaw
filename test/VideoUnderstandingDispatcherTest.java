@@ -31,13 +31,13 @@ import services.video.VideoUnderstandingDispatcher.Strategy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -1176,7 +1176,7 @@ class VideoUnderstandingDispatcherTest extends TransactionalUnitTest {
         pb.redirectErrorStream(true);
         var proc = pb.start();
         try (var s = proc.getInputStream()) { s.readAllBytes(); }
-        assertTrue(proc.waitFor(60, TimeUnit.SECONDS), "ffmpeg testsrc generation finished");
+        assertTrue(proc.waitFor(Duration.ofSeconds(60)), "ffmpeg testsrc generation finished");
         assertEquals(0, proc.exitValue(), "ffmpeg testsrc generation succeeded");
     }
 }

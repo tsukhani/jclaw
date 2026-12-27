@@ -140,7 +140,7 @@ public final class TransientRetryInterceptor implements Interceptor {
     /** False when the wait was interrupted. */
     private static boolean sleep(Duration wait) {
         try {
-            Thread.sleep(wait.toMillis());
+            Thread.sleep(wait);
             return true;
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();

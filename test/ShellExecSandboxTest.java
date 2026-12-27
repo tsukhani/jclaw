@@ -39,6 +39,7 @@ import java.nio.file.SecureDirectoryStream;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
@@ -47,7 +48,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -1294,7 +1294,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 assertEquals(List.of("kill=EPERM", "tkill=EPERM", "tgkill=EPERM", "pidfd=EPERM", "io-signal-quit=EPERM",
                         "io-signal-term=ok", "typed-input=EPERM", "kill-other=ok"),
                         fenced.get("output").getAsString().lines().toList(), fenced.toString());
-                assertTrue(other.waitFor(10, TimeUnit.SECONDS), "the other process got its SIGQUIT");
+                assertTrue(other.waitFor(Duration.ofSeconds(10)), "the other process got its SIGQUIT");
                 assertEquals(131, other.exitValue());
             } finally {
                 other.destroyForcibly();
