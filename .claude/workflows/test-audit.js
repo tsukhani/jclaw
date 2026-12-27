@@ -12,6 +12,12 @@ export const meta = {
 // skeptics break), root (the main checkout's absolute path), logDir (where run logs go), date, and optionally lanes
 // (skeptics at once, default 2, at most 3: each runs a Gradle daemon and one test JVM), reviewers (default 4) and
 // maxOutputTokens.
+// The Workflow tool can hand args over as JSON text.
+if (typeof args === 'string') {
+  try { args = JSON.parse(args) } catch (e) {
+    throw new Error(`test-audit's args arrived as ${args.length} characters of text that is not JSON (${e.message}): pass the plan as an object, or audit fewer files at once`)
+  }
+}
 if (!args || !Array.isArray(args.units) || !args.units.length) {
   throw new Error('test-audit takes the plan /test-audit builds; pass it as args')
 }

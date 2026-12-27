@@ -36,7 +36,7 @@ Each lane runs one Gradle daemon and one test JVM (`-PtestJvms=1`), so the defau
 node .claude/audit/test-plan.mjs <pathspec ...> <max-loc> > <scratchpad>/test-audit-plan.json
 ```
 
-The builder lists each test file with the production files it imports and the `conf/routes` actions its URL literals reach, packs them in name order up to the size cap (Java and TypeScript apart), and leaves out the rule checks (ArchUnit and `*ConformanceTest` classes), which it lists under `excluded`. It refuses a pathspec that selects neither a test nor production code, and one that selects only rule checks.
+The builder lists each test file with the production files it imports and the `conf/routes` actions its URL literals reach, packs them in name order up to the size cap (Java and TypeScript apart), and leaves out the rule checks (ArchUnit and `*ConformanceTest` classes) and any `*Test` class with no test method, which it lists under `excluded`. A named file that would land in no unit fails the plan by name. It refuses a pathspec that selects neither a test nor production code, and one that selects only rule checks.
 
 For a code pathspec, also ask Sonar which scoped files no test runs at all (`mcp__sonarqube__search_files_by_coverage`, `projectKey: "abundent:jclaw"`, `maxCoverage: 1`, keeping the paths in scope). Then state the plan in one line before launching: units (test and code-only), files, lines, files excluded, those zero-coverage files, and the agent ceiling (two per unit).
 

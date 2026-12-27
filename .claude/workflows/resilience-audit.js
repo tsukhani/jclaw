@@ -177,6 +177,13 @@ const GROUPS = [
   },
 ]
 
+// The Workflow tool can hand args over as JSON text.
+if (typeof args === 'string') {
+  try { args = JSON.parse(args) } catch (e) {
+    throw new Error(`resilience-audit's args arrived as ${args.length} characters of text that is not JSON (${e.message}): pass them as an object`)
+  }
+}
+
 // Every open JF issue (`plan.mjs --known-only`), so a reviewer does not pay to re-find what is already filed.
 const KNOWN = (args && args.known) || []
 const KNOWN_LIST = KNOWN.length

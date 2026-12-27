@@ -11,6 +11,12 @@ export const meta = {
 }
 
 // args: { source: 'code-audit' | 'resilience-audit', date, head, scope, lanes, findings: [...], themes: [...], known: [...] }
+// The Workflow tool can hand args over as JSON text.
+if (typeof args === 'string') {
+  try { args = JSON.parse(args) } catch (e) {
+    throw new Error(`audit-backlog's args arrived as ${args.length} characters of text that is not JSON (${e.message}): pass them as an object`)
+  }
+}
 if (!args || !Array.isArray(args.findings)) throw new Error('audit-backlog takes { source, date, head, scope, findings, themes }')
 const SOURCE = args.source
 const findings = args.findings.map((f, i) => ({ ...f, id: `F${String(i + 1).padStart(3, '0')}` }))

@@ -15,7 +15,8 @@ const lines = (out) => out.split('\n').filter(Boolean)
 const text = (f) => readFileSync(f, 'utf8')
 const loc = (f) => text(f).split('\n').length - 1
 
-const isJavaTest = (f) => /^test\/[^/]+\.java$/.test(f) && /@Test\b/.test(text(f))
+const TEST_METHOD = /@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b/
+const isJavaTest = (f) => /^test\/[^/]+\.java$/.test(f) && TEST_METHOD.test(text(f))
 const isTsTest = (f) => /^frontend\/test\/.+\.(test|spec)\.ts$/.test(f)
 const isJavaCode = (f) => f.startsWith('app/') && f.endsWith('.java')
 const isTsCode = (f) => /^frontend\/(components|composables|layouts|pages|plugins|stores|tools|utils|middleware)\/.+\.(ts|vue)$/.test(f)
@@ -84,6 +85,8 @@ function tsCut(f) {
 }
 
 const selected = lines(git(['ls-files', '--', ...pathspecs]))
+const noMatch = pathspecs.filter((p) => !p.startsWith(':') && !lines(git(['ls-files', '--', p])).length)
+if (noMatch.length) throw new Error(`no tracked file under ${noMatch.join(' ')}`)
 const asTests = selected.filter((f) => isJavaTest(f) || isTsTest(f))
 const asCode = new Set(selected.filter((f) => isJavaCode(f) || isTsCode(f)))
 if (!asTests.length && !asCode.size) {
@@ -99,7 +102,8 @@ const scopedClasses = [...asCode].filter((f) => f.endsWith('.java')).map((f) => 
 const namesScopedClass = scopedClasses.length ? new RegExp(`\\b(${scopedClasses.join('|')})\\b`) : null
 
 const tests = []
-const excluded = []
+const excluded = selected.filter((f) => /^test\/[^/]+Test\.java$/.test(f) && !isJavaTest(f))
+  .map((path) => ({ path, reason: 'holds no test method' }))
 for (const f of new Set([...asTests, ...candidates])) {
   const java = f.endsWith('.java')
   const { cut, targets } = java ? javaCut(f) : tsCut(f)
@@ -117,6 +121,9 @@ for (const f of new Set([...asTests, ...candidates])) {
 const reached = new Set(tests.flatMap((t) => t.cut))
 const unreached = [...asCode].filter((f) => !reached.has(f)).map((f) => ({ path: f, loc: loc(f) }))
 if (!tests.length && !unreached.length) throw new Error(`only rule checks under ${pathspecs.join(' ')}`)
+const planned = new Set([...tests.map((t) => t.path), ...asCode, ...excluded.map((e) => e.path)])
+const dropped = pathspecs.filter((p) => selected.includes(p) && !planned.has(p))
+if (dropped.length) throw new Error(`neither a test nor audited code, so in no unit: ${dropped.join(' ')}`)
 
 // Name order keeps a feature's test files side by side, so one reviewer sees the tests that could duplicate each
 // other; Java and TypeScript never share a unit, since their tests run under different tools.
@@ -154,7 +161,7 @@ console.log(JSON.stringify({
     const cut = [...new Set(u.tests.flatMap((t) => t.cut))].sort()
     return {
       id, kind: 'tests', lang: u.lang, count: u.tests.length, loc: u.loc,
-      tests: u.tests.map(({ lang, ...t }) => t), cut,
+      tests: u.tests.map(({ path, loc, routes }) => ({ path, loc, routes })), cut,
       // The scoped files among them: a code pathspec asks what is untested there, not in everything the tests import.
       ...(asCode.size ? { focus: cut.filter((c) => asCode.has(c)) } : {}),
     }

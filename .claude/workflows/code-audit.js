@@ -13,6 +13,12 @@ export const meta = {
 // args is /code-audit's unit plan, { scope, maxLoc, totalFiles, totalLoc, units: [{ id, count, loc, slices: [{ pkg, from, to }] }] },
 // plus optional lanes (default 6: the most agents in flight), maxOutputTokens (stop before a unit it cannot afford),
 // date and head (provenance on the filed stories), and backlog: false to skip the remediation backlog.
+// The Workflow tool can hand args over as JSON text.
+if (typeof args === 'string') {
+  try { args = JSON.parse(args) } catch (e) {
+    throw new Error(`code-audit's args arrived as ${args.length} characters of text that is not JSON (${e.message}): pass the plan as an object, or audit fewer files at once`)
+  }
+}
 if (!args || !Array.isArray(args.units) || !args.units.length) {
   throw new Error('code-audit takes the unit plan /code-audit builds; pass it as args')
 }
