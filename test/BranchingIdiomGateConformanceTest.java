@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,19 +16,30 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * The build-time branching gate's own guard rail (JF-1320).
+ * The build-time idiom gate's own guard rail (JF-1320, JF-1431).
  *
  * <p>Six Error Prone checks fail {@code compileJava} and {@code compileTestJava} on old-style
- * branching. Gradle's test task depends on both compiles, so a violation does fail the suite, but
- * nothing in it would notice a check dropped from either compile's Error Prone block or set below
- * ERROR. These assertions read {@code build.gradle.kts} directly, which is the only way to make
- * that regression fail a test run rather than a later push.
+ * branching, and nineteen more on the idioms and java.time uses JF-1431 swept. Gradle's test task
+ * depends on both compiles, so a violation does fail the suite, but nothing in it would notice a
+ * check dropped from either compile's Error Prone block or set below ERROR, or either compile
+ * switching off Error Prone's error-level checks. These assertions read {@code build.gradle.kts}
+ * directly, which is the only way to make that regression fail a test run rather than a later push.
  */
 class BranchingIdiomGateConformanceTest extends UnitTest {
 
     private static final List<String> BRANCHING_CHECKS = List.of(
             "StatementSwitchToExpressionSwitch", "TraditionalSwitchExpression", "IfChainToSwitch",
             "PatternMatchingInstanceof", "UnnecessaryAnonymousClass", "ForEachIterable");
+
+    private static final List<String> SWEPT_CHECKS = List.of(
+            "UnnecessarilyFullyQualified", "StringConcatToTextBlock", "MissingOverride", "PreferJavaTimeOverload",
+            "CanonicalDuration", "JavaDurationGetSecondsToToSeconds", "StronglyTypeTime", "UnnecessaryLambda",
+            "UnnecessaryMethodReference", "UnnecessaryParentheses", "UnnecessaryBoxedVariable",
+            "UnnecessaryStringBuilder", "LoopOverCharArray", "UseEnumSwitch", "RefactorSwitch", "UnusedVariable",
+            "UnnecessaryTypeArgument", "JdkObsolete", "Varifier");
+
+    /** Turns off every check not named in the block, Error Prone's error-level ones included. */
+    private static final String ALL_CHECKS_OFF = "disableAllChecks.set(true)";
 
     private static final String MAIN_COMPILE_BLOCK = "tasks.withType<JavaCompile>().configureEach";
     private static final String TEST_COMPILE_BLOCK = "tasks.named<JavaCompile>(\"compileTestJava\")";
@@ -45,6 +57,7 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
                     + "|\\b(?<verb>enable|disable|warn|error)\\((?<names>[^)]*)\\)");
 
     private static final String ALL_AT_ERROR = "idiomChecks.forEach { check(it, CheckSeverity.ERROR) }";
+    private static final String SWEPT_AT_ERROR = "sweptChecks.forEach { check(it, CheckSeverity.ERROR) }";
 
     private static String buildScript() throws IOException {
         return ResourceLeakGateConformanceTest.withoutComments(
@@ -61,11 +74,47 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
     }
 
     @Test
+    void theSweptIdiomAndJavaTimeChecksFailBothCompiles() throws Exception {
+        assertEquals(List.of(), gateProblems(buildScript(), SWEPT_CHECKS),
+                "JF-1431's idiom and java.time checks must fail the compile, not warn: set each one named here to "
+                        + "CheckSeverity.ERROR in that compile's options.errorprone block of build.gradle.kts, "
+                        + "with check(\"<name>\", CheckSeverity.ERROR) or "
+                        + "<list>.forEach { check(it, CheckSeverity.ERROR) }");
+    }
+
+    @Test
+    void bothCompilesRunErrorPronesErrorLevelChecks() throws Exception {
+        assertEquals(List.of(), allChecksOff(buildScript()),
+                "JF-1431: test/ runs Error Prone's error-level checks as app/ does; turn its warnings off with "
+                        + "disableAllWarnings.set(true), not every check");
+    }
+
+    @Test
     void aCheckDroppedFromEachBlockIsNamedWithItsBlock() {
         var script = fixture(explicitChecksExcept("IfChainToSwitch"),
                 TEST_COMPILE_ENABLED + "\n" + explicitChecksExcept("ForEachIterable"));
         assertEquals(List.of("compileJava: IfChainToSwitch is not set",
                 "compileTestJava: ForEachIterable is not set"), gateProblems(script));
+    }
+
+    @Test
+    void aSweptCheckLeftOutOfTheListIsNamedForBothCompiles() {
+        var swept = SWEPT_CHECKS.stream().filter(c -> !c.equals("Varifier")).map(c -> "\"" + c + "\"")
+                .collect(Collectors.joining(", "));
+        var script = "val sweptChecks = listOf(" + swept + ")\n" + fixture(SWEPT_AT_ERROR,
+                TEST_COMPILE_ENABLED + "\n" + SWEPT_AT_ERROR + "\ncheck(\"JdkObsolete\", CheckSeverity.WARN)");
+        assertEquals(List.of("compileJava: Varifier is not set",
+                "compileTestJava: JdkObsolete is set to WARN, not ERROR", "compileTestJava: Varifier is not set"),
+                gateProblems(script, SWEPT_CHECKS));
+    }
+
+    @Test
+    void aCompileWithEveryCheckOffIsNamed() {
+        var script = fixture(ALL_AT_ERROR, TEST_COMPILE_ENABLED + "\n" + ALL_CHECKS_OFF + "\n" + ALL_AT_ERROR);
+        assertEquals(List.of("compileTestJava: " + ALL_CHECKS_OFF + " leaves out Error Prone's error-level checks"),
+                allChecksOff(script));
+        var warningsOff = fixture(ALL_AT_ERROR, TEST_COMPILE_ENABLED + "\ndisableAllWarnings.set(true)");
+        assertEquals(List.of(), allChecksOff(warningsOff));
     }
 
     @Test
@@ -123,6 +172,20 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
     }
 
     private static List<String> gateProblems(String script) {
+        return gateProblems(script, BRANCHING_CHECKS);
+    }
+
+    /** Each compile whose Error Prone block turns every check off, Error Prone's error-level ones with them. */
+    private static List<String> allChecksOff(String script) {
+        var blocks = new LinkedHashMap<String, String>();
+        blocks.put("compileJava", errorProneBlock(script, MAIN_COMPILE_BLOCK));
+        blocks.put("compileTestJava", errorProneBlock(script, TEST_COMPILE_BLOCK));
+        return blocks.entrySet().stream()
+                .filter(b -> b.getValue() != null && b.getValue().contains(ALL_CHECKS_OFF))
+                .map(b -> b.getKey() + ": " + ALL_CHECKS_OFF + " leaves out Error Prone's error-level checks").toList();
+    }
+
+    private static List<String> gateProblems(String script, List<String> gated) {
         var lists = CHECK_LIST.matcher(script).results()
                 .collect(Collectors.toMap(r -> r.group(1), r -> quotedNames(r.group(2)), (first, second) -> second));
         var mainBlock = errorProneBlock(script, MAIN_COMPILE_BLOCK);
@@ -131,7 +194,7 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
         if (mainBlock == null) {
             problems.add("compileJava: no " + ERROR_PRONE_BLOCK + " block in " + MAIN_COMPILE_BLOCK);
         } else {
-            problems.addAll(blockProblems("compileJava", mainBlock, lists));
+            problems.addAll(blockProblems("compileJava", mainBlock, lists, gated));
         }
         if (testBlock == null) {
             problems.add("compileTestJava: no " + ERROR_PRONE_BLOCK + " block in " + TEST_COMPILE_BLOCK);
@@ -139,12 +202,13 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
             // The shared block enables Error Prone on compileJava alone, so without this the test compile runs none.
             problems.add("compileTestJava: Error Prone is off: restore " + TEST_COMPILE_ENABLED);
         } else {
-            problems.addAll(blockProblems("compileTestJava", testBlock, lists));
+            problems.addAll(blockProblems("compileTestJava", testBlock, lists, gated));
         }
         return problems;
     }
 
-    private static List<String> blockProblems(String compile, String block, Map<String, List<String>> lists) {
+    private static List<String> blockProblems(String compile, String block, Map<String, List<String>> lists,
+                                              List<String> gated) {
         var severities = new HashMap<String, String>();
         var call = SEVERITY_CALL.matcher(block);
         while (call.find()) {
@@ -152,8 +216,7 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
         }
         // A name left over is set some other way, so its severity cannot be read: fail rather than guess.
         var unread = SEVERITY_CALL.matcher(block).replaceAll("");
-        return BRANCHING_CHECKS.stream()
-                .flatMap(check -> problem(compile, check, severities.get(check), unread).stream()).toList();
+        return gated.stream().flatMap(check -> problem(compile, check, severities.get(check), unread).stream()).toList();
     }
 
     private static Map<String, String> severitiesSetBy(Matcher call, Map<String, List<String>> lists) {

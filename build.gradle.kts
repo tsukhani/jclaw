@@ -25,6 +25,32 @@ val javaIdiomChecks = listOf(
     "ForEachIterable",
 )
 
+// JF-1431: the idiom and java.time checks spike JF-1331 chose fail both compiles too, with the operator's rulings:
+// text blocks in both trees, and `var` only where the right-hand side names the type (Varifier). DefaultLocale and
+// StringCaseLocaleUsage (the locale is pinned at boot, JF-1434), VarWithPrimitive, UnnecessaryFinal and
+// TraditionalJavadocToMarkdown stay off, as do the exclusions in .claude/commands/quality.md's Phase 4.
+val javaIdiomSweepChecks = listOf(
+    "UnnecessarilyFullyQualified",
+    "StringConcatToTextBlock",
+    "MissingOverride",
+    "PreferJavaTimeOverload",
+    "CanonicalDuration",
+    "JavaDurationGetSecondsToToSeconds",
+    "StronglyTypeTime",
+    "UnnecessaryLambda",
+    "UnnecessaryMethodReference",
+    "UnnecessaryParentheses",
+    "UnnecessaryBoxedVariable",
+    "UnnecessaryStringBuilder",
+    "LoopOverCharArray",
+    "UseEnumSwitch",
+    "RefactorSwitch",
+    "UnusedVariable",
+    "UnnecessaryTypeArgument",
+    "JdkObsolete",
+    "Varifier",
+)
+
 // JCLAW-1149: nullness enforcement. Play's own javac compile inside the fork loads no javac
 // plugin (-proc:none, an empty processor path), so the checker rides the Gradle compileJava —
 // which Sonar, pre-push, Gradle's test task and, via the play CLI's task graph,
@@ -33,7 +59,7 @@ tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         // compileTestJava stays out of this block: test/ is 500+ default-package classes with
         // no nullness annotations, and the contracts being enforced are production ones. It is
-        // re-enabled below for MustBeClosed and the Java idiom checks.
+        // re-enabled below for the error-level checks, MustBeClosed and the Java idiom checks.
         enabled.set(name == "compileJava")
         // Error Prone's error-level checks fail the build too, its warning-level ones stay off: 589 warnings over 39
         // checks on 2026-11-16, against 27 errors fixed with this (JF-446).
@@ -43,6 +69,7 @@ tasks.withType<JavaCompile>().configureEach {
         // try-with-resources (or a @MustBeClosed caller that returns it on) fails the build.
         check("MustBeClosed", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
+        javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
         // Packages whose unannotated types default to non-null. `models` is deliberately
         // absent: JPA populates entity fields reflectively after construction, so every
         // non-null column would report as uninitialised. `com` (the vendored Aspose shim) is
@@ -56,14 +83,16 @@ tasks.withType<JavaCompile>().configureEach {
 // LuceneTestIndex's lease is the leak that hurts here — a window never closed leaves the index
 // open for every later test in the JVM — and only test code takes it, so an enforcement that
 // stops at app/ cannot reach it. NullAway stays off: test/ is the default package, outside its
-// AnnotatedPackages scope, so switching it on would check nothing and only add risk.
+// AnnotatedPackages scope, so switching it on would check nothing and only add risk. Error Prone's
+// error-level checks run here too, its warning-level ones stay off, as on compileJava (JF-1431).
 tasks.named<JavaCompile>("compileTestJava") {
     options.errorprone {
         enabled.set(true)
-        disableAllChecks.set(true)
+        disableAllWarnings.set(true)
         check("NullAway", CheckSeverity.OFF)
         check("MustBeClosed", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
+        javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
     }
 }
 
