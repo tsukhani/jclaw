@@ -50,9 +50,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class AcpWorkdirTest extends TransactionalUnitTest {
 
     private Path harness;
+    private File checkout;
 
     @BeforeEach
     void setup() throws Exception {
+        checkout = Play.applicationPath;
         Fixtures.deleteDatabase();
         EventLogger.clear();
         ConfigService.clearCache();
@@ -71,6 +73,7 @@ class AcpWorkdirTest extends TransactionalUnitTest {
 
     @AfterEach
     void teardown() throws Exception {
+        Play.applicationPath = checkout;
         EventLogger.clear();
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, "");
@@ -85,6 +88,15 @@ class AcpWorkdirTest extends TransactionalUnitTest {
                 "cat > /dev/null\necho \"$(cat key.txt)\"\n{ echo mine > new.txt; } 2>/dev/null && echo wrote\n");
         Files.writeString(folder.resolve("key.txt"), "jf1528-key\n");
         return made;
+    }
+
+    /**
+     * The checkout's {@code logs/}, which stays hidden from a run as a folder the JVM works beside, with JClaw's own folder
+     * elsewhere: a confined run works in no folder of JClaw's program (JF-1574).
+     */
+    private Path hiddenApartFromJClawsProgram() throws Exception {
+        Play.applicationPath = harness.resolveSibling("jf1574-no-install-" + UUID.randomUUID()).toFile();
+        return Files.createDirectories(checkout.toPath().resolve("logs"));
     }
 
     /** Has every run start {@code harness.sh} in its own folder, confined, with {@code parent} as {@code acp.workdir}. */
@@ -200,8 +212,7 @@ class AcpWorkdirTest extends TransactionalUnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void aConfinedRunWorksInAFolderBelowAHiddenOneNamedInAnotherLetterCase() throws Exception {
-        var logs = Files.createDirectories(Play.applicationPath.toPath().resolve("logs"));
-        var made = holding(logs, "vault");
+        var made = holding(hiddenApartFromJClawsProgram(), "vault");
         try {
             var otherCase = made.getParent().resolveSibling("LOGS").resolve(made.getFileName());
             assumeTrue(Files.exists(otherCase), "this volume tells letter cases apart");
@@ -215,7 +226,7 @@ class AcpWorkdirTest extends TransactionalUnitTest {
     @Test
     @EnabledOnOs(OS.MAC)
     void aConfinedRunWorksInAFolderBelowAHiddenOneNamedWithItsAccentInTheOtherUnicodeForm() throws Exception {
-        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "caf\u00e9");
+        var made = holding(hiddenApartFromJClawsProgram(), "caf\u00e9");
         try {
             confineRunsOf(made.toString());
             assertEquals("jf1528-key\nwrote", spawn("jf1528-accent", inFolder("cafe\u0301")).get("reply").getAsString().strip());
@@ -226,7 +237,7 @@ class AcpWorkdirTest extends TransactionalUnitTest {
 
     @Test
     void aConfinedRunWorksInAFolderWrittenBelowAHiddenOne() throws Exception {
-        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "vault");
+        var made = holding(hiddenApartFromJClawsProgram(), "vault");
         try {
             confineRunsOf(made.toString());
             assertEquals("jf1528-key\nwrote", spawn("jf1528-below", inFolder("vault")).get("reply").getAsString().strip());
@@ -237,8 +248,8 @@ class AcpWorkdirTest extends TransactionalUnitTest {
 
     @Test
     void aConfinedRunWorksInAHomeFolderReachedThroughALinkIntoAHiddenFolder() throws Exception {
-        var made = holding(Files.createDirectories(Play.applicationPath.toPath().resolve("logs")), "home/code/vault");
-        var address = Files.createDirectories(Play.applicationPath.toPath().resolve("tmp")).toRealPath()
+        var made = holding(hiddenApartFromJClawsProgram(), "home/code/vault");
+        var address = Files.createDirectories(checkout.toPath().resolve("tmp")).toRealPath()
                 .resolve(made.getFileName());
         var home = System.getProperty("user.home");
         try {

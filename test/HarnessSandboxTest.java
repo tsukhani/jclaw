@@ -256,8 +256,8 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * The base profile a key-confined run's begins with, byte for byte as before JF-165: the home folder stays
-     * readable. JF-682's rules follow it (macKeyConfinedProfileRefusesSocketsLaunchServicesSignalsAndJclawsAttachSocketLast).
+     * The base profile a key-confined run's begins with: the home folder stays readable, and the folders above a hidden
+     * one stay where they are (JF-1574). JF-682's rules follow it (macKeyConfinedProfileRefusesSocketsLaunchServicesSignalsAndJclawsAttachSocketLast).
      */
     @Test
     void macBaseProfileKeepsTheHomeFolderReadable() {
@@ -266,7 +266,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/h/u/jc/workspace/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -274,6 +274,9 @@ class HarnessSandboxTest extends UnitTest {
                 (allow file-write* (subpath "/h/u/.claude"))
                 (deny file-read* file-write* (subpath "/h/u/jc/data"))
                 (deny file-read* file-write* (subpath "/h/u/jc/certs"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u/jc"))
                 (deny file-read* (subpath "/h/u/.ssh"))
                 (deny file-read* (subpath "/h/u/.aws"))
                 (deny file-read* (subpath "/h/u/.gnupg"))
@@ -299,7 +302,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/srv/jc/data/workspace/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -308,6 +311,8 @@ class HarnessSandboxTest extends UnitTest {
                 (allow file-write* (subpath "/srv/jc/data/voice/refs"))
                 (deny file-read* file-write* (subpath "/srv/jc/data"))
                 (deny file-read* file-write* (subpath "/srv/jc/certs"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jc"))
                 (allow file-read* file-write* (subpath "/srv/jc/data/workspace/a"))
                 (allow file-read-metadata (literal "/srv/jc/data"))
                 (allow file-read-metadata (literal "/srv/jc/data/workspace"))
@@ -335,7 +340,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/h/u/jc/workspace/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -351,6 +356,9 @@ class HarnessSandboxTest extends UnitTest {
                 (allow file-read-metadata (literal "/h/u/.local"))
                 (deny file-read* file-write* (subpath "/h/u/jc/data"))
                 (deny file-read* file-write* (subpath "/h/u/jc/certs"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u/jc"))
                 (deny file-read* (subpath "/h/u/.ssh"))
                 (deny file-read* (subpath "/h/u/.aws"))
                 (deny file-read* (subpath "/h/u/.gnupg"))
@@ -384,7 +392,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/srv/jc/workspace/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -395,6 +403,8 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* file-write* (subpath "/srv/jc/data"))
                 (deny file-read* file-write* (subpath "/srv/jc/workspace"))
                 (deny file-read* file-write* (subpath "/srv/jc/skills"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jc"))
                 (allow file-read* file-write* (subpath "/srv/jc/workspace/a"))
                 (allow file-read-metadata (literal "/srv/jc/workspace"))
                 (deny file-read* (subpath "/h/u/.ssh"))
@@ -415,7 +425,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/srv/jc/workspace/team/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -424,6 +434,8 @@ class HarnessSandboxTest extends UnitTest {
                 (allow file-read* (subpath "/srv/jc/workspace/team/a"))
                 (allow file-read-metadata (literal "/h/u"))
                 (deny file-read* file-write* (subpath "/srv/jc/workspace"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jc"))
                 (allow file-read* file-write* (subpath "/srv/jc/workspace/team/a"))
                 (allow file-read-metadata (literal "/srv/jc/workspace"))
                 (allow file-read-metadata (literal "/srv/jc/workspace/team"))
@@ -448,7 +460,7 @@ class HarnessSandboxTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/h/u/jc/workspace/a"))
                 (allow file-write* (subpath "/private/tmp"))
                 (allow file-write* (subpath "/private/var/folders"))
@@ -460,6 +472,9 @@ class HarnessSandboxTest extends UnitTest {
                 (allow file-read-metadata (literal "/h/u/jc/workspace"))
                 (deny file-read* file-write* (subpath "/h/u/jc/data"))
                 (deny file-read* file-write* (subpath "/h/u/jc/workspace"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u"))
+                (deny file-write-create file-write-unlink file-mount (literal "/h/u/jc"))
                 (allow file-read* file-write* (subpath "/h/u/jc/workspace/a"))
                 (deny file-read* (subpath "/h/u/.ssh"))
                 (deny file-read* (subpath "/h/u/.aws"))
@@ -2127,7 +2142,10 @@ class HarnessSandboxTest extends UnitTest {
     void macReopensAWriteRootAndAllowanceBeneathData() throws Exception {
         var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
         var mine = Files.createDirectory(data.resolve("jclaw-1452-sbx-" + UUID.randomUUID()));
+        var workspaces = Play.configuration.getProperty("jclaw.workspace.path");
         try {
+            // In JClaw's own folder a coding run works only in what the workspaces folder holds.
+            Play.configuration.setProperty("jclaw.workspace.path", mine.toString());
             var writeRoot = Files.createDirectory(mine.resolve("run"));
             var allowance = Files.createDirectory(mine.resolve("allow"));
             Files.writeString(allowance.resolve("allowed.txt"), "allowance-readable");
@@ -2146,15 +2164,17 @@ class HarnessSandboxTest extends UnitTest {
             assertFalse(out.contains("sibling-secret"), "the rest of data/ must stay hidden: " + out);
             assertTrue(out.contains("SIBLING_DENIED"), out);
 
-            ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
+            // The Main Agent's shell, since a coding run is refused data/ itself.
+            ConfigService.set(HarnessSandbox.SHELL_SANDBOX_KEY, "true");
             var whole = HarnessSandbox.wrap(List.of("/bin/sh", "-c",
                             "cat '%s' 2>/dev/null || echo SIBLING_DENIED".formatted(mine.resolve("sibling.txt"))),
-                    data.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, false);
+                    data.toFile(), List.of(), HarnessSandbox.SHELL_SANDBOX_KEY, false);
             assertEquals("sandbox-exec", whole.get(0));
             var wholeOut = run(whole, session);
             assertFalse(wholeOut.contains("sibling-secret"), "a write root equal to data/ must not reopen it: " + wholeOut);
             assertTrue(wholeOut.contains("SIBLING_DENIED"), wholeOut);
         } finally {
+            Play.configuration.setProperty("jclaw.workspace.path", workspaces);
             deleteTree(mine);
         }
     }
@@ -2207,16 +2227,18 @@ class HarnessSandboxTest extends UnitTest {
     }
 
     /**
-     * JF-598: the same through {@link HarnessSandbox#wrap} under each of the two keys, beneath this install's own
-     * data/. Where the home folder lies makes no difference to these two profiles: they never hide it.
+     * JF-598: the same through {@link HarnessSandbox#wrap} under each of the two keys, in a workspaces folder beneath this
+     * install's own data/. Where the home folder lies makes no difference to these two profiles: they never hide it.
      */
     @Test
     @EnabledOnOs(OS.MAC)
     void macAWrappedRunBeneathDataCanMakeFoldersUnderEitherKey() throws Exception {
         var data = Files.createDirectories(Play.applicationPath.toPath().resolve("data"));
         var mine = Files.createDirectory(data.resolve("jf598-sbx-" + UUID.randomUUID()));
+        var workspaces = Play.configuration.getProperty("jclaw.workspace.path");
         ShellSandboxDefaults.reset();
         try {
+            Play.configuration.setProperty("jclaw.workspace.path", mine.toString());
             for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, HarnessSandbox.SHELL_SANDBOX_KEY)) {
                 var writeRoot = Files.createDirectory(mine.resolve(key));
                 ConfigService.set(key, "true");
@@ -2227,6 +2249,7 @@ class HarnessSandboxTest extends UnitTest {
                 assertEquals("MKDIR-P-OWN\n", run(wrapped, writeRoot), key);
             }
         } finally {
+            Play.configuration.setProperty("jclaw.workspace.path", workspaces);
             ShellSandboxDefaults.reset();
             deleteTree(mine);
         }
@@ -2330,7 +2353,7 @@ class HarnessSandboxTest extends UnitTest {
                 (version 1)
                 (allow default)
                 (deny network*)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/private/var/folders/x/T/jclaw-script-1"))
                 (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))
@@ -2366,7 +2389,7 @@ class HarnessSandboxTest extends UnitTest {
                 (version 1)
                 (allow default)
                 (deny network*)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/h/u/jc/data/scripts/run-1"))
                 (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))
@@ -2403,7 +2426,7 @@ class HarnessSandboxTest extends UnitTest {
                 (version 1)
                 (allow default)
                 (deny network*)
-                (deny file-write* (subpath "/"))
+                (deny file-write* file-mount (subpath "/"))
                 (allow file-write* (subpath "/srv/jc/data/scripts/run-1"))
                 (allow file-write-data (literal "/dev/null"))
                 (deny file-read* (subpath "/h/u"))

@@ -24,6 +24,7 @@ import tools.PiAdapter;
 import tools.SubagentSpawnTool;
 import utils.TestJvm;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -55,6 +56,7 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
     private Path key;
     private Path cloud;
     private String userHome;
+    private File checkout;
 
     /** {@code .aws}, {@code .gnupg} and {@code .kube} are left out, as on a machine that never had one. */
     @BeforeEach
@@ -78,10 +80,14 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
         secret(".netrc");
         userHome = System.getProperty("user.home");
         System.setProperty("user.home", home.toString());
+        // No install at all: a confined run works in no folder of JClaw's program, as the checkout is (JF-1574).
+        checkout = Play.applicationPath;
+        Play.applicationPath = base.resolve("no-install").toFile();
     }
 
     @AfterEach
     void tearDown() throws Exception {
+        Play.applicationPath = checkout;
         System.setProperty("user.home", userHome);
         for (var name : List.of(HarnessSandbox.ACP_SANDBOX_KEY, SubagentSpawnTool.ACP_WORKDIR_KEY)) ConfigService.set(name, "");
         ShellSandboxDefaults.reset();
@@ -212,6 +218,18 @@ class CodingRunHomeSecretsTest extends TransactionalUnitTest {
             assertRefused(folder, HOLDS, config.resolve("gcloud"), config, current, links);
         }
         assertAccepted(base.resolve("real/other"));
+    }
+
+    /** Whoever may change a folder the target passes through chooses where the link leads. */
+    @Test
+    void whereASecretIsALinkAFolderItsTargetPassesThroughIsRefused() throws Exception {
+        var ssh = home.resolve(".ssh");
+        var project = Files.createDirectories(home.resolve("project/src")).getParent();
+        moveBehindLink(ssh, home.resolve("keys"), "project/src/../../keys");
+        assertTrue(Files.isSameFile(ssh, home.resolve("keys")), "the link leads elsewhere");
+
+        for (var folder : List.of(project, project.resolve("src"))) assertRefused(folder, "is on the way to", ssh, ssh);
+        for (var folder : List.of(project.resolve("src/deeper"), home.resolve("other"))) assertAccepted(folder);
     }
 
     /** What a link leads to may be there for the next run, as an encrypted or network folder is once it is mounted. */

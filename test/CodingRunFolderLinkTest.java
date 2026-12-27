@@ -20,6 +20,7 @@ import services.EventLogger;
 import services.SubagentRegistry;
 import services.Tx;
 import services.WorkspaceFiles;
+import services.database.DatabaseService;
 import tools.HarnessSandbox;
 import tools.LockedMountCheck;
 import tools.SubagentSpawnTool;
@@ -40,15 +41,19 @@ import java.util.concurrent.TimeoutException;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * JF-1545: under {@code subagent.acp.sandbox}, where a link may lead a coding run's folder. JClaw's application folder is
- * a stand-in here, beside a folder of the operator's own, so no run writes in the checkout's {@code bin/} or {@code .git}.
+ * JF-1545: under {@code subagent.acp.sandbox}, where a link may lead a coding run's folder, and what that folder may hold
+ * and lie in, with or without one (JF-1574). JClaw's application folder is a stand-in here, beside a folder of the operator's own, so
+ * no run writes in the checkout's {@code bin/} or {@code .git}.
  */
 class CodingRunFolderLinkTest extends TransactionalUnitTest {
 
+    private static final String WORKSPACE_PATH_KEY = "jclaw.workspace.path";
     private static final String WORKED = "jf1545-key\nwrote";
     private static final String NEW_FOLDER = "{\"task\":\"read it\",\"runtime\":\"acp\"}";
 
     private File checkout;
+    private File play;
+    private String savedWorkspaces;
     private String userHome;
     /** Holds {@link #jclaw} and {@link #ordinary}, under the checkout: a Linux run has a {@code /tmp} of its own. */
     private Path base;
@@ -70,6 +75,8 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, "json");
 
         checkout = Play.applicationPath;
+        play = Play.frameworkPath;
+        savedWorkspaces = Play.configuration.getProperty(WORKSPACE_PATH_KEY);
         userHome = System.getProperty("user.home");
         var own = Files.createDirectories(checkout.toPath()
                 .resolve("tmp/test-coding-run-folder-link/" + TestJvm.number() + "/" + UUID.randomUUID())).toRealPath();
@@ -85,6 +92,9 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
     @AfterEach
     void tearDown() throws Exception {
         Play.applicationPath = checkout;
+        Play.frameworkPath = play;
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedWorkspaces);
+        DatabaseService.backupsDirForTest = null;
         System.setProperty("user.home", userHome);
         AcpCapabilityCatalog.clearLaunchCommandsForTest();
         for (var key : List.of(HarnessSandbox.ACP_SANDBOX_KEY, SubagentSpawnTool.ACP_WORKDIR_KEY)) ConfigService.set(key, "");
@@ -384,6 +394,173 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         assertEquals(changesTheProgram(link, target, program), refused.getMessage());
     }
 
+    private static String isJClawsOwn(Path named, String how, Path own) {
+        return "sandbox: " + named + ", the folder the coding run would work in, " + how + " " + own + ", a folder JClaw runs"
+                + " from or keeps its own files in, which a confined run may not change. Give the run a folder of its own, such"
+                + " as a project folder, and start it again";
+    }
+
+    /** Judged before any sandbox is looked for, so it is measured wherever the suite runs. */
+    @Test
+    void aFolderThatIsOrHoldsOneOfJClawsOwnIsRefusedWithNoLinkOnTheWay() throws Exception {
+        System.setProperty("user.home", home.toString());
+        var framework = Files.createDirectory(base.resolve("play"));
+        Play.frameworkPath = framework.toFile();
+        var gradle = Files.createDirectory(home.resolve(".gradle"));
+        var java = Path.of(System.getProperty("java.home")).toRealPath();
+        var backups = Files.createDirectories(ordinary.resolve("kept/backups"));
+        DatabaseService.backupsDirForTest = backups;
+
+        assertOwnRefused(jclaw, "is", jclaw);
+        assertOwnRefused(base, "holds", jclaw);
+        assertOwnRefused(framework, "is", framework);
+        assertOwnRefused(gradle, "is", gradle);
+        assertOwnRefused(java, "is", java);
+        assertOwnRefused(base.resolve("jre"), "is", base.resolve("jre"));
+        assertOwnRefused(jclaw.resolve("data"), "is", jclaw.resolve("data"));
+        assertOwnRefused(jclaw.resolve(".git"), "is", jclaw.resolve(".git"));
+        assertOwnRefused(backups, "is", backups);
+        assertOwnRefused(ordinary, "holds", backups);
+    }
+
+    private static void assertOwnRefused(Path folder, String how, Path own) {
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                () -> HarnessSandbox.wrap(List.of("true"), folder.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
+        assertEquals(isJClawsOwn(folder, how, own), refused.getMessage());
+    }
+
+    /** JClaw would follow whatever link the run left there to its own folder. */
+    @Test
+    void aFolderThatHoldsALinkOnTheWayToJClawsOwnIsRefused() throws Exception {
+        var links = Files.createDirectory(base.resolve("links"));
+        var link = Files.createSymbolicLink(links.resolve("jclaw"), jclaw);
+        Play.applicationPath = link.toFile();
+
+        assertOwnRefused(links, "holds", Path.of(link + " (links on the way: " + link + ")"));
+    }
+
+    /** Whoever may change a folder that the target of JClaw's link passes through chooses where the link leads. */
+    @Test
+    void aFolderThatALinkToJClawsOwnPassesThroughIsRefusedAndOneFurtherInIsNot() throws Exception {
+        var data = Files.createDirectories(base.resolve("store/data"));
+        var project = base.resolve("store/project");
+        var deeper = holdingAHarness(project.resolve("src/deeper"));
+        var link = jclaw.resolve("data");
+        Files.delete(link);
+        Files.createSymbolicLink(link, Path.of(project + "/src/../../data"));
+        assertTrue(Files.isSameFile(link, data));
+
+        var way = Path.of(link + " (links on the way: " + link + ")");
+        assertOwnRefused(project.resolve("src"), "is on the way to", way);
+        assertOwnRefused(project, "is on the way to", way);
+        assertOwnRefused(data, "is", way);
+        assertOwnRefused(data.getParent(), "holds", way);
+        assumeASandbox();
+        assertWorks(deeper.getParent(), "deeper", deeper);
+    }
+
+    private static String liesInJClawsProgram(Path named, Path program) {
+        return liesInJClawsProgram(named, program.toString());
+    }
+
+    private static String liesInJClawsProgram(Path named, String program) {
+        return "sandbox: " + named + ", the folder the coding run would work in, lies in " + program + ", a folder JClaw runs"
+                + " from, which a confined run may not change. Point acp.workdir in Settings, Coding at a folder outside it, or"
+                + " clear it so that the run works in its agent's own coding folder, and start the run again";
+    }
+
+    private static void assertRefusedInTheProgram(Path folder, String program) {
+        var refused = assertThrows(HarnessSandbox.SandboxUnavailableException.class,
+                () -> HarnessSandbox.wrap(List.of("true"), folder.toFile(), List.of(), HarnessSandbox.ACP_SANDBOX_KEY, true));
+        assertEquals(liesInJClawsProgram(folder, program), refused.getMessage());
+    }
+
+    /** Judged before any sandbox is looked for, so it is measured wherever the suite runs. */
+    @Test
+    void aFolderInsideOneOfJClawsProgramFoldersIsRefusedUnlessItLiesInTheWorkspacesFolder() throws Exception {
+        System.setProperty("user.home", home.toString());
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, jclaw.resolve("workspace").toString());
+        var framework = Files.createDirectories(base.resolve("play/framework")).getParent();
+        Play.frameworkPath = framework.toFile();
+        var java = Path.of(System.getProperty("java.home")).toRealPath();
+
+        for (var name : List.of("bin", "bin/not-made-yet", "app/controllers", "notes", "workspace-old", "data/kept", ".git/hooks")) {
+            assertRefusedInTheProgram(jclaw.resolve(name), jclaw.toString());
+        }
+        assertRefusedInTheProgram(framework.resolve("framework"), framework.toString());
+        assertRefusedInTheProgram(home.resolve(".gradle/caches"), home.resolve(".gradle").toString());
+        assertRefusedInTheProgram(java.resolve("bin"), java.toString());
+        assertRefusedInTheProgram(base.resolve("jre/bin"), base.resolve("jre").toString());
+    }
+
+    /** The run is refused its folder by the path it was given too: a link there leads elsewhere only for now. */
+    @Test
+    void aFolderWrittenInsideJClawsProgramIsRefusedWhereverALinkThereLeads() throws Exception {
+        var workspaces = jclaw.resolve("workspace");
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, workspaces.toString());
+        var project = Files.createDirectories(workspaces.resolve("agent/coding/project"));
+        var install = Files.createSymbolicLink(base.resolve("install"), jclaw);
+        for (var target : List.of(ordinary, project)) {
+            var link = Files.createSymbolicLink(jclaw.resolve("bin/link-" + UUID.randomUUID()), target);
+            assertRefusedInTheProgram(link, jclaw + " (links on the way: " + link + ")");
+            assertRefusedInTheProgram(install.resolve("bin").resolve(link.getFileName()),
+                    jclaw + " (links on the way: " + install + ", " + link + ")");
+        }
+    }
+
+    /** What lies in the workspaces folder is the agents' own only where that folder holds none of JClaw's program. */
+    @Test
+    void aFolderOfJClawsProgramIsRefusedWhereTheWorkspacesFolderIsOrHoldsJClawsOwn() {
+        for (var workspaces : List.of(jclaw, base)) {
+            Play.configuration.setProperty(WORKSPACE_PATH_KEY, workspaces.toString());
+            assertRefusedInTheProgram(jclaw.resolve("bin"), jclaw.toString());
+        }
+    }
+
+    @Test
+    void aConfinedRunWorksInAFolderOfTheWorkspacesFolderAndInAProjectBesideTheInstall() throws Exception {
+        assumeASandbox();
+        var workspaces = jclaw.resolve("workspace");
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, workspaces.toString());
+        var project = holdingAHarness(workspaces.resolve("agent/coding/project"));
+        assertWorks(project.getParent(), "project", project);
+        assertWorks(base, "ordinary", ordinary);
+
+        // From there a link may lead to the operator's projects.
+        Files.delete(ordinary.resolve("new.txt"));
+        assertWorks(Files.createSymbolicLink(project.resolveSibling("projects"), base), "ordinary", ordinary);
+
+        // The link may lead to JClaw's own folder too, or the operator may keep the workspaces folder itself behind one.
+        Files.delete(project.resolve("new.txt"));
+        var install = Files.createSymbolicLink(base.resolve("install"), jclaw);
+        assertWorks(install.resolve("workspace/agent/coding"), "project", project);
+        var kept = Files.move(workspaces, base.resolve("kept"));
+        Files.createSymbolicLink(workspaces, kept);
+        Files.delete(kept.resolve("agent/coding/project/new.txt"));
+        assertWorks(project.getParent(), "project", kept.resolve("agent/coding/project"));
+    }
+
+    @Test
+    void aConfinedRunInAFolderThatIsOrHoldsJClawsOwnIsRefusedLeavingNothingAndOneBesideItWorks() throws Exception {
+        assumeASandbox();
+        holdingAHarness(base);
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.getParent().toString());
+        assertRefusedMakingNothingIn(base, inFolder("base"), isJClawsOwn(base, "holds", jclaw));
+
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, base.toString());
+        assertRefusedMakingNothingIn(jclaw, inFolder("jclaw"), isJClawsOwn(jclaw, "is", jclaw));
+        assertRefusedMakingNothingIn(base, inFolder("jre"), isJClawsOwn(base.resolve("jre"), "is", base.resolve("jre")));
+        assertWorks(base, "ordinary", ordinary);
+    }
+
+    @Test
+    void aRunTheSandboxLeavesAloneWorksInAFolderThatHoldsJClaw() throws Exception {
+        assumeASandbox();
+        ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "false");
+        holdingAHarness(base);
+        assertWorks(base.getParent(), "base", base);
+    }
+
     @Test
     void aRunRefusedForWhereItsFolderLeadsCreatesNothing() throws Exception {
         var git = Files.createSymbolicLink(base.resolve("git"), jclaw.resolve(".git"));
@@ -566,12 +743,16 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
     }
 
     @Test
-    void aConfinedRunWorksInAFolderWrittenInsideJClawsOwn() throws Exception {
+    void aConfinedRunWhoseParentFolderIsJClawsOwnIsRefusedLeavingNothing() throws Exception {
         assumeASandbox();
-        assertWorks(jclaw, "bin", jclaw.resolve("bin"));
+        ConfigService.set(SubagentSpawnTool.ACP_WORKDIR_KEY, jclaw.toString());
+        assertRefusedMakingNothingIn(jclaw.resolve("bin"), inFolder("bin"), liesInJClawsProgram(jclaw.resolve("bin"), jclaw));
+        assertRefusedMakingNothingIn(jclaw, inFolder("not-made-yet"),
+                liesInJClawsProgram(jclaw.resolve("not-made-yet"), jclaw));
+        assertRefusedMakingNothingIn(jclaw, NEW_FOLDER, liesInJClawsProgram(jclaw.resolve("read-it"), jclaw));
     }
 
-    /** The agents' workspaces lie in JClaw's own folder on an ordinary install, and hold none of its program. */
+    /** By default: the agents' workspaces lie in JClaw's own folder on an ordinary install, and hold none of its program. */
     @Test
     void aConfinedRunWorksInItsAgentsCodingFolderAndBehindALinkToAnotherFolderOfTheWorkspace() throws Exception {
         assumeASandbox();

@@ -75,9 +75,9 @@ public final class WorkspaceFiles {
     private static final WorkspaceSizeGauge sizeGauge =
             new WorkspaceSizeGauge(() -> directorySizeBytes(workspaceRoot()), Duration.ofSeconds(60));
 
+    /** Normalized, as every sandbox names it: the kernel leaves a link in {@code link/..} by the folder it leads to. */
     public static Path workspaceRoot() {
-        var root = Play.configuration.getProperty("jclaw.workspace.path", "workspace");
-        return Path.of(root);
+        return Path.of(Play.configuration.getProperty("jclaw.workspace.path", "workspace")).normalize();
     }
 
     /**

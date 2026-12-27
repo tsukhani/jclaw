@@ -9,7 +9,6 @@ import services.ConfigService;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
 import utils.BuiltInSkills;
-import utils.SandboxHiddenRoots;
 import utils.TestJvm;
 
 import java.io.IOException;
@@ -37,6 +36,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class HarnessStateLinkTest extends UnitTest {
 
     private static final String SECRET = "jf1515-hidden";
+    private static final String WORKSPACE_PATH_KEY = "jclaw.workspace.path";
 
     /** Under the checkout: a Linux run's own {@code /tmp} would hide the files whatever the sandbox does with them. */
     private Path root;
@@ -44,6 +44,7 @@ class HarnessStateLinkTest extends UnitTest {
     private Path data;
     private Path workspace;
     private List<Path> hidden;
+    private String savedWorkspaces;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -55,16 +56,24 @@ class HarnessStateLinkTest extends UnitTest {
         data = Files.createDirectories(root.resolve("install/data"));
         workspace = Files.createDirectories(root.resolve("install/workspace/run"));
         hidden = List.of(data);
+        savedWorkspaces = Play.configuration.getProperty(WORKSPACE_PATH_KEY);
+        workspacesIn(workspace.getParent());
         Files.writeString(Files.createDirectories(data.resolve("vault")).resolve("key.txt"), SECRET + "\n");
         Files.writeString(data.resolve("key.txt"), SECRET + "\n");
     }
 
     @AfterEach
     void tearDown() throws Exception {
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, savedWorkspaces);
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "");
         ConfigService.delete(HarnessSandbox.HOME_READS_KEY);
         ShellSandboxDefaults.reset();
         removeAll(root);
+    }
+
+    /** Of the checkout, JClaw's own folder here, a confined run works only in what the workspaces folder holds (JF-1574). */
+    private static void workspacesIn(Path folder) {
+        Play.configuration.setProperty(WORKSPACE_PATH_KEY, folder.toString());
     }
 
     private static void removeAll(Path folder) throws IOException {
@@ -421,7 +430,8 @@ class HarnessStateLinkTest extends UnitTest {
     void aConfinedRunWhoseHarnessKeepsItsStateInItsOwnFolderBelowAHiddenOneStarts() throws Exception {
         ConfigService.set(HarnessSandbox.ACP_SANDBOX_KEY, "true");
         assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
-        var below = Files.createDirectories(application("logs").resolve("jf1515-" + UUID.randomUUID()));
+        var below = Files.createDirectories(application("logs").resolve("jf1515-" + UUID.randomUUID() + "/run"));
+        workspacesIn(below.getParent());
         try {
             var settings = Files.writeString(Files.createDirectories(below.resolve("state")).resolve("settings.json"), "mine\n");
             var link = Files.createSymbolicLink(home.resolve(".claude"), settings.getParent());
@@ -429,7 +439,7 @@ class HarnessStateLinkTest extends UnitTest {
             assertEquals(new CodingRunProbe.Outcome(0, "mine\n"),
                     CodingRunProbe.confined(below, List.of(link.toString()), "cat '" + settings + "'"));
         } finally {
-            removeAll(below);
+            removeAll(below.getParent());
         }
     }
 
@@ -490,6 +500,7 @@ class HarnessStateLinkTest extends UnitTest {
         try {
             var otherCase = application("LOGS").resolve(made.getFileName());
             assumeTrue(Files.exists(otherCase), "this volume tells letter cases apart");
+            workspacesIn(made);
             var argv = HarnessSandbox.wrap(List.of("true"), otherCase.resolve("Not-Made-Yet").toFile(),
                     List.of(otherCase.resolve("STATE").toString()), HarnessSandbox.ACP_SANDBOX_KEY, true).toString();
             for (var opened : List.of("Not-Made-Yet", "state")) {
@@ -509,9 +520,8 @@ class HarnessStateLinkTest extends UnitTest {
         assumeTrue(HarnessSandbox.availability().available(), HarnessSandbox.availability().reason());
         var behind = Files.createDirectories(application("logs").resolve("jf1528-" + UUID.randomUUID() + "/run"));
         // A folder the check lets through.
-        var ordinary = Files.createDirectories(SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot())
-                .resolve("jf1528-" + UUID.randomUUID() + "/run"));
-        var coding = Files.createSymbolicLink(home.resolve("coding"), ordinary.getParent());
+        var ordinary = Files.createDirectories(workspace.resolve("ordinary/run"));
+        var coding = Files.createSymbolicLink(workspace.resolve("coding"), ordinary.getParent());
         var stop = new AtomicBoolean();
         var swaps = CompletableFuture.runAsync(() -> relinkUntil(stop, coding, behind.getParent(), ordinary.getParent()));
         try {
@@ -532,7 +542,6 @@ class HarnessStateLinkTest extends UnitTest {
             stop.set(true);
             swaps.handle((_, _) -> null).get(30, TimeUnit.SECONDS);
             removeAll(behind.getParent());
-            removeAll(ordinary.getParent());
         }
         swaps.get();
     }

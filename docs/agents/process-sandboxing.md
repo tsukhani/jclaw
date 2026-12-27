@@ -62,6 +62,37 @@ does not load, and JDK 25 needs macOS 11. The operation lists published for macO
 or 13).
 `SandboxFolderCloneTest` runs each wrapper on macOS and pins the rule's text on any system.
 
+**And on macOS what a sandbox hides by its path stays at that path (JF-1574).** The folders the clone rule names may not
+move either, and no mount may cover one. Every profile but a script's, which writes its own scratch folder alone, has a rule
+on each folder above a hidden one, up to the root (`HarnessSandbox.macStayInPlace`): it may not be renamed, exchanged with
+another, removed or covered by a mount, nor made while it is missing. The Main Agent's fence, a stdio MCP server's and a
+coding run's have that rule on the workspaces folder itself too, which they write in, and on the folders above each read-only
+one. Every macOS wrap but a script's adds it for each link JClaw follows to a folder of its own or to the shared skills
+(`macOwnLinksStayInPlace`), since the next command's rules name the place that link leads to by then. `HarnessSandbox.Way`
+walks such a path one name at a time and keeps every link on it, each by the name Seatbelt matches, and every folder a
+link's target goes into and out of again with `..`: those stay too. JClaw takes the `..` out of a path the operator
+configures before it opens it (`WorkspaceFiles.workspaceRoot`, `DatabaseService.backupsDir`, `SkillLoader.globalSkillsPath`),
+so it opens the folder the rules name.
+
+The rule names the folder alone, so what is in it is made, renamed and deleted as before. `rename`, `renameat`,
+`renameatx_np` with `RENAME_SWAP` or `RENAME_EXCL`, `rmdir`, and a rename by a relative path or through a link,
+`/System/Volumes/Data`, `/.nofollow` or `/.vol` are all refused. On a file system that ignores letter case, as a Mac's does
+by default, a rename to another letter case or Unicode form of the same name goes through, and Seatbelt matches the new
+spelling as well: what was hidden stays hidden, and the folder still stays. On one that tells letter cases apart, such a
+rename is refused like any other. All of this was measured on macOS 27.3. The cost is that no such command can move the folder
+the operator keeps JClaw in, nor one above it, and that a command starts 1 to 3 ms later, most of it to find the links
+(measured on a busy Mac, at load averages of 46 to 140).
+
+Seatbelt's `file-write*` does not cover a mount, so each rule that keeps a folder unchanged names `file-mount` beside it
+(`MAC_ANY_CHANGE`). A fenced command still mounts over a folder it may otherwise change, and a confined run or a script over
+none, its own folder included. A disk image opened with no folder named still opens under `/Volumes` for each of them. A
+service of macOS's mounts an image, unlike the file system `mount_devfs` mounts, so `MacFolderPlaceTest` tries both.
+
+An operator may keep the workspaces folder or another of JClaw's behind a link, and may change that link while JClaw runs,
+so JClaw refuses none it finds there (the agent's decision of 2026-12-27, delegated by the operator). `MacFolderPlaceTest`
+runs the three fences, a confined coding run, an approved edit of JClaw, a custom agent's command and the Main Agent's under
+`shell.sandbox` in the real sandbox, with a stand-in for the install.
+
 **An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden
 folder only where its path as written lies there, as a harness's `~/.claude` does in a home folder kept inside one (a
 link in the home folder's own path does not count), or where its link leads into the run's own write root, which the run
@@ -98,7 +129,8 @@ before it hands the folder on. Where a link makes the two differ and the folder 
 `DENY_READ_HOME` secret, the run is refused in every mode, with that path and what to change. A folder written below a
 hidden one, a home folder reached through a link and a link to an ordinary folder all work. So does another spelling of
 the same path, which is no link: macOS opens a name in another letter case or Unicode form, and where the two paths
-differ, `SandboxHiddenRoots.spelled` gives the one as its folders list it, for a harness's state too. The folder is
+differ, `SandboxHiddenRoots.spelled` gives the one as its folders list it, for a harness's state too. A hidden folder in
+JClaw's own is another matter (JF-1574, below). The folder is
 resolved once per launch, and the check, the Linux bind, the reopened folder and `confinedLinuxLock` take that one path;
 the macOS write rule names the folder as `CodingRunFolders` gave it. An approved edit of JClaw needs no such check: it
 works in the checkout, which holds hidden folders and so is never reopened below one. `AcpWorkdirTest` runs each case
@@ -108,11 +140,30 @@ confined.
 through a link into a folder JClaw's program runs from, or to one that holds such a folder:
 `HarnessSandbox.ownProgramFolders`, which the Main Agent's fence keeps read-only too, is the application folder, on a source
 checkout, a bundle and the Docker image alike, the Play framework and `~/.gradle`, and `JavaRuntimeService.runtimeFolders`
-adds the Java JClaw runs on and the one its next start may take. A run's default folder, a link to an ordinary folder and a
-folder written inside JClaw's own with no link all work. A link that cannot be followed is refused, since nothing says where
-the run would write (`SandboxHiddenRoots.resolved`). These folders are compared as the home secrets above are (`isIn`): by
-what the file system says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives
-a folder of macOS's data volume the name it has at the root, which is the one Seatbelt matches.
+adds the Java JClaw runs on and the one its next start may take. A run's default folder and a link to an ordinary folder
+both work. A link that cannot be followed is refused, since nothing says where the run would write
+(`SandboxHiddenRoots.resolved`). These folders are compared as the home secrets above are (`isIn`): by what the file system
+says, and a missing one by its name in every spelling macOS takes. `SandboxHiddenRoots.canonical` gives a folder of macOS's
+data volume the name it has at the root, which is the one Seatbelt matches.
+
+**And so is one whose folder is or holds one of JClaw's own, link or no link (JF-1574).** The same check compares the run's
+folder with each of those program folders, with each folder hidden from the run, and with each link on the way to one and each
+folder that link's target passes through (`HarnessSandbox.refuseFolderOfJclawsOwn`), and the reason says to give the run a
+folder of its own. Keeping the folders above a hidden one in place would not do here: the run may write in its own folder, so
+JClaw's program would still be the run's to change. A project beside JClaw's folder works, with the folder that holds both as
+`subagent.acp.workdir` and the project as the run's folder. An approved edit of JClaw works in the checkout and is not judged
+here: its own fence keeps what it may not change. This is the agent's decision of 2026-12-27, delegated by the operator, and
+follows the operator's ruling on a home secret above. `CodingRunFolderLinkTest` runs it on both platforms.
+
+**A folder inside one of the program folders is refused too (JF-1574).** This is the operator's ruling of 2026-12-27, since
+JClaw runs its program outside any sandbox; JF-1545 had refused only what a link leads there. The folder is judged by its
+real path and as it is written, so a link in `app/` does not help wherever it leads. What the workspaces folder holds is
+allowed, since that folder lies in JClaw's own on an ordinary install: each agent's coding folder, a subagent's run in its
+parent's workspace, and a link from there to a project elsewhere. Where the workspaces folder itself is or holds a program
+folder, it allows nothing in that one. The reason says to point `acp.workdir` at another folder or to clear it. A hidden
+folder outside the program folders, as a backup folder kept elsewhere is, still gives a run a folder written below it. A
+test that starts a confined run in the checkout therefore points `jclaw.workspace.path` or `Play.applicationPath` at a
+stand-in.
 
 **A refused run leaves no folder behind.** `CodingRunFolders.open` follows the links on the way to a run's folder once, has
 `HarnessSandbox.refuseBeforeFolderIsMade` judge a confined run at that path (where the folder and the harness's state lead,
@@ -174,8 +225,8 @@ component of an absolute path, so without those metadata grants it fails in the 
 ("Operation not permitted"), while `getcwd`, `pwd -P` and `realpath` resolve either way. Under the
 home folder the first set already covers the workspaces folder; outside it only the second does
 (JF-561). `main` under `shell.sandbox` and a confined harness run get the second set alone, wherever JClaw lies,
-because their profile never hides the home folder: their write root beneath a hidden root (a workspace root or a
-coding run folder in `data/`) could not `mkdir -p` in itself without it (JF-598). An allowance beneath one is reopened
+because their profile never hides the home folder: their write root beneath a hidden root (a workspace root in
+`data/`, or a folder in it) could not `mkdir -p` in itself without it (JF-598). An allowance beneath one is reopened
 without the folders above it. Seatbelt's precedence, measured: among rules that name operations by wildcard (`file-read*`,
 `file-write*`) the last that matches wins, so a PATH reopen above `data/`, `certs/` or `~/.ssh` never
 reopens them; but a rule naming one operation outranks a `file-read*` rule whatever their order. An

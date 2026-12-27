@@ -175,6 +175,16 @@ public final class HarnessSandbox {
     private static final String SANDBOX_EXEC = "sandbox-exec";
     private static final String UNSHARE_USER = "--unshare-user";
 
+    /**
+     * Everything that changes what is at a path. {@code file-write*} leaves out a mount, which shows another folder there
+     * (measured on macOS 27.3, with a disk image and with devfs).
+     */
+    private static final String MAC_ANY_CHANGE = "file-write* file-mount";
+
+    /** What to change where {@link #folderRefused} refuses a coding run a folder it could give up. */
+    private static final String FOLDER_OF_ITS_OWN =
+            "Give the run a folder of its own, such as a project folder, and start it again";
+
     /** What keeps a run's signals inside it: see {@link LinuxPids}. */
     private static final List<String> OWN_PIDS_AND_SESSION = List.of("--unshare-pid", "--new-session");
 
@@ -670,6 +680,7 @@ public final class HarnessSandbox {
             var linked = resolved.linkedFolderRejection(root, named, hidden);
             if (linked == null) linked = resolved.linkedStateRejection(root, hidden);
             if (linked != null) throw new SandboxUnavailableException(linked);
+            refuseFolderOfJclawsOwn(root.real(), named);
         }
         return inPlatformSandbox(argv, root, resolved, configKey, programs);
     }
@@ -745,7 +756,8 @@ public final class HarnessSandbox {
         var temp = customAgentTempDir(writeRoot);
         var profile = customAgentMacosProfile(root, home, hidden, deniesNetwork(SHELL_SANDBOX_KEY),
                 homeReadReopens(pathEnv, home, extraReads), plainFolderRealPath(temp), programs);
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile + macTrustFolderReadOnly()));
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p",
+                profile + macTrustFolderReadOnly() + macOwnLinksStayInPlace()));
         out.addAll(argv);
         var started = new LinkedHashMap<>(environment);
         // After the command's own, so a TMPDIR the model passes cannot point the run's tools back at the shared folder.
@@ -784,14 +796,9 @@ public final class HarnessSandbox {
         var resolved = Allowances.of(List.of(), System.getProperty("user.home", ""));
         // The next command must open the same folder. On Linux it is a mount point, which the kernel neither renames nor
         // removes; on macOS the write grant covers the folder's own name too, so rules of their own keep it in place.
-        var locked = onMac() ? programs.pinning(withFoldersAbove(root.real())) : programs;
+        var locked = onMac() ? programs.pinning(withFoldersAbove(List.of(root.real()))) : programs;
         return new ConfinedShell(inPlatformSandbox(inside.argv(), root, resolved, SHELL_SANDBOX_KEY, locked),
                 inside.environment());
-    }
-
-    /** {@code folder} and each folder above it but the root, which nothing moves. */
-    private static List<Path> withFoldersAbove(Path folder) {
-        return Stream.iterate(folder, p -> p.getParent() != null, Path::getParent).toList();
     }
 
     /**
@@ -877,6 +884,7 @@ public final class HarnessSandbox {
         var linked = resolved.linkedFolderRejection(folder, named, hidden);
         if (linked == null) linked = resolved.linkedStateRejection(folder, hidden);
         if (linked != null) throw new SandboxUnavailableException(linked);
+        refuseFolderOfJclawsOwn(folder.real(), named);
         // Not sandbox-exec, which every Mac has and whose lookup starts a process each time; a bwrap that started is kept.
         if (onLinux()) requireBinary(BWRAP, ACP_SANDBOX_KEY);
         else if (!onMac()) throw noSandboxHere(ACP_SANDBOX_KEY);
@@ -887,10 +895,15 @@ public final class HarnessSandbox {
      * inside that one, and the Gradle cache a restart loads its jars from.
      */
     private static List<Path> ownProgramFolders(String home) {
+        return ownProgramFoldersAsNamed(home).stream().map(SandboxHiddenRoots::canonical).toList();
+    }
+
+    /** {@link #ownProgramFolders} by the paths JClaw opens them at, no link followed. */
+    private static List<Path> ownProgramFoldersAsNamed(String home) {
         var folders = new ArrayList<Path>();
-        folders.add(SandboxHiddenRoots.canonical(Play.applicationPath.toPath()));
-        if (Play.frameworkPath != null) folders.add(SandboxHiddenRoots.canonical(Play.frameworkPath.toPath()));
-        if (!home.isBlank()) folders.add(SandboxHiddenRoots.canonical(absHome(home, ".gradle")));
+        folders.add(Play.applicationPath.toPath());
+        if (Play.frameworkPath != null) folders.add(Play.frameworkPath.toPath());
+        if (!home.isBlank()) folders.add(Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, ".gradle"))));
         return folders;
     }
 
@@ -1005,7 +1018,8 @@ public final class HarnessSandbox {
          * This fence with {@code lock}'s paths locked, but for those the fence keeps as they are: a path that is or holds
          * one of its own, which a lock would make read-only or, bound on Linux from the host, show again; a path in a
          * hidden folder, which a Linux bind would show; and one already read-only, outside the workspaces. The
-         * workspaces' own folder takes no pin, a mount point already, unless it is sealed.
+         * workspaces' own folder takes no pin unless it is sealed: the fence keeps it in place itself, as a mount point on
+         * Linux and by {@link #macStayInPlace} on macOS.
          */
         public MainFence withPrograms(ProgramLock lock) {
             var own = ownPaths();
@@ -1104,7 +1118,7 @@ public final class HarnessSandbox {
         }
 
         /** This lock with {@code folders} pinned as well. */
-        private ProgramLock pinning(List<Path> folders) {
+        private ProgramLock pinning(SortedSet<Path> folders) {
             return new ProgramLock(locked, Stream.concat(pinned.stream(), folders.stream()).toList(), sealed, ownCaches);
         }
 
@@ -1327,7 +1341,8 @@ public final class HarnessSandbox {
         var tmux = fenceTmuxFolder(System.getProperty("java.io.tmpdir", ""), fence.jvmPid(), extraReadable, launchServices,
                 shape.tmuxGrants);
         // sandbox-exec is a platform binary: dyld loads no DYLD_ library into it and passes none on (measured, JF-707).
-        return new FencedStart(mainFenceMacosArgv(argv, fence, tmux), Map.copyOf(environment));
+        var profile = mainFenceMacosProfile(fence, tmux) + macOwnLinksStayInPlace();
+        return new FencedStart(mainFenceMacosArgv(argv, profile, tmux), Map.copyOf(environment));
     }
 
     /**
@@ -1338,8 +1353,11 @@ public final class HarnessSandbox {
      * which a tmux client given neither {@code -L} nor {@code -S} connects to in place of its own.
      */
     public static List<String> mainFenceMacosArgv(List<String> argv, MainFence fence, @Nullable Path tmuxFolder) {
-        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", mainFenceMacosProfile(fence, tmuxFolder), MAC_ENV,
-                "-u", "TMUX"));
+        return mainFenceMacosArgv(argv, mainFenceMacosProfile(fence, tmuxFolder), tmuxFolder);
+    }
+
+    private static List<String> mainFenceMacosArgv(List<String> argv, String profile, @Nullable Path tmuxFolder) {
+        var out = new ArrayList<String>(List.of(SANDBOX_EXEC, "-p", profile, MAC_ENV, "-u", "TMUX"));
         out.addAll(tmuxFolder == null ? List.of("-u", "TMUX_TMPDIR") : List.of("TMUX_TMPDIR=" + tmuxFolder));
         out.addAll(argv);
         return List.copyOf(out);
@@ -1758,42 +1776,115 @@ public final class HarnessSandbox {
         var home = System.getProperty("user.home", "");
         for (var name : DENY_READ_HOME) {
             var secret = Way.to(Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, name))));
-            var inside = isIn(folder, secret.written()) || isIn(folder, secret.real());
-            if (!inside && !isIn(secret.real(), folder) && secret.links().stream().noneMatch(link -> isIn(link, folder))) continue;
-            var links = Stream.concat(Way.to(named).links().stream(), secret.links().stream()).distinct()
-                    .map(Path::toString).collect(Collectors.joining(", "));
-            throw new SandboxUnavailableException(("sandbox: %s, the folder the coding run would work in, %s %s%s, a place for"
-                    + " secrets that a confined run may not read. Give the run a folder of its own, such as a project folder,"
-                    + " and start it again").formatted(named, inside ? "is or lies in" : "holds", secret.written(),
-                    links.isEmpty() ? "" : " (links on the way: " + links + ")"));
+            var how = isIn(folder, secret.written()) || isIn(folder, secret.real()) ? "is or lies in" : secret.heldBy(folder);
+            if (how != null) {
+                throw folderRefused(named, how, secret, "a place for secrets that a confined run may not read. "
+                        + FOLDER_OF_ITS_OWN);
+            }
         }
     }
 
-    /** A path as {@code written}, the {@code links} the kernel follows on the way, and where it leads, if only by name. */
-    private record Way(Path written, List<Path> links, Path real) {
+    /** The refusal of a coding run whose folder, named {@code named}, is to {@code place} what {@code how} says. */
+    private static SandboxUnavailableException folderRefused(Path named, String how, Way place, String why) {
+        var links = Stream.concat(Way.to(named).links().stream(), place.links().stream()).distinct()
+                .map(Path::toString).collect(Collectors.joining(", "));
+        return new SandboxUnavailableException("sandbox: %s, the folder the coding run would work in, %s %s%s, %s".formatted(
+                named, how, place.written(), links.isEmpty() ? "" : " (links on the way: " + links + ")", why));
+    }
+
+    /**
+     * Refuses a coding run {@link #ACP_SANDBOX_KEY} confines whose folder is, holds or is on the way to one of JClaw's own: a
+     * folder its program runs from, which the run could change and JClaw or the operator would then run outside any sandbox,
+     * or one hidden from the run. So is one that lies in a folder of its program, by its real path or as it is written (the
+     * operator's ruling of 2026-12-27), but for what the agents' workspaces folder there holds (JF-1574). An approved edit of
+     * JClaw, which {@link #wrapJclawEdit} starts, is not judged here.
+     *
+     * @param folder the run's folder, its real path, which need not exist
+     * @param named  its path before any link in it was followed
+     * @throws SandboxUnavailableException naming the folder, JClaw's own, each link between them and what to change
+     */
+    private static void refuseFolderOfJclawsOwn(Path folder, Path named) {
+        var program = Stream.concat(ownProgramFoldersAsNamed(System.getProperty("user.home", "")).stream(),
+                JavaRuntimeService.runtimeFolders().stream()).distinct().map(Way::to).toList();
+        var hidden = SandboxHiddenRoots.confinedAsNamed().stream().distinct().map(Way::to);
+        for (var own : Stream.concat(program.stream(), hidden).toList()) {
+            var how = own.heldBy(folder);
+            if (how != null) {
+                throw folderRefused(named, how, own, "a folder JClaw runs from or keeps its own files in, which a confined run"
+                        + " may not change. " + FOLDER_OF_ITS_OWN);
+            }
+        }
+        var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
+        var paths = Stream.of(folder, named.toAbsolutePath().normalize()).distinct().toList();
+        for (var own : program) {
+            if (paths.stream().noneMatch(path -> isInProgram(path, own.real(), workspaces))) continue;
+            throw folderRefused(named, "lies in", own, "a folder JClaw runs from, which a confined run may not change. Point"
+                    + " acp.workdir in Settings, Coding at a folder outside it, or clear it so that the run works in its agent's"
+                    + " own coding folder, and start the run again");
+        }
+    }
+
+    /** Whether {@code path} lies in {@code program}, but not in a {@code workspaces} folder that holds none of it. */
+    private static boolean isInProgram(Path path, Path program, Path workspaces) {
+        return isIn(path, program) && (!isIn(path, workspaces) || isIn(program, workspaces));
+    }
+
+    /**
+     * A path as {@code written}, the {@code links} the kernel follows on the way, the folders it has {@code left} again by a
+     * {@code ..} in one of their targets, and where it leads, if only by name.
+     */
+    private record Way(Path written, List<Path> links, List<Path> left, Path real) {
 
         /** Linux follows 40 links in one path, and macOS 32. */
         private static final int MOST_LINKS = 40;
 
-        /** One name at a time, as the kernel goes: {@link Path#toRealPath} names no link, and fails on one to nowhere. */
+        /**
+         * One name at a time, as the kernel goes: {@link Path#toRealPath} names no link, and fails on one to nowhere. A link or
+         * a folder left has the one name Seatbelt matches, whichever a target used for it.
+         */
         static Way to(Path path) {
             var written = path.toAbsolutePath().normalize();
             var links = new ArrayList<Path>();
+            var left = new ArrayList<Path>();
             var ahead = new ArrayDeque<Path>();
             written.forEach(ahead::add);
             var at = Objects.requireNonNull(written.getRoot());
             while (!ahead.isEmpty()) {
-                at = at.resolve(ahead.removeFirst()).normalize();
-                var target = links.size() < MOST_LINKS ? linkTarget(at) : null;
-                if (target == null) continue;
-                links.add(at);
-                at = Objects.requireNonNull(target.isAbsolute() ? target.getRoot() : at.getParent());
+                var name = ahead.removeFirst();
+                var above = at.getParent();
+                if (name.toString().equals("..")) {
+                    if (above == null) continue;
+                    var folder = SandboxHiddenRoots.canonical(at);
+                    left.add(folder);
+                    at = Objects.requireNonNullElse(folder.getParent(), folder);
+                    continue;
+                }
+                var next = at.resolve(name).normalize();
+                var target = links.size() < MOST_LINKS ? linkTarget(next) : null;
+                if (target == null) {
+                    at = next;
+                    continue;
+                }
+                links.add(SandboxHiddenRoots.canonical(at).resolve(name));
+                if (target.isAbsolute()) at = Objects.requireNonNull(target.getRoot());
                 var names = new ArrayDeque<Path>();
                 target.forEach(names::add);
                 names.addAll(ahead);
                 ahead = names;
             }
-            return new Way(written, links, at);
+            return new Way(written, links, left, at);
+        }
+
+        /** What must stay where it is for this path to lead where it does: every folder above these must too. */
+        Stream<Path> steps() {
+            return Stream.concat(links.stream(), left.stream());
+        }
+
+        /** What {@code folder} is to this path, where whoever may change that folder could change what is there, or null. */
+        @Nullable String heldBy(Path folder) {
+            if (isSame(real, folder)) return "is";
+            if (isIn(real, folder) || links.stream().anyMatch(link -> isIn(link, folder))) return "holds";
+            return left.stream().anyMatch(step -> isIn(step, folder)) ? "is on the way to" : null;
         }
 
         private static @Nullable Path linkTarget(Path path) {
@@ -2016,8 +2107,8 @@ public final class HarnessSandbox {
         var gradleHome = newJclawEditGradleHome(folders.temp().resolve(attach));
         var profile = jclawEditMacosProfile(fence, resolved, declaredSockets(resolved), folders, attach,
                 ProcessHandle.current().pid());
-        return sandboxExec(profile + macTrustFolderReadOnly(), attach, List.of(GRADLE_USER_HOME_ENV + "=" + gradleHome),
-                argv);
+        return sandboxExec(profile + macTrustFolderReadOnly() + macOwnLinksStayInPlace(), attach,
+                List.of(GRADLE_USER_HOME_ENV + "=" + gradleHome), argv);
     }
 
     /** The variable that names Gradle's user home, which the wrapper and Gradle read before any property. */
@@ -2202,7 +2293,7 @@ public final class HarnessSandbox {
      * the run writes to no shared temp folder from which one could be moved.
      */
     public static String scriptMacosProfile(Path scratch, Path interpreter, String home, List<Path> hidden) {
-        var sb = new StringBuilder("(version 1)\n(allow default)\n(deny network*)\n(deny file-write* (subpath \"/\"))\n");
+        var sb = new StringBuilder("(version 1)\n(allow default)\n(deny network*)\n").append(rule("deny", MAC_ANY_CHANGE, "/"));
         sb.append(writeAllow(scratch.toString())).append(MAC_ALLOW_DEV_NULL);
         var metadata = appendHiddenHome(sb, scratch.toString(), home, List.of(interpreter.toString()));
         for (var root : hidden) {
@@ -2244,7 +2335,8 @@ public final class HarnessSandbox {
      * The Main Agent's Seatbelt profile, public so a test can pin its text. Rules take effect as
      * {@link #macosProfile(File, List, String, List, boolean, List)} says: the program files lose their writes, the
      * workspaces get them back, the secret folders lose everything after that, a readable path inside one gets its
-     * reads back, and a folder of the process's own inside one its reads and writes.
+     * reads back, and a folder of the process's own inside one its reads and writes. The workspaces folder and every
+     * folder above one of these then stay where the rules name them ({@link #macStayInPlace}, JF-1574).
      *
      * <p>Then, after every grant so that none reopens them, the folders where a tmux server and a screen session
      * started outside take a command to run outside the fence ({@link #MAC_DENY_SAME_USER_SERVICES}), the tmux folders
@@ -2263,9 +2355,9 @@ public final class HarnessSandbox {
      */
     public static String mainFenceMacosProfile(MainFence fence, @Nullable Path tmuxFolder) {
         var sb = new StringBuilder("(version 1)\n(allow default)\n");
-        for (var p : fence.readOnly()) sb.append(rule("deny", "file-write*", p.toString()));
-        sb.append(writeAllow(fence.writable().toString()));
-        for (var p : fence.hidden()) sb.append(rule("deny", "file-read* file-write*", p.toString()));
+        for (var p : fence.readOnly()) sb.append(rule("deny", MAC_ANY_CHANGE, p.toString()));
+        sb.append(rule("allow", MAC_ANY_CHANGE, fence.writable().toString()));
+        for (var p : fence.hidden()) sb.append(rule("deny", "file-read* " + MAC_ANY_CHANGE, p.toString()));
         for (var p : fence.readable()) {
             var reopened = SandboxHiddenRoots.beneath(p.toString(), fence.hidden());
             if (reopened != null) sb.append(rule("allow", "file-read*", reopened.toString()));
@@ -2282,6 +2374,8 @@ public final class HarnessSandbox {
             sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
         }
         sb.append(macFoldersAboveStayUncloned(fence.hidden()));
+        sb.append(macStayInPlace(List.of(fence.writable()),
+                Stream.concat(fence.readOnly().stream(), fence.hidden().stream()).toList()));
         sb.append(macProgramLock(fence.programs()));
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
         if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
@@ -2301,12 +2395,36 @@ public final class HarnessSandbox {
      */
     private static String macProgramLock(ProgramLock lock) {
         var sb = new StringBuilder();
-        for (var l : lock.locked()) sb.append(rule("deny", "file-write* file-link", l.path().toString()));
-        for (var p : lock.pinned()) {
-            sb.append("(deny file-write-create file-write-unlink (literal \"").append(escapeSeatbelt(p.toString()))
-                    .append("\"))\n");
-        }
+        for (var l : lock.locked()) sb.append(rule("deny", MAC_ANY_CHANGE + " file-link", l.path().toString()));
+        for (var p : lock.pinned()) sb.append(macStaysInPlace(p));
         return sb.toString();
+    }
+
+    /**
+     * The rule that keeps {@code path} where other rules name it, since Seatbelt matches by path: nothing there is renamed,
+     * exchanged, removed, covered by a mount, or made while it is missing. What a folder there holds may still change, and
+     * so may the letter case or Unicode form of its name, in any of which Seatbelt still matches it (measured on macOS 27.3).
+     */
+    private static String macStaysInPlace(Path path) {
+        return "(deny file-write-create file-write-unlink file-mount (literal \"" + escapeSeatbelt(path.toString()) + "\"))\n";
+    }
+
+    /** {@link #macStaysInPlace} for each of {@code places}, and for each folder above one of them or of {@code named}, once. */
+    private static String macStayInPlace(List<Path> places, List<Path> named) {
+        var stay = withFoldersAbove(places);
+        stay.addAll(foldersAbove(named));
+        return stay.stream().map(HarnessSandbox::macStaysInPlace).collect(Collectors.joining());
+    }
+
+    /**
+     * {@link #macStayInPlace} for each link JClaw follows to the shared skills or to a folder of its own that a sandbox hides
+     * or keeps unchanged, and for each folder such a link's target goes into and out of again. With one of these replaced, the
+     * next command's rules would name the folder the link leads to by then.
+     */
+    private static String macOwnLinksStayInPlace() {
+        var named = Stream.of(SandboxHiddenRoots.confinedAsNamed(), List.of(SkillLoader.globalSkillsPath()),
+                ownProgramFoldersAsNamed(System.getProperty("user.home", ""))).flatMap(List::stream);
+        return macStayInPlace(named.distinct().flatMap(path -> Way.to(path).steps()).toList(), List.of());
     }
 
     /**
@@ -3508,7 +3626,7 @@ public final class HarnessSandbox {
         var attach = denyNetwork ? null : newAttachFolder(folders);
         var profile = keyConfinedMacosProfile(session, allowances, SandboxHiddenRoots.confined(), denyNetwork,
                 sockets, folders, attach, ProcessHandle.current().pid(), programs);
-        return sandboxExec(profile + macTrustFolderReadOnly(), attach, argv);
+        return sandboxExec(profile + macTrustFolderReadOnly() + macOwnLinksStayInPlace(), attach, argv);
     }
 
     /** Why {@code argv} cannot start behind {@code /usr/bin/env}, or null when it can. */
@@ -3729,8 +3847,9 @@ public final class HarnessSandbox {
      * operations by wildcard ({@code file-read*}, {@code file-write*}) the last that matches wins, but a
      * rule naming one operation, such as {@code file-read-metadata} or {@code file-read-data}, outranks a
      * {@code file-read*} rule whatever their order (measured, JF-561). So each {@code hidden} root is
-     * denied after every write grant (hiding it even inside a grant above it), a grant beneath one is
-     * reopened after that, and the {@code $HOME} secrets come last so no reopen can reach them.
+     * denied after every write grant (hiding it even inside a grant above it), with every folder above it kept where
+     * it is ({@link #macStayInPlace}, JF-1574), a grant beneath one is reopened after that, and the {@code $HOME} secrets
+     * come last so no reopen can reach them.
      *
      * <p>A write root reopened beneath a hidden root brings the metadata of the folders from that root down to it,
      * so a {@code stat} of them works, which BSD {@code mkdir -p} needs (JF-561, JF-598).
@@ -3750,7 +3869,7 @@ public final class HarnessSandbox {
         var home = allowances.home();
         var sb = new StringBuilder("(version 1)\n(allow default)\n");
         if (denyNetwork) sb.append("(deny network*)\n");
-        sb.append("(deny file-write* (subpath \"/\"))\n");
+        sb.append(rule("deny", MAC_ANY_CHANGE, "/"));
         sb.append(writeAllow(writeRoot.written()));
         for (var temp : MAC_SHARED_TEMP) {
             sb.append(writeAllow(temp));
@@ -3764,6 +3883,7 @@ public final class HarnessSandbox {
         for (var root : hidden) {
             sb.append(rule("deny", "file-read* file-write*", root.toString()));
         }
+        sb.append(macStayInPlace(List.of(), hidden));
         var reopened = SandboxHiddenRoots.beneath(writeRoot.real(), hidden);
         if (reopened != null) {
             sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
@@ -3925,6 +4045,13 @@ public final class HarnessSandbox {
             for (var p = path.getParent(); p != null && p.getParent() != null; p = p.getParent()) above.add(p);
         }
         return above;
+    }
+
+    /** {@code places} and {@link #foldersAbove} them. */
+    private static SortedSet<Path> withFoldersAbove(List<Path> places) {
+        var all = foldersAbove(places);
+        all.addAll(places);
+        return all;
     }
 
     /** {@code hidden} and the {@link #DENY_READ_HOME} secrets, as a profile that hides both names them. */
@@ -4589,8 +4716,7 @@ public final class HarnessSandbox {
             var workspaces = SandboxHiddenRoots.canonical(WorkspaceFiles.workspaceRoot());
             var java = JavaRuntimeService.runtimeFolders().stream().map(SandboxHiddenRoots::canonical);
             return Stream.concat(ownProgramFolders(home).stream(), java)
-                    .filter(program -> isIn(program, real)
-                            || isIn(real, program) && !(isIn(real, workspaces) && isIn(workspaces, program)))
+                    .filter(program -> isIn(program, real) || isInProgram(real, program, workspaces))
                     .findFirst().orElse(null);
         }
 

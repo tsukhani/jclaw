@@ -743,15 +743,21 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/srv/jclaw"))
-                (deny file-write* (subpath "/opt/play1"))
-                (deny file-write* (subpath "/home/op/.gradle"))
-                (allow file-write* (subpath "/srv/jclaw/workspace"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/data"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
+                (deny file-write* file-mount (subpath "/srv/jclaw"))
+                (deny file-write* file-mount (subpath "/opt/play1"))
+                (deny file-write* file-mount (subpath "/home/op/.gradle"))
+                (allow file-write* file-mount (subpath "/srv/jclaw/workspace"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/data"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/certs"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
                 (deny file-clone (literal "/srv") (literal "/srv/jclaw"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home/op"))
+                (deny file-write-create file-write-unlink file-mount (literal "/opt"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw/workspace"))
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
                 (deny lsopen)
@@ -760,6 +766,22 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 (allow process-exec (literal "/usr/bin/top") (with no-sandbox))
                 (deny network-outbound file-write* file-link (regex #"/\\.java_pid4242$"))
                 """, HarnessSandbox.mainFenceMacosProfile(sampleFence(), SAMPLE_TMUX_FOLDER));
+    }
+
+    /** JF-1574: a hidden folder may lie apart from everything else the rules name, as the kept skill files may. */
+    @Test
+    void theMainAgentsMacProfileKeepsTheFoldersAboveAHiddenOneWhereverItLies() {
+        var fence = new HarnessSandbox.MainFence(List.of(Path.of("/srv/jclaw")), Path.of("/srv/jclaw/workspace"),
+                List.of(Path.of("/srv/jclaw/data"), Path.of("/mnt/backed-up/kept")), List.of(), 4242L);
+
+        assertEquals("""
+                (deny file-write-create file-write-unlink file-mount (literal "/mnt"))
+                (deny file-write-create file-write-unlink file-mount (literal "/mnt/backed-up"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw/workspace"))
+                """, HarnessSandbox.mainFenceMacosProfile(fence, SAMPLE_TMUX_FOLDER).lines()
+                .filter(rule -> rule.startsWith("(deny file-write-create ")).collect(Collectors.joining("\n", "", "\n")));
     }
 
     private static final Path SAMPLE_TMUX_FOLDER = Path.of("/private/var/t/jclaw-fence-4242");

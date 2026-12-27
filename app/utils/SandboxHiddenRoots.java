@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * JCLAW-1452: the directories a sandboxed process may neither read nor write — JClaw's own
@@ -57,8 +58,17 @@ public final class SandboxHiddenRoots {
      * checkout's code, {@code certs/.env} and test data of its own (JF-1241). A bundle install has neither.
      */
     public static List<Path> repository() {
+        return repositoryAsNamed().map(SandboxHiddenRoots::canonical).toList();
+    }
+
+    private static Stream<Path> repositoryAsNamed() {
         var app = Play.applicationPath.toPath();
-        return REPOSITORY_DIRS.stream().map(name -> canonical(app.resolve(name))).toList();
+        return REPOSITORY_DIRS.stream().map(app::resolve);
+    }
+
+    /** What {@link #confined} lists, by the paths JClaw opens it at, no link followed. */
+    public static List<Path> confinedAsNamed() {
+        return Stream.concat(asNamed(STATE_DIRS).stream(), repositoryAsNamed()).toList();
     }
 
     /**
@@ -85,19 +95,23 @@ public final class SandboxHiddenRoots {
     }
 
     private static List<Path> roots(List<String> stateDirs) {
+        return asNamed(stateDirs).stream().map(SandboxHiddenRoots::canonical).distinct().toList();
+    }
+
+    private static List<Path> asNamed(List<String> stateDirs) {
         var bases = new ArrayList<Path>();
         bases.add(Play.applicationPath.toPath());
         var cwd = System.getProperty("user.dir", "");
         if (!cwd.isBlank()) bases.add(Path.of(cwd));
-        var roots = new LinkedHashSet<Path>();
+        var roots = new ArrayList<Path>();
         for (var base : bases) {
-            for (var dir : stateDirs) roots.add(canonical(base.resolve(dir)));
+            for (var dir : stateDirs) roots.add(base.resolve(dir));
         }
-        roots.add(canonical(DatabaseService.backupsDir()));
-        roots.add(canonical(KeptSkillFiles.root()));
-        roots.add(canonical(WorkspaceFiles.skillStagingRoot()));
-        roots.add(canonical(WorkspaceFiles.mcpRunnerFilesRoot()));
-        return List.copyOf(roots);
+        roots.add(DatabaseService.backupsDir());
+        roots.add(KeptSkillFiles.root());
+        roots.add(WorkspaceFiles.skillStagingRoot());
+        roots.add(WorkspaceFiles.mcpRunnerFilesRoot());
+        return roots;
     }
 
     /**

@@ -146,6 +146,7 @@ public final class DatabaseService {
         return override != null ? override : Play.applicationPath.toPath().resolve("data");
     }
 
+    /** Normalized, as every sandbox names it ({@link services.WorkspaceFiles#workspaceRoot}). */
     public static Path backupsDir() {
         var override = backupsDirForTest;
         if (override != null) {
@@ -153,8 +154,7 @@ public final class DatabaseService {
         }
         var configured = ConfigService.get(KEY_DIR);
         if (configured != null && !configured.isBlank()) {
-            var p = Path.of(configured.trim());
-            return p.isAbsolute() ? p : Play.applicationPath.toPath().resolve(p);
+            return Play.applicationPath.toPath().resolve(configured.trim()).normalize();
         }
         return dataDir().resolve("backups");
     }

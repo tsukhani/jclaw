@@ -1,3 +1,4 @@
+import agents.SkillLoader;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,6 +8,7 @@ import play.test.UnitTest;
 import services.ConfigService;
 import services.KeptSkillFiles;
 import services.WorkspaceFiles;
+import services.database.DatabaseService;
 import tools.HarnessSandbox;
 import utils.SandboxHiddenRoots;
 import utils.SubprocessEnv;
@@ -71,6 +73,35 @@ class JclawRepositorySandboxTest extends UnitTest {
         assertEquals(List.copyOf(confined), SandboxHiddenRoots.confined());
     }
 
+    /** What keeps the links to a hidden folder in place reads the second list, and what hides the folder the first. */
+    @Test
+    void theHiddenFoldersAndThePathsJClawOpensThemAtAreOneList() {
+        assertEquals(SandboxHiddenRoots.confined(),
+                SandboxHiddenRoots.confinedAsNamed().stream().map(SandboxHiddenRoots::canonical).distinct().toList());
+    }
+
+    /** The kernel would leave a link by the folder it leads to, and the rules leave it by the one it is in. */
+    @Test
+    void aConfiguredFolderIsOpenedWhereTheRulesNameItThoughItsPathPassesThroughALink() throws Exception {
+        var own = Files.createTempDirectory("jf1574-named-").toRealPath();
+        var deep = Files.createDirectories(own.resolve("elsewhere/deep"));
+        var link = Files.createSymbolicLink(own.resolve("link"), deep);
+        var saved = Play.configuration.getProperty("jclaw.workspace.path");
+        try {
+            Play.configuration.setProperty("jclaw.workspace.path", link + "/../workspaces");
+            SkillsPathFixture.point(Path.of(link + "/../skills"));
+            ConfigService.set(DatabaseService.KEY_DIR, link + "/../backups");
+
+            assertEquals(List.of(own.resolve("workspaces"), own.resolve("skills"), own.resolve("backups")),
+                    List.of(WorkspaceFiles.workspaceRoot(), SkillLoader.globalSkillsPath(), DatabaseService.backupsDir()));
+        } finally {
+            Play.configuration.setProperty("jclaw.workspace.path", saved);
+            SkillsPathFixture.restore();
+            ConfigService.delete(DatabaseService.KEY_DIR);
+            for (var p : List.of(link, deep, deep.getParent(), own)) Files.delete(p);
+        }
+    }
+
     @Test
     void aFencedMcpServerHidesTheRepositoryFoldersWhileTheMainAgentsShellOnlyReadsThem() {
         var ready = HarnessSandbox.availability();
@@ -84,7 +115,7 @@ class JclawRepositorySandboxTest extends UnitTest {
                 assertTrue(mcpProfile.contains(hiddenRule(folder)), folder + " hidden from a fenced server: " + mcpProfile);
                 assertFalse(mainProfile.contains(hiddenRule(folder)), folder + " stays readable to the shell: " + mainProfile);
             }
-            assertTrue(mainProfile.contains("(deny file-write* (subpath \"" + app + "\"))\n"),
+            assertTrue(mainProfile.contains("(deny file-write* file-mount (subpath \"" + app + "\"))\n"),
                     "the shell's fence keeps JClaw's folder, .git and .claude in it, read-only: " + mainProfile);
         } else {
             assertTrue(tmpfsAt(mcp.argv(), claude), "a tmpfs hides .claude from a fenced server: " + mcp.argv());
@@ -105,7 +136,7 @@ class JclawRepositorySandboxTest extends UnitTest {
             for (var open : List.of(git, claude, app.resolve("conf"))) {
                 assertFalse(profile.contains(hiddenRule(open)), open + " stays open: " + profile);
             }
-            assertFalse(profile.contains("(deny file-write* (subpath \"" + app + "\"))"),
+            assertFalse(profile.contains("(deny file-write* file-mount (subpath \"" + app + "\"))"),
                     "JClaw's folder stays writable to the run: " + profile);
         } else {
             assertTrue(tmpfsAt(run.argv(), app.resolve("certs")), "a tmpfs hides certs/: " + run.argv());
@@ -376,7 +407,7 @@ class JclawRepositorySandboxTest extends UnitTest {
     }
 
     private static String hiddenRule(Path path) {
-        return "(deny file-read* file-write* (subpath \"" + path + "\"))\n";
+        return "(deny file-read* file-write* file-mount (subpath \"" + path + "\"))\n";
     }
 
     private static boolean tmpfsAt(List<String> argv, Path path) {

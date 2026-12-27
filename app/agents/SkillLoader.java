@@ -474,7 +474,7 @@ public class SkillLoader {
     }
 
     public static Path globalSkillsPath() {
-        return Path.of(Play.configuration.getProperty("jclaw.skills.path", SKILLS));
+        return Path.of(Play.configuration.getProperty("jclaw.skills.path", SKILLS)).normalize();
     }
 
     /**

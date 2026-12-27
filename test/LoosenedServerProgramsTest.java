@@ -2789,23 +2789,29 @@ class LoosenedServerProgramsTest extends UnitTest {
         assertEquals("""
                 (version 1)
                 (allow default)
-                (deny file-write* (subpath "/srv/jclaw"))
-                (deny file-write* (subpath "/opt/play1"))
-                (deny file-write* (subpath "/home/op/.gradle"))
-                (allow file-write* (subpath "/srv/jclaw/workspace"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/data"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
-                (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
+                (deny file-write* file-mount (subpath "/srv/jclaw"))
+                (deny file-write* file-mount (subpath "/opt/play1"))
+                (deny file-write* file-mount (subpath "/home/op/.gradle"))
+                (allow file-write* file-mount (subpath "/srv/jclaw/workspace"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/data"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/certs"))
+                (deny file-read* file-write* file-mount (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
                 (deny file-clone (literal "/srv") (literal "/srv/jclaw"))
-                (deny file-write* file-link (subpath "/home/op/.nvm/versions/node/v24"))
-                (deny file-write* file-link (subpath "/home/op/bin/server.js"))
-                (deny file-write* file-link (subpath "/home/op/.local/bin/npx"))
-                (deny file-write* file-link (subpath "/home/op/.npm"))
-                (deny file-write* file-link (subpath "/srv/jclaw/workspace/main/server.js"))
-                (deny file-write-create file-write-unlink (literal "/home/op/.local"))
-                (deny file-write-create file-write-unlink (literal "/home/op/.local/bin"))
-                (deny file-write-create file-write-unlink (literal "/srv/jclaw/workspace/main"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home/op"))
+                (deny file-write-create file-write-unlink file-mount (literal "/opt"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw/workspace"))
+                (deny file-write* file-mount file-link (subpath "/home/op/.nvm/versions/node/v24"))
+                (deny file-write* file-mount file-link (subpath "/home/op/bin/server.js"))
+                (deny file-write* file-mount file-link (subpath "/home/op/.local/bin/npx"))
+                (deny file-write* file-mount file-link (subpath "/home/op/.npm"))
+                (deny file-write* file-mount file-link (subpath "/srv/jclaw/workspace/main/server.js"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home/op/.local"))
+                (deny file-write-create file-write-unlink file-mount (literal "/home/op/.local/bin"))
+                (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw/workspace/main"))
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242-0123abcd")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
                 (deny lsopen)
@@ -2938,7 +2944,7 @@ class LoosenedServerProgramsTest extends UnitTest {
         var opened = fence.withOwnFolders(List.of(Path.of(own), Path.of("/srv/jclaw/workspace/main/x")));
         var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
 
-        var hiddenRule = "(deny file-read* file-write* (subpath \"" + runnerFiles + "\"))\n";
+        var hiddenRule = "(deny file-read* file-write* file-mount (subpath \"" + runnerFiles + "\"))\n";
         assertEquals(HarnessSandbox.mainFenceMacosProfile(fence, tmux).replace(hiddenRule, hiddenRule
                         + "(allow file-read-metadata (literal \"" + runnerFiles + "\"))\n"
                         + "(allow file-read* file-write* (subpath \"" + own + "\"))\n"),
@@ -2985,8 +2991,10 @@ class LoosenedServerProgramsTest extends UnitTest {
                         List.of(), List.of(), List.of(links.resolve("a/x")))));
 
         var tmux = Path.of("/private/var/t/jclaw-fence-4242-0123abcd");
-        var workspacesPin = "(deny file-write-create file-write-unlink (literal \"/srv/jclaw/workspace\"))\n";
-        assertEquals(HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(new ProgramLock(entries, pinned, false)), tmux),
+        var workspacesPin = "(deny file-write-create file-write-unlink file-mount (literal \"/srv/jclaw/workspace\"))\n";
+        var unsealed = HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(new ProgramLock(entries, pinned, false)), tmux);
+        assertTrue(unsealed.contains(workspacesPin), "the fence keeps the workspaces folder in place itself: " + unsealed);
+        assertEquals(unsealed.replace(workspacesPin, ""),
                 HarnessSandbox.mainFenceMacosProfile(fence.withPrograms(sealed), tmux).replace(workspacesPin, ""));
     }
 
@@ -3076,14 +3084,14 @@ class LoosenedServerProgramsTest extends UnitTest {
 
     /** {@link #SAMPLE} in Seatbelt rules, as the Main Agent's fence writes them. */
     private static final String SAMPLE_MAC_RULES = """
-            (deny file-write* file-link (subpath "/home/op/.nvm/versions/node/v24"))
-            (deny file-write* file-link (subpath "/home/op/bin/server.js"))
-            (deny file-write* file-link (subpath "/home/op/.local/bin/npx"))
-            (deny file-write* file-link (subpath "/home/op/.npm"))
-            (deny file-write* file-link (subpath "/srv/jclaw/workspace/main/server.js"))
-            (deny file-write-create file-write-unlink (literal "/home/op/.local"))
-            (deny file-write-create file-write-unlink (literal "/home/op/.local/bin"))
-            (deny file-write-create file-write-unlink (literal "/srv/jclaw/workspace/main"))
+            (deny file-write* file-mount file-link (subpath "/home/op/.nvm/versions/node/v24"))
+            (deny file-write* file-mount file-link (subpath "/home/op/bin/server.js"))
+            (deny file-write* file-mount file-link (subpath "/home/op/.local/bin/npx"))
+            (deny file-write* file-mount file-link (subpath "/home/op/.npm"))
+            (deny file-write* file-mount file-link (subpath "/srv/jclaw/workspace/main/server.js"))
+            (deny file-write-create file-write-unlink file-mount (literal "/home/op/.local"))
+            (deny file-write-create file-write-unlink file-mount (literal "/home/op/.local/bin"))
+            (deny file-write-create file-write-unlink file-mount (literal "/srv/jclaw/workspace/main"))
             """;
 
     /** The rule a confined profile follows its write grants and socket rules with. */
