@@ -649,6 +649,15 @@ class DocumentWriterTest extends UnitTest {
     }
 
     @Test
+    void latinWordsAndBoldInAnArabicLineExtractAsWrittenWhereTheHostHasAFont() throws IOException {
+        Assumptions.assumeTrue(FontLibrary.system().covers(PdfCorpus.ARABIC),
+                "no font this host has covers Arabic, so the PDF draws a missing-glyph mark instead");
+
+        assertEquals("أنا قادر على Meridian kickoff أكل الزجاج\n",
+                renderPdf("أنا **قادر** على Meridian **kickoff** أكل الزجاج").text());
+    }
+
+    @Test
     void aCharacterNoFontHasIsDrawnAsAMissingGlyphMark() throws IOException {
         var pdf = renderPdf("Glass " + PdfCorpus.CJK + " end", FontLibrary.bundledOnly());
 

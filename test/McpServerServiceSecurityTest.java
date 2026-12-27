@@ -149,6 +149,14 @@ class McpServerServiceSecurityTest extends UnitTest {
     }
 
     @Test
+    void envNamesAreReadSortedAndOneSetToNullIsLeftOut() {
+        var env = McpServerService.explodeConfigJson(McpServer.Transport.STDIO,
+                "{\"command\":\"node\",\"env\":{\"ZONE\":\"utc\",\"GONE\":null,\"PORT\":8080,\"DEBUG\":\"\"}}").env();
+
+        assertEquals("{DEBUG=, PORT=8080, ZONE=utc}", env.toString());
+    }
+
+    @Test
     void aMaskReadWhileItStillShowedFourCharactersIsRefusedNotSaved() {
         var body = body("{\"headers\":{\"Authorization\":\"Bear****\"}}");
         assertEquals("Authorization holds a saved secret's mask rather than a value: enter the value again.",

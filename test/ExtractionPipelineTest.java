@@ -438,6 +438,24 @@ class ExtractionPipelineTest extends UnitTest {
     }
 
     @Test
+    void spansChainedByOverlapsAreOneSetEachSetAskedInTheOrderOfItsFirstSpan() {
+        var candidates = List.of(new Candidate("Meridian kickoff", false, false, 0, 16),
+                new Candidate("Dana Reyes", false, false, 40, 50),
+                new Candidate("kickoff dinner", false, false, 9, 23),
+                new Candidate("Reyes family", false, false, 45, 57),
+                new Candidate("dinner menu", false, false, 17, 28));
+
+        run("Meridian kickoff dinner menu, sent to   Dana Reyes family.", candidates, scripted(Map.of(), Map.of()));
+
+        var questions = requests.getFirst().getAsJsonObject("questions");
+        assertEquals(List.of("o0", "o1"), List.copyOf(questions.keySet()));
+        assertEquals(List.of("Meridian kickoff", "kickoff dinner", "dinner menu", ExtractionPipeline.NEITHER),
+                List.copyOf(questions.getAsJsonObject("o0").getAsJsonObject("criteria").keySet()));
+        assertEquals(List.of("Dana Reyes", "Reyes family", ExtractionPipeline.NEITHER),
+                List.copyOf(questions.getAsJsonObject("o1").getAsJsonObject("criteria").keySet()));
+    }
+
+    @Test
     void theV3SeedAsksTheSameTypingAndOverlapQuestionsAsV2() {
         var text = "The user plans the Meridian kickoff.";
         var candidates = CandidateGenerator.generate(text, List.of("Meridian kickoff"));

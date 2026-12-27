@@ -56,6 +56,14 @@ class EventLogQueryTest extends UnitTest {
     }
 
     @Test
+    void aBlankCategoryCountsTheLevelInEveryCategory() {
+        var counts = new Counts(Map.of("tool", Map.of("INFO", 15L, "WARN", 6L), "other", Map.of("INFO", 979L)));
+        assertEquals(994, counts.matching(null, "INFO"));
+        assertEquals(6, counts.matching(" ", "WARN"));
+        assertEquals(1000, counts.matching(null, null));
+    }
+
+    @Test
     void aCategoryTheCountsHaveNotSeenKeepsTheDatabasesPlan() {
         assertEquals(Plan.DATABASE_CHOICE, EventLogQuery.planFor(thousandWith(500), "new", null));
         assertEquals(Plan.DATABASE_CHOICE, EventLogQuery.planFor(new Counts(Map.of()), "tool", null));
