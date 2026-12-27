@@ -527,17 +527,19 @@ review that found it read the moved cookie from a bwrap with the fence's mounts)
 itself each folder above a cookie that a command of JClaw's uid could rename, one whose parent it may write to or
 owns and so could make writable (`renamableFolders`), outermost first, right after the root bind and before anything
 is mounted beneath it, with `--dev-bind-try` so that the folder keeps its devices and one its owner removed in the
-meantime is skipped. A folder inside the workspace is bound again after the workspace's bind, which comes from the host
+meantime is skipped. One that also holds a folder of the fence's own is kept in place at a lower cost (JF-1572, below).
+A folder inside the workspace is bound again after the workspace's bind, which comes from the host
 and would undo it; one beneath a read-only bind needs nothing, since nothing there can be renamed. The kernel refuses
 to rename a mount point, and the same fenced rename then failed with EBUSY (measured). No other folder is bound, since
 each bound folder is a mount of its own and the kernel moves and links no file from one mount to another, even on one
 filesystem: with every folder above a cookie bound, `/tmp` among them for a cookie in a folder of its own there, a
 fenced move from `/tmp` to `/var/tmp` failed with EXDEV (measured), as one from `/tmp` into the home folder would for
-`~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is bound and that
-cost stays. The cost as a user: a fenced command cannot rename or remove a bound folder,
+`~/.Xauthority` (inferred). As root every folder can be written to, so every folder above a cookie is bound but those
+above one of the fence's own, and that cost stays.
+The cost as a user: a fenced command cannot rename or remove a bound folder,
 such as `xvfb-run`'s while that runs, nor move a file into or out of it other than by copying. A fence with such a
 folder starts its command behind `LockedMountCheck` (below; JF-1491). One without starts as before: the other folders it
-binds from the host are JClaw's own, mount points in every fence.
+binds from the host are JClaw's own and those above them, mount points in every fence.
 A process naming nothing the scan has not already taken is not checked further. In the dev image (arm64, Docker on a
 Mac, beside other test runs), two runs of the code before the start-time check and two after, back to back: with 307
 processes the scan took 2.4 to 2.5 ms at the median both before and after, and with 100 more each naming a file of its
@@ -572,6 +574,37 @@ cookie with its unfenced control; it failed with every folder above the cookie b
 scan, the variables' scan, `ICEAUTHORITY`, the namespace, each of the four uids, AT_SECURE, the `auxv`'s width, the
 start time, bwrap, the fence's shell and the file's owner, failed a test when taken out, as did each clause of
 `renamableFolders` and its order.
+
+**What the fence protects by its path stays at that path on Linux too (JF-1572).** The mounts that hide a folder of
+JClaw's, or keep it unchanged, name it by its path, so no folder above it may move. In the Main Agent's fence, a stdio MCP
+server's and a coding run's, `mainFenceLinuxArgv` keeps in place every folder above a hidden one, a read-only one or the
+workspaces that a command of JClaw's uid could rename (`foldersKeptInPlace`), as root every one below `/`. `mv`,
+`renameat2` with `RENAME_EXCHANGE`, `rmdir`, and a rename through `/proc/self/root` or an open descriptor fail with EBUSY
+(measured, Linux 7.0). The workspaces folder is a mount point of its own.
+
+The kernel renames no folder that something is mounted on anywhere in the command's mount namespace, by whichever path. So
+the fence mounts the folder's parent a second time inside the folder it protects, an empty tmpfs over the folder there, and
+another tmpfs over that whole view, before its own mount (`HarnessSandbox.keptInPlace`). The view lies below the folder it
+keeps, never elsewhere: a command that makes a mount namespace of its own can leave out a mount elsewhere, but the kernel
+copies the folder's parent only with every mount below it. A folder bound over itself, as those above a cookie are, stays in
+place as well, but is a mount of its own. Measured in the dev image (arm64, bubblewrap 0.11.1), as uid 1000 and as root,
+with two folders kept as uid 1000 and three as root, medians of 300 starts in each of three rounds, on a start of 3.6 to
+8.6 ms:
+
+| | Second view | Bound over itself |
+|---|---|---|
+| Start of a fenced command | 0.2 to 0.8 ms later | 2.6 to 5.2 ms later, with `LockedMountCheck` |
+| A 1 GB file moved from the folder to the one above it | renamed, under 0.1 s | copied, 1.1 to 6.4 s |
+| A hard link between the two | made | EXDEV |
+
+The mounts keep the folder in place and leave moves and links alone on bubblewrap 0.4.0 (Rocky Linux 8) and 0.12.0
+(Debian 12) too. The cost is that no command behind a fence can move the folder the operator keeps JClaw in, nor one above
+it. The operator still can, while such a command runs too. Comparing each folder's device and inode with those JClaw
+started with was turned down: it does nothing about a command still running, and refuses every command after a move the
+operator made until JClaw restarts. The view and that refusal of the other form are the agent's decisions of 2026-12-27,
+delegated by the operator.
+`FenceFoldersInPlaceTest` runs the three fences in the real sandbox, with a stand-in for the install; its rename tests
+failed first on the fence without the views, and the one in a mount namespace of its own on views put elsewhere.
 
 **A process that does not answer the scan holds up no start past 5 s: the start is refused, naming it (JF-826).**
 Reading a process's `cmdline` or `environ` takes the lock on its memory map, as `ps` does, and reading its `exe` waits
