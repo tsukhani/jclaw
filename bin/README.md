@@ -376,6 +376,10 @@ all 8 releases from v1.1.13 to v1.1.20 had a red first candidate, 10 of their 14
 `JClaw-main` job runs the release's Jenkinsfile with `MAIN_BUILD` set: Build, Test and Sonar, about 7 minutes, with
 no zip, rehearsal, image or release. It is green only when Sonar shows 0 open issues, as a candidate is.
 
+Its last stage runs `bin/openrewrite.sh` (JF-1433). What that finds leaves the build green, so it holds up no landing or
+release: both commands print the files and recipes under a green verdict, or a line saying the check did not run to its
+end, and exit as they would without it.
+
 - `landed` prints the last finished build's verdict: green, or red with the failed tests, the open Sonar issues, the
   compile errors or the error that ended it. Then it starts a build of `main`'s HEAD, without waiting. It starts none when HEAD has its
   verdict, while `JClaw`, `JClaw-candidate` or `JClaw-main` runs or is queued, since they share a lock and one Sonar
@@ -935,7 +939,7 @@ bin/openrewrite.sh --fix   # makes the changes instead; commit them alone, since
 ```
 
 It runs the 17 recipes `openrewrite.init.gradle.kts` lists over `app/` and `test/`, without the vendored
-`app/com/aspose/` (JF-1433). Only this command loads that
+`app/com/aspose/` (JF-1433). Only this command, which the build of `main` runs too (§ main-build.mjs), loads that
 script, so no other build resolves OpenRewrite. The exact changes land in `build/reports/rewrite/rewrite.patch`. A dry
 run took 59 to 69 s and 2.0 GB on this Mac, and 194 s when it compiled both trees first (2026-12-27). It finished with a
 1.5 GB heap and ran out of memory with 1.25 GB, so raise the heap in the script once a run ends that way.

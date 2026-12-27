@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withJenkins } from "./jenkins-stub.mjs";
-import { credentialsIn, issuesIn, reasonIn, run } from "./main-build.mjs";
+import { credentialsIn, issuesIn, openRewriteIn, reasonIn, run } from "./main-build.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IDLE = { inQueue: false, builds: [] };
@@ -51,7 +51,8 @@ async function inRepo(body) {
 const build = (number, commit, result, more = {}) => ({ number, result, building: result === null, displayName: `main ${commit.slice(0, 12)}`,
   description: result === "SUCCESS" ? `tested ${commit}` : null, actions: [{ lastBuiltRevision: { SHA1: commit } }, ...(more.actions ?? [])] });
 const jobs = (main = IDLE, others = {}) => ({ "/job/JClaw/api/json": IDLE, "/job/JClaw-candidate/api/json": IDLE,
-  "/job/JClaw-main/api/json": main, [START]: 201, ...others });
+  "/job/JClaw-main/api/json": main, [START]: 201,
+  ...Object.fromEntries([1, 2, 5].map((n) => [`/job/JClaw-main/${n}/consoleText`, CLEAN])), ...others });
 const starts = (seen) => seen.filter((url) => url.startsWith(START));
 const short = (sha) => sha.slice(0, 12);
 const startedLine = (sha) => `Started Jenkins' build of main at ${short(sha)}: the next landing prints its result.`;
@@ -161,6 +162,67 @@ test("a build whose script failed is told by the compiler's errors, each once, o
     ["2 compile errors", "  test/FooTest.java:320: error: [Bar] Prefer the import", "  app/A.java:7: error: cannot find symbol"]);
   deepStrictEqual(reasonIn(`${wrong}${scripted}`), ["Execution failed for task ':compileTestJava'."]);
   deepStrictEqual(reasonIn(scripted), ["its log names no error"]);
+});
+
+const stageLog = (...lines) => [`${T} [Pipeline] { (Sonar Analysis)`, `${T} BUILD SUCCESSFUL in 1m 2s`, `${T} [Pipeline] { (OpenRewrite)`,
+  `${T} + timeout 15m bin/openrewrite.sh`, `${T} All sources parsed, running active recipes: org.openrewrite.A, org.openrewrite.b.UseTryWithResources`, ...lines.map((l) => `${T} ${l}`), `${T} [Pipeline] { (Package)`,
+  `${T} Stage "Package" skipped due to when conditional`, `${T} BUILD SUCCESSFUL in 3s`, "Finished: SUCCESS", ""].join("\n");
+const wouldChange = (file, ...recipes) => [`These recipes would make changes to ${file}:`,
+  ...recipes.map((r, i) => `${"    ".repeat(i + 1)}org.openrewrite.${r}`)];
+const HIT = stageLog(...wouldChange("app/A.java", "java.migrate.util.ListFirstAndLast"),
+  ...wouldChange("test/BTest.java", "java.migrate.util.ListFirstAndLast", "staticanalysis.UseDiamondOperator"),
+  "Report available:", "    /w/build/reports/rewrite/rewrite.patch", "BUILD FAILED in 59s", "ERROR: script returned exit code 1");
+const CLEAN = stageLog("> Task :rewriteDryRun", "BUILD SUCCESSFUL in 50s");
+const CUT_SHORT = stageLog("> Could not resolve org.openrewrite:plugin:7.39.0.", "BUILD FAILED in 4s", "ERROR: script returned exit code 1");
+const HIT_LINES = ["OpenRewrite would change 2 files (ListFirstAndLast, UseDiamondOperator). bin/openrewrite.sh --fix makes the changes:",
+  "  app/A.java", "  test/BTest.java"];
+
+test("a green build says what OpenRewrite would change, or that it did not finish, and stays green for landed and wait", async () => {
+  await inRepo(async ({ cwd, commit }) => {
+    const head = commit("feat: one");
+    const printed = async (log) => {
+      const main = jobs({ inQueue: false, builds: [build(5, head, "SUCCESS")] }, { "/job/JClaw-main/5/consoleText": log });
+      let lines;
+      await withJenkins(main, async ({ config }) => {
+        const landed = await run(["landed"], { configPath: config, cwd });
+        deepStrictEqual(await run(["wait"], { configPath: config, cwd, pollMs: 1 }), landed);
+        strictEqual(landed.code, 0);
+        ({ lines } = landed);
+      });
+      strictEqual(lines[0], `Jenkins' build of main, #5 of ${short(head)}, is green.`);
+      return lines.slice(1);
+    };
+    deepStrictEqual(await printed(HIT), HIT_LINES);
+    deepStrictEqual(await printed(CLEAN), []);
+    deepStrictEqual(await printed(CUT_SHORT), ["The OpenRewrite check did not run to its end, so main was not checked: see its stage in JClaw-main #5."]);
+    deepStrictEqual(await printed(500), ["What OpenRewrite found is not known, since the build's log could not be read: Jenkins answered 500"]);
+  });
+});
+
+test("openRewriteIn reads its own stage alone, and a log without a run of it says nothing", () => {
+  deepStrictEqual(openRewriteIn(HIT), { files: ["app/A.java", "test/BTest.java"], recipes: ["ListFirstAndLast", "UseDiamondOperator"], finished: false });
+  deepStrictEqual(openRewriteIn(CLEAN), { files: [], recipes: [], finished: true });
+  deepStrictEqual(openRewriteIn(CUT_SHORT), { files: [], recipes: [], finished: false });
+  strictEqual(openRewriteIn(SONAR_LOG), null, "a build from before the stage");
+  strictEqual(openRewriteIn(stageLog('Stage "OpenRewrite" skipped due to earlier failure(s)')), null);
+});
+
+test("the OpenRewrite stage runs after Sonar in a build of main alone, and its result leaves the build's as it was", () => {
+  const jenkinsfile = readFileSync(join(ROOT, "Jenkinsfile"), "utf8");
+  const at = jenkinsfile.indexOf("stage('OpenRewrite')");
+  strictEqual(at > jenkinsfile.indexOf("stage('Sonar Analysis')") && at < jenkinsfile.indexOf("stage('Package')"), true);
+  const code = jenkinsfile.slice(at, jenkinsfile.indexOf("stage('Package')", at)).split("\n").map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("//")).join("\n");
+  strictEqual(code, `stage('OpenRewrite') {
+when {
+expression { params.MAIN_BUILD }
+}
+steps {
+catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+sh 'timeout 15m bin/openrewrite.sh'
+}
+}
+}`);
 });
 
 test("a credential in an unreleased commit stops the push, even one a later commit removed, and its value is not printed", async () => {

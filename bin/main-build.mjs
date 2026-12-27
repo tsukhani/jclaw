@@ -113,6 +113,41 @@ export function issuesIn(log) {
 }
 
 /**
+ * What the OpenRewrite stage of a build's log would change and whether its run ended well, or null when it did not run:
+ * the build went red before it, or is older than the stage.
+ */
+export function openRewriteIn(log) {
+  const at = log.indexOf("[Pipeline] { (OpenRewrite)");
+  if (at < 0) return null;
+  const next = log.indexOf("[Pipeline] { (", at + 1);
+  const stage = log.slice(at, next < 0 ? undefined : next);
+  if (stage.includes('Stage "OpenRewrite" skipped')) return null;
+  const each = (pattern) => [...new Set([...stage.matchAll(pattern)].map((m) => m[1]))];
+  return { files: each(/ make changes to (\S+):/g),
+    recipes: each(/^(?:\[[^\]\n]*\] ?)*\s+org\.openrewrite\.[\w.]+\.(\w+)$/gm), finished: stage.includes("BUILD SUCCESSFUL") };
+}
+
+/** A build's log, or why it could not be read. */
+async function consoleText(jenkins, build) {
+  const response = await fetch(`${jenkins.base}/job/${MAIN_JOB}/${build.number}/consoleText`,
+    { headers: { Authorization: jenkins.authorization }, signal: AbortSignal.timeout(30_000) });
+  return response.ok ? { log: await response.text() } : { unread: `Jenkins answered ${response.status}` };
+}
+
+/** What OpenRewrite found in a green build. It is said and no more: a hit holds up no landing or release (JF-1433). */
+async function openRewriteLines(jenkins, build) {
+  const { log, unread } = await consoleText(jenkins, build).catch((error) => ({ unread: error.message }));
+  if (unread) return [`What OpenRewrite found is not known, since the build's log could not be read: ${unread}`];
+  const found = openRewriteIn(log);
+  if (found?.files.length > 0) {
+    return [`OpenRewrite would change ${counted(found.files.length, "file")} (${found.recipes.join(", ")}). `
+      + "bin/openrewrite.sh --fix makes the changes:", ...listed(found.files)];
+  }
+  if (!found || found.finished) return [];
+  return [`The OpenRewrite check did not run to its end, so main was not checked: see its stage in ${MAIN_JOB} #${build.number}.`];
+}
+
+/**
  * Why a build with no failed test ended red, first the kind and then its lines: the Sonar issues it left open, or the
  * pipeline's own error, or, when that only says a script failed, the compiler's errors or Gradle's reason.
  */
@@ -134,9 +169,8 @@ async function whyRed(jenkins, build) {
     const failed = cases.filter((c) => c.status === "FAILED" || c.status === "REGRESSION").map((c) => `${c.className}.${c.name}`);
     return [counted(build.failedTests, "failed test"), ...listed(failed)];
   }
-  const response = await fetch(`${jenkins.base}/job/${MAIN_JOB}/${build.number}/consoleText`,
-    { headers: { Authorization: jenkins.authorization }, signal: AbortSignal.timeout(30_000) });
-  return response.ok ? reasonIn(await response.text()) : [`its log could not be read: Jenkins answered ${response.status}`];
+  const { log, unread } = await consoleText(jenkins, build);
+  return unread ? [`its log could not be read: ${unread}`] : reasonIn(log);
 }
 
 async function verdict({ cwd, jenkins }, build, head) {
@@ -148,7 +182,7 @@ async function verdict({ cwd, jenkins }, build, head) {
     past = " (a commit this clone does not hold)";
   }
   const name = `Jenkins' build of main, #${build.number} of ${build.commit?.slice(0, 12)}${past},`;
-  if (build.result === "SUCCESS") return [`${name} is green.`];
+  if (build.result === "SUCCESS") return [`${name} is green.`, ...await openRewriteLines(jenkins, build)];
   const [first, ...rest] = await whyRed(jenkins, build);
   return [`${name} is RED: ${first}`, ...rest];
 }

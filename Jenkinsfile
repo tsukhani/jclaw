@@ -602,6 +602,20 @@ pipeline {
             }
         }
 
+        stage('OpenRewrite') {
+            when {
+                expression { params.MAIN_BUILD }
+            }
+            steps {
+                // A hit, or a run that could not finish, leaves the build green, since /release-check stops on a red one
+                // and a conformance check holds up no release (JF-1433): bin/main-build.mjs reads both from this log.
+                // The shell's timeout, because the pipeline's would mark the build ABORTED through this catchError.
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                    sh 'timeout 15m bin/openrewrite.sh'
+                }
+            }
+        }
+
         stage('Package') {
             // A candidate packages too: a zip that fails to build or keeps its debug info would otherwise first fail
             // in the release commit's build, after the version is spent. A RELEASE build packages nothing: it
