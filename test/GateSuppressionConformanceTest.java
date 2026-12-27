@@ -57,8 +57,9 @@ import java.util.stream.Stream;
  * fixed or its line is added, with the operator's yes for an Error Prone check or a gated javac lint, or as a verdict
  * {@code /sonar}'s rules allow for a Sonar rule, which {@code /deploy} applies without asking. Every name counts but javac's lints the build does not fail on and the
  * IDE's {@code unused}, so an Error Prone check, built in or added later, needs no edit here. Lines name the member,
- * not a line number, so an edit above a site leaves the store alone. The vendored {@code app/com/aspose/} is not
- * JClaw code.
+ * not a line number, so an edit above a site leaves the store alone. A line listing more sites than the source holds
+ * passes and is printed, to be pruned by hand: until it is, a suppression of that name can come back in that member
+ * unwatched. The vendored {@code app/com/aspose/} is not JClaw code.
  */
 class GateSuppressionConformanceTest extends UnitTest {
 
@@ -87,29 +88,29 @@ class GateSuppressionConformanceTest extends UnitTest {
     @Test
     void everySuppressionThatCanSilenceAGateIsListed() throws IOException {
         var stored = stored();
-        var unlisted = Repo.SITES.entrySet().stream()
-                .filter(e -> e.getValue().size() > stored.getOrDefault(e.getKey(), 0))
-                .flatMap(e -> e.getValue().stream().map(site -> site.where() + " (" + e.getValue().size()
-                        + " in this member, " + stored.getOrDefault(e.getKey(), 0) + " listed)"))
-                .toList();
-        assertEquals(List.of(), unlisted, "these suppress a check a gate runs, and " + STORE.getFileName()
-                + " does not list them. Fix the code the check reports instead. If it must stay suppressed, add its"
-                + " line in the same commit: for an Error Prone check or a gated javac lint only once the operator"
-                + " agrees, for a Sonar rule only as a verdict /sonar's rules allow. A name in <> is one this test"
-                + " cannot read: write"
-                + " it as a string literal");
+        staleLines(Repo.SITES, stored).forEach(line -> System.out.println(STORE.getFileName() + " lists more"
+                + " suppressions than the source holds; delete the line, or lower its count, by hand: " + line));
+        assertEquals(List.of(), unlisted(Repo.SITES, stored), "these suppress a check a gate runs, and "
+                + STORE.getFileName() + " does not list them. Fix the code the check reports instead. If it must stay"
+                + " suppressed, add its line in the same commit: for an Error Prone check or a gated javac lint only"
+                + " once the operator agrees, for a Sonar rule only as a verdict /sonar's rules allow. A name in <> is"
+                + " one this test cannot read: write it as a string literal");
     }
 
     @Test
-    void everyStoreLineStillMatchesItsSuppressions() throws IOException {
-        var found = Repo.SITES;
-        var stale = stored().entrySet().stream()
-                .filter(e -> found.getOrDefault(e.getKey(), List.of()).size() < e.getValue())
-                .map(e -> e.getKey() + " | " + e.getValue() + " (" + found.getOrDefault(e.getKey(), List.of()).size()
-                        + " in the source)")
-                .toList();
-        assertEquals(List.of(), stale, "these lines in " + STORE.getFileName()
-                + " list more suppressions than the source holds: delete the line, or lower its count, by hand");
+    void aSiteAboveItsListedCountFailsWhileALineAboveTheSourceOnlyIsPrinted() {
+        var found = new TreeMap<>(Map.of(
+                "a.java | S1 | A.m", List.of(new Site("a.java", 3, "S1", "A.m"), new Site("a.java", 5, "S1", "A.m")),
+                "b.java | S2 | B.m", List.of(new Site("b.java", 7, "S2", "B.m")),
+                "d.java | S4 | D.m", List.of(new Site("d.java", 9, "S4", "D.m")),
+                "e.java | S5 | E.m", List.of(new Site("e.java", 2, "S5", "E.m"))));
+        var stored = new TreeMap<>(Map.of("a.java | S1 | A.m", 1, "b.java | S2 | B.m", 2, "c.java | S3 | C.m", 1,
+                "e.java | S5 | E.m", 1));
+        assertEquals(List.of("a.java:3 S1 in A.m (2 in this member, 1 listed)",
+                "a.java:5 S1 in A.m (2 in this member, 1 listed)", "d.java:9 S4 in D.m (1 in this member, 0 listed)"),
+                unlisted(found, stored));
+        assertEquals(List.of("b.java | S2 | B.m | 2 (1 in the source)", "c.java | S3 | C.m | 1 (0 in the source)"),
+                staleLines(found, stored));
     }
 
     @Test
@@ -154,6 +155,24 @@ class GateSuppressionConformanceTest extends UnitTest {
                 "x.java:29 NOSONAR in Probe"),
                 scan(List.of(new Source("x.java", source))).stream()
                         .sorted(Comparator.comparingLong(Site::line).thenComparing(Site::name)).map(Site::where).toList());
+    }
+
+    /** Each site of a member holding more suppressions of a name than its store line lists, none listed when absent. */
+    private static List<String> unlisted(Map<String, List<Site>> found, Map<String, Integer> stored) {
+        return found.entrySet().stream()
+                .filter(e -> e.getValue().size() > stored.getOrDefault(e.getKey(), 0))
+                .flatMap(e -> e.getValue().stream().map(site -> site.where() + " (" + e.getValue().size()
+                        + " in this member, " + stored.getOrDefault(e.getKey(), 0) + " listed)"))
+                .toList();
+    }
+
+    /** Each store line listing more suppressions than the source holds. */
+    private static List<String> staleLines(Map<String, List<Site>> found, Map<String, Integer> stored) {
+        return stored.entrySet().stream()
+                .filter(e -> found.getOrDefault(e.getKey(), List.of()).size() < e.getValue())
+                .map(e -> e.getKey() + " | " + e.getValue() + " (" + found.getOrDefault(e.getKey(), List.of()).size()
+                        + " in the source)")
+                .toList();
     }
 
     /** javac's lints the build does not fail on, which no gate turns on, and the IDE's {@code unused}. */

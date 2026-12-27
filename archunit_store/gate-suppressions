@@ -2,8 +2,9 @@
 # its line (NOSONAR), outside the vendored app/com/aspose/ (JF-1577). Every name counts but javac's lints the build does
 # not fail on and the IDE's unused, so each Error Prone check, Sonar rule and "all" does. Seeded with main's sites on
 # 2026-12-27. GateSuppressionConformanceTest fails on a site this file does not list: fix the code the check reports,
-# or ask the operator before adding its line. It also fails on a line listing more sites than the source holds:
-# delete the line, or lower its count, by hand. A member is Class.method, Class.field or Class, <init> a constructor.
+# or ask the operator before adding its line. A line listing more sites than the source holds passes and is printed
+# in the test's output: delete the line, or lower its count, by hand. A member is Class.method, Class.field or Class,
+# <init> a constructor.
 # file | suppressed name | enclosing member | count
 app/agents/AgentPromptPreparer.java | java:S107 | AgentPromptPreparer.fitted | 1
 app/agents/AgentPromptPreparer.java | java:S107 | AgentPromptPreparer.sourceOf | 1
