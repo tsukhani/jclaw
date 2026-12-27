@@ -31,6 +31,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 /**
  * Build-time assembly of a historical user turn into the OpenAI-style
@@ -450,10 +451,10 @@ public final class VisionAudioAssembler {
                                              MediaAccess access) {
         var takes = Takes.of(model);
         var found = new LinkedHashMap<Integer, WithMedia>();
-        for (int i = 0; i < request.size(); i++) {
+        IntStream.range(0, request.size()).forEach(i -> {
             var withMedia = WITH_MEDIA.getIfPresent(request.get(i));
             if (withMedia != null && !takes.allOf(request.get(i).content())) found.put(i, withMedia);
-        }
+        });
         if (found.isEmpty()) return request;
         // Phase 1 (no Tx): the transcripts in flight, and the caption and video models.
         if (!takes.audio() && access.switches().transcription() && !awaitPendingTranscripts(found.entrySet().stream()
@@ -990,7 +991,7 @@ public final class VisionAudioAssembler {
 
         var parts = new ArrayList<Map<String, Object>>();
         if (base.content() instanceof List<?> list) {
-            for (var p : list) parts.add((Map<String, Object>) p);
+            parts.addAll(list.stream().map(p -> (Map<String, Object>) p).toList());
         } else if (base.content() instanceof String s && !s.isBlank()) {
             parts.add(Map.of("type", "text", "text", s));
         }

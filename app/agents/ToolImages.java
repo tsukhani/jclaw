@@ -1004,7 +1004,7 @@ public final class ToolImages {
         }
         var blocks = new ArrayList<String>();
         for (var entry : round.entries()) {
-            for (var image : entry.images()) blocks.add(captionBlock(entry, image));
+            blocks.addAll(entry.images().stream().map(image -> captionBlock(entry, image)).toList());
             if (!entry.images().isEmpty() && !entry.unshown().isEmpty()) blocks.add(unshown(entry));
         }
         return ChatMessage.user(String.join("\n\n", blocks));

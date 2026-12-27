@@ -8,40 +8,12 @@
 # passes and is printed in the test's output: delete the line, or lower its count, by hand. A member is Class.method,
 # Class.field or Class, <init> a constructor.
 # file | member | kind | count
-app/agents/CompressionPipeline.java | CompressionPipeline.compressMessages | collect | 1
-app/agents/ContextWindowManager.java | ContextWindowManager.collectCandidates | index | 1
-app/agents/ContextWindowManager.java | ContextWindowManager.cut | index | 1
-app/agents/ContextWindowManager.java | ContextWindowManager.refusalBy | match | 1
-app/agents/DangerousActionGate.java | DangerousActionGate.Prompt.of | index | 1
-app/agents/McpServerCatalog.java | McpServerCatalog.anyOffersResources | match | 1
-app/agents/McpServerCatalog.java | McpServerCatalog.formatCatalogForPrompt | collect | 1
-app/agents/McpServerCatalog.java | McpServerCatalog.loadServerRows | collect | 1
-app/agents/ParallelToolExecutor.java | ParallelToolExecutor.dispatchMultiToolCalls | index | 1
-app/agents/ParallelToolExecutor.java | ParallelToolExecutor.yieldedRunIds | index | 1
-app/agents/PromptFenceScrubber.java | PromptFenceScrubber.scrubForInjection | index | 1
-app/agents/SideConversations.java | SideConversations.answerKinds | collect | 1
-app/agents/SideConversations.java | SideConversations.list | collect | 1
-app/agents/SideConversations.java | SideConversations.parentsOf | collect | 1
-app/agents/SideConversations.java | SideConversations.releaseUnheldAfterRestart | collect | 1
-app/agents/SideConversations.java | SideConversations.releaseUnheldAfterRestart | fold | 1
-app/agents/SideConversations.java | SideConversations.rewindTo | collect | 1
-app/agents/SkillLoader.java | SkillLoader.isTextFile | match | 2
-app/agents/SkillLoader.java | SkillLoader.withoutBackup | match | 1
-app/agents/SkillLoader.java | SkillLoader.withoutStandIn | match | 1
-app/agents/SkillVersionManager.java | SkillVersionManager.parseVersion | index | 1
-app/agents/SystemPromptAssembler.java | SystemPromptAssembler.recallBlockTokens | fold | 1
-app/agents/ToolCallLoopRunner.java | ToolCallLoopRunner.yieldSentinels | index | 1
-app/agents/ToolCatalog.java | ToolCatalog.renderGroupedCatalog | collect | 2
-app/agents/ToolCatalog.java | ToolCatalog.validateSkillTools | collect | 1
-app/agents/ToolImages.java | ToolImages.carrier | collect | 1
-app/agents/ToolRegistry.java | ToolRegistry.computeDisabledTools | collect | 2
-app/agents/ToolRegistry.java | ToolRegistry.publish | collect | 1
-app/agents/ToolRegistry.java | ToolRegistry.publishExternal | collect | 1
-app/agents/ToolRegistry.java | ToolRegistry.turnDisabled | collect | 1
-app/agents/ToolResultPruner.java | ToolResultPruner.skillResults | collect | 1
-app/agents/VisionAudioAssembler.java | VisionAudioAssembler.dispatchVideoParts | collect | 1
-app/agents/VisionAudioAssembler.java | VisionAudioAssembler.forModel | index | 1
-app/agents/VisionAudioAssembler.java | VisionAudioAssembler.spliceVideoParts | collect | 1
+app/agents/CompressionPipeline.java | CompressionPipeline.compressMessages | collect | 1 | a call stored without arguments maps to null, which toMap refuses, and the outer loop reads the map as it fills
+app/agents/PromptFenceScrubber.java | PromptFenceScrubber.scrubForInjection | index | 1 | runs once per character of the text it scrubs
+app/agents/SideConversations.java | SideConversations.parentsOf | collect | 1 | a parent's preview may be null, which toMap refuses, and a null title differs from a deleted parent's missing one
+app/agents/SideConversations.java | SideConversations.releaseUnheldAfterRestart | fold | 1 | recheck updates the database, publishes and logs
+app/agents/ToolResultPruner.java | ToolResultPruner.skillResults | collect | 1 | a call stored without arguments maps to null, which toMap refuses, and the outer loop reads the map as it fills
+app/agents/VisionAudioAssembler.java | VisionAudioAssembler.dispatchVideoParts | collect | 1 | videoParts reads the database, calls the video or caption model and logs
 app/channels/ApprovalRegistry.java | ApprovalRegistry.<init> | index | 1
 app/channels/SlackFileUploader.java | SlackFileUploader.isSlackHost | match | 1
 app/channels/SlackMarkdownFormatter.java | SlackMarkdownFormatter.Emitter.emitTableBodyRow | index | 1

@@ -839,10 +839,8 @@ public class SkillLoader {
         // 'I' to dotless 'ı', turning LICENSE/Dockerfile/*.INI into non-matches
         // and misclassifying them as binary.
         var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
-        for (var ext : TEXT_EXTENSIONS) {
-            if (lower.endsWith(ext)) return true;
-        }
-        return KNOWN_TEXT_FILES.contains(lower.substring(lower.lastIndexOf('/') + 1));
+        return TEXT_EXTENSIONS.stream().anyMatch(lower::endsWith)
+                || KNOWN_TEXT_FILES.contains(lower.substring(lower.lastIndexOf('/') + 1));
     }
 
     /**
@@ -858,9 +856,7 @@ public class SkillLoader {
         var lower = withoutStandIn(name.toLowerCase(Locale.ROOT));
         var underBackup = withoutBackup(lower);
         if (!underBackup.equals(lower) && isTextFile(underBackup)) return true;
-        for (var ext : PAGE_TEXT_EXTENSIONS) {
-            if (underBackup.endsWith(ext)) return holdsText(file);
-        }
+        if (PAGE_TEXT_EXTENSIONS.stream().anyMatch(underBackup::endsWith)) return holdsText(file);
         // No extension: the last dot, if any, is in a folder name or opens the base name, as in .env.
         return underBackup.lastIndexOf('.') <= underBackup.lastIndexOf('/') + 1 && holdsText(file);
     }
@@ -879,18 +875,16 @@ public class SkillLoader {
      * ".env.example" is text while "payload.exe.example" stays binary and keeps its malware scan.
      */
     private static String withoutStandIn(String lower) {
-        for (var marker : STANDIN_SUFFIXES) {
-            if (lower.endsWith(marker)) return lower.substring(0, lower.length() - marker.length());
-        }
-        return lower;
+        return STANDIN_SUFFIXES.stream().filter(lower::endsWith).findFirst()
+                .map(marker -> lower.substring(0, lower.length() - marker.length()))
+                .orElse(lower);
     }
 
     /** {@code lower} without a backup copy's suffix, so "config.yml.bak" reads as "config.yml". */
     private static String withoutBackup(String lower) {
-        for (var marker : BACKUP_SUFFIXES) {
-            if (lower.endsWith(marker)) return lower.substring(0, lower.length() - marker.length());
-        }
-        return lower;
+        return BACKUP_SUFFIXES.stream().filter(lower::endsWith).findFirst()
+                .map(marker -> lower.substring(0, lower.length() - marker.length()))
+                .orElse(lower);
     }
 
     /** Delegates to {@link SkillVersionManager}. */

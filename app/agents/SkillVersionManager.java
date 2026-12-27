@@ -11,6 +11,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Skill version lifecycle management: semver comparison, patch bumping,
@@ -52,10 +53,10 @@ public final class SkillVersionManager {
         var out = new int[]{0, 0, 0};
         if (v == null) return out;
         var parts = v.strip().split("\\.");
-        for (int i = 0; i < Math.min(3, parts.length); i++) {
+        IntStream.range(0, Math.min(3, parts.length)).forEach(i -> {
             try { out[i] = Integer.parseInt(parts[i].replaceAll("\\D.*", "")); }
             catch (NumberFormatException _) {}
-        }
+        });
         return out;
     }
 

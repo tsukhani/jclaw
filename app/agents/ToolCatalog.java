@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Catalog facade over {@link ToolRegistry}. Provides the live set of registered tool names
@@ -58,19 +59,17 @@ public class ToolCatalog {
      * first encountered them, so a future custom category doesn't silently disappear.
      */
     private static String renderGroupedCatalog(List<ToolRegistry.Tool> tools) {
-        var byCategory = new LinkedHashMap<String, List<ToolRegistry.Tool>>();
-        for (var cat : CANONICAL_CATEGORY_ORDER) byCategory.put(cat, new ArrayList<>());
-        for (var t : tools) {
-            byCategory.computeIfAbsent(t.category(), _ -> new ArrayList<>()).add(t);
-        }
+        var byCategory = tools.stream().collect(Collectors.groupingBy(ToolRegistry.Tool::category, LinkedHashMap::new,
+                Collectors.toUnmodifiableList()));
+        var categories = Stream.concat(CANONICAL_CATEGORY_ORDER.stream(), byCategory.keySet().stream()).distinct().toList();
         var sb = new StringBuilder();
         var first = true;
-        for (var entry : byCategory.entrySet()) {
-            var bucket = entry.getValue();
+        for (var category : categories) {
+            var bucket = byCategory.getOrDefault(category, List.of());
             if (bucket.isEmpty()) continue;
             if (!first) sb.append("\n");
             first = false;
-            sb.append("### ").append(entry.getKey()).append("\n");
+            sb.append("### ").append(category).append("\n");
             sb.append("| Tool | Purpose |\n");
             sb.append("|---|---|\n");
             for (var t : bucket) {
@@ -138,11 +137,6 @@ public class ToolCatalog {
             return new ValidationResult(unknown, List.of());
         }
 
-        var disabled = new ArrayList<String>();
-        for (var t : knownRequired) {
-            if (disabledForAgent.contains(t)) disabled.add(t);
-        }
-
-        return new ValidationResult(unknown, disabled);
+        return new ValidationResult(unknown, knownRequired.stream().filter(disabledForAgent::contains).toList());
     }
 }

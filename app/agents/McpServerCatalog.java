@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * JCLAW-281: builds the {@code ## MCP Servers} system-prompt manifest — the
@@ -66,12 +68,10 @@ public final class McpServerCatalog {
         // for those handles is the authoritative live view. Group key
         // gives us a stable per-server identifier even when a server
         // hasn't yet been queried for its action list.
-        var serverHandles = new LinkedHashMap<String, ToolRegistry.Tool>();
-        for (var tool : ToolRegistry.listTools()) {
-            if (tool.isServerLevel() && tool.group() != null && !disabledForAgent.contains(tool.name())) {
-                serverHandles.put(tool.group(), tool);
-            }
-        }
+        var serverHandles = ToolRegistry.listTools().stream()
+                .filter(tool -> tool.isServerLevel() && tool.group() != null && !disabledForAgent.contains(tool.name()))
+                .collect(Collectors.toMap(ToolRegistry.Tool::group, Function.identity(), (_, last) -> last,
+                        LinkedHashMap::new));
         if (serverHandles.isEmpty()) return "";
 
         // Load all McpServer rows once instead of one findByName per row while
@@ -95,11 +95,8 @@ public final class McpServerCatalog {
 
     /** Snapshot every {@link McpServer} row into a name→row map in one query. */
     private static Map<String, McpServer> loadServerRows() {
-        var rows = new HashMap<String, McpServer>();
-        for (McpServer s : McpServer.<McpServer>findAll()) {
-            rows.put(s.name, s);
-        }
-        return rows;
+        return McpServer.<McpServer>findAll().stream()
+                .collect(Collectors.toMap(s -> s.name, Function.identity(), (_, last) -> last, HashMap::new));
     }
 
     /** {@code <0} means "not yet enumerated"; the server is connected but
@@ -146,10 +143,7 @@ public final class McpServerCatalog {
 
     /** Whether any server in the catalog for this disabled set declared the {@code resources} capability. */
     public static boolean anyOffersResources(Set<String> disabledForAgent) {
-        for (var server : serversForAgent(disabledForAgent)) {
-            if (McpConnectionManager.offersResources(server)) return true;
-        }
-        return false;
+        return serversForAgent(disabledForAgent).stream().anyMatch(McpConnectionManager::offersResources);
     }
 
     /**

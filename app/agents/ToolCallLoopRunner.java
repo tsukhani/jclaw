@@ -892,14 +892,10 @@ public final class ToolCallLoopRunner {
     }
 
     private static List<String> yieldSentinels(List<ChatMessage> currentMessages, int fromIndex) {
-        var sentinels = new ArrayList<String>();
-        for (int i = fromIndex; i < currentMessages.size(); i++) {
-            var m = currentMessages.get(i);
-            if (m != null && MessageRole.TOOL.value.equals(m.role()) && isYieldSentinel(m.toolName(), m.content())) {
-                sentinels.add((String) m.content());
-            }
-        }
-        return sentinels;
+        return currentMessages.stream().skip(fromIndex)
+                .filter(m -> m != null && MessageRole.TOOL.value.equals(m.role())
+                        && isYieldSentinel(m.toolName(), m.content()))
+                .map(m -> (String) m.content()).toList();
     }
 
     /**

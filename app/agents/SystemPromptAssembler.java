@@ -1080,11 +1080,8 @@ public class SystemPromptAssembler {
      * it silently (JCLAW-955).
      */
     private static int recallBlockTokens(List<MemoryStore.MemoryEntry> selected) {
-        int total = 0;
-        for (var e : selected) {
-            total += TokenUsageEstimator.estimateText(null, renderMemoryLine(e)).tokens();
-        }
-        return total;
+        return selected.stream()
+                .mapToInt(e -> TokenUsageEstimator.estimateText(null, renderMemoryLine(e)).tokens()).sum();
     }
 
     /** The single rendered line for a recalled memory. Shared so the budget cannot

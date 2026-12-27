@@ -31,6 +31,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -46,6 +47,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Side conversations (JF-233): {@code /side} with a prompt starts one from a web conversation, a new conversation of
@@ -264,11 +267,7 @@ public final class SideConversations {
      * yet, which every side is until the first, comes first, newest first.
      */
     public static List<Side> list(long parentId) {
-        return Tx.run(() -> {
-            var out = new ArrayList<Side>();
-            for (Conversation side : ordered(parentId)) out.add(stateOf(side));
-            return out;
-        });
+        return Tx.run(() -> ordered(parentId).stream().map(SideConversations::stateOf).toList());
     }
 
     /**
@@ -505,13 +504,11 @@ public final class SideConversations {
         var ids = em.createQuery("SELECT m.id FROM Message m WHERE m.conversation.id = :parent AND m.id >= :from",
                 Long.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList();
         if (!ids.contains(messageId)) return new Rewound(List.of(), List.of());
-        var answers = new ArrayList<Message.Kind>();
-        for (var row : em.createQuery("SELECT m.messageKind, m.metadata FROM Message m WHERE m.conversation.id = :parent"
+        var answers = em.createQuery("SELECT m.messageKind, m.metadata FROM Message m WHERE m.conversation.id = :parent"
                         + " AND m.id >= :from AND m.messageKind IN :kinds", Object[].class)
                 .setParameter("parent", parentId).setParameter("from", messageId)
-                .setParameter("kinds", answerKinds()).getResultList()) {
-            answers.add(new Message.Kind((String) row[0], (String) row[1]));
-        }
+                .setParameter("kinds", answerKinds()).getResultList().stream()
+                .map(row -> new Message.Kind((String) row[0], (String) row[1])).toList();
         var attachments = em.createQuery("SELECT a FROM MessageAttachment a JOIN FETCH a.message m"
                         + " JOIN FETCH m.conversation c JOIN FETCH c.agent WHERE c.id = :parent AND m.id >= :from",
                 MessageAttachment.class).setParameter("parent", parentId).setParameter("from", messageId).getResultList();
@@ -677,14 +674,14 @@ public final class SideConversations {
      *                   line a DEV reload's fresh classes do not see
      */
     public static int releaseUnheldAfterRestart(Instant bootCutoff) {
-        var byParent = new LinkedHashMap<Long, List<Long>>();
+        Map<Long, List<Long>> byParent;
         try {
-            for (var row : Tx.run(() -> JPA.em().createQuery("SELECT c.sideOfId, c.id FROM Conversation c"
+            byParent = Tx.run(() -> JPA.em().createQuery("SELECT c.sideOfId, c.id FROM Conversation c"
                     + " WHERE c.sideIncludedThrough IS NOT NULL AND c.sideOfId IS NOT NULL"
                     + " AND c.sideIncludedAt < :cutoff ORDER BY c.id", Object[].class)
-                    .setParameter("cutoff", bootCutoff).getResultList())) {
-                byParent.computeIfAbsent((Long) row[0], _ -> new ArrayList<>()).add((Long) row[1]);
-            }
+                    .setParameter("cutoff", bootCutoff).getResultList()).stream()
+                    .collect(Collectors.groupingBy(row -> (Long) row[0], LinkedHashMap::new,
+                            Collectors.mapping(row -> (Long) row[1], Collectors.toUnmodifiableList())));
         } catch (RuntimeException e) {
             EventLogger.warn("queue", "Boot recovery: the side conversations marked included were not read, so none "
                     + "whose answer a restart lost is offered Include again: %s".formatted(e.getMessage()));
@@ -764,10 +761,8 @@ public final class SideConversations {
 
     /** The kinds of a row that can hold a side's included answer: its own, and each steer's (JF-692). */
     private static List<String> answerKinds() {
-        var kinds = new ArrayList<String>();
-        kinds.add(MESSAGE_KIND_INCLUDED);
-        for (var form : ConversationQueue.SteerForm.values()) kinds.add(form.messageKind);
-        return kinds;
+        return Stream.concat(Stream.of(MESSAGE_KIND_INCLUDED),
+                Arrays.stream(ConversationQueue.SteerForm.values()).map(form -> form.messageKind)).toList();
     }
 
     /** {@code parentId}'s sides as {@link #list} orders them; in the caller's transaction. */

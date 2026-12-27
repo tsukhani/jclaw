@@ -21,12 +21,14 @@ import utils.VirtualThreads;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import static utils.GsonHolder.GSON;
 
@@ -281,14 +283,11 @@ public final class ParallelToolExecutor {
     }
 
     private static List<Long> yieldedRunIds(List<ToolCall> toolCalls, ToolRegistry.ToolResult[] results) {
-        var yieldedOn = new ArrayList<Long>();
-        for (int i = 0; i < results.length; i++) {
+        return IntStream.range(0, results.length).mapToObj(i -> {
             var result = results[i];
-            var runId = result == null ? null
+            return result == null ? null
                     : ToolCallLoopRunner.yieldedRunId(toolCalls.get(i).function().name(), result.text());
-            if (runId != null) yieldedOn.add(runId);
-        }
-        return yieldedOn;
+        }).filter(Objects::nonNull).toList();
     }
 
     /**
@@ -331,7 +330,7 @@ public final class ParallelToolExecutor {
                                                @Nullable Boolean readOutsideBefore) {
         var unsafeGroups = new LinkedHashMap<String, List<Integer>>();
         var safeCalls = new ArrayList<Integer>();
-        for (int i = 0; i < toolCalls.size(); i++) {
+        IntStream.range(0, toolCalls.size()).forEach(i -> {
             var call = toolCalls.get(i).function();
             var groupKey = ToolRegistry.serializationGroupFor(call.name(), call.arguments());
             if (groupKey == null) {
@@ -339,7 +338,7 @@ public final class ParallelToolExecutor {
             } else {
                 unsafeGroups.computeIfAbsent(groupKey, _ -> new ArrayList<>()).add(i);
             }
-        }
+        });
 
         int workUnits = safeCalls.size() + unsafeGroups.size();
         var latch = new CountDownLatch(workUnits);

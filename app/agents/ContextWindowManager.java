@@ -17,10 +17,14 @@ import tools.ConversationSearchTool;
 import utils.LlmErrorTemplates;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Token-estimation and context-window arithmetic for the agent loop.
@@ -738,15 +742,13 @@ public final class ContextWindowManager {
     static LlmErrorTemplates.@Nullable Failure refusalBy(LlmProvider provider, @Nullable Throwable t) {
         if (t == null) return null;
         var name = providerNameFor(provider);
-        var thrown = new ArrayList<Throwable>(List.of(t.getSuppressed()));
-        thrown.addFirst(t);
-        for (var candidate : thrown) {
-            if (contextWindowRefusal(candidate) instanceof LlmProvider.LlmException e
-                    && e.failure() instanceof LlmErrorTemplates.Failure f && f.provider().equals(name)) {
-                return f;
-            }
-        }
-        return null;
+        return Stream.concat(Stream.of(t), Arrays.stream(t.getSuppressed()))
+                .map(ContextWindowManager::contextWindowRefusal)
+                .filter(Objects::nonNull)
+                .map(LlmProvider.LlmException::failure)
+                .filter(f -> f != null && f.provider().equals(name))
+                .findFirst()
+                .orElse(null);
     }
 
     /**
@@ -858,10 +860,8 @@ public final class ContextWindowManager {
             i = end;
         }
         if (truncation == null && dropCount == 0) return new Cut(null, estimate, () -> { });
-        var kept = new ArrayList<ChatMessage>(n - dropCount);
-        for (int j = 0; j < n; j++) {
-            if (!dropped[j]) kept.add(working.get(j));
-        }
+        var kept = IntStream.range(0, n).filter(j -> !dropped[j]).mapToObj(working::get)
+                .collect(Collectors.toCollection(ArrayList::new));
         if (dropCount == 0) return new Cut(kept, total, () -> report(truncation, agent));
         int left = total + notice;
         int leftOut = leftOutAfter(kept.getFirst(), dropCount);
@@ -1028,14 +1028,14 @@ public final class ContextWindowManager {
     private static List<Candidate> collectCandidates(List<ChatMessage> messages, int minChars, int preserveRecent) {
         int cutoff = Math.max(0, messages.size() - preserveRecent);
         var candidates = new ArrayList<Candidate>();
-        for (int i = 0; i < cutoff; i++) {
+        IntStream.range(0, cutoff).forEach(i -> {
             var m = messages.get(i);
             if (MessageRole.TOOL.value.equals(m.role())
                     && m.content() instanceof String s
                     && s.length() >= minChars) {
                 candidates.add(new Candidate(i, s.length()));
             }
-        }
+        });
         return candidates;
     }
 

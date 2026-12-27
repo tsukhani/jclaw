@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * JCLAW-382: gate dangerous tool/exec actions behind the Telegram
@@ -1181,12 +1182,11 @@ public final class DangerousActionGate {
             int kept = dialect.bold(partLabel(999, 999, tag)).length() + 1 + dialect.blockRoom;
             var pieces = split(args, dialect, dialect.messageMax - head.length() - kept,
                     dialect.messageMax - continued.length() - kept);
-            var parts = new ArrayList<String>(pieces.size());
-            for (int i = 0; i < pieces.size(); i++) {
-                parts.add((i == 0 ? head : continued) + dialect.bold(partLabel(i + 1, pieces.size(), tag)) + "\n"
-                        + dialect.block(dialect.escape(pieces.get(i))));
-            }
-            return new Prompt(List.copyOf(parts), null);
+            var parts = IntStream.range(0, pieces.size())
+                    .mapToObj(i -> (i == 0 ? head : continued) + dialect.bold(partLabel(i + 1, pieces.size(), tag)) + "\n"
+                            + dialect.block(dialect.escape(pieces.get(i))))
+                    .toList();
+            return new Prompt(parts, null);
         }
 
         private static String partLabel(int part, int of, String tag) {

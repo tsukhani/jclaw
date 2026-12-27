@@ -32,6 +32,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Registry of available tools. Tools are registered at startup and made available
@@ -427,11 +429,7 @@ public class ToolRegistry {
      * prompt caching, which hashes the serialized tools array as part of the prefix.
      */
     public static void publish(List<Tool> toolList) {
-        var map = new LinkedHashMap<String, Tool>();
-        for (var tool : toolList) {
-            map.put(tool.name(), tool);
-        }
-        nativeTools = Collections.unmodifiableMap(map);
+        nativeTools = byName(toolList);
         rebuildMerged();
     }
 
@@ -444,9 +442,7 @@ public class ToolRegistry {
      * external tools can override (intentional — useful for testing).
      */
     public static void publishExternal(String group, List<Tool> toolList) {
-        var map = new LinkedHashMap<String, Tool>();
-        for (var tool : toolList) map.put(tool.name(), tool);
-        externalGroups.put(group, Collections.unmodifiableMap(map));
+        externalGroups.put(group, byName(toolList));
         rebuildMerged();
         // The per-agent disabled-tools set folds in the "MCP defaults to disabled
         // for custom agents" policy by walking the live tool registry. When that
@@ -462,6 +458,12 @@ public class ToolRegistry {
             rebuildMerged();
             clearDisabledToolsCache();
         }
+    }
+
+    /** {@code toolList} by name in its order, unmodifiable; a repeated name keeps its first place and its last tool. */
+    private static Map<String, Tool> byName(List<Tool> toolList) {
+        return Collections.unmodifiableMap(toolList.stream()
+                .collect(Collectors.toMap(Tool::name, Function.identity(), (_, last) -> last, LinkedHashMap::new)));
     }
 
     private static void rebuildMerged() {
@@ -770,9 +772,7 @@ public class ToolRegistry {
         disabled.addAll(OPERATOR_TURN_ONLY);
         if (guestOfMain) {
             disabled.addAll(MAIN_WORKSPACE_FILE_TOOLS);
-            for (var tool : tools.values()) {
-                if (tool.dangerous()) disabled.add(tool.name());
-            }
+            disabled.addAll(tools.values().stream().filter(Tool::dangerous).map(Tool::name).toList());
         }
         return disabled;
     }
@@ -1027,10 +1027,8 @@ public class ToolRegistry {
         // renamed server's grants keep matching without a row ever being rewritten.
         for (var c : configs) explicitState.put(c.handle(), c.enabled);
 
-        var disabled = new HashSet<String>();
-        for (var entry : explicitState.entrySet()) {
-            if (Boolean.FALSE.equals(entry.getValue())) disabled.add(entry.getKey());
-        }
+        var disabled = explicitState.entrySet().stream().filter(entry -> Boolean.FALSE.equals(entry.getValue()))
+                .map(Map.Entry::getKey).collect(Collectors.toCollection(HashSet::new));
         if (agent.parentAgent != null) {
             // JF-164: a subagent is a helper copy working for its parent, not a member of the hand-off graph, so
             // no grant gives it agent_spawn.
@@ -1048,9 +1046,8 @@ public class ToolRegistry {
         // disabled rows at provisioning also means a tool added to the registry
         // later is off for this agent too, instead of silently re-opening the hole.
         if (agent.isEvalTest()) {
-            for (var tool : tools.values()) {
-                if (!Boolean.TRUE.equals(explicitState.get(tool.name()))) disabled.add(tool.name());
-            }
+            disabled.addAll(tools.values().stream().map(Tool::name)
+                    .filter(name -> !Boolean.TRUE.equals(explicitState.get(name))).toList());
             return Collections.unmodifiableSet(disabled);
         }
         disableUnlessGranted(disabled, explicitState, OPT_IN_FOR_EVERY_AGENT);
