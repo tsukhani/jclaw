@@ -65,6 +65,7 @@ final class SubagentAcpRunner {
 
     private static final String NO_OUTPUT = "(no output)";
     private static final String ACP_EXIT_MSG = "ACP harness exited %d: %s";
+    private static final Duration EXIT_AFTER_FAILED_WRITE = Duration.ofSeconds(2);
     private static final int ACP_MAX_OUTPUT_BYTES = 400_000;
 
     // Recognized harness ids. "pi"/"claude" have dedicated streaming adapters;
@@ -444,12 +445,9 @@ final class SubagentAcpRunner {
             // idle/ceiling timeout via requestStop) can force-terminate it and its
             // descendants instead of leaving it orphaned.
             SubagentRegistry.registerProcess(runId, proc);
-            try (var stdin = proc.getOutputStream()) {
-                stdin.write(task.getBytes(StandardCharsets.UTF_8));
-                stdin.flush();
-            }
             var out = drainAsync(proc.getInputStream());
             var err = drainAsync(proc.getErrorStream());
+            writeTask(proc, task, false);
             int ceiling = ConfigService.getInt(SubagentSpawnTool.MAX_WALLCLOCK_KEY,
                     SubagentSpawnTool.DEFAULT_MAX_WALLCLOCK_SECONDS);
             boolean done;
@@ -509,14 +507,9 @@ final class SubagentAcpRunner {
             // idle/ceiling timeout (via requestStop) can force-terminate it and
             // its descendants — the harness has no cooperative checkpoint.
             SubagentRegistry.registerProcess(runId, proc);
-            try (var stdin = proc.getOutputStream()) {
-                if (taskOnStdin) {
-                    stdin.write(task.getBytes(StandardCharsets.UTF_8));
-                    stdin.flush();
-                }
-            }
             var err = drainAsync(proc.getErrorStream());
             var reply = streamStdout(proc, runId, adapter, null);
+            writeTask(proc, taskOnStdin ? task : "", false);
             // JCLAW-664: the idle + wall-clock budgets are enforced by the outer
             // awaitFuture — each streamed line resets the idle clock (touch(), see
             // streamStdout), and on idle/ceiling expiry stopChildOnTimeout calls
@@ -578,11 +571,8 @@ final class SubagentAcpRunner {
             // task), rpc keeps it OPEN so permission decisions can be written back
             // mid-run. Not a try-with-resources — closed in the finally.
             stdin = proc.getOutputStream();
-            if (taskOnStdin) {
-                stdin.write((task + "\n").getBytes(StandardCharsets.UTF_8));
-                stdin.flush();
-            }
             var err = drainAsync(proc.getErrorStream());
+            if (taskOnStdin) writeTask(proc, task + "\n", true);
             final var stdinRef = stdin;
             var reply = streamStdout(proc, runId, adapter,
                     ev -> SubagentHarnessPermissions.arbitratePermission(ev, stdinRef, runId, childAgent, conversationId));
@@ -741,6 +731,23 @@ final class SubagentAcpRunner {
         out.addAll(head);
         out.addAll(tail);
         return List.copyOf(out);
+    }
+
+    /**
+     * Writes {@code text} to the harness's stdin, once its output is being read: a harness that fills a pipe nobody
+     * reads never gets to its task. A write to a harness that has exited fails, but its exit code and stderr say why it
+     * stopped, as a sandbox's refusal does, so that is left to {@link #finishAcpRun} (JF-1612).
+     */
+    private static void writeTask(Process proc, String text, boolean keepOpen) throws IOException, InterruptedException {
+        var stdin = proc.getOutputStream();
+        try {
+            stdin.write(text.getBytes(StandardCharsets.UTF_8));
+            stdin.flush();
+            if (!keepOpen) stdin.close();
+        } catch (IOException e) {
+            // Its end of the pipe closes a moment before the exit shows.
+            if (!proc.waitFor(EXIT_AFTER_FAILED_WRITE)) throw e;
+        }
     }
 
     /**

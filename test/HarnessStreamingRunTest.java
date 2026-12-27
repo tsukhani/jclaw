@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import play.db.jpa.JPA;
 import play.test.Fixtures;
 import services.AcpCapabilityCatalog;
@@ -287,6 +289,55 @@ class HarnessStreamingRunTest extends TransactionalUnitTest {
         assertEquals(2, tokenBusEvents, "the monitor sees one token event per block: " + received);
         assertTrue(received.stream().anyMatch(e -> e.contains("\"text\":\"" + nonce + "-Hello \"")),
                 "the first block reaches the bus as one event carrying the whole text: " + received);
+    }
+
+    /** Longer than a pipe holds, so writing it cannot end before the harness reads it or stops. */
+    private static final String LONG_TASK = "t".repeat(200_000);
+
+    /** As the Linux mount check refuses a run: it says why, and exits with its status before it reads the task. */
+    @ParameterizedTest
+    @ValueSource(strings = {"batch", "json", "rpc"})
+    void aHarnessThatStopsBeforeItReadsItsTaskFailsWithItsOwnReason(String mode) throws Exception {
+        assertEquals("FAILED: ACP harness exited 126: refused before it started",
+                outcomeOf(mode, "echo 'refused before it started' >&2\nexit 126\n"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"batch", "json", "rpc"})
+    void aHarnessThatEndsWellWithoutReadingItsTaskIsNotFailedForIt(String mode) throws Exception {
+        assertEquals("COMPLETED: nothing to do", outcomeOf(mode, "echo 'nothing to do'\nexit 0\n"));
+    }
+
+    /** Its reason alone fills a pipe, so it can exit only while that is being read. */
+    @ParameterizedTest
+    @ValueSource(strings = {"batch", "json", "rpc"})
+    void aLongReasonIsReadWhileTheTaskIsStillBeingWritten(String mode) throws Exception {
+        assertEquals("FAILED: ACP harness exited 126: " + "r".repeat(100_000),
+                outcomeOf(mode, "head -c 100000 /dev/zero | tr '\\0' 'r' >&2\nexit 126\n"));
+    }
+
+    @Test
+    void aHarnessThatClosesItsInputAndRunsOnFailsForTheWrite() throws Exception {
+        assertEquals("FAILED: ACP harness failed: Broken pipe", outcomeOf("batch", "exec 0<&-\nexec sleep 300\n"));
+    }
+
+    /** The status, then the error or the reply, of a run given {@link #LONG_TASK} whose harness is a script of {@code body}. */
+    private String outcomeOf(String mode, String body) throws Exception {
+        // Pi is the harness whose rpc mode keeps its input open.
+        ConfigService.set(SubagentSpawnTool.ACP_HARNESS_KEY, "rpc".equals(mode) ? "pi" : "generic");
+        if ("rpc".equals(mode)) {
+            Assumptions.assumeTrue(AcpCapabilityCatalog.stdioAcpLaunchCommand("pi") == null, "pi here speaks ACP itself");
+        }
+        ConfigService.set(SubagentSpawnTool.ACP_COMMAND_KEY, writeScript("#!/bin/sh\n" + body).toString());
+        ConfigService.set(SubagentSpawnTool.ACP_MODE_KEY, mode);
+        var parent = createAcpAgent("p-unread-task");
+        commitAndReopen();
+        var args = new JsonObject();
+        args.addProperty("task", LONG_TASK);
+        args.addProperty("runtime", "acp");
+        var run = JsonParser.parseString(invokeOnVirtualThread(parent.id, args.toString())).getAsJsonObject();
+        var status = run.get("status").getAsString();
+        return status + ": " + run.get("COMPLETED".equals(status) ? "reply" : "error").getAsString();
     }
 
     /** One pi JSONL text_delta line printing {@code text}. */
