@@ -748,6 +748,7 @@ class ShellExecSandboxTest extends TransactionalUnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
+                (deny file-clone (literal "/srv") (literal "/srv/jclaw"))
                 (deny file-read* file-write* file-link network-outbound (regex #"^/private/tmp/tmux-[0-9]+(/|$)") (regex #"^/private/tmp/screens(/|$)") (regex #"/\\.screen(/|$)"))
                 (deny file-read* file-write* file-link network-outbound (require-all (regex #"/jclaw-fence-[^/]+(/|$)") (require-any (require-not (subpath "/private/var/t/jclaw-fence-4242")) (regex #"/jclaw-fence-[^/]+/(.+/)?jclaw-fence-[^/]+(/|$)"))))
                 (deny lsopen)

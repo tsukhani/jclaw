@@ -280,6 +280,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/h/u/jc"))
                 """, profile);
         assertEquals(profile, HarnessSandbox.macosProfile(new File("/h/u/jc/workspace/a"), List.of(".claude"), "/h/u",
                 List.of(Path.of("/h/u/jc/data"), Path.of("/h/u/jc/certs")), false, null));
@@ -317,6 +318,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/srv") (literal "/srv/jc"))
                 """, profile);
     }
 
@@ -355,6 +357,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/h/u/jc"))
                 """, profile);
     }
 
@@ -400,6 +403,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/srv") (literal "/srv/jc"))
                 """, profile);
     }
 
@@ -429,6 +433,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/srv") (literal "/srv/jc"))
                 """, profile);
     }
 
@@ -462,6 +467,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/h/u/jc"))
                 """, profile);
     }
 
@@ -885,10 +891,13 @@ class HarnessSandboxTest extends UnitTest {
                     """.formatted(runFolders, pid) + trustRule, deniedArgv.get(2));
 
             var customProfile = custom.argv().get(2);
+            var cloneRule = HarnessSandbox.macosProfile(workspace, List.of(), home, HarnessSandbox.customAgentHiddenRoots(), false)
+                    .lines().filter(line -> line.startsWith("(deny file-clone ")).findFirst().orElseThrow();
             assertEquals(Map.of("TMPDIR", temp.toString()), custom.env());
             assertTrue(Files.isDirectory(temp), "the wrap makes the folder: " + temp);
             assertTrue(customProfile.endsWith("""
                     (deny file-read* (subpath "%s/.netrc"))
+                    %5$s
                     (deny network-outbound (remote unix-socket))
                     (allow network-outbound (remote unix-socket (subpath "%s")))
                     (allow network-outbound (remote unix-socket (subpath "%s")))
@@ -904,7 +913,7 @@ class HarnessSandboxTest extends UnitTest {
                     (deny lsopen)
                     (deny signal (require-not (target same-sandbox)))
                     (deny network-outbound file-write* file-link (regex #"/\\.java_pid[^/]*$"))
-                    """.formatted(home, workspace, temp.toRealPath(), workspace) + trustRule),
+                    """.formatted(home, workspace, temp.toRealPath(), workspace, cloneRule) + trustRule),
                     customProfile);
         } finally {
             Files.deleteIfExists(socket);
@@ -2342,6 +2351,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/h/u/jc") (literal "/h/u/jc/data"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 """, HarnessSandbox.scriptMacosProfile(Path.of("/private/var/folders/x/T/jclaw-script-1"),
@@ -2375,6 +2385,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/h/u/jc"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 """, HarnessSandbox.scriptMacosProfile(Path.of("/h/u/jc/data/scripts/run-1"), Path.of("/opt/node/24.22.1"),
@@ -2412,6 +2423,7 @@ class HarnessSandboxTest extends UnitTest {
                 (deny file-read* (subpath "/h/u/.config/gcloud"))
                 (deny file-read* (subpath "/h/u/.kube"))
                 (deny file-read* (subpath "/h/u/.netrc"))
+                (deny file-clone (literal "/h") (literal "/h/u") (literal "/h/u/.config") (literal "/srv") (literal "/srv/jc"))
                 (deny lsopen)
                 (deny signal (require-not (target same-sandbox)))
                 """, HarnessSandbox.scriptMacosProfile(Path.of("/srv/jc/data/scripts/run-1"),

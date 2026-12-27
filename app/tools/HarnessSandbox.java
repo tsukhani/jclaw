@@ -57,6 +57,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
@@ -2155,7 +2156,8 @@ public final class HarnessSandbox {
         for (var s : DENY_READ_HOME) {
             sb.append(rule("deny", "file-read*", absHome(home, s)));
         }
-        return sb.append(MAC_DENY_LAUNCH_SERVICES).append(MAC_DENY_SIGNALS_OUTSIDE).toString();
+        return sb.append(macFoldersAboveStayUncloned(withHomeSecrets(hidden, home))).append(MAC_DENY_LAUNCH_SERVICES)
+                .append(MAC_DENY_SIGNALS_OUTSIDE).toString();
     }
 
     /**
@@ -2214,6 +2216,7 @@ public final class HarnessSandbox {
             }
             sb.append(rule("allow", "file-read* file-write*", reopened.toString()));
         }
+        sb.append(macFoldersAboveStayUncloned(fence.hidden()));
         sb.append(macProgramLock(fence.programs()));
         sb.append(MAC_DENY_SAME_USER_SERVICES).append(macDenyOtherFenceFolders(tmuxFolder));
         if (!fence.launchServices()) sb.append(MAC_DENY_LAUNCH_SERVICES);
@@ -3655,7 +3658,7 @@ public final class HarnessSandbox {
         for (var s : DENY_READ_HOME) {
             sb.append(rule("deny", "file-read*", absHome(home, s)));
         }
-        return sb.toString();
+        return sb.append(macFoldersAboveStayUncloned(withHomeSecrets(hidden, home))).toString();
     }
 
     /**
@@ -3780,6 +3783,37 @@ public final class HarnessSandbox {
     /** A folder {@link #MAC_ATTACH_FOLDER_CHARS} admits, as a regex rule names it. */
     private static String regexOf(Path folder) {
         return folder.toString().replace(".", "\\.");
+    }
+
+    /**
+     * Refuses to clone a folder above one of {@code hidden}: a clone holds all its folder does, and Seatbelt judges it by
+     * that folder's path alone. {@code file-clone} is no part of {@code file*}, so no grant reopens it whatever the order
+     * (measured on macOS 27.3). It names these folders, not every folder, since {@code uv sync} and {@code bun install}
+     * clone whole folders out of their caches and fail where they may not (measured, uv 0.9.9 and bun 1.3.14).
+     */
+    private static String macFoldersAboveStayUncloned(List<Path> hidden) {
+        var above = foldersAbove(hidden);
+        // With no folder named, the rule would refuse every clone.
+        if (above.isEmpty()) return "";
+        var sb = new StringBuilder("(deny file-clone");
+        for (var folder : above) sb.append(" (literal \"").append(escapeSeatbelt(folder.toString())).append("\")");
+        return sb.append(")\n").toString();
+    }
+
+    /** Each folder above one of {@code paths}, once and in path order, but for the root, which no process clones or moves. */
+    private static SortedSet<Path> foldersAbove(List<Path> paths) {
+        var above = new TreeSet<Path>();
+        for (var path : paths) {
+            for (var p = path.getParent(); p != null && p.getParent() != null; p = p.getParent()) above.add(p);
+        }
+        return above;
+    }
+
+    /** {@code hidden} and the {@link #DENY_READ_HOME} secrets, as a profile that hides both names them. */
+    private static List<Path> withHomeSecrets(List<Path> hidden, String home) {
+        var secrets = DENY_READ_HOME.stream()
+                .map(s -> Objects.requireNonNull(SandboxHiddenRoots.lexical(absHome(home, s))));
+        return Stream.concat(hidden.stream(), secrets).toList();
     }
 
     private static void appendSelfAndAncestors(StringBuilder sb, Path path) {

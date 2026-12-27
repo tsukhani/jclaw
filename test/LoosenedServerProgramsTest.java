@@ -2796,6 +2796,7 @@ class LoosenedServerProgramsTest extends UnitTest {
                 (deny file-read* file-write* (subpath "/srv/jclaw/certs"))
                 (deny file-read* file-write* (subpath "/srv/jclaw/logs"))
                 (allow file-read* (subpath "/srv/jclaw/data/backups"))
+                (deny file-clone (literal "/srv") (literal "/srv/jclaw"))
                 (deny file-write* file-link (subpath "/home/op/.nvm/versions/node/v24"))
                 (deny file-write* file-link (subpath "/home/op/bin/server.js"))
                 (deny file-write* file-link (subpath "/home/op/.local/bin/npx"))

@@ -46,6 +46,19 @@ into which dyld loads no `DYLD_` library and to which it passes none on, and the
 them unconfined too (measured on macOS 27.2.1 with SIP on). `ShellExecSandboxTest.onLinuxALibraryTheModelPreloadsLoadsOnlyInsideACustomAgentsSandbox`
 and `onLinuxALibraryTheModelPreloadsLoadsOnlyInsideTheShellSandbox` drive the route, each with an unconfined control.
 
+**On macOS no confined process clones a folder above a hidden one (JF-1565).** JClaw hides a folder by its path, and
+`clonefile(2)` copies a folder with all it holds in one call. So each Seatbelt profile, whichever wrapper builds it, has one
+`(deny file-clone …)` that names every folder above one it hides, the home folder's secrets included where it hides them
+(`HarnessSandbox.macFoldersAboveStayUncloned`). Seatbelt compares a folder's real path, so a link to it, another letter
+case, its name under `/System/Volumes/Data` or `/.vol` and an open descriptor are refused alike, and a folder missing as the
+run starts is covered once it is made. The rule names those folders and not every folder: `uv sync` and `bun install` clone
+whole folders out of their caches, and both fail where that is refused (measured, uv 0.9.9 and bun 1.3.14). `cp -c`,
+`cp -Rc` and `ditto` go file by file, so they still work, and of a folder that holds a hidden one they copy the rest and
+report the hidden one. `file-clone` is no part of `file*`, so no grant reopens it whatever the order (measured on macOS
+27.3), and a volume's root needs no rule, since macOS clones none. A profile that names an operation macOS does not know
+does not load: the operation lists published for macOS 10.14, 10.15, 14 and 15 have `file-clone`, and JDK 25 needs macOS 11.
+`SandboxFolderCloneTest` runs each wrapper on macOS and pins the rule's text on any system.
+
 **An allowance that a link leads into a hidden folder is not opened (JF-1515).** An allowance is opened below a hidden
 folder only where its path as written lies there, as a harness's `~/.claude` does in a home folder kept inside one (a
 link in the home folder's own path does not count), or where its link leads into the run's own write root, which the run
