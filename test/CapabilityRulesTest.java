@@ -683,6 +683,7 @@ class CapabilityRulesTest extends UnitTest {
             Map.entry("tools.jev.JevPage", Set.of("callWithCallLimitForTest")),
             Map.entry("mcp.McpElicitations", Set.of("callWithWaitForTest")),
             Map.entry("services.RestartService", Set.of("callWithTurnWaitForTest", "callWithStopProbeForTest")),
+            Map.entry("channels.BotConnector", Set.of("holdRetriesForTest")),
             Map.entry("channels.TelegramChannel", Set.of("callWithBackgroundCopyWaitForTest")),
             Map.entry("channels.WhatsAppCobaltSession", Set.of("callWithConnectionForTest", "builderForTest")),
             Map.entry("channels.SlackChannel",

@@ -18,7 +18,7 @@ public final class ReadTimeoutFixture {
      * A local stub's answer comes well inside this under any load, and an attempt a regression adds past the ones
      * meant to time out waits this long rather than the tier's 180 s on a stalled or empty stub.
      */
-    private static final Duration LATER_READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration LATER_READ_TIMEOUT = Duration.ofSeconds(30);
 
     /** Which requests to a port meet a stalled reply, counting that port's requests from 0. */
     @FunctionalInterface

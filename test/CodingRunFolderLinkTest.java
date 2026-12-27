@@ -17,6 +17,7 @@ import services.AgentService;
 import services.ConfigService;
 import services.ConversationService;
 import services.EventLogger;
+import services.SubagentRegistry;
 import services.Tx;
 import services.WorkspaceFiles;
 import tools.HarnessSandbox;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -603,8 +605,16 @@ class CodingRunFolderLinkTest extends TransactionalUnitTest {
         JPA.em().getTransaction().commit();
         JPA.em().getTransaction().begin();
         var id = parent.id;
-        var result = CompletableFuture.supplyAsync(() -> new SubagentSpawnTool().execute(request, Tx.run(() -> (Agent) Agent.findById(id))),
-                work -> Thread.ofVirtual().start(work)).get(30, TimeUnit.SECONDS);
-        return JsonParser.parseString(result).getAsJsonObject();
+        var run = CompletableFuture.supplyAsync(() -> new SubagentSpawnTool().execute(request, Tx.run(() -> (Agent) Agent.findById(id))),
+                work -> Thread.ofVirtual().start(work));
+        try {
+            return JsonParser.parseString(run.get(30, TimeUnit.SECONDS)).getAsJsonObject();
+        } catch (TimeoutException e) {
+            // Left going, it would write in the folders the teardown deletes. The kill commits on a thread of its own.
+            CompletableFuture.runAsync(() -> SubagentRegistry.activeRunIds()
+                    .forEach(runId -> SubagentRegistry.kill(runId, "the test stopped waiting for it"))).get(30, TimeUnit.SECONDS);
+            run.get(30, TimeUnit.SECONDS);
+            throw e;
+        }
     }
 }

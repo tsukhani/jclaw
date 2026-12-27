@@ -657,7 +657,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         var result = JsonParser.parseString(spawn(chat, NO_FILE_TOOLS, GsonHolder.GSON.toJson(
                 Map.of("task", TASK, "async", true, "attachments", List.of(upload.uuid))))).getAsJsonObject();
         assertEquals("RUNNING", result.get("status").getAsString());
-        awaitEveryRunEnded();
+        awaitAnnounce();
 
         assertEquals(List.of(dataUrl("image/png", picture)), picturesSent(requests.getFirst()));
         assertEquals(List.of(), staged());
@@ -762,6 +762,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
         } finally {
             unsubscribe.run();
         }
+        if (async) awaitAnnounce();
 
         AwaitFixture.await().untilAsserted(this::assertNothingStarted);
     }
@@ -805,6 +806,7 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
             unsubscribe.run();
         }
         awaitEveryRunEnded();
+        if (async) awaitAnnounce();
 
         assertEquals(1, lost.size(), "test precondition: one staged copy is gone before the child saves its message");
         SubagentRun run = Tx.run(() -> SubagentRun.<SubagentRun>findAll().getFirst());
@@ -981,6 +983,15 @@ class SubagentSpawnAttachmentsTest extends UnitTest {
     private static void awaitEveryRunEnded() {
         AwaitFixture.await().untilAsserted(() -> assertEquals(0L,
                 (long) Tx.run(() -> SubagentRun.count("status = ?1", SubagentRun.Status.RUNNING))));
+    }
+
+    /**
+     * Until the background child's announce is in the chat, the last row its end writes there: its run has left RUNNING
+     * by then, and deleting the parent while that write is open waits for it, and fails past H2's lock timeout.
+     */
+    private void awaitAnnounce() {
+        AwaitFixture.await().untilAsserted(() -> assertEquals(1L, (long) Tx.run(() -> Message.count(
+                "conversation.id = ?1 and messageKind = ?2", chat.id, SubagentSpawnTool.MESSAGE_KIND_ANNOUNCE))));
     }
 
     // --- the models around the child ---

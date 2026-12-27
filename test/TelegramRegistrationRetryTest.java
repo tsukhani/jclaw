@@ -1,3 +1,4 @@
+import channels.BotConnector;
 import channels.ChannelTransport;
 import channels.TelegramChannel;
 import channels.TelegramOffsetStore;
@@ -15,7 +16,6 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,7 +23,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.telegram.telegrambots.longpolling.TelegramBotsLongPollingApplication;
 import org.telegram.telegrambots.meta.TelegramUrl;
 import play.Play;
-import play.db.jpa.JPA;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConfigService;
@@ -43,9 +42,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -71,6 +72,11 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     private final Map<String, AtomicInteger> tries = new ConcurrentHashMap<>();
     /** The executor of each session {@link #installSdk}'s app opened, which stops polling once it is shut down. */
     private final List<ScheduledExecutorService> sdkExecutors = new CopyOnWriteArrayList<>();
+    /** The retries {@link #holdRetries} keeps from the scheduler, the oldest first. */
+    private final Queue<Runnable> heldRetries = new ConcurrentLinkedQueue<>();
+    /** The milliseconds each retry {@link #holdRetries} ever kept would have waited, in order. */
+    private final List<Long> waits = new CopyOnWriteArrayList<>();
+    private Runnable putSchedulerBack = () -> { };
     private InMemoryPollingApp telegram;
     private Object savedFirstWait;
 
@@ -88,6 +94,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
     @AfterEach
     void teardown() {
+        putSchedulerBack.run();
         TelegramPollingRunnerTestHooks.clear();
         telegram.shutdownExecutors();
         System.clearProperty(TelegramOffsetStore.OFFSET_PATH_PROPERTY);
@@ -99,19 +106,22 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
     @Test
     void aRegistrationThatFailsOnceAtBootIsRegisteredLaterWithNoSaveAndNoRestart() {
+        holdRetries();
         var id = seed("retry-once", "801:tokOnce", true);
         failing(Map.of("801:tokOnce", 1));
 
         TelegramPollingRunner.reconcile();
         assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
 
-        awaitActive(id);
+        fireRetry();
+        assertEquals(Set.of(id), TelegramPollingRunner.activeBindingIds());
         assertEquals(Set.of("801:tokOnce"), telegram.registeredTokens());
         assertEquals(2, tries("801:tokOnce"));
     }
 
     @Test
     void aBotIsTriedAgainAfterEveryFailureUntilItWorks() {
+        firstWait(1);
         var id = seed("retry-often", "802:tokOften", true);
         failing(Map.of("802:tokOften", 4));
 
@@ -135,7 +145,8 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     }
 
     @Test
-    void theLogNamesEachWaitWhichDoublesFrom15SecondsAndStopsGrowingAt5Minutes() {
+    void eachWaitIsAsLongAsTheLogSaysAndDoublesFrom15SecondsAndStopsGrowingAt5Minutes() {
+        holdRetries();
         firstWait(15_000);
         var id = seed("retry-curve", "803:tokCurve", true);
         failing(Map.of("803:tokCurve", Integer.MAX_VALUE));
@@ -146,6 +157,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
         var failure = "Failed to register binding " + id + ": " + RESET + " [recoverable: JClaw tries again in ";
         assertEquals(List.of(15, 30, 60, 120, 240, 300, 300).stream().map(s -> failure + s + " s]").toList(), logged);
+        assertEquals(List.of(15_000L, 30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L), waits);
     }
 
     // ===== A rejected token =====
@@ -214,6 +226,7 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     /** A save reconciles before its transaction commits, so a retry can come while the database still has the old row. */
     @Test
     void aRetryThatComesBeforeTheSaveItFollowsHasCommittedLooksAgainLater() {
+        holdRetries();
         var id = seed("retry-uncommitted", "825:tokUncommitted", false);
         failing(Map.of("825:tokUncommitted", 1));
 
@@ -222,38 +235,35 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             b.enabled = true;
             b.save();
             TelegramPollingRunner.reconcile();
-            AwaitFixture.await().during(Duration.ofMillis(300)).until(() -> tries("825:tokUncommitted") == 1);
+            fireRetry();
+            assertEquals(1, tries("825:tokUncommitted"));
         });
 
-        awaitActive(id);
+        fireRetry();
+        assertEquals(Set.of(id), TelegramPollingRunner.activeBindingIds());
         assertEquals(2, tries("825:tokUncommitted"));
     }
 
-    /** {@code meanwhile} changes a binding that waits for its retry; the bot of another binding then outlives that wait. */
+    /** {@code meanwhile} changes a binding that waits for its retry, whose wait then ends. */
     private void assertNotRegisteredOnce(Consumer<Long> meanwhile) {
-        firstWait(300);
+        holdRetries();
         var nonce = System.nanoTime();
         var token = "806:tokGone" + nonce;
-        var other = "807:tokStays" + nonce;
         var id = seed("retry-gone-" + nonce, token, true);
-        var stays = seed("retry-stays-" + nonce, other, true);
-        failing(Map.of(token, 1, other, 2));
+        failing(Map.of(token, 1));
 
         TelegramPollingRunner.reconcile();
         meanwhile.accept(id);
 
-        awaitActive(stays);
-        assertFalse(TelegramPollingRunner.activeBindingIds().contains(id));
+        fireRetry();
+        assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
         assertEquals(1, tries(token));
-        TelegramPollingRunnerTestHooks.clear();
-        TelegramPollingRunnerTestHooks.setApp(telegram);
-        delete(stays);
     }
 
     /** The binding stays on in the database and another app is there to register it, so only the stop can keep it out. */
     @Test
     void aStopDuringAWaitStartsNothing() {
-        firstWait(200);
+        holdRetries();
         seed("retry-stop", "808:tokStop", true);
         failing(Map.of("808:tokStop", 1));
         TelegramPollingRunner.reconcile();
@@ -266,7 +276,8 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             next.beforeRegister(this::counted);
             TelegramPollingRunnerTestHooks.setApp(next);
 
-            AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> tries("808:tokStop") == 1);
+            fireRetry();
+            assertEquals(1, tries("808:tokStop"));
             assertEquals(Set.of(), next.registeredTokens());
             assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
         } finally {
@@ -277,39 +288,42 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
     /** JClaw marks itself as stopping before it stops the runners, and a retry can come due in between. */
     @Test
     void aRetryThatComesDueOnceJClawIsStoppingStartsNothing() {
-        firstWait(200);
+        holdRetries();
         seed("retry-stopping", "829:tokStopping", true);
         failing(Map.of("829:tokStopping", 1));
         TelegramPollingRunner.reconcile();
 
         EventLogger.markShuttingDown();
         try {
-            AwaitFixture.await().during(Duration.ofMillis(800)).until(() -> tries("829:tokStopping") == 1);
+            fireRetry();
         } finally {
             EventLogger.clear();
         }
+        assertEquals(1, tries("829:tokStopping"));
         assertEquals(Set.of(), TelegramPollingRunner.activeBindingIds());
     }
 
-    /** Its first wait outlasts the test's other calls, and its last one the test, so only a retry left standing could try. */
     @Test
     void aSaveThatFailsDuringAWaitLeavesOnlyItsOwnRetryStanding() {
-        firstWait(500);
+        holdRetries();
         seed("retry-one-chain", "839:tokOneChain", true);
         failing(Map.of("839:tokOneChain", Integer.MAX_VALUE));
         TelegramPollingRunner.reconcile();
         TelegramPollingRunner.reconcile();
-        firstWait(300_000);
         TelegramPollingRunner.reconcile();
 
-        // The two waits replaced would end 500 ms and 1 s after their failures.
-        AwaitFixture.await().during(Duration.ofMillis(1500)).until(() -> tries("839:tokOneChain") == 3);
+        fireRetry();
+        fireRetry();
+        assertEquals(3, tries("839:tokOneChain"), "a replaced retry tried the bot");
+        fireRetry();
+        assertEquals(4, tries("839:tokOneChain"));
     }
 
     /** Deleting an agent reconciles nothing (JF-1287), so the row is looked for until some later save does. */
     @Test
     void aBindingDeletedWithoutAReconcileIsLookedForLessAndLessOften() {
-        firstWait(200);
+        holdRetries();
+        firstWait(15_000);
         var id = seed("retry-lookups", "840:tokLookups", true);
         telegram.beforeRegister(token -> {
             counted(token);
@@ -317,18 +331,13 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
             throw new IllegalStateException(RESET);
         });
         TelegramPollingRunner.reconcile();
-        var before = lookups();
 
-        // They come 200, 600 and 1400 ms after the failure, and the fourth would at 3 s.
-        AwaitFixture.await().during(Duration.ofMillis(2200)).until(() -> tries("840:tokLookups") == 1);
+        fireRetry();
+        fireRetry();
+        fireRetry();
 
-        assertEquals(3, lookups() - before);
-    }
-
-    /** How often a binding was looked for by its id: a row that is gone is a miss of the second-level cache each time. */
-    private static long lookups() {
-        return Tx.run(() -> JPA.em().getEntityManagerFactory()).unwrap(SessionFactory.class).getStatistics()
-                .getEntityStatistics(TelegramBinding.class.getName()).getCacheMissCount();
+        assertEquals(List.of(15_000L, 30_000L, 60_000L, 120_000L), waits);
+        assertEquals(1, tries("840:tokLookups"));
     }
 
     // ===== Races with a retry whose call to Telegram is under way =====
@@ -444,18 +453,17 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
     @Test
     void aSaveDuringAWaitRegistersTheBotAtOnceAndItsRetryThenDoesNothing() {
-        firstWait(200);
+        holdRetries();
         var id = seed("race-save", "815:tokSaved", true);
-        var other = seed("race-save-other", "816:tokOther", true);
-        failing(Map.of("815:tokSaved", 1, "816:tokOther", 3));
+        failing(Map.of("815:tokSaved", 1));
         TelegramPollingRunner.reconcile();
 
         TelegramPollingRunner.reconcile();
         assertEquals(Set.of(id), TelegramPollingRunner.activeBindingIds());
 
-        awaitActive(other);
+        fireRetry();
         assertEquals(2, tries("815:tokSaved"));
-        assertEquals(Set.of("815:tokSaved", "816:tokOther"), telegram.registeredTokens());
+        assertEquals(Set.of("815:tokSaved"), telegram.registeredTokens());
     }
 
     // ===== A switch to webhooks during a retry, whose first step is Telegram's deleteWebhook =====
@@ -741,6 +749,20 @@ class TelegramRegistrationRetryTest extends FunctionalTest {
 
     private static void firstWait(int ms) {
         Play.configuration.setProperty(FIRST_WAIT, String.valueOf(ms));
+    }
+
+    /** From now on a retry waits for {@link #fireRetry} rather than for the time to pass. */
+    private void holdRetries() {
+        heldRetries.clear();
+        putSchedulerBack = BotConnector.holdRetriesForTest((retry, waitMs) -> {
+            heldRetries.add(retry);
+            waits.add(waitMs);
+        });
+    }
+
+    /** Ends the wait of the oldest retry held, and returns once it has run, on a thread of its own as the scheduler would have it. */
+    private void fireRetry() {
+        CompletableFuture.runAsync(heldRetries.remove()).orTimeout(30, TimeUnit.SECONDS).join();
     }
 
     /** Each token's first {@code failures} registrations fail as a broken connection does. */

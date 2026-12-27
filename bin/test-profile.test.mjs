@@ -4,7 +4,7 @@
 
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -181,13 +181,32 @@ const stubEnv = (dir, { busy }) => {
   return { ...process.env, PATH: `${bin}:${process.env.PATH}`, ASYNC_PROFILER_LIB: join(dir, "libasyncProfiler.dylib") };
 };
 
-const worktrees = () => spawnSync("git", ["worktree", "list"], { cwd: ROOT, encoding: "utf8" }).stdout;
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+    { cwd, encoding: "utf8" });
+  strictEqual(r.status, 0, r.stderr);
+  return r.stdout.trim();
+};
+
+/** A repository of the test's own: other sessions change this clone's worktrees while a test runs. */
+const repository = (dir) => {
+  const main = join(dir, "repo");
+  mkdirSync(join(main, "test"), { recursive: true });
+  writeFileSync(join(main, "test", "FooTest.java"), "class FooTest {}\n");
+  writeFileSync(join(main, "gradlew"), "#!/bin/sh\ngit rev-parse HEAD > \"$PROFILED\"\n");
+  chmodSync(join(main, "gradlew"), 0o755);
+  git(main, "init", "-q");
+  git(main, "add", ".");
+  git(main, "commit", "-q", "-m", "main");
+  return main;
+};
 
 test("it refuses while another test run uses the CPU, and makes no worktree", () => tmp((dir) => {
-  const before = worktrees();
-  deepStrictEqual(run(["--classes", "SecretRedactorTest"], stubEnv(dir, { busy: true }), ROOT),
+  const main = repository(dir);
+  deepStrictEqual(run(["--classes", "FooTest"], stubEnv(dir, { busy: true }), main),
     { code: 2, lines: ["Another test run is using the CPU, so a profile now would measure it too:", "  a test JVM (pid 4242)"] });
-  strictEqual(worktrees(), before);
+  // The folder a worktree goes in outlives it, so this also sees one made and removed again.
+  strictEqual(existsSync(join(main, ".claude")), false);
 }));
 
 test("it refuses without the profiler, an unknown class or bad arguments, before making anything", () => tmp((dir) => {
@@ -203,20 +222,7 @@ test("it refuses without the profiler, an unknown class or bad arguments, before
 }));
 
 test("called from a worktree, it profiles the commit checked out there and not the main checkout's", () => tmp((dir) => {
-  const git = (cwd, ...args) => {
-    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
-      { cwd, encoding: "utf8" });
-    strictEqual(r.status, 0, r.stderr);
-    return r.stdout.trim();
-  };
-  const main = join(dir, "repo");
-  mkdirSync(join(main, "test"), { recursive: true });
-  writeFileSync(join(main, "test", "FooTest.java"), "class FooTest {}\n");
-  writeFileSync(join(main, "gradlew"), "#!/bin/sh\ngit rev-parse HEAD > \"$PROFILED\"\n");
-  chmodSync(join(main, "gradlew"), 0o755);
-  git(main, "init", "-q");
-  git(main, "add", ".");
-  git(main, "commit", "-q", "-m", "main");
+  const main = repository(dir);
   const ticket = join(dir, "ticket");
   git(main, "worktree", "add", "-q", "-b", "ticket", ticket);
   git(ticket, "commit", "-q", "--allow-empty", "-m", "the ticket's change");
@@ -225,4 +231,5 @@ test("called from a worktree, it profiles the commit checked out there and not t
   run(["--classes", "FooTest", "--out", join(dir, "out")], { ...stubEnv(dir, { busy: false }), PROFILED: profiled }, ticket);
 
   strictEqual(readFileSync(profiled, "utf8").trim(), git(ticket, "rev-parse", "HEAD"));
+  deepStrictEqual(readdirSync(join(main, ".claude", "worktrees")), []);
 }));

@@ -15,7 +15,9 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.ObjLongConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -30,7 +32,7 @@ import java.util.function.Supplier;
  *
  * @param <C> an open connection
  */
-final class BotConnector<C> {
+public final class BotConnector<C> {
 
     /** How long the first retry waits; each later one waits twice as long, up to {@link #LONGEST_WAIT_MS}. */
     static final String FIRST_WAIT_PROPERTY = "channels.reconnect.firstWaitMs";
@@ -91,6 +93,9 @@ final class BotConnector<C> {
     }
 
     private static final String LOG_CATEGORY = "channel";
+
+    /** What {@link #holdRetriesForTest} was given; null outside a test. */
+    private static final AtomicReference<@Nullable ObjLongConsumer<Runnable>> RETRIES_FOR_TEST = new AtomicReference<>();
 
     private final String channelName;
     private final String logSource;
@@ -253,10 +258,25 @@ final class BotConnector<C> {
         return Math.min(first << Math.min(retry - 1, 20), LONGEST_WAIT_MS);
     }
 
+    /**
+     * Test-only: gives {@code held} each retry of any bot and the milliseconds it would wait, in place of the scheduler, so
+     * a test reads the waits and runs a retry when it chooses (JF-1613). Process-wide, since a retry that fails asks for
+     * the next one on a thread of its own. Returns the handle that puts the scheduler back.
+     */
+    public static Runnable holdRetriesForTest(ObjLongConsumer<Runnable> held) {
+        RETRIES_FOR_TEST.set(held);
+        return () -> RETRIES_FOR_TEST.set(null);
+    }
+
     private void retryLater(Outage outage) {
+        var waitMs = waitMs(outage.failures + outage.notSaved);
+        var held = RETRIES_FOR_TEST.get();
+        if (held != null) {
+            held.accept(() -> retry(outage), waitMs);
+            return;
+        }
         // The scheduler's one thread serves every retry in JClaw, so the network call runs on a thread of its own.
-        RetryScheduler.schedule(() -> VirtualThreads.startUnbound("bot-reconnect", () -> retry(outage)),
-                waitMs(outage.failures + outage.notSaved));
+        RetryScheduler.schedule(() -> VirtualThreads.startUnbound("bot-reconnect", () -> retry(outage)), waitMs);
     }
 
     private void retry(Outage outage) {
