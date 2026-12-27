@@ -543,6 +543,9 @@ public final class WhatsAppCobaltSession {
             }
             case RECONNECTING, DISCONNECTED -> EventLogger.info(LOG_CATEGORY, null, LOG_SOURCE,
                     "WhatsApp-Web binding %s %s".formatted(bindingId, reason));
+            // Cobalt's enum, so a bump can add a reason, which a statement without default would ignore in silence.
+            default -> EventLogger.warn(LOG_CATEGORY, null, LOG_SOURCE,
+                    "WhatsApp-Web binding %s disconnected for a reason JClaw does not handle: %s".formatted(bindingId, reason));
         }
     }
 
