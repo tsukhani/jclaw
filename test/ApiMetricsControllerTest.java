@@ -3,6 +3,7 @@ import com.google.gson.JsonParser;
 import controllers.ApiMetricsController;
 import models.Agent;
 import models.LatencyMetric;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -14,6 +15,7 @@ import play.mvc.Http.Request;
 import play.test.Fixtures;
 import play.test.FunctionalTest;
 import services.ConversationService;
+import services.LatencyMetricRecorder;
 import services.LatencyRowsCache;
 import services.Tx;
 import utils.LatencyStats;
@@ -37,6 +39,11 @@ class ApiMetricsControllerTest extends FunctionalTest {
         AuthFixture.seedAdminPassword("changeme");
         LatencyStats.reset();
         LatencyRowsCache.clear();
+    }
+
+    @AfterEach
+    void forgetTheRunsExcludedAgents() {
+        LatencyMetricRecorder.clear();
     }
 
     private void login() {

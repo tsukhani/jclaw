@@ -133,6 +133,29 @@ class LatencyMetricsTest extends UnitTest {
     }
 
     @Test
+    void anExcludedAgentsSamplesAreNotSavedAndTheOthersAre() {
+        var ch = "lm-test-excluded";
+        LatencyMetricRecorder.excludeAgents(List.of("7"));
+        LatencyMetricRecorder.enqueue("7", ch, "total", 1);
+        LatencyMetricRecorder.enqueue("8", ch, "total", 2);
+        LatencyMetricRecorder.enqueue(null, ch, "total", 3);
+        LatencyMetricRecorder.flush();
+
+        assertEquals(List.of(2L, 3L), latenciesLeft(ch));
+    }
+
+    @Test
+    void clearForgetsTheAgentsALoadTestExcluded() {
+        var ch = "lm-test-cleared";
+        LatencyMetricRecorder.excludeAgents(List.of("7"));
+        LatencyMetricRecorder.clear();
+        LatencyMetricRecorder.enqueue("7", ch, "total", 1);
+        LatencyMetricRecorder.flush();
+
+        assertEquals(List.of(1L), latenciesLeft(ch));
+    }
+
+    @Test
     void aggregateRecomputesPercentilesPerSegment() {
         var totals = LongStream.rangeClosed(1, 100).boxed().toList();
         var bySegment = Map.of("total", totals, "ttft", List.of(50L));

@@ -1,6 +1,7 @@
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import play.test.UnitTest;
+import services.LatencyMetricRecorder;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
 import utils.HttpFactories;
@@ -29,6 +30,7 @@ class LoadTestRunnerTurnCountingTest extends UnitTest {
     void tearDown() {
         LoadTestHarness.stop();
         LoadTestRunner.cleanupConversations();
+        LatencyMetricRecorder.clear();
         if (routes != null) routes.closeAll();
     }
 

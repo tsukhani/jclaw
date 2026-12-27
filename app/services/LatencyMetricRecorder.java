@@ -90,8 +90,9 @@ public final class LatencyMetricRecorder {
         }
     }
 
-    /** Discard queued samples without persisting. Test isolation only. */
+    /** Discard queued samples without persisting, and forget the excluded agents. Test isolation only. */
     public static void clear() {
         pending.clear();
+        excludedAgentIds = Set.of();
     }
 }

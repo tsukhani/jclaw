@@ -15,6 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import play.test.UnitTest;
 import services.ConfigService;
+import services.LatencyMetricRecorder;
 import services.LoadTestFailures;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
@@ -67,6 +68,7 @@ class LoadtestUnreachableProviderTest extends UnitTest {
         OperatorAlerts.onBreakerForgotten(breaker);
         LoadTestHarness.stop();
         LoadTestRunner.cleanupConversations();
+        LatencyMetricRecorder.clear();
         if (routes != null) routes.closeAll();
     }
 

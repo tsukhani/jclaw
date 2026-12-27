@@ -11,6 +11,7 @@ import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
 import services.ConfigService;
+import services.LatencyMetricRecorder;
 import services.LoadTestRunner;
 import services.OperatorAlerts;
 import services.Tx;
@@ -87,6 +88,7 @@ class LoadtestFailingProviderTest extends FunctionalTest {
         // The trip may have announced an outage, which would outlive the provider.
         OperatorAlerts.onBreakerForgotten(breaker);
         LoadTestRunner.cleanupConversations();
+        LatencyMetricRecorder.clear();
         AuthFixture.clearAdminPassword();
     }
 

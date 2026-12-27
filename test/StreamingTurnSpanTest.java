@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import play.Play;
 import play.mvc.Http;
 import play.test.FunctionalTest;
+import services.LatencyMetricRecorder;
 import services.LoadTestHarness;
 import services.telemetry.GenAiAttributes;
 import services.telemetry.OtelRuntime;
@@ -45,6 +46,7 @@ class StreamingTurnSpanTest extends FunctionalTest {
         AuthFixture.clearAdminPassword();
         TelemetryDefaults.reset();
         LoadTestHarness.stop();
+        LatencyMetricRecorder.clear();
     }
 
     private Http.Request authedLoadtestRequest() {

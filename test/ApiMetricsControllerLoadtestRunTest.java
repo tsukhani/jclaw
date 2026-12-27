@@ -17,6 +17,7 @@ import play.test.FunctionalTest;
 import services.ConfigService;
 import services.ConversationService;
 import services.ConversationTurnStream;
+import services.LatencyMetricRecorder;
 import services.LoadTestHarness;
 import services.LoadTestRunner;
 import services.Tx;
@@ -65,6 +66,7 @@ class ApiMetricsControllerLoadtestRunTest extends FunctionalTest {
         LoadTestHarness.stop();
         LoadTestRunner.cleanupConversations();
         LoadTestRunner.forgetMockBreaker();
+        LatencyMetricRecorder.clear();
     }
 
     /** Loopback origin + X-Loadtest-Auth carrying application.secret — the
