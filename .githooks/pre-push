@@ -36,7 +36,7 @@ fi
 # this check, deleting a stale branch ran the whole suite against whatever
 # unrelated HEAD the clone happened to be on. A tag on a commit the remote
 # already has pushes no commits either: /deploy tags a release only after
-# Jenkins built it, by which time HEAD may be a later, untested commit.
+# both pushes of its commit, by which time HEAD may be a later, untested commit.
 zero_sha=0000000000000000000000000000000000000000
 on_remote() {
     [[ -n "$remote" && -n "$(git for-each-ref --contains "$1^{commit}" "refs/remotes/$remote" 2>/dev/null || true)" ]]
