@@ -74,7 +74,7 @@ With `$ARGUMENTS` = `caps`, stop here. Otherwise continue to Phase 1; a stale ca
 **Phase 2 — Pre-flight**
 
 5. Confirm the primary tree is on `main` with a **clean working tree** (`/usr/bin/git status -sb`). If dirty, stop and tell the user — don't merge onto uncommitted work.
-6. **A live instance does not need stopping — do not ask to.** Gradle's test task, which runs the suite, binds a free port in each of its JVMs, never `:9000`, and writes nothing to `logs/system.out` (measured 2026-12-02). `play autotest`, which it replaced, truncated `logs/system.out` under a live instance, and the build now refuses it (JF-556). If you need to stop the instance for some *other* reason, confirm with the user first — never stop it autonomously (AGENTS.md).
+6. **A live instance does not need stopping — do not ask to.** Gradle's test task, which runs the suite, binds a free port in each of its JVMs, never `:9000`, and writes nothing to `logs/system.out` (measured 2026-12-02). `play autotest`, which it replaced, truncated `logs/system.out` under a live instance, and the build now refuses it (JF-556). Beside a production-mode instance its test JVMs share no file with it (an in-memory database, a port the system picks, per-JVM `tmp/test-*`, `workspace-test/` and Lucene folders, `logs/application-test-<n>.log`, compile output only in `build/classes`), only CPU and memory (read from the config and the fork's `PlayTestSession`, 2026-12-22), so this command may validate the bumps it has just merged onto `main` in the main checkout, where every other backend run uses a worktree. If you need to stop the instance for some *other* reason, confirm with the user first — never stop it autonomously (AGENTS.md).
 
 **Phase 3 — Merge & validate (backend first, then frontend)**
 

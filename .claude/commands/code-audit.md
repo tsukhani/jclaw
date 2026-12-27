@@ -21,6 +21,8 @@ Answer one question: **where is `app/`'s Java structurally weak or needlessly ex
 | Measured heap and latency under load | `/loadtest-audit` |
 | Estimating the filed stories and placing them in sprints | `/backlog-grooming` |
 
+Grepping `app/` for `Mirrors|Same as|kept in sync|must match` is a weak proxy for duplication: its hits are deliberate cross-references — per-channel wire shapes, validation strings, doc pointers — so read for the twin rather than grep for it.
+
 Every agent prompt carries the audit split as the workflow's `OUT_OF_SCOPE` text, and `resilience-audit.js` carries the mirror image: when the boundary moves, edit both.
 
 ## Jira first, so known work is not paid for twice
