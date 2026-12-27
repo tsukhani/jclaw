@@ -53,6 +53,39 @@ val javaIdiomSweepChecks = listOf(
     "Varifier",
 )
 
+// JF-1432: the checks spike JF-1331 chose from Error Prone Support, errors in both compiles. IdentityConversion also
+// reports a String.valueOf that turns a null text into "null", and its own fix lets the null through: Objects.toString
+// says the same and passes.
+val errorProneSupportChecks = listOf(
+    "IdentityConversion",
+    "CollectorMutability",
+    "OptionalOrElseGet",
+    "IsInstanceLambdaUsage",
+    "ClassCastLambdaUsage",
+    "PrimitiveComparison",
+    "RedundantStringConversion",
+    "ExplicitArgumentEnumeration",
+    "DirectReturn",
+)
+
+// Error Prone Support's other suggestion-level checks that apply here. disableAllWarnings leaves that level on, and
+// they printed over 5,000 notes a full compile, which no JClaw rule asks for.
+val errorProneSupportOff = listOf(
+    "CanonicalAnnotationSyntax",
+    "EmptyMethod",
+    "JUnitClassModifiers",
+    "JUnitMethodDeclaration",
+    "JUnitNullaryParameterizedTestDeclaration",
+    "JUnitValueSource",
+    "LexicographicalAnnotationAttributeListing",
+    "LexicographicalAnnotationListing",
+    "LexicographicalPermitsListing",
+    "NonStaticImport",
+    "RedundantStringEscape",
+    "StaticImport",
+    "StringJoining",
+)
+
 // JCLAW-1149: nullness enforcement. Play's own javac compile inside the fork loads no javac
 // plugin (-proc:none, an empty processor path), so the checker rides the Gradle compileJava —
 // which Sonar, pre-push, Gradle's test task and, via the play CLI's task graph,
@@ -72,6 +105,8 @@ tasks.withType<JavaCompile>().configureEach {
         check("MustBeClosed", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
         javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
+        errorProneSupportChecks.forEach { check(it, CheckSeverity.ERROR) }
+        errorProneSupportOff.forEach { check(it, CheckSeverity.OFF) }
         // Packages whose unannotated types default to non-null. `models` is deliberately
         // absent: JPA populates entity fields reflectively after construction, so every
         // non-null column would report as uninitialised. `com` (the vendored Aspose shim) is
@@ -95,6 +130,8 @@ tasks.named<JavaCompile>("compileTestJava") {
         check("MustBeClosed", CheckSeverity.ERROR)
         javaIdiomChecks.forEach { check(it, CheckSeverity.ERROR) }
         javaIdiomSweepChecks.forEach { check(it, CheckSeverity.ERROR) }
+        errorProneSupportChecks.forEach { check(it, CheckSeverity.ERROR) }
+        errorProneSupportOff.forEach { check(it, CheckSeverity.OFF) }
     }
 }
 
@@ -484,6 +521,9 @@ dependencies {
     // Both are compile-only tool dependencies — nothing here reaches the dist.
     errorprone("com.google.errorprone:error_prone_core:2.53.0")
     errorprone("com.uber.nullaway:nullaway:0.14.4")
+    // JF-1432: only the checks. Its refaster-runner would run 1,181 Refaster rules in every compile, 101 s for
+    // compileJava (JF-1331), so /quality modernize adds that to a sweep alone.
+    errorprone("tech.picnic.error-prone-support:error-prone-contrib:0.31.0")
 
     // JCLAW-1156: @MustBeClosed itself. Unlike the two above this one is referenced by
     // app/ and test/ sources, so it has to be a real compile dependency rather than a

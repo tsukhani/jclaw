@@ -189,6 +189,13 @@
       matchUpdateTypes: ["minor", "patch"],
       matchPackageNames: ["vitest", "@vitest/**", "@vue/test-utils", "happy-dom"],
     },
+    // Error Prone Support is built against one Error Prone release (0.31.0 against 2.53.0, 0.32.0 against 2.54.0), and
+    // its checks run inside that compiler plugin, so the two move in one branch, which /renovate compiles.
+    {
+      groupName: "error-prone",
+      matchManagers: ["gradle"],
+      matchPackageNames: ["com.google.errorprone:*", "tech.picnic.error-prone-support:*"],
+    },
 
     // Minor and patch bumps get a branch first and a PR only once it has sat for
     // prNotPendingHours (25), since Jenkins builds no renovate/* branch and its

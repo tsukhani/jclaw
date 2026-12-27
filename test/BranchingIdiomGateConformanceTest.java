@@ -38,6 +38,11 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
             "UnnecessaryStringBuilder", "LoopOverCharArray", "UseEnumSwitch", "RefactorSwitch", "UnusedVariable",
             "UnnecessaryTypeArgument", "JdkObsolete", "Varifier");
 
+    private static final List<String> SUPPORT_CHECKS = List.of(
+            "IdentityConversion", "CollectorMutability", "OptionalOrElseGet", "IsInstanceLambdaUsage",
+            "ClassCastLambdaUsage", "PrimitiveComparison", "RedundantStringConversion", "ExplicitArgumentEnumeration",
+            "DirectReturn");
+
     /** Turns off every check not named in the block, Error Prone's error-level ones included. */
     private static final String ALL_CHECKS_OFF = "disableAllChecks.set(true)";
 
@@ -77,6 +82,15 @@ class BranchingIdiomGateConformanceTest extends UnitTest {
     void theSweptIdiomAndJavaTimeChecksFailBothCompiles() throws Exception {
         assertEquals(List.of(), gateProblems(buildScript(), SWEPT_CHECKS),
                 "JF-1431's idiom and java.time checks must fail the compile, not warn: set each one named here to "
+                        + "CheckSeverity.ERROR in that compile's options.errorprone block of build.gradle.kts, "
+                        + "with check(\"<name>\", CheckSeverity.ERROR) or "
+                        + "<list>.forEach { check(it, CheckSeverity.ERROR) }");
+    }
+
+    @Test
+    void theErrorProneSupportChecksFailBothCompiles() throws Exception {
+        assertEquals(List.of(), gateProblems(buildScript(), SUPPORT_CHECKS),
+                "JF-1432's Error Prone Support checks must fail the compile, not warn: set each one named here to "
                         + "CheckSeverity.ERROR in that compile's options.errorprone block of build.gradle.kts, "
                         + "with check(\"<name>\", CheckSeverity.ERROR) or "
                         + "<list>.forEach { check(it, CheckSeverity.ERROR) }");
