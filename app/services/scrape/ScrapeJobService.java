@@ -538,7 +538,7 @@ public final class ScrapeJobService {
                     .formatted(job.id, job.pagesFetched, job.pagesRead, job.url, where);
             case CANCELLED -> "Background scrape job %d was stopped after %d of %d pages were retrieved from %s. %s"
                     .formatted(job.id, job.pagesFetched, job.pagesRead, job.url, where);
-            default -> "Background scrape job %d for %s failed: %s"
+            case PENDING, RUNNING, PAUSED, INTERRUPTED, FAILED -> "Background scrape job %d for %s failed: %s"
                     .formatted(job.id, job.url, job.errorMessage);
         };
         return job.summary == null ? head : head + "\n\n" + job.summary.strip();

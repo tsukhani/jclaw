@@ -1,0 +1,5 @@
+# Switches in app/ and test/ over one of JClaw's own enums or sealed types that end in default, or, as statements, leave
+# a constant out, each kept for its reason (JF-1435). SwitchCasesConformanceTest fails on one this file does not list:
+# list its cases and drop default (.claude/commands/quality.md, Phase 4). A new line needs the operator's yes. A line
+# listing more switches than the source holds passes and is printed: delete it, or lower its count, by hand.
+# file | switched type | count | why it stays as it is

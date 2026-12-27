@@ -349,7 +349,7 @@ public final class SideConversations {
             return switch (mark) {
                 case GONE -> Include.NOT_A_SIDE;
                 case NEWER -> null;
-                default -> Include.ALREADY_INCLUDED;
+                case MARKED, ALREADY -> Include.ALREADY_INCLUDED;
             };
         }
         @Nullable Include outcome;
@@ -414,7 +414,7 @@ public final class SideConversations {
             case QUEUED -> Include.QUEUED;
             case STARTED -> Include.STARTED;
             case FULL -> Include.FULL;
-            default -> still.get() == Mark.GONE ? Include.NOT_A_SIDE : null;
+            case GONE, FILE_MISSING, FILES_NOT_COPIED, NOT_TAKEN -> still.get() == Mark.GONE ? Include.NOT_A_SIDE : null;
         };
         // A side gone took its mark with it; one refused room, or one with a newer row, gets its earlier mark back, which
         // a tab that read the side in between hears of.
@@ -484,7 +484,7 @@ public final class SideConversations {
             case QUEUED -> Again.QUEUED;
             case STARTED -> Again.STARTED;
             case FULL -> Again.FULL;
-            default -> Again.NOT_FOUND;
+            case GONE, FILE_MISSING, FILES_NOT_COPIED, NOT_TAKEN -> Again.NOT_FOUND;
         };
     }
 

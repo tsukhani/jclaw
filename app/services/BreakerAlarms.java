@@ -72,7 +72,8 @@ public final class BreakerAlarms {
                 case RECONNECTED -> "%s reconnected: calls to it are allowed again".formatted(subject);
                 case PROBE_SUCCEEDED -> "%s recovered: its probes succeeded and calls are flowing again"
                         .formatted(subject);
-                default -> "%s closed: calls to it are allowed again".formatted(subject);
+                case FAILURE_RATE, SLOW_CALL_RATE, CONSECUTIVE_FAILURES, COOLDOWN_ELAPSED, PROBE_FAILED, PROBE_SLOW,
+                     MANUAL_TRIP -> "%s closed: calls to it are allowed again".formatted(subject);
             };
             case HALF_OPEN -> "%s is being probed: the next few calls decide whether it reopens"
                     .formatted(subject);

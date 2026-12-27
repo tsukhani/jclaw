@@ -370,7 +370,7 @@ public final class GraphStore {
         return switch (record) {
             case Evidence e -> e.source();
             case Mapping m -> m.source();
-            default -> null;
+            case OntologyRecord.Term _, OntologyRecord.Relation _, OntologyRecord.Constraint _ -> null;
         };
     }
 

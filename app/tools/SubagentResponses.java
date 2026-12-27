@@ -99,7 +99,7 @@ final class SubagentResponses {
             case COMPLETED -> EventLogger.recordSubagentComplete(
                     parentAgentName, childName, runIdStr, mode, context, "ok");
             case TIMEOUT -> EventLogger.recordSubagentTimeout(parentAgentName, runIdStr);
-            default -> EventLogger.recordSubagentError(
+            case RUNNING, FAILED, KILLED -> EventLogger.recordSubagentError(
                     parentAgentName, childName, runIdStr,
                     mode, context, errorReason);
         }

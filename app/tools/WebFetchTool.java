@@ -298,7 +298,8 @@ public class WebFetchTool implements ToolRegistry.Tool {
         return switch (reason) {
             case GEO_BLOCK -> ToolErrorTemplates.webEgressBanned(url, detail, true);
             case IP_BLOCK -> ToolErrorTemplates.webEgressBanned(url, detail, false);
-            default -> ToolErrorTemplates.webFetchFailed(url, detail, climbed);
+            case OK, TLS_BLOCKED, JS_CHALLENGE, TURNSTILE, POLICY_BLOCK, TRUST_BLOCK, DATADOME, OTHER_WAF, THIN_CONTENT,
+                 ROBOTS_DISALLOWED, TIMEOUT, NOT_FOUND, ERROR -> ToolErrorTemplates.webFetchFailed(url, detail, climbed);
         };
     }
 

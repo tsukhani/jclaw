@@ -890,7 +890,7 @@ public final class ExtractionPipeline {
         return switch (kind) {
             case DURATION -> Set.of(FROM, NEITHER);
             case RANGE -> Set.of(DURING, NEITHER);
-            default -> Set.of(FROM, TO, NEITHER);
+            case DAY, WEEK, MONTH, SEASON, QUARTER, YEAR -> Set.of(FROM, TO, NEITHER);
         };
     }
 
@@ -1035,7 +1035,7 @@ public final class ExtractionPipeline {
             case DURATION -> criteria.addProperty(FROM,
                     "%s has held for \"%s\" up to when the memory was written".formatted(stated, span));
             case RANGE -> criteria.addProperty(DURING, "%s held throughout \"%s\"".formatted(stated, span));
-            default -> {
+            case DAY, WEEK, MONTH, SEASON, QUARTER, YEAR -> {
                 criteria.addProperty(FROM, "\"%s\" is when %s began or will begin".formatted(span, stated));
                 criteria.addProperty(TO, "\"%s\" is when %s ended or will end".formatted(span, stated));
             }

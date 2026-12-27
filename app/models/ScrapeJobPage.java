@@ -33,7 +33,8 @@ public class ScrapeJobPage extends Model {
             return switch (reason) {
                 case OK -> FETCHED;
                 case TIMEOUT, NOT_FOUND, ERROR, THIN_CONTENT -> FAILED;
-                default -> BLOCKED;
+                case TLS_BLOCKED, JS_CHALLENGE, TURNSTILE, POLICY_BLOCK, TRUST_BLOCK, DATADOME, GEO_BLOCK, IP_BLOCK, OTHER_WAF,
+                     ROBOTS_DISALLOWED -> BLOCKED;
             };
         }
     }

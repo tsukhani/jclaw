@@ -38,7 +38,8 @@ class TemporalExpressionsPropertyTest extends UnitTest {
     private static EdtfInterval plusOneYear(EdtfInterval interval) {
         return switch (interval.start()) {
             case EdtfInterval.Point(var d) when interval.single() -> EdtfInterval.of(d.plusYears(1));
-            default -> throw new AssertionError("a relative probe read as a range: " + interval);
+            case EdtfInterval.Point _, EdtfInterval.Unknown _, EdtfInterval.Open _ ->
+                    throw new AssertionError("a relative probe read as a range: " + interval);
         };
     }
 }

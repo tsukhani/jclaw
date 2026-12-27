@@ -448,7 +448,7 @@ public class MemoryTool implements ToolRegistry.Tool {
         return switch (provenance.authorType()) {
             case HUMAN_TURN -> "operator";
             case GUEST_TURN -> provenance.actor();
-            default -> "agent";
+            case AGENT_SYNTHESIZED, CONSOLIDATION_DERIVED, UNATTRIBUTED -> "agent";
         };
     }
 

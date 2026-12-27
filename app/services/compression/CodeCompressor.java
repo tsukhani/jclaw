@@ -307,7 +307,7 @@ public final class CodeCompressor implements ContentCompressor {
         return switch (language) {
             case CSHARP -> CSHARP_DECLARATION.matcher(line).find() || CSHARP_INTERFACE_MEMBER.matcher(line).find();
             case JAVASCRIPT -> JS_MEMBERS.stream().anyMatch(member -> member.matcher(line).find());
-            default -> false;
+            case JAVA, PYTHON, GO, RUST, UNKNOWN -> false;
         };
     }
 }
